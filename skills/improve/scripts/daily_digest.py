@@ -24,6 +24,7 @@ sys.path.insert(0, str(Path.home() / ".agents" / "lib"))
 from notify import notify  # noqa: E402
 import marvin_launcher  # noqa: E402
 import inbox  # noqa: E402
+import job_events  # noqa: E402
 
 RESULTS_MD   = Path.home() / ".agents" / "bench" / "RESULTS.md"
 QA_SCRIPTS   = Path.home() / ".agents" / "skills" / "qa-agent" / "scripts"
@@ -356,4 +357,6 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    jid = job_events.job_id("daily-digest")
+    with job_events.job_run(jid):
+        main()

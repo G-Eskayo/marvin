@@ -246,26 +246,65 @@ def builder_workers(stages: dict, projects: list[dict], now: float, settled=None
     return out
 
 
-def _job_state(log: dict | None, now: float) -> tuple[str, float | None]:
-    """(running | failed | idle, when the failure happened)."""
+def _job_state(log: dict | None, now: float, quiet_s: int | None = None) -> tuple[str, float | None]:
+    """(running | failed | grey | idle, when it changed state).
+    grey: catalogued job hasn't been heard from for > quiet_s seconds."""
     runs = [r for r in (log or {}).get("runs") or [] if isinstance(r, dict) and r.get("started_at")]
     if not runs:
         return "idle", None
     last = runs[-1]
     started = _ts(last.get("started_at"))
+    finished = _ts(last.get("finished_at"))
     if last.get("status") == "running":
         if started is not None and now - started <= JOB_CRASHED_S:
             return "running", None
         return "failed", (started or 0.0) + JOB_CRASHED_S
     if last.get("status") == "failed":
-        return "failed", _ts(last.get("finished_at")) or started
+        return "failed", finished or started
+    # status == "passed" (or "idle", or other); check if we should show grey
+    last_activity = finished or started
+    if quiet_s and last_activity is not None and now - last_activity > quiet_s:
+        return "grey", last_activity
     return "idle", None
+
+
+def job_producers(jobs: dict, logs: dict, workers: list[dict], projects: list[dict], now: float,
+                  goals: dict | None = None) -> list[dict]:
+    """Every catalogued, enabled job that isn't already drawn as a worker, so the frontend can arm deadlines.
+    {id, name, project, last_seen, quiet_s} for each."""
+    ids = {p["id"] for p in projects}
+    marvin = next((p["id"] for p in projects if p["id"] == "marvin"), None)
+    goals = goals or {}
+    drawn_job_ids = {w["id"] for w in workers if w.get("kind") == "job"}
+    out = []
+    for name, j in (jobs or {}).items():
+        if j.get("machine") == "none":
+            continue
+        job_id = f"job:{name}"
+        if job_id in drawn_job_ids:
+            continue
+        goal = j.get("goal")
+        if isinstance(goal, str) and goal.startswith("project:"):
+            pid = goal[len("project:"):]
+            pid = pid if pid in ids else None
+        elif isinstance(goal, str) and re.fullmatch(r"ns\d+", goal):
+            pid = marvin
+        else:
+            pid = None
+        last_run = None
+        runs = [r for r in (logs.get(name) or {}).get("runs") or [] if isinstance(r, dict) and r.get("started_at")]
+        if runs:
+            last = runs[-1]
+            last_run = _ts(last.get("finished_at")) or _ts(last.get("started_at"))
+        quiet_s = j.get("quiet_s", 7200)
+        out.append({"id": job_id, "name": name, "project": pid, "last_seen": last_run, "quiet_s": quiet_s})
+    return out
 
 
 def job_workers(jobs: dict, logs: dict, loaded: list[str], projects: list[dict], now: float,
                 goals: dict | None = None, paths: dict | None = None) -> list[dict]:
     """Every job that is running or whose last run failed (catalogued, or loaded here and not catalogued), under the
-    project it serves. Idle and switched-off jobs aren't drawn."""
+    project it serves. Grey jobs (quiet for > quiet_s) are shown when catalogued. Idle and switched-off jobs aren't drawn."""
     ids = {p["id"] for p in projects}
     marvin = next((p["id"] for p in projects if p["id"] == "marvin"), None)
     goals, paths = goals or {}, paths or {}
@@ -283,7 +322,8 @@ def job_workers(jobs: dict, logs: dict, loaded: list[str], projects: list[dict],
             pid = None
         if j and j.get("machine") == "none":
             continue
-        state, ended = _job_state(logs.get(name), now)
+        quiet_s = j.get("quiet_s") if j else None
+        state, ended = _job_state(logs.get(name), now, quiet_s=quiet_s)
         if state == "idle":
             continue
         if j is None:
@@ -292,6 +332,10 @@ def job_workers(jobs: dict, logs: dict, loaded: list[str], projects: list[dict],
             desc = "Scheduled job with no declared goal"
         else:
             desc = f"Scheduled job ({j.get('machine')}); serves: {goals.get(goal, goal)}"
+        # For grey jobs, show how long we haven't heard
+        if state == "grey" and ended is not None:
+            age_s = int(now - ended)
+            desc = f"not hearing from it · {age_s}s ago"
         w = {"id": f"job:{name}", "name": name, "kind": "job", "state": state, "project": pid, "ended": ended,
              "desc": desc}
         if paths.get(name):
@@ -399,7 +443,8 @@ def read_live(claude_dir: Path | None = None, jobs: dict | None = None, loaded: 
     settled = settled_by(_repo_states(claude_dir, projects))
     workers = (helper_workers(helpers, projects, now, remote_of, settled) + builder_workers(stages, projects, now, settled)
                + job_workers(jobs or {}, logs, loaded or [], projects, now, goals, paths))
-    return {"generated_at": now, "projects": projects, "workers": workers}
+    producers = job_producers(jobs or {}, logs, workers, projects, now, goals)
+    return {"generated_at": now, "projects": projects, "workers": workers, "producers": producers}
 
 
 def _repo_states(claude_dir: Path, projects: list[dict]) -> dict:

@@ -245,6 +245,7 @@
     <div id="tooltip"></div>
     <button id="fs-close" class="mono" aria-label="Close full screen">close ✕</button>
     <div id="selection-note">Showing connections for <b id="sel-name" class="mono"></b><button id="sel-clear">clear ✕</button></div>
+    <div id="listening-banner" style="display: none; position: fixed; bottom: 20px; left: 24px; padding: 10px 14px; background: rgba(26,26,25,0.85); border: 1px solid rgba(88,166,255,0.18); border-radius: 6px; font-size: 12px; color: var(--text-secondary); font-family: ui-monospace, 'SF Mono', 'Menlo', 'Consolas', monospace;">not hearing anything · <span id="listening-age"></span></div>
     <div id="event-tray"><div id="event-tray-list"></div><button id="event-tray-toggle"></button></div>
     <div id="code-layer-note">Viewing code for <b id="code-name" class="mono"></b><button id="code-close">← back</button></div>
     <div id="code-layer-tests-toggle"><span id="tests-label">test files</span><button id="tests-toggle">show</button></div>
@@ -594,6 +595,9 @@
 
   var levels = {};          // "n:"/"r:"/"l:"/"c:" + id -> {v, at}
   var failedIds = {};       // node id -> true while its last result was a failure
+  var producerTimeouts = {}; // node id -> setTimeout id for grey-state deadlines on producers
+  var lastWorkGenerated = null; // timestamp of last seen work.json generated_at
+  var listeningTimeout = null; // setTimeout id for feed-dead listening banner
   var sessions = {}, sessionOrder = []; // session id -> the skill call that can cause the next event
   var linkState = {};       // thread key -> {pending, lastLaunch, from, to, s}
   var pulses = [], pulseSeq = 0;
@@ -770,10 +774,15 @@
     var seen = {}, added = [], lit = [], removed = false;
     doc.workers.forEach(function (w) {
       if (!w || typeof w !== "object" || typeof w.id !== "string" || !w.id || seen[w.id]) return;
-      var state = w.state === "failed" ? "failed" : "running"; // work.json lists only running and dead workers
+      var state = w.state === "failed" ? "failed" : (w.state === "grey" ? "grey" : "running");
       var ended = typeof w.ended === "number" ? w.ended : null;
-      if (state === "failed" && dismissed[dismissKey(w.id, ended)]) return;
+      if ((state === "failed" || state === "grey") && dismissed[dismissKey(w.id, ended)]) return;
       seen[w.id] = true;
+      // Clear any pending timeout for this producer becoming real
+      if (producerTimeouts[w.id]) {
+        clearTimeout(producerTimeouts[w.id]);
+        delete producerTimeouts[w.id];
+      }
       var node = byId[w.id];
       if (node && !node.worker) return; // an id that is already some other part: never overwrite it
       if (!node) {
@@ -792,7 +801,79 @@
       if (state === "failed") failedIds[w.id] = true; else delete failedIds[w.id];
     });
     // Anything work.json no longer lists has finished cleanly (or its retry passed): it leaves now.
-    workerNodes().forEach(function (n) { if (!seen[n.id]) { detach(n); removed = true; } });
+    // But keep synthetic grey producer nodes until their producer is in the list again.
+    var greyProducerIds = {};
+    Object.keys(producerTimeouts).forEach(function (pid) { greyProducerIds[pid] = true; });
+    workerNodes().forEach(function (n) { if (!seen[n.id] && !greyProducerIds[n.id]) { detach(n); removed = true; } });
+    if (added.length || removed) { indexAll(); relayout(true); trayDirty = true; }
+    // Handle producers: arm timeouts for each producer to show grey when quiet_s expires
+    if (Array.isArray(doc.producers)) {
+      var producerIds = {};
+      doc.producers.forEach(function (p) {
+        if (!p || typeof p !== "object" || !p.id || typeof p.quiet_s !== "number") return;
+        var producerId = p.id;
+        producerIds[producerId] = true;
+        // Producer is in the live list again: clear its grey timeout and mark seen
+        seen[producerId] = true;
+        if (producerTimeouts[producerId]) {
+          clearTimeout(producerTimeouts[producerId]);
+          delete producerTimeouts[producerId];
+        }
+        // If there's a synthetic grey node for this producer, remove it (real data takes over)
+        var node = byId[producerId];
+        if (node && node.worker && node.worker.state === "grey") {
+          detach(node);
+          removed = true;
+        }
+        var quiet_s = p.quiet_s * 1000; // convert to ms
+        var lastSeen = typeof p.last_seen === "number" ? p.last_seen : 0; // in seconds
+        var lastSeenMs = lastSeen * 1000; // convert to ms for deadline calculation
+        var now_ms = clockNow() * 1000;
+        if (lastSeen) {
+          var timeUntilGrey = lastSeenMs + quiet_s - now_ms;
+          if (timeUntilGrey > 0) {
+            producerTimeouts[producerId] = (function (pid, ls, proj) {
+              return setTimeout(function () {
+                // Create a synthetic grey worker from the producer data
+                var half = workHalf();
+                var parent = projectNodeFor(proj);
+                if (half && parent && !byId[pid]) {
+                  var ageS = Math.round((Date.now() / 1000) - ls);
+                  var node = { id: pid, name: String(pid).slice(0, 80), cat: "work", desc: "not hearing from it · " + ageS + "s ago",
+                               children: [], expandable: false, expanded: true,
+                               worker: { kind: "", state: "grey", ended: ls, agent: undefined } };
+                  parent.children.push(node);
+                  greyProducerIds[pid] = true;
+                  indexAll(); relayout(true); trayDirty = true;
+                  lightNode(node, clockNow());
+                }
+              }, Math.max(timeUntilGrey, 0));
+            })(producerId, lastSeen, p.project);
+          } else if (timeUntilGrey <= 0 && !byId[producerId]) {
+            // Already past deadline, create grey node immediately
+            var half = workHalf();
+            var parent = projectNodeFor(p.project);
+            if (half && parent) {
+              var ageS = Math.round((Date.now() / 1000) - lastSeen);
+              var node = { id: producerId, name: String(producerId).slice(0, 80), cat: "work", desc: "not hearing from it · " + ageS + "s ago",
+                           children: [], expandable: false, expanded: true,
+                           worker: { kind: "", state: "grey", ended: lastSeen, agent: undefined } };
+              parent.children.push(node);
+              greyProducerIds[producerId] = true;
+              added.push(node);
+            }
+          }
+        }
+      });
+      // Clear timeouts for producers no longer in the list
+      Object.keys(producerTimeouts).forEach(function (pid) {
+        if (!producerIds[pid]) {
+          clearTimeout(producerTimeouts[pid]);
+          delete producerTimeouts[pid];
+          delete greyProducerIds[pid];
+        }
+      });
+    }
     if (added.length || removed) { indexAll(); relayout(true); trayDirty = true; }
     added.concat(lit).forEach(function (n) { lightNode(n, now); });
     return added.length > 0 || removed;
@@ -1106,24 +1187,58 @@
   function ingestLines(text) {
     var lines = String(text || "").split("\n").filter(function (l) { return l.trim(); });
     var next = {};
+    var ingested = 0;
     lines.forEach(function (line) {
       next[line] = true;
       if (seenLines === null || seenLines[line]) return;
-      try { ingestEvent(JSON.parse(line)); } catch (e) { /* malformed line: skip, don't break polling */ }
+      try { ingestEvent(JSON.parse(line)); ingested++; } catch (e) { /* malformed line: skip, don't break polling */ }
     });
     seenLines = next; // the file is trimmed to its last 500 lines, so this stays that small
+    return ingested;
   }
   function pollActivity() {
     fetch(ACTIVITY_URL + "?_=" + Date.now())
       .then(function (r) { return r.ok ? r.text() : ""; })
-      .then(function (text) { ingestLines(text); })
+      .then(function (text) {
+        var ingested = ingestLines(text);
+        // Only rearm the listening banner if we actually ingested new lines
+        if (ingested > 0) {
+          rearmListeningBanner();
+        }
+      })
       .catch(function () { /* file may not exist yet: fine, just no activity so far */ });
     // #854: the Work half's workers ride the same tick (no second timer)
     if (LAYOUT_WORK) {
       fetch("./work.json?_=" + Date.now())
         .then(function (r) { return r.ok ? r.json() : null; })
-        .then(function (doc) { if (doc) applyWork(doc); })
+        .then(function (doc) {
+          if (doc) {
+            var isNewer = doc.generated_at && (!lastWorkGenerated || doc.generated_at > lastWorkGenerated);
+            if (isNewer) {
+              lastWorkGenerated = doc.generated_at;
+              rearmListeningBanner();
+            }
+            applyWork(doc);
+          }
+        })
         .catch(function () { /* not written yet: the generated workers stand */ });
+    }
+  }
+  function rearmListeningBanner() {
+    clearTimeout(listeningTimeout);
+    if (document.getElementById("listening-banner")) {
+      var listeningBannerEl = document.getElementById("listening-banner");
+      var listeningAgeEl = document.getElementById("listening-age");
+      var feedDeadlineS = 600; // 10 minutes without hearing anything
+      listeningTimeout = setTimeout(function () {
+        if (listeningBannerEl && listeningAgeEl) {
+          var age = Math.round((Date.now() - (lastWorkGenerated ? lastWorkGenerated * 1000 : Date.now())) / 1000);
+          listeningAgeEl.textContent = age + "s ago";
+          listeningBannerEl.style.display = "flex";
+        }
+      }, feedDeadlineS * 1000);
+      // Clear the banner if we just heard
+      if (listeningBannerEl) listeningBannerEl.style.display = "none";
     }
   }
   // In wallpaper mode DesktopLive pushes activity via evaluateJavaScript
@@ -1749,7 +1864,7 @@
       // removes an offline device from the tree entirely (shrink-out)
       // rather than leaving it greyed in place. Kept as a defensive
       // fallback only, not the live behavior.
-      var color = nd.archived ? "#404040" : (nd.ready === false ? "#6b5b4a" : (nd.online === false ? "#5a5a5a" : CAT[nd.cat].color));
+      var color = nd.archived ? "#404040" : (nd.ready === false ? "#6b5b4a" : (nd.online === false ? "#5a5a5a" : (nd.worker && nd.worker.state === "grey" ? "#606060" : CAT[nd.cat].color)));
       var failed = !!failedIds[nd.id]; // red, and stays red, until a pass for this node
       var pulse = pulseIntensityOf(nd.id);
       // Body and Work (#854, Gil 2026-10-30): activity is brightness of the part's own hue; amber is kept for a missed
@@ -1807,7 +1922,7 @@
       }
       ctx.globalAlpha = 1;
 
-      discs.push({ id: nd.id, sx: p.sx, sy: p.sy, r: r, shape: LAYOUT_WORK ? shape : undefined });
+      discs.push({ id: nd.id, sx: p.sx, sy: p.sy, r: r, shape: LAYOUT_WORK ? shape : undefined, c: color });
       var alwaysLabel = nd.depth <= 2; // MARVIN, the trunks, and the skill sub-categories
       var eligible = alwaysLabel || r > 6 || isSel || isHover || isConn || pulse > 0.1;
       if (LAYOUT_WORK) {
@@ -1980,6 +2095,13 @@
     childrenOf: function (id) { return byId[id] ? byId[id].children.map(function (c) { return { id: c.id, name: c.name || c.id, cat: c.cat }; }) : null; },
     workProjects: function () { var h = workHalf(); return h ? h.children.map(function (c) { return { id: c.id, projectId: c.projectId }; }) : []; },
     workers: function () { return workerNodes().map(function (n) { return { id: n.id, parent: n.parent && n.parent.id, kind: n.worker.kind, state: n.worker.state, cat: n.cat }; }); },
+    listening: function () {
+      var listeningBannerEl = document.getElementById("listening-banner");
+      if (!listeningBannerEl || listeningBannerEl.style.display === "none") return { dead: false };
+      var ageEl = document.getElementById("listening-age");
+      var age = ageEl ? ageEl.textContent : "";
+      return { dead: true, age: age };
+    },
     has: function (id) { return !!byId[id]; },
     legendRows: function () { return Array.prototype.map.call(legendEl.querySelectorAll(".row"), function (r) { return r.textContent; }); },
     // a node whose code has a source file holding at least two code nodes (a file and its functions)

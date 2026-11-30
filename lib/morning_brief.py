@@ -25,6 +25,8 @@ from typing import Callable
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import job_events  # noqa: E402
+
 CLAUDE = Path.home() / ".claude"
 BRIEFS = CLAUDE / "briefs"
 HEALTH_STATUS = CLAUDE / "logs" / "health-status.json"
@@ -365,8 +367,10 @@ def builder_of(day: str) -> str | None:
 
 if __name__ == "__main__":
     if sys.argv[1:] == ["build"]:
-        path = build()
-        print(path)
+        jid = job_events.job_id("morning-brief")
+        with job_events.job_run(jid):
+            path = build()
+            print(path)
     elif sys.argv[1:] == ["show"]:
         print(show_today() or "No brief for today yet.")
     else:

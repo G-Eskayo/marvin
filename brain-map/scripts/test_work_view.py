@@ -419,3 +419,93 @@ def test_read_live_reads_each_projects_clone_once(tmp_path, monkeypatch):
     doc = wv.read_live(claude_dir=claude, jobs={}, loaded=[], now=NOW, remote_of=lambda _c: None)
     assert [w["id"] for w in doc["workers"]] == []  # 7 merged on main; 8's PR is in the dashboard's merged list
     assert reads == [str(clone)]
+
+
+# ── grey states: producers quiet for > quiet_s ────────────────────────────────
+
+def test_job_state_returns_grey_when_job_is_quiet_longer_than_quiet_s():
+    doc = {"runs": [{"status": "passed", "started_at": iso(T0 - timedelta(hours=5)), "finished_at": iso(T0 - timedelta(hours=5))}]}
+    quiet_s = 3600  # 1 hour
+    state, ended = wv._job_state(doc, NOW, quiet_s=quiet_s)
+    assert state == "grey"
+    assert ended is not None
+
+
+def test_job_state_returns_idle_when_job_is_quiet_but_within_window():
+    doc = {"runs": [{"status": "passed", "started_at": iso(T0 - timedelta(minutes=30)), "finished_at": iso(T0 - timedelta(minutes=30))}]}
+    quiet_s = 3600  # 1 hour
+    state, ended = wv._job_state(doc, NOW, quiet_s=quiet_s)
+    assert state == "idle"
+
+
+def test_job_state_defers_to_failed_when_crashed():
+    doc = {"runs": [{"status": "running", "started_at": iso(T0 - timedelta(minutes=40)), "finished_at": None}]}
+    quiet_s = 3600
+    state, ended = wv._job_state(doc, NOW, quiet_s=quiet_s)
+    assert state == "failed"
+
+
+def test_job_workers_includes_grey_workers():
+    projects = wv.monitored_projects(catalog())
+    jobs = {
+        "daily-digest": {"machine": "mini", "goal": "ns1", "quiet_s": 259200},  # 3 days
+        "other-job": {"machine": "both", "goal": "ns1", "quiet_s": 7200},  # 2 hours
+    }
+    logs = {
+        "daily-digest": {"runs": [{"status": "passed", "started_at": iso(T0 - timedelta(days=4)), "finished_at": iso(T0 - timedelta(days=4))}]},
+        "other-job": {"runs": [{"status": "passed", "started_at": iso(T0 - timedelta(minutes=5)), "finished_at": iso(T0 - timedelta(minutes=5))}]},
+    }
+    workers = wv.job_workers(jobs, logs, [], projects, NOW)
+    by_name = {w["name"]: w for w in workers}
+    assert by_name["daily-digest"]["state"] == "grey"
+    assert "other-job" not in by_name  # still idle
+
+
+def test_job_workers_grey_description_shows_time_since_last_activity():
+    projects = wv.monitored_projects(catalog())
+    jobs = {"slow-job": {"machine": "mini", "goal": "ns1", "quiet_s": 100}}
+    logs = {"slow-job": {"runs": [{"status": "passed", "started_at": iso(T0 - timedelta(seconds=200)), "finished_at": iso(T0 - timedelta(seconds=200))}]}}
+    workers = wv.job_workers(jobs, logs, [], projects, NOW)
+    assert "not hearing from it" in workers[0]["desc"]
+
+
+def test_job_producers_lists_enabled_catalogued_jobs_not_drawn():
+    projects = wv.monitored_projects(catalog())
+    jobs = {
+        "drawn-failed": {"machine": "mini", "goal": "ns1", "quiet_s": 7200},
+        "quiet-job": {"machine": "mini", "goal": "ns1", "quiet_s": 259200},
+        "off-job": {"machine": "none", "goal": "ns1", "quiet_s": 7200},
+    }
+    logs = {
+        "drawn-failed": {"runs": [{"status": "failed", "started_at": iso(T0), "finished_at": iso(T0)}]},
+        "quiet-job": {"runs": [{"status": "passed", "started_at": iso(T0 - timedelta(days=1)), "finished_at": iso(T0 - timedelta(days=1))}]},
+    }
+    workers = wv.job_workers(jobs, logs, [], projects, NOW)
+    producers = wv.job_producers(jobs, logs, workers, projects, NOW)
+    prod_ids = {p["id"] for p in producers}
+    assert "job:quiet-job" in prod_ids
+    assert "job:drawn-failed" not in prod_ids  # already a worker
+    assert "job:off-job" not in prod_ids  # machine == "none"
+
+
+def test_job_producers_includes_last_seen_and_quiet_s():
+    projects = wv.monitored_projects(catalog())
+    jobs = {"calm-job": {"machine": "mini", "goal": "ns1", "quiet_s": 100}}
+    logs = {"calm-job": {"runs": [{"status": "passed", "started_at": iso(T0 - timedelta(hours=1)), "finished_at": iso(T0 - timedelta(hours=1))}]}}
+    workers = []
+    producers = wv.job_producers(jobs, logs, workers, projects, NOW)
+    assert len(producers) == 1
+    p = producers[0]
+    assert p["last_seen"] is not None
+    assert p["quiet_s"] == 100
+
+
+def test_read_live_includes_producers_list(tmp_path):
+    jobs = {"test-job": {"machine": "mini", "goal": "ns1", "quiet_s": 7200}}
+    claude = tmp_path / "claude"
+    (claude / "logs" / "jobs").mkdir(parents=True)
+    (claude / "catalog").mkdir()
+    (claude / "catalog" / "projects.m.json").write_text(json.dumps({"projects": catalog()}))
+    doc = wv.read_live(claude_dir=claude, jobs=jobs, loaded=[], now=NOW)
+    assert "producers" in doc
+    assert isinstance(doc["producers"], list)

@@ -431,3 +431,315 @@ test('the default layout draws every node as a circle, as before', async (t) => 
   assert.ok((await m(page, () => window.__map.nodes())).every((n) => n.shape === undefined || n.shape === 'circle'))
   await page.close()
 })
+
+// ── grey states: producers quiet for > quiet_s ────────────────────────────────
+
+test('applyWork handles grey state for jobs', async (t) => {
+  if (skipReason) return t.skip(skipReason)
+  const page = await openMap()
+  const proj = await aProject(page)
+  await apply(page, { workers: [{ id: 'job:test-job', name: 'test-job', kind: 'job', state: 'grey', project: proj.projectId, ended: nowS() - 100, desc: 'not hearing from it · 100s ago' }] })
+  const workers = await m(page, () => window.__map.workers())
+  const job = workers.find((w) => w.id === 'job:test-job')
+  assert.equal(job.state, 'grey')
+  await frames(page, 2)
+  assert.deepEqual(page.errors, [])
+  await page.close()
+})
+
+test('grey worker node is colored distinctly from running and failed', async (t) => {
+  if (skipReason) return t.skip(skipReason)
+  const page = await openMap()
+  const proj = await aProject(page)
+  await apply(page, {
+    workers: [
+      { id: 'job:running', name: 'running', kind: 'job', state: 'running', project: proj.projectId, ended: null },
+      { id: 'job:failed', name: 'failed', kind: 'job', state: 'failed', project: proj.projectId, ended: nowS() },
+      { id: 'job:grey', name: 'grey', kind: 'job', state: 'grey', project: proj.projectId, ended: nowS() - 500 }
+    ]
+  })
+  await frames(page, 2)
+  const nodes = await m(page, () => window.__map.nodes())
+  const runningNode = nodes.find((n) => n.id === 'job:running')
+  const failedNode = nodes.find((n) => n.id === 'job:failed')
+  const greyNode = nodes.find((n) => n.id === 'job:grey')
+  assert.ok(runningNode && failedNode && greyNode)
+  // Colors should be different (this is a visual check; the actual color is in the render)
+  assert.notEqual(runningNode.c, failedNode.c)
+  assert.notEqual(greyNode.c, runningNode.c)
+  await page.close()
+})
+
+test('producers list arms producer timeouts', async (t) => {
+  if (skipReason) return t.skip(skipReason)
+  const ctx = await browser.newContext()
+  const page = await ctx.newPage({ viewport: { width: 1280, height: 800 } })
+  // Install clock before navigation so timers are under control
+  await page.clock.install()
+  const errors = []
+  page.on('pageerror', (e) => errors.push(e.message))
+  await page.goto(pathToFileURL(path.join(MAP, 'index.html')).href + '?layout=work')
+  await page.evaluate(() => window.__map.driveExternally())
+
+  const proj = await aProject(page)
+  const now = Math.floor(Date.now() / 1000)
+
+  // Apply work with a producer that hasn't sent a signal for 100 seconds
+  // quiet_s is 1000 (1000 seconds), so it won't be grey yet
+  await apply(page, {
+    workers: [],
+    producers: [
+      { id: 'job:calm-job', name: 'calm-job', project: proj.projectId, last_seen: now - 100, quiet_s: 1000 }
+    ]
+  })
+
+  // Producer shouldn't be drawn yet (still within quiet window)
+  let workers = await m(page, () => window.__map.workers())
+  assert.equal(workers.find((w) => w.id === 'job:calm-job'), undefined, 'producer should not be drawn yet')
+
+  // Advance time by 905 seconds so total age = 100 + 905 = 1005s > 1000s (quiet_s)
+  // The timeout should have been set for (1000 - 100) * 1000 = 900000ms = 900s
+  // So advancing by 905s will fire it
+  await page.clock.fastForward(905 * 1000)
+
+  // Render frames to process the timeout callback
+  await frames(page, 2)
+
+  // Now the producer should be drawn as a grey worker
+  workers = await m(page, () => window.__map.workers())
+  const greyProducer = workers.find((w) => w.id === 'job:calm-job')
+  assert.ok(greyProducer, 'producer should be drawn as grey worker after timeout')
+  assert.equal(greyProducer.state, 'grey', 'producer should have grey state')
+
+  assert.deepEqual(errors, [])
+  await ctx.close()
+})
+
+test('listening banner shows when feed is dead', async (t) => {
+  if (skipReason) return t.skip(skipReason)
+  const ctx = await browser.newContext()
+  const page = await ctx.newPage({ viewport: { width: 1280, height: 800 } })
+  // Install clock before navigation so timers are under control
+  await page.clock.install()
+  const errors = []
+  page.on('pageerror', (e) => errors.push(e.message))
+  await page.goto(pathToFileURL(path.join(MAP, 'index.html')).href + '?layout=work')
+  await page.evaluate(() => window.__map.driveExternally())
+
+  const now = Math.floor(Date.now() / 1000)
+
+  // Apply work and arm the listening deadline (600 second timeout)
+  await apply(page, { generated_at: now, workers: [], producers: [] })
+
+  // Listening banner should not be dead initially
+  let listening = await m(page, () => window.__map.listening())
+  assert.equal(listening.dead, false, 'listening banner should not be dead initially')
+
+  // Advance time by 601 seconds to exceed the 600s feed deadline
+  await page.clock.fastForward(601 * 1000)
+
+  // Render frames to process any pending work
+  await frames(page, 2)
+
+  // Now check if the banner shows
+  listening = await m(page, () => window.__map.listening())
+  assert.equal(listening.dead, true, 'listening banner should be dead after deadline passes')
+  assert.ok(listening.age, 'listening banner should show age when dead')
+
+  assert.deepEqual(errors, [])
+  await ctx.close()
+})
+
+test('listening banner clears on new work.json with newer generated_at', async (t) => {
+  if (skipReason) return t.skip(skipReason)
+  const ctx = await browser.newContext()
+  const page = await ctx.newPage({ viewport: { width: 1280, height: 800 } })
+  // Install clock before navigation
+  await page.clock.install()
+  const errors = []
+  page.on('pageerror', (e) => errors.push(e.message))
+
+  // Intercept fetch before navigation
+  await page.route('**/work.json*', (route) => {
+    route.abort('blockedbyclient')
+  })
+
+  await page.goto(pathToFileURL(path.join(MAP, 'index.html')).href + '?layout=work')
+  await page.evaluate(() => window.__map.driveExternally())
+
+  const now = Math.floor(Date.now() / 1000)
+
+  // Apply first work doc with a timestamp
+  await apply(page, { generated_at: now, workers: [], producers: [] })
+
+  let listening = await m(page, () => window.__map.listening())
+  assert.equal(listening.dead, false, 'listening banner should be clear initially')
+
+  // Advance time by 605 seconds to pass the 600s deadline
+  await page.clock.fastForward(605 * 1000)
+
+  // Now apply the same generated_at again (no change)
+  await apply(page, { generated_at: now, workers: [], producers: [] })
+
+  // Banner should still be dead (didn't rearm because generated_at is not newer)
+  listening = await m(page, () => window.__map.listening())
+  assert.equal(listening.dead, true, 'listening banner should be dead (no newer data)')
+
+  // Now apply with a newer generated_at
+  await apply(page, { generated_at: now + 1, workers: [], producers: [] })
+
+  // Banner should be cleared now
+  listening = await m(page, () => window.__map.listening())
+  assert.equal(listening.dead, false, 'listening banner should be clear after newer generated_at')
+
+  assert.deepEqual(errors, [])
+  await ctx.close()
+})
+
+test('window.__map.listening() returns feed-dead state', async (t) => {
+  if (skipReason) return t.skip(skipReason)
+  const page = await openMap()
+  const listening = await m(page, () => window.__map.listening())
+  assert.ok(typeof listening === 'object')
+  assert.ok('dead' in listening)
+  assert.equal(typeof listening.dead, 'boolean')
+  await page.close()
+})
+
+test('window.__map.workers() includes grey state', async (t) => {
+  if (skipReason) return t.skip(skipReason)
+  const page = await openMap()
+  const proj = await aProject(page)
+  await apply(page, {
+    workers: [
+      { id: 'job:grey-test', name: 'grey-test', kind: 'job', state: 'grey', project: proj.projectId, ended: nowS() }
+    ]
+  })
+  const workers = await m(page, () => window.__map.workers())
+  const greyWorker = workers.find((w) => w.id === 'job:grey-test')
+  assert.equal(greyWorker.state, 'grey')
+  await page.close()
+})
+
+test('synthetic grey producer nodes do not flicker on subsequent polls', async (t) => {
+  if (skipReason) return t.skip(skipReason)
+  const ctx = await browser.newContext()
+  const page = await ctx.newPage({ viewport: { width: 1280, height: 800 } })
+  await page.clock.install()
+  const errors = []
+  page.on('pageerror', (e) => errors.push(e.message))
+  await page.goto(pathToFileURL(path.join(MAP, 'index.html')).href + '?layout=work')
+  await page.evaluate(() => window.__map.driveExternally())
+
+  const proj = await aProject(page)
+  const now = Math.floor(Date.now() / 1000)
+
+  // Apply producer that will go grey after 100 seconds
+  await apply(page, {
+    workers: [],
+    producers: [
+      { id: 'job:stable', name: 'stable', project: proj.projectId, last_seen: now - 150, quiet_s: 100 }
+    ]
+  })
+
+  // Fast forward past the deadline so grey node is created
+  await page.clock.fastForward(1000)
+  await frames(page, 2)
+
+  // Count initial nodes
+  let nodesBefore = await m(page, () => window.__map.nodes())
+  const greyNodeId = 'job:stable'
+  let greyCount = nodesBefore.filter((n) => n.id === greyNodeId).length
+  assert.equal(greyCount, 1, 'grey node should be drawn exactly once')
+
+  // Apply the same producer again (simulating a poll)
+  await apply(page, {
+    workers: [],
+    producers: [
+      { id: 'job:stable', name: 'stable', project: proj.projectId, last_seen: now - 150, quiet_s: 100 }
+    ]
+  })
+
+  await frames(page, 2)
+
+  // Count nodes again - grey node should still be exactly one
+  let nodesAfter = await m(page, () => window.__map.nodes())
+  greyCount = nodesAfter.filter((n) => n.id === greyNodeId).length
+  assert.equal(greyCount, 1, 'grey node should not be duplicated on re-poll')
+
+  assert.deepEqual(errors, [])
+  await ctx.close()
+})
+
+test('synthetic grey producer nodes are assigned to their declared project, not Unassigned', async (t) => {
+  if (skipReason) return t.skip(skipReason)
+  const ctx = await browser.newContext()
+  const page = await ctx.newPage({ viewport: { width: 1280, height: 800 } })
+  await page.clock.install()
+  const errors = []
+  page.on('pageerror', (e) => errors.push(e.message))
+  await page.goto(pathToFileURL(path.join(MAP, 'index.html')).href + '?layout=work')
+  await page.evaluate(() => window.__map.driveExternally())
+
+  const proj = await aProject(page)
+  const now = Math.floor(Date.now() / 1000)
+
+  // Apply producer that will go grey after 100 seconds
+  await apply(page, {
+    workers: [],
+    producers: [
+      { id: 'job:assigned', name: 'assigned', project: proj.projectId, last_seen: now - 150, quiet_s: 100 }
+    ]
+  })
+
+  // Fast forward past deadline
+  await page.clock.fastForward(1000)
+  await frames(page, 2)
+
+  // Check that the grey node is under the correct project
+  let workers = await m(page, () => window.__map.workers())
+  let greyWorker = workers.find((w) => w.id === 'job:assigned')
+  assert.ok(greyWorker, 'grey worker should exist')
+  assert.equal(greyWorker.parent, proj.id, 'grey worker should be under the correct project, not Unassigned')
+
+  assert.deepEqual(errors, [])
+  await ctx.close()
+})
+
+test('failed worker clears red state when a pass comes through', async (t) => {
+  if (skipReason) return t.skip(skipReason)
+  const page = await openMap()
+  const proj = await aProject(page)
+
+  // Create a failed worker
+  await apply(page, {
+    workers: [
+      { id: 'job:fail-then-pass', name: 'fail-then-pass', kind: 'job', state: 'failed', project: proj.projectId, ended: nowS() }
+    ]
+  })
+
+  // Verify it's marked as failed
+  assert.equal(await m(page, () => window.__map.failed('job:fail-then-pass')), true)
+
+  // Send a grey state (non-failed)
+  await apply(page, {
+    workers: [
+      { id: 'job:fail-then-pass', name: 'fail-then-pass', kind: 'job', state: 'grey', project: proj.projectId, ended: nowS() - 100 }
+    ]
+  })
+
+  // Verify red state is cleared
+  assert.equal(await m(page, () => window.__map.failed('job:fail-then-pass')), false, 'failed state should clear on grey')
+
+  // Now send a running state
+  await apply(page, {
+    workers: [
+      { id: 'job:fail-then-pass', name: 'fail-then-pass', kind: 'job', state: 'running', project: proj.projectId, ended: null }
+    ]
+  })
+
+  // Still not red
+  assert.equal(await m(page, () => window.__map.failed('job:fail-then-pass')), false, 'failed state should stay cleared')
+
+  await page.close()
+})

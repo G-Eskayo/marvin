@@ -10,6 +10,7 @@ sys.path.insert(0, str(_SCRIPTS))
 
 sys.path.insert(0, str(Path.home() / ".agents" / "lib"))
 import brief_fallback  # noqa: E402
+import job_events  # noqa: E402
 
 import source_monitor
 import correlate
@@ -44,4 +45,8 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    rc = None
+    jid = job_events.job_id("research-colony")
+    with job_events.job_run(jid):
+        rc = main()
+    sys.exit(rc)

@@ -1,0 +1,66 @@
+## North-star fit
+
+**Reuses before adding anything new:**
+- `lib/job_catalog.py`'s `JOBS` dict (every producer already declares `machine`/`goal`/`reporter`/`healthy`/`consumer`) — the declared quiet window is one more field on the same table, not a new registry.
+- `lib/job_events.py`'s run log (`~/.claude/logs/jobs/<job>.json`, `finished_at`/`started_at`) — already the "sign of life" for every job that calls `job_events.reported`/`job_run`; reused as the last-seen source instead of inventing a second one.
+- `brain-map/scripts/work_view.py`'s `job_workers()`/`_job_state()` (built for #843/#854) — already turns job-log state into map worker nodes under their project; grey becomes a third value of the same `state`, not a new tree.
+- `brain-map/template.html`'s worker rendering (`applyWork`, `worker_node`-equivalent client code, the `failedIds`/`color` precedence chain at the node-draw site) and its `window.__map` debug surface — grey is a new branch in the existing color precedence (next to `archived`/`ready===false`/`online===false`), and new `__map` accessors follow the exact pattern already there (`red()`, `failed()`, `workers()`).
+- The codebase's own precedent for avoiding cross-machine clock math (`template.html` line ~671: "Pairs compare the event's own timestamps, and only inside one session... so skew between Macs can't pair or split anything") — grey age is always `local now − locally-written timestamp`, computed once per Mac, never compared across machines.
+- `brain-map/tests/work.test.mjs`'s Playwright-against-real-`index.html` pattern — new frontend tests are added the same way, using `page.clock` to drive the one-shot timers deterministically instead of waiting on wall time.
+
+**Why this is the simplest sufficient approach:** the two things CONTEXT's "Listening sign" needs — a declared silence tolerance, and "killed" vs "legitimately quiet" — already have load-bearing analogues in this codebase (`stamped.py`'s `tolerance_s`/`age_s`/`stale`, and `loops.py`'s `read_runs`/`failed_in_a_row`). Rather than importing the `stamped.py` envelope into every job's run file (a much bigger migration, and not what the ticket asks), the plan borrows its *logic* (declared tolerance + measured age ⇒ stale) and attaches it exactly where the map already has a timestamp to compare against: the job catalog + the existing per-Mac job-events logs.
+
+**Where it saves/spends:** no new cron job, no new polling loop, no new backend service. The per-producer mechanism is pure data (one int per catalog entry) plus a few lines in a module that already runs. The map-wide "not hearing anything" mark needs one new client-side one-shot timer (armed/rearmed on events the page already receives), which is the literal mechanism CONTEXT's "trigger-based... never scanning on a timer" principle asks for — it costs nothing in Claude calls or CPU beyond a single pending `setTimeout`.
+
+**Phone-OS direction:** nothing here is Mac-specific; it's declarative data (job catalog) plus client logic in the one page both the wallpaper and dashboard already share, so it is automatically available wherever that page runs next.
+
+**More capable or more passive:** this leaves Gil more informed, not less — it turns "the map looked fine" (false confidence) into an honest "I don't actually know, I haven't heard from it," which is a precondition for trusting the map at all. No automation is added that removes a human judgment call.
+
+**Gap found vs. the ticket's own stated fit:** the ticket doesn't state a north-star fit itself (it's a sub-ticket of #594), so nothing to correct there. But two of its acceptance criteria assume infrastructure that **doesn't exist yet**: the three fallback-paired scripts (`daily_digest.py`, `run_colony.py`, `morning_brief.py`'s `build` CLI) currently record **no** sign of life at all when they skip (no `job_events` call on that path) — so "one that said sleeping stays calm" has no real data to be true of today. This plan includes the minimal fix (wrap each with `job_events`) rather than special-casing the test fixtures, so the acceptance criterion is actually true on a real Mac, not just in a unit test.
+
+## Tests first
+
+Backend (`~/.agents/venv/bin/python -m pytest lib/tests/test_job_catalog.py brain-map/scripts/test_work_view.py skills/improve/scripts/tests/test_daily_digest.py skills/research-colony/scripts/tests/test_run_colony.py lib/tests/test_morning_brief.py`):
+
+1. **Every catalogued producer declares `quiet_s`** (positive int seconds), extending `test_every_job_declares_all_five_fields` → six fields. A job missing it fails loudly, like a missing `goal` does today.
+2. **Killed → grey after its window**: a job-events-backed job (`for-seal`-style fixture) whose last run finished long before `now`, past its declared `quiet_s`, with `machine != "none"` → `job_workers()` returns a worker with `state == "grey"`, a `since` timestamp, and a desc containing "not hearing from it".
+3. **Within its window → unchanged (regression guard)**: the exact existing `test_a_job_shows_only_while_running_or_red_after_a_failure` fixtures still behave identically — idle-but-recent stays undrawn.
+4. **Legitimately quiet weekly job must not go grey**: `sbir-monitor`-shaped fixture, last run 6 days ago, `quiet_s` sized for its weekly cadence → not drawn, not grey.
+5. **A producer that said "sleeping" stays calm**: a fallback-style fixture whose last recorded run is a clean "skipped: standby" pass well within `quiet_s` → calm, even though it did no real work that day.
+6. **Failed (red) takes priority over grey**: a job whose last run is `"running"` and has crashed past `JOB_CRASHED_S` → stays `"failed"`/red, never reclassified as grey, even though it's also past `quiet_s`. Grey means "no evidence either way", not "evidence of failure".
+7. **Clock-skew can't leak in**: calling the grey computation twice with two very different `now` values against the same fixture produces an age that is *exactly* `now − recorded_timestamp` both times — proving the function never reads a second clock internally (no hidden `time.time()`/`datetime.now()` call), so a consuming Mac can never desync it.
+8. **A sleeping laptop doesn't grey the Mini's parts**: two fixtures, one `machine: "laptop"` stale past its window and one `machine: "mini"` fresh → only the laptop one is grey; no shared/global state leaks between producers.
+9. **Malformed/corrupt job log**: non-dict runs, empty list, truncated JSON (reusing the existing defensive-read pattern already covered for other `_read_json`/`read_runs` call sites) → treated as "never reported", never a crash.
+10. **A job loaded here but not catalogued** has no declared `quiet_s` and is therefore never graded grey (can't declare a window for an unknown producer) — explicit non-regression of today's "unassigned, not dropped" behaviour.
+11. **The three fallback scripts report a run on skip, not just on build**: for each of `daily_digest.py` (CLI), `run_colony.py` (`main`), `morning_brief.py` (`build` CLI), with `brief_fallback.should_run` monkeypatched to return `should_build=False`, assert a run lands in a temp `job_events` jobs dir with `status == "passed"` and a summary naming the skip — and a second case where it does build, also recorded. (Mirrors `test_brief_fallback.py`'s existing `should_run` fixtures; uses the real `brief_fallback` collaborator, not a mock of it, per "tests against the real collaborator.")
+12. **Huge/pathological input**: `job_workers()` with 500 catalogued producers, all past their window → still O(n), no quadratic blowup, map stays responsive (perf guard, cheap to assert via a wall-clock bound in the test).
+
+Frontend (`node --test brain-map/tests/work.test.mjs`, Playwright against the real `index.html`, using `page.clock.install()`/`page.clock.fastForward()` to drive the one-shot timers deterministically — no real waiting):
+
+13. **A producer armed from `doc.producers` goes grey exactly when its deadline passes, with no new `applyWork`/poll in between** — proves the "arm once, don't scan" requirement: fast-forward the fake clock past the deadline with zero additional `apply()` calls and assert the node is now grey.
+14. **A fresher sign of life rearms (not stacks) the timer**: `apply()` twice with an updated `last_seen` before the first deadline fires → fast-forward to the *old* deadline (nothing happens) then to the *new* one (goes grey) — proves rearming replaces rather than piles up timers.
+15. **Grey clears itself** the moment a fresh run makes the producer a normal `running`/dropped worker again — no dismiss/tray interaction needed (grey isn't a failure).
+16. **Parity**: the exact same `doc.producers` input produces the same grey node, in both the `?layout=work` (dashboard) page and the `?wallpaper=1` push path (mirrors the existing `work.test.mjs` "the one layout setting drives the wallpaper too" test).
+17. **Kill the activity writer**: feed a page that never receives another `work.json` with a newer `generated_at` and never ingests another `activity.jsonl` line; fast-forward past the feed's own quiet window → `window.__map.listening()` (new accessor) reports "not hearing anything", with no change to any individual producer's state.
+18. **A legitimately quiet moment doesn't falsely flip the banner before its window elapses**: fast-forward to one tick *before* the feed deadline → still calm.
+19. **The banner clears the instant real data resumes** (a fresh poll with a newer `generated_at`, or a pushed event) — proving rearm-not-latch.
+20. **A stale `work.json` fetched repeatedly with an unchanged `generated_at` does not rearm the feed timer** — this is the specific bug a naive "rearm on every successful fetch" implementation would have, and exactly the kind of defect a prior must-fix review would have caught; tested explicitly so it can't regress.
+
+## Decisions
+
+<!-- marvin:decisions -->
+### feed_window: How long with no sign of life from anything, before the map says "not hearing anything"?
+- [ ] A: 10 minutes (tightest; fastest to flag a dead writer, most likely to flash during a genuinely quiet night)
+- [ ] B: 20 minutes (reuses `STATUS_TOLERANCE_S`, the staleness tolerance already used elsewhere in `health_checks.py`/`stamped.py`)
+- [ ] C: 30 minutes (reuses `BUILDER_DEAD_S`/`JOB_CRASHED_S`, the "something is stuck" threshold already used twice in this codebase)
+
+## Task List
+
+1. `lib/job_catalog.py`: add a declared `quiet_s` (int seconds) to every `JOBS` entry, sized to ≈3× each entry's own stated `healthy` cadence (minimum 2h; `sbir-monitor`'s weekly cadence gets ~9 days); extend the field-presence test.
+2. `lib/job_events.py`/call sites: wrap `daily_digest.py`'s CLI, `run_colony.py`'s `main()`, and `morning_brief.py`'s `build` CLI dispatch in a `job_events.job_run(...)` so a skip (standby, primary already covered) records a "passed" run exactly like a real build does — the minimal fix that makes "said sleeping" true of real data, not just a fixture.
+3. `brain-map/scripts/work_view.py`: extend `_job_state`/`job_workers` so a catalogued, `machine != "none"` producer whose age (now − last sign of life) exceeds its `quiet_s` is returned as a worker with `state: "grey"`, `since`, and a "not hearing from it · Nm" desc — while staying undrawn when within its window, and deferring to `"failed"` when the existing crash-detection already applies. Also emit a `producers` list (`{id, name, project, last_seen, quiet_s}`) for every catalogued, enabled producer that ISN'T already a drawn worker, so the frontend can arm future deadlines for currently-calm producers.
+4. `brain-map/template.html`: add the `"grey"` worker state to `applyWork`'s state normalization and to the node-color precedence chain (a distinct neutral grey, next to the existing `archived`/`ready===false`/`online===false` cases); on receiving `doc.producers`, arm one `setTimeout` per producer at `last_seen + quiet_s`, rearming (never stacking) on a fresher `last_seen`, that promotes the producer to a grey worker node when it fires; clear it the moment real data makes that id a normal worker again.
+5. `brain-map/template.html`: add the map-wide feed deadline — one `setTimeout` armed/rearmed on every ingested `activity.jsonl` line and every `work.json` fetch whose `generated_at` is strictly newer than the last one seen (not on every successful-but-unchanged fetch); on fire, show the new `#listening-banner` element ("not hearing anything · age"), following the existing `#event-tray`/`.show` idiom; clear and rearm on the next qualifying event.
+6. `brain-map/template.html`: expose `window.__map.listening()` (feed-dead state + age) and extend `window.__map.workers()`'s existing shape to surface `"grey"` states, for the test suite to assert against.
+7. Write the backend tests (items 1–12) alongside steps 1–3; write the frontend tests (items 13–20) alongside steps 4–6, using `page.clock` for determinism.
+8. Show Gil the grey-producer and "not hearing anything" look via `marvin-show` against a live/synthetic `work.json` before considering this done, since the map's appearance is explicitly something CONTEXT says needs sign-off for new visual states.

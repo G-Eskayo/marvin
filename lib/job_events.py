@@ -108,6 +108,7 @@ class _Run:
 def job_run(job: str, label: str | None = None, directory: Path | None = None):
     run = _Run(job, directory or JOBS_DIR, label)
     run._mutate(lambda r: None)  # appear immediately as "running"
+    _CURRENT.append(run)
     try:
         yield run
     except SystemExit as e:
@@ -122,6 +123,8 @@ def job_run(job: str, label: str | None = None, directory: Path | None = None):
         raise
     else:
         run._finish("failed" if run._failed else "passed", run._failed)
+    finally:
+        _CURRENT.pop()
 
 
 _CURRENT: list = []  # the active run(s), so any code can call step() without threading `run` through

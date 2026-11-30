@@ -10,7 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import job_catalog as jc  # noqa: E402
 import health_checks as hc  # noqa: E402
 
-FIELDS = ("machine", "goal", "reporter", "healthy", "consumer")
+FIELDS = ("machine", "goal", "reporter", "healthy", "consumer", "quiet_s")
 
 
 def test_every_job_declares_all_five_fields():
@@ -101,3 +101,23 @@ def test_auto_fix_reports_through_its_pr_and_the_owner_reads_it_in_mr_review():
     """2026-10-26: auto-fix opens one gated PR a day instead of editing the shared checkout, so its output is that PR."""
     job = jc.JOBS["auto-fix"]
     assert "PR" in job["reporter"] and "MR Review" in job["consumer"] and "review" not in job
+
+
+def test_quiet_s_is_declared_on_all_jobs():
+    """Every job declares how long to wait before showing grey (not hearing from it) — sized to 3× healthy cadence."""
+    for name, job in jc.JOBS.items():
+        assert "quiet_s" in job, f"{name} is missing quiet_s"
+        assert isinstance(job["quiet_s"], int) and job["quiet_s"] >= 7200, f"{name}: quiet_s must be >= 2h (7200s), got {job['quiet_s']}"
+
+
+def test_quiet_s_sensible_values():
+    """Spot-check that quiet_s values align with intended cadences."""
+    # Daily jobs: 3 days ≈ 259200s
+    assert jc.JOBS["daily-digest"]["quiet_s"] == 259200
+    assert jc.JOBS["research-colony"]["quiet_s"] == 259200
+    assert jc.JOBS["morning-brief"]["quiet_s"] == 259200
+    # Weekly job (sbir-monitor): ~9 days ≈ 777600s
+    assert jc.JOBS["sbir-monitor"]["quiet_s"] == 777600
+    # Hourly/frequent jobs: 2h minimum
+    assert jc.JOBS["health-check"]["quiet_s"] >= 7200
+    assert jc.JOBS["dashboard-webhook"]["quiet_s"] >= 7200
