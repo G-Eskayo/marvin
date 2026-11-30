@@ -262,6 +262,14 @@ then) — a real, current fragility, not a hypothetical one.
   Mini), matching `cross_machine_merge.py`'s existing rule. If the MacBook Pro is the one that
   finishes second, it dispatches the merge *to* the Mac Mini via task-dispatch rather than running
   it locally.
+- **Local synthesis backend with Claude fallback, resolved 2026-11-30 (marvin#1415)**: research-
+  colony now attempts synthesis via Ollama (local, 0-cost, `qwen2.5:3b`) by default, via
+  `COLONY_SYNTH_BACKEND=ollama` in both primary (09:00) and fallback (10:05) launchd triggers.
+  On Ollama failure (connection dead, timeout, etc.), escalates to Claude without retrying locally
+  — classified exit reason logged (`[colony] ollama synthesis failed (<reason>) — escalating to
+  claude`). Safety-monitor quarantine gate guards whichever backend completes. Backend label
+  appended to digest header (`synthesized via {ollama|claude|claude (fallback)}`) for observability
+  and cost accounting. Unknown `COLONY_SYNTH_BACKEND` values fall back to claude.
 - **Fallback safety net**: the existing 09:30 scheduled trigger stays, but becomes a backstop, not
   the primary mechanism — it checks whether today's merge already happened via the event-driven
   path (an existence check on the expected `{date}-merged.md` output file guards against double-

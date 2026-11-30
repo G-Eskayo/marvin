@@ -31,6 +31,8 @@
         <string>/Users/gileskayo</string>
         <key>PATH</key>
         <string>/Users/gileskayo/.local/bin:/usr/local/bin:/usr/bin:/bin:/Users/gileskayo/.agents/venv/bin:/opt/homebrew/bin</string>
+        <key>COLONY_SYNTH_BACKEND</key>
+        <string>claude</string>
     </dict>
 
     <key>KeepAlive</key>

@@ -184,7 +184,7 @@ class TestResearchDigestErrorHandling:
         assert "no items fetched" in notify_calls[0][1]
 
     def test_claude_exception_notifies_and_returns_none(self, tmp_path, monkeypatch):
-        """When claude call raises exception, notify and return None."""
+        """When synthesis call raises exception, notify and return None."""
         import research_digest
 
         cache_dir = tmp_path / "research-feed"
@@ -197,10 +197,10 @@ class TestResearchDigestErrorHandling:
                            lambda: [{"title": "item1", "url": "http://example.com", "source": "test"}])
         monkeypatch.setattr("research_digest.load_correlated_from_chroma", lambda: [])
 
-        # Mock marvin_launcher to raise exception
-        def mock_launch(*args, **kwargs):
+        # Mock _run_synthesis to raise exception
+        def mock_run_synthesis(*args, **kwargs):
             raise RuntimeError("Connection timeout")
-        monkeypatch.setattr("research_digest.marvin_launcher.launch", mock_launch)
+        monkeypatch.setattr("research_digest._run_synthesis", mock_run_synthesis)
 
         # Track notify calls
         notify_calls = []
@@ -213,12 +213,13 @@ class TestResearchDigestErrorHandling:
         assert result is None
         assert len(notify_calls) == 1
         assert notify_calls[0][0] == "MARVIN research-colony failed"
-        assert "claude call failed" in notify_calls[0][1]
+        assert "synthesis call failed" in notify_calls[0][1]
         assert "Connection timeout" in notify_calls[0][1]
 
     def test_claude_bad_exit_code_notifies_and_returns_none(self, tmp_path, monkeypatch):
-        """When claude call returns bad exit code, notify and return None."""
+        """When synthesis call returns bad exit code, notify and return None."""
         import research_digest
+        import marvin_launcher
 
         cache_dir = tmp_path / "research-feed"
         digest_dir = tmp_path / "research-digest"
@@ -230,14 +231,10 @@ class TestResearchDigestErrorHandling:
                            lambda: [{"title": "item1", "url": "http://example.com", "source": "test"}])
         monkeypatch.setattr("research_digest.load_correlated_from_chroma", lambda: [])
 
-        # Mock marvin_launcher to return bad exit code
-        def mock_launch(*args, **kwargs):
-            class Result:
-                exit_code = 1
-                text = ""
-                stderr = "Model error occurred"
-            return Result()
-        monkeypatch.setattr("research_digest.marvin_launcher.launch", mock_launch)
+        # Mock _run_synthesis to return bad exit code
+        def mock_run_synthesis(*args, **kwargs):
+            return ("claude", marvin_launcher.LaunchResult("", 0.0, 1, "Model error occurred"))
+        monkeypatch.setattr("research_digest._run_synthesis", mock_run_synthesis)
 
         # Track notify calls
         notify_calls = []
@@ -250,11 +247,12 @@ class TestResearchDigestErrorHandling:
         assert result is None
         assert len(notify_calls) == 1
         assert notify_calls[0][0] == "MARVIN research-colony failed"
-        assert "claude call failed" in notify_calls[0][1]
+        assert "synthesis call failed" in notify_calls[0][1]
 
     def test_claude_empty_text_notifies_and_returns_none(self, tmp_path, monkeypatch):
-        """When claude call returns empty text, notify and return None."""
+        """When synthesis call returns empty text, notify and return None."""
         import research_digest
+        import marvin_launcher
 
         cache_dir = tmp_path / "research-feed"
         digest_dir = tmp_path / "research-digest"
@@ -266,14 +264,10 @@ class TestResearchDigestErrorHandling:
                            lambda: [{"title": "item1", "url": "http://example.com", "source": "test"}])
         monkeypatch.setattr("research_digest.load_correlated_from_chroma", lambda: [])
 
-        # Mock marvin_launcher to return empty text
-        def mock_launch(*args, **kwargs):
-            class Result:
-                exit_code = 0
-                text = "   "  # whitespace only
-                stderr = ""
-            return Result()
-        monkeypatch.setattr("research_digest.marvin_launcher.launch", mock_launch)
+        # Mock _run_synthesis to return empty text
+        def mock_run_synthesis(*args, **kwargs):
+            return ("claude", marvin_launcher.LaunchResult("   ", 0.0, 0, ""))
+        monkeypatch.setattr("research_digest._run_synthesis", mock_run_synthesis)
 
         # Track notify calls
         notify_calls = []
