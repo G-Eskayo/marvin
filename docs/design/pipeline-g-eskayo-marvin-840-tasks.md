@@ -1,0 +1,12 @@
+1. Resolve `pr-location` (default to A if no answer lands before the next dispatch attempt).
+2. On the dev host (mac-mini): confirm the dev site is up; read the live `/ai-projects/marvin/` page's current markup, `content/longform/marvin.json` (content_type, existing sections/roles), the matching `templates/content/<type>.json`, and `templates/design-rules.json` (viewports) — the live page is already long-form (rebuilt 2026-10-06 per ADR 0051), so rebuilding needs `--rollback` before `--author`, not `--author` alone.
+3. Gather and verify facts (pipeline, dashboard, phone/voice, several Macs): pull real numbers (merged-PR counts, test counts, the three machines, voice endpoint status — PR #1401 is currently **open**, not merged, so phrase accordingly unless it's merged by build time) and write a claim→source fact-log; cut anything unsourced.
+4. Check the other direction: look for strong, checked material the current page omits (mutation-score gate, cross-machine failover, the north-stars doc itself) and decide what leads.
+5. Capture evidence: dashboard screenshots (Playwright `_electron`, after quitting the installed app), an architecture diagram (`portfolio_diagrams.py new marvin setup run marvin`), privacy pass on every image (blur phone/email/paths/names, look at the result).
+6. Write `content/longform/marvin.json`: lead, sections with roles, "built-with" list matching current `built_with_marvin` pages, Gil's voice (no em-dashes/AI phrases), honest status on in-progress pieces (Mobile, voice).
+7. Add `check_privacy()` to `lib/portfolio_content.py`, wired into `findings_for_evaluation()`, with the tests from section A above.
+8. Roll back the live page, then `portfolio_longform.py /ai-projects/marvin/ --author content.json` (`--plan` dry run first).
+9. Run `portfolio_sync_dev.py`; confirm zero error-severity findings from `portfolio_eval.py`/`portfolio_content.py`.
+10. Screenshot the full rendered page at 860px and 1440px (scrolled first); check narrow layout, overflow, clipped text.
+11. Report to Gil via `marvin-show` for every screenshot/diagram; name what's uncommitted and anything cut for lack of a source.
+12. Close out per the resolved `pr-location` decision.

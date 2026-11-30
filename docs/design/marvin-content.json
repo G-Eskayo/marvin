@@ -1,0 +1,36 @@
+{
+  "content_type": "system",
+  "lead_html": "<p>MARVIN is a personal OS that runs on your machines, not in the cloud. It watches your work, stays ahead of problems, and amplifies your ability to build, think, and decide without taking over. Built first to run its developer's whole workday across multiple Macs, it's designed to work anywhere, work offline, and treat you as a partner, not a passenger.</p>",
+  "sections": [
+    {
+      "role": "evidence-architecture",
+      "heading": "One system across multiple machines",
+      "body_html": "<p>MARVIN synchronizes code and work across the machines you use: a Mac Mini that runs builds, a laptop for active work. Each machine does what it's built for. The Mini handles the sustained tasks, the laptop moves with you, and work flows between them. SSH authenticates between machines, and git carries code. When one machine is down, the others keep running. When a task can run anywhere, MARVIN picks the machine with the most headroom.</p><p>When you work on either machine, it doesn't matter which one you're on. The same state, the same tools, the same context.</p>"
+    },
+    {
+      "role": "evidence-capabilities",
+      "heading": "Automates the work, not the thinking",
+      "body_html": "<p>MARVIN handles ticket triage, pulls research when you ask questions, keeps dashboards live, routes incoming email and support requests, checks system health across machines, and surfaces what needs your attention first. The actual decision-making stays with you. It's built on 644 merged pull requests and adversarial test suites that try to break every piece.</p><p>It refuses to work silently. Every decision it makes is auditable. A cron job runs, a mail rule fires, a ticket is auto-routed. The transcript is there. The check can be run again. The fix is a person's choice or an explicit rule, never hidden automation.</p>"
+    },
+    {
+      "role": "evidence-phone",
+      "heading": "Reaching for the phone OS",
+      "body_html": "<p>MARVIN is built with the vision that it will one day run on your phone as naturally as it runs on your Macs. The architecture keeps dependencies small, the core lightweight, and every piece designed to reach for a phone before it reaches for the cloud.</p><p>Right now, that work is in progress. A voice endpoint design (ADR 0075) is documented, Mobile Vitals is being developed, and the groundwork is laid so future phases can ship with the same reliability MARVIN brings to your desktop.</p>"
+    },
+    {
+      "role": "north-stars",
+      "heading": "Built on four north stars",
+      "body_html": "<p><strong>Minimise resources, maximise capability.</strong> Every improvement must hold or raise quality while cutting token cost, compute, memory, or time, or it doesn't count. It's the inverse of move fast and break things. Move carefully and get smaller.</p><p><strong>MARVIN becomes the OS of your phone.</strong> When two designs are equal, pick the more OS-shaped one: general, reachable from anywhere, linkable, works offline, proactive, reliable.</p><p><strong>MARVIN raises the human experience.</strong> It makes you more capable and more free. Never just making you passive. It coaches where learning matters. It doesn't take over your judgement calls.</p><p><strong>It's the best tool for making tools.</strong> Specifically, the tools to answer the big questions. The ones about the universe, the ones humanity could ask, and helping people realize questions we never thought to ask.</p>"
+    },
+    {
+      "role": "how-built",
+      "heading": "How it's built",
+      "body_html": "<p>MARVIN is 85 architecture decisions (ADRs), each one reasoning about a real choice: should work move to the phone or stay on the desktop? Should this database live on both machines or one? Should an error fail closed or keep trying? Should this information sync over git or over SSH?</p><p>It's built in Python, TypeScript, and shell, with Playwright testing on real UIs (not mocks), adversarial test suites that try to break every piece of work, and a team of one developer using it every day to move the system forward.</p>"
+    },
+    {
+      "role": "built-with",
+      "heading": "Built with MARVIN",
+      "body_html": "<p><a href=\"/ai-projects/seal-speak/\">Seal Speak</a>: a live translator for hard-of-hearing conversations. MARVIN automates the backend, picks the best engine per scenario, and handles the multi-machine deploy.</p><p><a href=\"/ai-projects/portfolio-updater/\">Portfolio site builder</a>: watches for MARVIN changes in the codebase and automatically rebuilds your project pages, truthful and evidence-based.</p><p><a href=\"/ai-projects/research-colony/\">Research Colony</a>: answers your questions by reading papers, running experiments, and reasoning about findings. Runs on the Mini; the laptop reads the results.</p>"
+    }
+  ]
+}

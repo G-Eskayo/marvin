@@ -21,6 +21,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import project_catalog  # noqa: E402
+import support  # noqa: E402
 
 PROJECT = project_catalog.portfolio_repo_path()
 
@@ -53,7 +54,8 @@ def _page_html(content: dict) -> str:
 def evidence_in(html: str) -> set[str]:
     """The kinds of evidence a piece of markup carries."""
     kinds: set[str] = set()
-    for src in re.findall(r"<img\b[^>]*\bsrc=[\"']([^\"']+)", html or "", flags=re.I):
+    for match in re.finditer(r'<img\b[^>]*\bsrc=(["\'])(.+?)\1', html or "", flags=re.I):
+        src = match.group(2)
         path = src.split("?")[0].lower()
         if path.endswith(".svg"):
             kinds |= {"diagram", "chart"}
@@ -99,14 +101,67 @@ def check_copy(html: str) -> list[dict]:
     return found
 
 
+def check_privacy(html: str, instance_names: list[str] | None = None) -> list[dict]:
+    """Check page copy, alt text, and filenames for private data: configured names, paths, hostnames, IPs (ADR 0073, #840)."""
+    if not html:
+        return []
+
+    found = []
+    if instance_names is None:
+        config = support._instance_config()
+        instance_names = support.redact_names(config)
+
+    text = _visible_text(html)
+    filenames = []
+    for match in re.finditer(r'<img\b[^>]*\bsrc=(["\'])(.+?)\1', html or "", flags=re.I):
+        filenames.append(match.group(2).split("?")[0])
+
+    for img_tag in re.findall(r"<img\b[^>]*>", html or "", flags=re.I):
+        alt = re.search(r"\balt=([\"'])(.+?)\1", img_tag, flags=re.I)
+        if alt:
+            filenames.append(alt.group(2))
+
+    all_text = text + " " + " ".join(filenames)
+
+    for name in instance_names:
+        if name and re.search(rf"\b{re.escape(name)}\b", all_text, flags=re.I):
+            found.append(_finding("privacy-configured-name", f"contains configured private name: '{name}'", severity="error"))
+
+    path_patterns = [
+        r"/Users/[\w.\-/]+",
+        r"~/[\w.\-/]*",
+        r"/var/[\w.\-/]+",
+        r"/tmp/[\w.\-/]+",
+        r"/opt/[\w.\-/]+",
+    ]
+    for pattern in path_patterns:
+        for match in re.finditer(pattern, all_text):
+            if match.group():
+                found.append(_finding("privacy-local-path", f"contains local path: {match.group()}", severity="error"))
+
+    for pattern, name in [
+        (r"\b(?:[a-z]+-)*mac[-_]?mini(?:-\d+)?\b", "Mac mini hostname"),
+        (r"\b(?:gils?-?mac|mac-?gils?)\b", "personal mac reference"),
+        (r"\b(?:\d{1,3}\.){3}\d{1,3}\b", "IP address"),
+        (r"\b100\.\d+\.\d+\.\d+\b", "Tailscale IP"),
+        (r"\b[\w-]+\.local\b", ".local hostname"),
+    ]:
+        if re.search(pattern, all_text, flags=re.I):
+            for match in re.finditer(pattern, all_text, flags=re.I):
+                found.append(_finding("privacy-internal-identifier", f"contains {name}: {match.group()}", severity="error"))
+
+    return found
+
+
 # ── media ──
 
 def check_media_markup(html: str) -> list[dict]:
     found = []
     for tag in re.findall(r"<img\b[^>]*>", html or "", flags=re.I):
-        alt = re.search(r"\balt=[\"']([^\"']*)[\"']", tag, flags=re.I)
-        if not alt or not alt.group(1).strip():
-            src = (re.search(r"\bsrc=[\"']([^\"']+)", tag) or [None, "an image"])[1]
+        alt = re.search(r"\balt=([\"'])(.+?)\1", tag, flags=re.I)
+        if not alt or not alt.group(2).strip():
+            src_match = re.search(r'\bsrc=(["\'])(.+?)\1', tag, flags=re.I)
+            src = src_match.group(2) if src_match else "an image"
             found.append(_finding("image-no-alt", f"{src.rsplit('/', 1)[-1]} has no alt text"))
     return found
 
@@ -153,7 +208,7 @@ def evaluate(project: Path = PROJECT) -> dict:
     for slug, c in contents.items():
         ctype = c.get("content_type") if c.get("content_type") in templates else None
         html = _page_html(c)
-        findings = check_copy(html) + check_media_markup(html) + check_has_figure(c)
+        findings = check_copy(html) + check_media_markup(html) + check_has_figure(c) + check_privacy(html)
         pages[slug] = {"template": ctype, "url": urls.get(slug), "title": titles.get(slug), "coverage": coverage(c, templates[ctype]) if ctype else None,
                        "findings": findings}
     for slug in urls:   # manifest pages with no content file yet: listed, not failed
