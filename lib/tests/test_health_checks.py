@@ -1891,3 +1891,29 @@ def test_check_model_availability_untagged_model_match(tmp_path, monkeypatch):
     result = hc.check_model_availability()
     assert result["severity"] == "green"
     assert "all 1 ollama models present" in result["detail"]
+
+
+# ── auto-fix integration ──────────────────────────────────────────────────────────────────────────────────────
+
+def test_run_auto_fixes_is_called_in_cli_and_logs_outcomes(tmp_path, monkeypatch):
+    """Auto-fixes are run as part of the health check and each outcome is logged as a step."""
+    import loops as lp
+    outcomes = [{"loop": "test", "ok": True, "says": "fixed"}]
+    seen = []
+
+    def mock_run_auto_fixes(**kwargs):
+        seen.append(kwargs)
+        return outcomes
+
+    monkeypatch.setattr(lp, "run_auto_fixes", mock_run_auto_fixes)
+    monkeypatch.setattr(hc, "write_status", lambda: {"checks": [], "overall": "green", "coverage": {"covered": 1, "total": 1, "unmonitored_jobs": []}})
+    monkeypatch.setattr(hc, "alert_red_checks", lambda checks: "nothing changed")
+    monkeypatch.setattr(hc, "react_to_low_disk", lambda checks: [])
+    monkeypatch.setattr(hc, "react_to_accounts", lambda: "ok")
+
+    steps = []
+    monkeypatch.setattr(hc.job_events, "step", lambda title, msg: steps.append((title, msg)))
+
+    hc._cli()
+    assert seen[0]["health"] == hc.STATUS_PATH
+    assert any("Auto-fix" in step[0] for step in steps)

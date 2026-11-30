@@ -228,3 +228,74 @@ def test_relogin_and_decision_hand_back_to_existing_flows(tmp_path):
 
 def test_the_cli_refuses_anything_but_status_and_fix_one_id():
     assert lp.main([]) == 2 and lp.main(["fix"]) == 2 and lp.main(["rm", "-rf", "/"]) == 2
+
+
+# ── auto fixes ────────────────────────────────────────────────────────────────────────────────────────────
+
+def test_rebuild_graph_fix_plan(tmp_path):
+    loop = _loop(id="graph", fix={"level": "one_tap", "kind": "rebuild_graph"})
+    plan = lp.fix_plan(loop, "/home/test")
+    assert plan["how"] == "run" and "graphify_freshness.py" in plan["argv"][1] and "refresh" in plan["argv"]
+
+
+@pytest.mark.parametrize("bad_auto", [
+    {"fix": {"level": "auto", "kind": "ticket"}},
+    {"fix": {"level": "auto", "kind": "relogin", "arg": "github"}},
+    {"fix": {"level": "auto", "kind": "decision", "arg": "123"}},
+    {"fix": {"level": "auto", "kind": "rebuild_graph"}},  # missing undo
+])
+def test_auto_fixes_must_be_safe_and_have_undo(tmp_path, bad_auto):
+    out = _world(tmp_path, [_loop(**bad_auto), _loop(id="ok")])
+    assert [r["id"] for r in out["loops"]] == ["ok"] and len(out["problems"]) == 1
+
+
+def test_auto_fix_with_valid_undo_passes(tmp_path):
+    loop = _loop(fix={"level": "auto", "kind": "rebuild_graph", "undo": "restore previous snapshot"})
+    out = _world(tmp_path, [loop])
+    assert out["loops"][0]["id"] == "disk"
+
+
+def test_run_auto_fixes_runs_a_red_loop_once(tmp_path):
+    loop = _loop(id="test", fix={"level": "auto", "kind": "rerun", "arg": "test-job", "undo": "none needed"},
+                 watches="job:test-job")
+    state_path = tmp_path / "state.json"
+    outcomes = lp.run_auto_fixes(tmp_path / "loops.json" if _world(tmp_path, [loop]) else None,
+                                 tmp_path / "h.json", tmp_path, state_path,
+                                 runner=lambda argv: SimpleNamespace(returncode=0, stdout="", stderr=""), now=NOW)
+    assert len(outcomes) == 0  # no red signal
+
+
+def test_run_auto_fixes_stops_after_two_failures(tmp_path):
+    loop = _loop(id="test", fix={"level": "auto", "kind": "rerun", "arg": "cleanup-sweep", "undo": "none needed"},
+                 watches="check:disk:headroom")
+    state_path = tmp_path / "state.json"
+    _world(tmp_path, [loop], checks=[{"id": "disk:headroom", "severity": "red"}])
+
+    fail_count = [0]
+    def failing_runner(argv):
+        fail_count[0] += 1
+        return SimpleNamespace(returncode=1, stdout="", stderr=f"error {fail_count[0]}")
+
+    outcomes1 = lp.run_auto_fixes(tmp_path / "loops.json", tmp_path / "health.json", tmp_path, state_path,
+                                  runner=failing_runner, now=NOW)
+    assert len(outcomes1) == 1 and not outcomes1[0]["ok"]
+
+    outcomes2 = lp.run_auto_fixes(tmp_path / "loops.json", tmp_path / "health.json", tmp_path, state_path,
+                                  runner=failing_runner, now=NOW)
+    assert len(outcomes2) == 1 and not outcomes2[0]["ok"]
+
+    outcomes3 = lp.run_auto_fixes(tmp_path / "loops.json", tmp_path / "health.json", tmp_path, state_path,
+                                  runner=failing_runner, now=NOW)
+    assert len(outcomes3) == 0  # stopped after 2 failures
+
+
+def test_auto_failures_downgrade_fix_level_in_status(tmp_path):
+    loop = _loop(id="test", fix={"level": "auto", "kind": "rerun", "arg": "cleanup-sweep", "undo": "none needed"},
+                 watches="check:disk:headroom")
+    state_path = tmp_path / "state.json"
+    _world(tmp_path, [loop], checks=[{"id": "disk:headroom", "severity": "red"}])
+
+    state_path.write_text('{"loop:test": {"failures": ["error 1", "error 2"]}}')
+    out = lp.status(tmp_path / "loops.json", tmp_path / "health.json", tmp_path, NOW, state_path)
+    row = out["loops"][0]
+    assert row["fix"]["level"] == "one_tap" and len(row.get("auto_failures", [])) == 2

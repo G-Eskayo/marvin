@@ -563,8 +563,9 @@
    "cycle_days": 1,
    "owner": "marvin",
    "fix": {
-    "level": "one_tap",
-    "kind": "ticket"
+    "level": "auto",
+    "kind": "rebuild_graph",
+    "undo": "restore the previous dated snapshot graphify keeps under graphify-out/ (graphify_freshness.KEEP_SNAPSHOTS days)"
    },
    "wired": true,
    "ticket": 1123

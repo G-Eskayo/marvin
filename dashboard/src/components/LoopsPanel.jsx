@@ -26,6 +26,13 @@ function LoopRow({ row, onFix, busy, now }) {
           <span className="text-xs text-neutral-600">· {row.owner === 'gil' ? 'your move' : "MARVIN's move"}</span>
         </div>
         <p className="text-xs text-neutral-400 [overflow-wrap:anywhere]">{String(row.reason || '')}</p>
+        {row.auto_failures && (
+          <div className="mt-1 space-y-0.5">
+            {row.auto_failures.map((failure, i) => (
+              <p key={i} className="text-[11px] text-red-400">{`Auto-fix attempt ${i + 1} failed: ${failure}`}</p>
+            ))}
+          </div>
+        )}
         {row.ticket && <p className="text-[11px] text-neutral-600">#{row.ticket}</p>}
       </div>
       {fix && (

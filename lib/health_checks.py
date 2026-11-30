@@ -2096,6 +2096,11 @@ def _cli() -> None:
     for aid in react_to_low_disk(out.get("checks", [])):
         job_events.step("Disk first aid", f"{aid['device']}: {'ok' if aid['ok'] else 'failed'}, {aid['detail']}")
 
+    import loops
+    for outcome in loops.run_auto_fixes(health=STATUS_PATH):
+        status_msg = f"ok: {outcome.get('says', 'fixed')}" if outcome.get("ok") else f"failed: {outcome.get('error', 'unknown')}"
+        job_events.step("Auto-fix", f"{outcome['loop']}: {status_msg}")
+
     job_events.step("Accounts", react_to_accounts())
 
     if "--json" in sys.argv:

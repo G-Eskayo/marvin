@@ -40,11 +40,13 @@ SIGNAL_RE = re.compile(r"^(none|(job|check|contract):[A-Za-z0-9][A-Za-z0-9:@._~/
 BROKEN_RE = re.compile(r"^(red|failed_runs:([1-9]|1\d|20))$")
 OWNERS = ("marvin", "gil")
 LEVELS = ("auto", "one_tap", "decision")
-FIX_KINDS = ("rerun", "relogin", "install_job", "rollback", "ticket", "decision")
-ARG_RE = {"rerun": ID_RE, "install_job": ID_RE, "relogin": re.compile(r"^[a-z][a-z-]{1,40}$"),
+FIX_KINDS = ("rerun", "rebuild_graph", "relogin", "install_job", "rollback", "ticket", "decision")
+ARG_RE = {"rerun": ID_RE, "rebuild_graph": None, "install_job": ID_RE, "relogin": re.compile(r"^[a-z][a-z-]{1,40}$"),
           "rollback": re.compile(r"^[1-9]\d{0,6}$"), "decision": re.compile(r"^[1-9]\d{0,6}$"), "ticket": None}
+SAFE_AUTO_KINDS = {"rerun", "rebuild_graph"}
 TEXT_MAX = 300
 KEYS = {"id", "name", "watches", "broken_when", "action", "verify", "cycle_days", "owner", "fix", "wired", "ticket", "why"}
+AUTO_FIX_STATE = Path.home() / ".claude" / "logs" / "auto-fix-state.json"
 STATUS_ORDER = ("broken", "stalled", "not_wired", "closed")
 SEVERITY_RANK = {"red": 3, "yellow": 2, "unmonitored": 1, "green": 0}
 
@@ -96,12 +98,18 @@ def validate(entry: object) -> dict:
         raise LoopError(f"{lid}: ticket must be an issue number")
     out["ticket"] = t
     fix = entry.get("fix")
-    if not isinstance(fix, dict) or set(fix) - {"level", "kind", "arg"}:
-        raise LoopError(f"{lid}: fix must be {{level, kind, arg}}")
+    if not isinstance(fix, dict) or set(fix) - {"level", "kind", "arg", "undo"}:
+        raise LoopError(f"{lid}: fix must be {{level, kind, arg, undo?}}")
     if fix.get("level") not in LEVELS:
         raise LoopError(f"{lid}: fix level must be one of {', '.join(LEVELS)}")
     if fix.get("kind") not in FIX_KINDS:
         raise LoopError(f"{lid}: fix kind must be one of {', '.join(FIX_KINDS)}")
+    if fix["level"] == "auto" and fix.get("kind") not in SAFE_AUTO_KINDS:
+        raise LoopError(f"{lid}: auto fixes must be one of {', '.join(sorted(SAFE_AUTO_KINDS))}")
+    if fix["level"] == "auto":
+        undo = fix.get("undo")
+        if not isinstance(undo, str) or not undo.strip() or len(undo) > TEXT_MAX or any(c in undo for c in "\0\r"):
+            raise LoopError(f"{lid}: auto fixes require an undo string (1 line, max {TEXT_MAX} chars)")
     pattern, arg = ARG_RE[fix["kind"]], fix.get("arg")
     if pattern is None:
         if arg is not None:
@@ -109,6 +117,8 @@ def validate(entry: object) -> dict:
     elif not isinstance(arg, (str, int)) or isinstance(arg, bool) or not pattern.match(str(arg)):
         raise LoopError(f"{lid}: {fix['kind']} fix needs a valid arg, got {str(arg)[:40]!r}")
     out["fix"] = {"level": fix["level"], "kind": fix["kind"], "arg": None if arg is None else str(arg)}
+    if fix["level"] == "auto":
+        out["fix"]["undo"] = fix["undo"].strip()
     return out
 
 
@@ -193,7 +203,7 @@ def signal(sig: str, checks: list[dict], jobs_dir: Path) -> dict:
 
 # ── status ───────────────────────────────────────────────────────────────────────────────────────────────────────
 
-def evaluate(loop: dict, checks: list[dict], jobs_dir: Path, now: datetime) -> dict:
+def evaluate(loop: dict, checks: list[dict], jobs_dir: Path, now: datetime, state_data: dict | None = None) -> dict:
     watched = signal(loop["watches"], checks, jobs_dir)
     verify = signal(loop["verify"], checks, jobs_dir)
     job = loop["action"][4:] if loop["action"].startswith("job:") else None
@@ -205,6 +215,13 @@ def evaluate(loop: dict, checks: list[dict], jobs_dir: Path, now: datetime) -> d
         last_cycle = max(passed) if passed else None
 
     out = {**loop, "watched": watched, "verified": verify, "last_cycle": last_cycle.isoformat() if last_cycle else None}
+
+    if loop["fix"].get("level") == "auto" and state_data:
+        episode = state_data.get(f"loop:{loop['id']}", {})
+        failures = episode.get("failures", [])
+        if len(failures) >= 2:
+            out["fix"] = {**loop["fix"], "level": "one_tap"}
+            out["auto_failures"] = failures
     if not loop["wired"]:
         return {**out, "status": "not_wired", "reason": loop.get("why") or "not plugged into the loop kernel yet"}
     if job and runs is None:
@@ -224,14 +241,19 @@ def evaluate(loop: dict, checks: list[dict], jobs_dir: Path, now: datetime) -> d
 
 
 def status(registry: Path | None = None, health: Path | None = None, jobs_dir: Path | None = None,
-           now: datetime | None = None) -> dict:
+           now: datetime | None = None, state_path: Path | None = None) -> dict:
     import job_events
     now = now or datetime.now(timezone.utc)
     loops, problems = load(registry)
     import stamped
     hs = stamped.read(health or HEALTH_STATUS).value or {}
     checks = hs.get("checks") if isinstance(hs.get("checks"), list) else []
-    rows = [evaluate(lp, checks, jobs_dir or job_events.JOBS_DIR, now) for lp in loops]
+    state_file = state_path or AUTO_FIX_STATE
+    try:
+        state_data = json.loads((state_file).read_text()) if state_file.exists() else {}
+    except (OSError, ValueError):
+        state_data = {}
+    rows = [evaluate(lp, checks, jobs_dir or job_events.JOBS_DIR, now, state_data) for lp in loops]
     rows.sort(key=lambda r: (STATUS_ORDER.index(r["status"]), r["name"].lower()))
     counts = {s: sum(r["status"] == s for r in rows) for s in STATUS_ORDER}
     return {"generated_at": now.isoformat(), "health_at": (hs or {}).get("generated_at"), "counts": counts,
@@ -258,6 +280,10 @@ def fix_plan(loop: dict, home: str | None = None) -> dict:
     if kind == "rerun":
         return {"how": "run", "argv": ["/bin/launchctl", "kickstart", f"gui/{os.getuid()}/com.marvin.{arg}"],
                 "says": f"Started {arg} again"}
+    if kind == "rebuild_graph":
+        agents_repo = Path(home) / ".agents"
+        return {"how": "run", "argv": [f"{home}/.agents/venv/bin/python", f"{home}/.agents/lib/graphify_freshness.py", "refresh", str(agents_repo)],
+                "says": "Rebuilt the code graph"}
     if kind == "install_job":
         return {"how": "run", "argv": [f"{home}/.agents/venv/bin/python", f"{home}/.agents/lib/job_units.py", "install", arg],
                 "says": f"Installed {arg}"}
@@ -270,6 +296,68 @@ def fix_plan(loop: dict, home: str | None = None) -> dict:
             f"- Watches: `{loop['watches']}`\n- Action: {loop['action']}\n- Verify: `{loop['verify']}`\n"
             f"- Owner: {loop['owner']}\n\nPart of #1123 (ADR 0083). Filed from Vitals > Loops.\n")
     return {"how": "ticket", "title": title, "body": body}
+
+
+def run_auto_fixes(registry: Path | None = None, health: Path | None = None, jobs_dir: Path | None = None,
+                   state_path: Path | None = None, runner=None, now: datetime | None = None) -> list[dict]:
+    """For every wired, auto loop whose watched signal is red, try its fix and record the outcome.
+
+    State: per-loop episode (temp-file-then-replace write). On fresh/under-2-failures, run fix and record
+    result. After 2 failures, mark it one_tap. Reset to auto when watched signal turns green. Never raise."""
+    import job_events
+    now = now or datetime.now(timezone.utc)
+    state_path = state_path or AUTO_FIX_STATE
+    loops, _ = load(registry)
+    import stamped
+    hs = stamped.read(health or HEALTH_STATUS).value or {}
+    checks = hs.get("checks") if isinstance(hs.get("checks"), list) else []
+    outcomes = []
+
+    for lp in loops:
+        if not lp["wired"] or lp["fix"].get("level") != "auto":
+            continue
+        watched = signal(lp["watches"], checks, jobs_dir or job_events.JOBS_DIR)
+        loop_state_key = f"loop:{lp['id']}"
+
+        try:
+            state_data = json.loads(state_path.read_text()) if state_path.exists() else {}
+        except (OSError, ValueError):
+            state_data = {}
+
+        episode = state_data.get(loop_state_key, {})
+
+        if watched["state"] == "green":
+            if episode.get("failures"):
+                episode = {}
+                state_data[loop_state_key] = episode
+                state_path.write_text(json.dumps(state_data, indent=2))
+            continue
+
+        if watched["state"] != "red":
+            continue
+
+        failures = episode.get("failures", [])
+        if len(failures) >= 2:
+            continue
+
+        result = run_fix(lp["id"], registry, runner)
+        if result.get("ok"):
+            episode = {}
+            outcomes.append({"loop": lp["id"], "ok": True, "says": result.get("says", "fixed")})
+        else:
+            failures.append(result.get("error", "unknown error")[:200])
+            episode["failures"] = failures
+            outcomes.append({"loop": lp["id"], "ok": False, "error": failures[-1]})
+
+        state_data[loop_state_key] = episode
+        temp_path = state_path.parent / f".{state_path.name}.tmp"
+        try:
+            temp_path.write_text(json.dumps(state_data, indent=2))
+            temp_path.replace(state_path)
+        except OSError as exc:
+            outcomes[-1]["write_error"] = str(exc)[:100]
+
+    return outcomes
 
 
 def run_fix(loop_id: str, registry: Path | None = None, runner=None, gh=None) -> dict:

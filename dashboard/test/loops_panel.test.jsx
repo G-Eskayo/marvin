@@ -37,9 +37,15 @@ describe('the Loops view', () => {
     expect(renderToStaticMarkup(<LoopsView view={view} filter="all" />)).toContain('data-loop="ok"')
   })
   it('every fix kind in the registry has a label, and an unknown kind gets no button', () => {
-    for (const k of ['rerun', 'relogin', 'install_job', 'rollback', 'ticket', 'decision']) expect(FIX_LABEL[k]).toBeTruthy()
+    for (const k of ['rerun', 'rebuild_graph', 'relogin', 'install_job', 'rollback', 'ticket', 'decision']) expect(FIX_LABEL[k]).toBeTruthy()
     expect(fixFor(row('x', 'broken', 'shell'))).toBeNull()
     expect(fixFor(row('x', 'closed'))).toBeNull()
+  })
+  it('renders auto_failures under broken rows when present', () => {
+    const view = { loops: [row('test', 'broken', 'rerun', { auto_failures: ['error 1', 'error 2'] })] }
+    const html = renderToStaticMarkup(<LoopsView view={view} />)
+    expect(html).toContain('Auto-fix attempt 1 failed: error 1')
+    expect(html).toContain('Auto-fix attempt 2 failed: error 2')
   })
   it('drops rows it cannot read and says how many registry entries are broken', () => {
     const view = { loops: [null, 5, { id: 'x', status: 'weird' }, row('b', 'broken')], problems: [{ loop: 'bad-one', error: 'e' }] }

@@ -8,6 +8,7 @@ export const STATUS_VIEW = {
 }
 export const FIX_LABEL = {
   rerun: 'Re-run',
+  rebuild_graph: 'Rebuild graph',
   relogin: 'Re-login',
   install_job: 'Install job',
   rollback: 'Roll back',
