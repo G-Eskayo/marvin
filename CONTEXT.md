@@ -861,9 +861,14 @@ its ticketing system creates shows up there with drill-down status. Boards live 
   Boards *appear* via `board_registry.discover()` (hourly, inside the `ticket-pipeline` run: any
   non-archived repo of the owner that has the `ready-for-agent` label gets a board) plus the claim and
   `to-issues` hooks. Board *contents* poll GitHub every 60s while the tab is open. The *app itself* is
-  rebuilt and relaunched by the 30-min code-sync cycle (`dashboard_rebuild.py`): a change settles for
-  15 min, and a running app is rebuilt once it is >=1h behind (was 2h / 24h, which made a new feature
-  take up to a day to show). Trade-off accepted: the relaunch drops unsaved in-tab edits (Portfolio).
+  rebuilt by the 30-min code-sync cycle (`dashboard_rebuild.py`, #443): a change settles for 2 minutes; if
+  the app is running, the new bundle is staged (sentinel file `~/.claude/logs/update-sentinel.json` + 
+  `$DEST.new` with the new asar), and when it's not running, it installs immediately and relaunches.
+  Staged updates are watched by the trigger system ('update' topic on the sentinel file); when an update
+  is staged, a banner prompts to restart now or later. Demo-hold mode (`instance.json` feature flag) defers
+  the restart indefinitely. Unsaved edits are lost on restart; draft-persistence helpers preserve them 
+  across reloads. The `update` topic lives in the triggers-over-polling list (CONTEXT.md "Triggers over polling")
+  alongside `docs` and `outbox`.
 
 - **Names its ticket (2026-11-02, marvin#1004).** An open PR names its ticket as `Closes #n` (it finishes the ticket;
   GitHub closes it on merge) or `Part of #n` (a step: a mock-up, a stacked slice, a plan, docs; the ticket stays open).
@@ -915,9 +920,10 @@ unbounded: any chat, either machine, raw `gh`, the GitHub UI). Polling stays onl
   unless it is a UI clock (callback only calls useState setters) or allowlisted with a count and a one-line reason.
   Delegated design/fix prompts open with `lib/north_stars.py preamble`: read this file's decisions, name the pattern reused.
 - **Not built, deliberately**: a rebuild-on-pull trigger (the sync cycle already rebuilds right after it
-  pulls; only the cycle gap + 15-min settle remain). The Docs tab has its triggers since 2026-10-21: local clones'
-  docs and refs (`docs`), the outbox (`outbox`, #570), and one conditional request when a GitHub-only project is
-  opened (#565).
+  pulls; only the cycle gap + 2-min settle remain). The Docs tab has its triggers since 2026-10-21: local clones'
+  docs and refs (`docs`), the outbox (`outbox`, #570), app updates (`update`), and one conditional request when a GitHub-only project is
+  opened (#565). App updates watch the sentinel file (`~/.claude/logs/update-sentinel.json`) for staged bundles
+  and emit `update:changed` when available.
 
 - **Owner decisions waiting on MARVIN** (marvin#607, 2026-10-22): "nothing happened for N hours" needs a clock, and
   the hourly ticket scan already is one, so there is no new loop. One GraphQL search per scan reads every registered

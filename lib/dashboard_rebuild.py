@@ -16,6 +16,7 @@ after a FAILED build -- until newer code lands, so the next merge (usually the f
 `decide` is pure; `main` gathers the facts.
 """
 from __future__ import annotations
+import json
 import subprocess
 import sys
 import time
@@ -37,12 +38,18 @@ SETTLE_SECONDS = 2 * 60          # let a merge (and any follow-up push) finish l
 RETRY_FAILED_AFTER = 6 * 3600    # a failure on the same code is retried after this, in case it was transient
 
 
-def decide(*, app_built_ts, dashboard_commit_ts, rebuild_running, last_failure_ts, now) -> tuple[str, str]:
+def decide(*, app_built_ts, dashboard_commit_ts, rebuild_running, last_failure_ts, demo_hold=False, staged_ts=None, now) -> tuple[str, str]:
     """('rebuild' | 'skip', reason)."""
     if dashboard_commit_ts is None:
         return "skip", "no dashboard commit to compare against"
     if rebuild_running:
         return "skip", "a rebuild is already running"
+    # If demo_hold is on and an update is staged, don't rebuild (the user is still testing the staged update)
+    if demo_hold and staged_ts is not None:
+        return "skip", "demo-hold mode: waiting for user to test staged update"
+    # If an update is staged and matches the current build SHA, don't rebuild (the update is already staged and applied)
+    if staged_ts is not None and app_built_ts is not None and app_built_ts >= dashboard_commit_ts:
+        return "skip", "staged update is already staged, app is current"
     if app_built_ts is not None and app_built_ts >= dashboard_commit_ts:
         return "skip", "installed app is current"
     if now - dashboard_commit_ts < SETTLE_SECONDS:
@@ -62,14 +69,27 @@ def _mtime(path: Path):
 
 
 def _facts(now: int) -> dict:
+    import instance
     agents = str(HOME / ".agents")
     # A GitHub-side merge isn't in the local checkout until code-sync pulls, so judge against origin/main.
     subprocess.run(["git", "-C", agents, "fetch", "-q", "origin", "main"], capture_output=True)
     newest = subprocess.run(["git", "-C", agents, "log", "-1", "--format=%ct", "origin/main", "--", *APP_SOURCE_PATHS],
                             capture_output=True, text=True).stdout.strip()
     running = subprocess.run(["pgrep", "-f", "rebuild_and_install.sh"], capture_output=True).returncode == 0
+
+    # demo_hold is a feature flag; staged_ts is from the update sentinel file
+    demo_hold = instance.feature_enabled("demo_hold")
+    staged_ts = None
+    sentinel_file = HOME / ".claude" / "logs" / "update-sentinel.json"
+    try:
+        sentinel_data = json.loads(sentinel_file.read_text())
+        staged_ts = sentinel_data.get("stagedAt")
+    except (OSError, ValueError):
+        pass
+
     return dict(app_built_ts=_mtime(APP_ASAR), dashboard_commit_ts=int(newest) if newest.isdigit() else None,
-                rebuild_running=running, last_failure_ts=_mtime(FAILED_FILE), now=now)
+                rebuild_running=running, last_failure_ts=_mtime(FAILED_FILE),
+                demo_hold=demo_hold, staged_ts=staged_ts, now=now)
 
 
 def main() -> None:

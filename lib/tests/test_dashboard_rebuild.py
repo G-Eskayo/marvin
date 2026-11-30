@@ -104,3 +104,49 @@ def test_only_files_that_go_into_the_app_count_as_a_dashboard_change():
 def test_the_app_icon_counts_as_an_app_change():
     # dashboard/resources/icon.png (#435) ships inside the app
     assert "dashboard/resources" in dr.APP_SOURCE_PATHS
+
+
+def test_decide_accepts_demo_hold_and_staged_ts_params():
+    # New params for staged updates (step 2 in the plan)
+    action, reason = dr.decide(
+        app_built_ts=NOW - 10 * H,
+        dashboard_commit_ts=NOW - 6 * H,
+        rebuild_running=False,
+        last_failure_ts=None,
+        demo_hold=False,
+        staged_ts=None,
+        now=NOW
+    )
+    assert action == "rebuild"
+
+
+def test_demo_hold_prevents_rebuilds_while_staged_update_exists():
+    # When demo_hold is True and a staged update exists, skip rebuilding
+    action, reason = dr.decide(
+        app_built_ts=NOW - 10 * H,
+        dashboard_commit_ts=NOW - 1 * H,  # newer code available
+        rebuild_running=False,
+        last_failure_ts=None,
+        demo_hold=True,
+        staged_ts=NOW - 30 * 60,  # update staged 30 min ago
+        now=NOW
+    )
+    assert action == "skip"
+    assert "demo-hold" in reason
+
+
+def test_no_rebuild_if_staged_update_is_already_current():
+    # If an update is staged but the app is already current, skip rebuilding
+    commit_ts = NOW - 2 * H
+    app_ts = commit_ts  # app is at the latest commit
+    action, reason = dr.decide(
+        app_built_ts=app_ts,
+        dashboard_commit_ts=commit_ts,
+        rebuild_running=False,
+        last_failure_ts=None,
+        demo_hold=False,
+        staged_ts=NOW - 30 * 60,  # update is staged
+        now=NOW
+    )
+    assert action == "skip"
+    assert "staged" in reason.lower()

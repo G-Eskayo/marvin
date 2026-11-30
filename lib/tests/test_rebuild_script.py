@@ -52,3 +52,36 @@ def test_electron_builder_never_tries_to_publish_auto_update_files():
     import json
     pkg = json.loads((SCRIPT.parents[1] / "package.json").read_text())
     assert "publish" in pkg["build"] and pkg["build"]["publish"] is None
+
+
+def test_staged_bundle_is_created_before_checking_if_app_is_running():
+    # Defect 1: when app is running, we must copy $SRC to $DEST.new before writing the sentinel,
+    # otherwise nothing is staged and the update is never applied.
+    text = SCRIPT.read_text()
+    # Find where $DEST.new is created
+    copy_at = text.index('cp -R "$SRC" "$DEST.new"')
+    # Find where app is checked
+    running_check_at = text.index('pgrep -f "$DEST/Contents/MacOS"')
+    assert copy_at < running_check_at, "Must copy $SRC to $DEST.new BEFORE checking if app is running"
+
+
+def test_atomic_swap_removes_old_app_completely():
+    # Defect 2: mv "$DEST.new" "$DEST" moves the new app INSIDE the old one when $DEST already exists as a dir.
+    # The fix removes $DEST first, then moves $DEST.new into its place atomically.
+    text = SCRIPT.read_text()
+    # In the "app not running" branch, find the swap sequence (between "# App not running" and "if [ -d "$LEGACY_DEST" ]")
+    app_not_running_start = text.index("# App not running")
+    app_not_running_end = text.index('if [ -d "$LEGACY_DEST"', app_not_running_start)
+    app_not_running_section = text[app_not_running_start:app_not_running_end]
+    # Must remove old $DEST before moving new one into place
+    assert 'rm -rf "$DEST"' in app_not_running_section, "Must have rm -rf $DEST in the app-not-running branch"
+    swap_rm_at = app_not_running_section.index('rm -rf "$DEST"')
+    swap_mv_at = app_not_running_section.index('mv "$DEST.new" "$DEST"')
+    assert swap_rm_at < swap_mv_at, "Must rm -rf $DEST BEFORE mv $DEST.new $DEST to ensure atomic swap"
+
+
+def test_update_sentinel_includes_staged_timestamp():
+    # The rebuild script must write both sha and stagedAt so the app can recognize stale sentinels
+    text = SCRIPT.read_text()
+    assert 'STAGED_AT=$(date +%s)' in text
+    assert '"stagedAt": %d' in text or '"stagedAt":%d' in text

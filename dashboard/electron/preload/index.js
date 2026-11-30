@@ -144,7 +144,17 @@ contextBridge.exposeInMainWorld('api', {
   },
   instance: {
     features: () => ipcRenderer.invoke('instance:features'),
-    setFeature: (name, value) => ipcRenderer.invoke('instance:setFeature', name, value)
+    setFeature: (name, value) => ipcRenderer.invoke('instance:setFeature', name, value),
+    setDemoHold: (value) => ipcRenderer.invoke('instance:setDemoHold', value)
+  },
+  update: {
+    status: () => ipcRenderer.invoke('update:status'),
+    restartNow: () => ipcRenderer.invoke('update:restartNow'),
+    onUpdate: (callback) => {
+      const listener = (_e, status) => callback(status)
+      ipcRenderer.on('update:changed', listener)
+      return () => ipcRenderer.removeListener('update:changed', listener)
+    }
   },
   docs: {
     repos: () => ipcRenderer.invoke('docs:repos'),

@@ -58,25 +58,49 @@ if [ ! -d "$SRC" ]; then
   exit 1
 fi
 
-echo "${LOG_PREFIX} quitting running app if open..."
-osascript -e 'quit app "MARVIN"' 2>/dev/null || true
-osascript -e 'quit app "MARVIN Metrics"' 2>/dev/null || true
-sleep 1
+echo "${LOG_PREFIX} computing build SHA..."
+BUILD_SHA=$(git -C "$(dirname "$0")/../.." rev-parse --short HEAD 2>/dev/null || echo "unknown")
+export MARVIN_BUILD_SHA="$BUILD_SHA"
+echo "${LOG_PREFIX} build SHA: $BUILD_SHA"
 
-echo "${LOG_PREFIX} installing to $DEST..."
-rm -rf "$DEST"
-cp -R "$SRC" "$DEST"
-if [ -d "$LEGACY_DEST" ]; then
-  echo "${LOG_PREFIX} removing the old MARVIN Metrics.app (renamed to MARVIN.app)..."
-  rm -rf "$LEGACY_DEST"
-fi
+echo "${LOG_PREFIX} staging the new build..."
+rm -rf "$DEST.new"
+cp -R "$SRC" "$DEST.new"
 
-echo "${LOG_PREFIX} relaunching..."
-open -a "$DEST"
-sleep 6
-if ! pgrep -f "$DEST/Contents/MacOS" >/dev/null; then
-  echo "${LOG_PREFIX} the app did not start after the install" >&2
-  exit 1
+echo "${LOG_PREFIX} checking if app is running..."
+RUNNING=$(pgrep -f "$DEST/Contents/MacOS" 2>/dev/null || true)
+
+if [ -n "$RUNNING" ]; then
+  # App is running: write the update sentinel (staged bundle is ready in $DEST.new)
+  echo "${LOG_PREFIX} app is running; staging the update..."
+  SENTINEL_FILE="$HOME/.claude/logs/update-sentinel.json"
+  mkdir -p "$(dirname "$SENTINEL_FILE")"
+  STAGED_AT=$(date +%s)
+  printf '{\n  "sha": "%s",\n  "stagedAt": %d\n}\n' "$BUILD_SHA" "$STAGED_AT" > "$SENTINEL_FILE"
+  echo "${LOG_PREFIX} update staged at $SENTINEL_FILE"
+else
+  # App not running: install immediately (atomic swap)
+  echo "${LOG_PREFIX} quitting running app if open..."
+  osascript -e 'quit app "MARVIN"' 2>/dev/null || true
+  osascript -e 'quit app "MARVIN Metrics"' 2>/dev/null || true
+  sleep 1
+
+  echo "${LOG_PREFIX} installing to $DEST (atomic swap)..."
+  # Remove the old app completely, then move the new one into place
+  rm -rf "$DEST"
+  mv "$DEST.new" "$DEST"
+  if [ -d "$LEGACY_DEST" ]; then
+    echo "${LOG_PREFIX} removing the old MARVIN Metrics.app (renamed to MARVIN.app)..."
+    rm -rf "$LEGACY_DEST"
+  fi
+
+  echo "${LOG_PREFIX} relaunching..."
+  open -a "$DEST"
+  sleep 6
+  if ! pgrep -f "$DEST/Contents/MacOS" >/dev/null; then
+    echo "${LOG_PREFIX} the app did not start after the install" >&2
+    exit 1
+  fi
 fi
 
 # The merge server is a long-running node process: it keeps the code it started with until restarted (it ran Oct 5 code

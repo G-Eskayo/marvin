@@ -108,6 +108,25 @@ export function createInstanceHandlers() {
       writeFileSync(configPath, JSON.stringify(config, null, 2))
       reset()  // Clear cache so next read gets fresh data
       return { ok: true }
+    },
+    setDemoHold: async (_event, value) => {
+      const { config, parseFailed } = readConfigFile()
+      if (parseFailed) {
+        throw new Error('Config file is corrupted or invalid')
+      }
+      if (!config.features || typeof config.features !== 'object' || Array.isArray(config.features)) {
+        config.features = {}
+      }
+      config.features.demo_hold = value
+      // Write back to instance.json
+      const configPath = instancePath('instance.json')
+      const dir = path.dirname(configPath)
+      if (!existsSync(dir)) {
+        mkdirSync(dir, { recursive: true })
+      }
+      writeFileSync(configPath, JSON.stringify(config, null, 2))
+      reset()  // Clear cache so next read gets fresh data
+      return { ok: true }
     }
   }
 }

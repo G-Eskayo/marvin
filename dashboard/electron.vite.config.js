@@ -1,10 +1,27 @@
 import { defineConfig, externalizeDepsPlugin } from 'electron-vite'
 import react from '@vitejs/plugin-react'
 import { resolve } from 'path'
+import { execSync } from 'child_process'
+
+function getBuildSha() {
+  if (process.env.MARVIN_BUILD_SHA) {
+    return process.env.MARVIN_BUILD_SHA
+  }
+  try {
+    return execSync('git rev-parse --short HEAD', { encoding: 'utf8', cwd: __dirname }).trim()
+  } catch {
+    return 'unknown'
+  }
+}
+
+const buildSha = getBuildSha()
 
 export default defineConfig({
   main: {
     plugins: [externalizeDepsPlugin()],
+    define: {
+      '__BUILD_SHA__': JSON.stringify(buildSha)
+    },
     build: {
       rollupOptions: {
         input: {

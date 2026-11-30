@@ -40,6 +40,7 @@ import { sendBackForOptions } from './decisions_submit.js'
 import { createLocalFirst, coalesce, createIssueReader, createRepoHeadCheck } from './local_first.js'
 import { createMrActions } from './mr_actions.js'
 import { createInstanceHandlers } from './instance.js'
+import { createUpdateHandlers } from './update.js'
 
 const mergeOps = createMergeOps()
 // marvin#568: every change to a merge op is pushed to the renderer (the card subscribes; it reads once on mount).
@@ -460,6 +461,19 @@ function registerInstanceHandlers() {
   const handlers = createInstanceHandlers()
   ipcMain.handle('instance:features', handlers.features)
   ipcMain.handle('instance:setFeature', handlers.setFeature)
+  ipcMain.handle('instance:setDemoHold', handlers.setDemoHold)
+}
+
+function registerUpdateHandlers() {
+  const handlers = createUpdateHandlers({ app })
+  ipcMain.handle('update:status', handlers.status)
+  ipcMain.handle('update:restartNow', handlers.restartNow)
+  ipcMain.handle('update:setDemoHold', handlers.setDemoHold)
+
+  // Watch for changes to the update sentinel file (staged updates)
+  triggerHub.watchFiles('update', [
+    { dir: join(homedir(), '.claude', 'logs'), match: (n) => n === 'update-sentinel.json' }
+  ])
 }
 
 // Boot sequence (#431): plays on the first window load of each app launch; reloads skip it.
@@ -724,6 +738,10 @@ function registerDocsHandlers() {
       // change refetches it. Clearing it on every local write cost ~10,000 requests an hour (2026-10-06).
       if (t.topic === 'activity' && refetchesGithub(t)) githubChanged(t.source)
       relations.invalidate()
+    }
+    if (t.topic === 'update') {
+      // Update sentinel changed: notify the renderer so it can refresh the status
+      mainWindow?.webContents.send('update:changed', null)
     }
   })
   ipcMain.handle('relations:ticket', (_e, repo, number) => relations.forTicket(String(repo), Number(number)))
@@ -1372,6 +1390,7 @@ app.whenReady().then(() => {
   registerHealthHandlers()
   registerSessionHandlers()
   registerInstanceHandlers()
+  registerUpdateHandlers()
   registerDocsHandlers()
   registerActivityHandlers()
   const showWindows = registerShowHandlers()
