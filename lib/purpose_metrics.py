@@ -139,12 +139,24 @@ def _failed_headless_runs(path: Path | None = None, days: float = 1, now: dateti
                      if r.get("exit_code") not in (0, None) and (w := _when(r.get("at"))) and w >= cut))
 
 
+def _pipeline_purpose_stalled() -> float:
+	"""Number of (repo, machine) pairs currently stalled: last PR > 24h ago and no recent failures blocking."""
+	try:
+		import pipeline_purpose
+		state_path = pipeline_purpose._nudge_state_path()
+		state = json.loads(state_path.read_text())
+		return float(len(state))
+	except (OSError, json.JSONDecodeError, ValueError):
+		return 0.0
+
+
 MEASURES: dict[str, Callable[[], float]] = {
     "headless-refusals-per-week": lambda: float(_headless_bash()[0]),
     "headless-bash-calls-per-week": lambda: float(_headless_bash()[1]),
     "github-calls-per-day": lambda: _github_calls(),
     "failed-headless-runs-per-day": lambda: _failed_headless_runs(),
     "ci-python-tests-minutes": lambda: _ci_python_minutes(),
+    "pipeline-purpose-stalled": _pipeline_purpose_stalled,
 }
 # Not a measure yet: minutes a machine was overloaded. Nothing samples load over time (machine_resources keeps cpu_pct,
 # not the load average, and its collector isn't running on either Mac as of 2026-10-26); run_ticket reads it only live.

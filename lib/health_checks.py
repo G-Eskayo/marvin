@@ -995,6 +995,46 @@ def check_parallel_dispatch() -> dict:
 	return _result(cid, label, severity, detail)
 
 
+def _pipeline_purpose(reachability: dict[str, str] | None = None) -> list[dict]:
+	"""Check if pipelines are making progress (raising PRs) or stalled.
+
+	Cross-machine: queries local machine + each reachable remote device (SSH).
+	When local or remote checks fail, returns 'unknown' rather than silent success.
+	"""
+	import pipeline_purpose
+
+	results = []
+
+	# Local machine results
+	try:
+		results.extend(pipeline_purpose.check_pipeline_purpose(reachability, local_only=True))
+	except Exception as exc:  # noqa: BLE001
+		results.append(_result(
+			"purpose:pipeline:local",
+			"Pipeline progress stalled",
+			"unknown",
+			f"local check failed: {type(exc).__name__}: {str(exc)[:160]}"
+		))
+
+	# Remote machine results (only reachable devices)
+	for device_id, info in machine_profile.remote_devices().items():
+		host = info.get("tailscale_hostname")
+		if not host or not _reachable(reachability, device_id):
+			continue
+		try:
+			remote_results = pipeline_purpose._run_pipeline_purpose_remote(host)
+			results.extend(remote_results)
+		except (subprocess.SubprocessError, OSError, ValueError) as exc:
+			results.append(_result(
+				f"purpose:pipeline:remote:{device_id}",
+				"Pipeline progress stalled",
+				"unknown",
+				f"remote check failed on {device_id}: {type(exc).__name__}: {str(exc)[:160]}"
+			))
+
+	return results
+
+
 TRIGGER_MISS_LOG = Path.home() / ".claude" / "logs" / "trigger-misses.jsonl"
 TRIGGER_MISS_WINDOW_HOURS = 24
 
@@ -1912,6 +1952,7 @@ def default_checks(reach: dict[str, str] | None = None, reach_results: list[dict
         ("sync:stuck", "Code sync", lambda: check_sync_stuck(reach), CROSS_MACHINE_BUDGET_S),
         ("sync:union-review", "Code sync: merged lines to check", check_union_merge_review, CHECK_BUDGET_S),
         ("dispatch:parallel", "Parallel dispatch keeping up", check_parallel_dispatch, CHECK_BUDGET_S),
+        ("purpose:pipeline", "Pipeline progress stalled", lambda: _pipeline_purpose(reach), CROSS_MACHINE_BUDGET_S),
         ("purpose:missed", "Purpose metrics", check_missed_purposes, CHECK_BUDGET_S),
         ("freshness:stale-relay", "Stale claims: caught vs leaked", lambda: check_stale_relay(reach), CROSS_MACHINE_BUDGET_S),
         ("parked:overdue", "Parked choices come back when due", check_parked, CHECK_BUDGET_S),
