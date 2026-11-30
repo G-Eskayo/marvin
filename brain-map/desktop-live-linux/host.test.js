@@ -9,7 +9,7 @@ const h = require('./host.js')
 function runOnPage(js) {
   const got = []
   const window = {}
-  for (const fn of ['triggerActivity', 'demoAddNode', 'demoRemoveNode', 'updateTreeData', 'setDeviceStatus', 'applyWork']) {
+  for (const fn of ['triggerActivity', 'demoAddNode', 'demoRemoveNode', 'updateTreeData', 'setDeviceStatus', 'applyWork', 'setStage']) {
     window[fn] = (...args) => got.push(JSON.parse(JSON.stringify([fn, ...args])))   // plain data: the page runs in another realm
   }
   vm.runInNewContext(js, { window })
@@ -118,4 +118,19 @@ test('work.json reaches the page as one applyWork call, and junk reaches nothing
 test('a helper id on an activity line reaches the page, so the wallpaper lights that worker', () => {
   assert.deepStrictEqual(h.activityCalls([JSON.stringify({ skill: 'MARVIN', agent: 'a1', extra: 1 })]).flatMap(runOnPage),
     [['triggerActivity', { skill: 'MARVIN', agent: 'a1' }]])
+})
+
+// Stage view: stage.json with bool `stage` reaches the page as one setStage call, or null on bad shape
+test('stage.json reaches the page as one setStage call, and junk reaches nothing', () => {
+  assert.deepStrictEqual(h.stageCall(JSON.stringify({ stage: true, source: 'manual', set_at: 1234567890 })),
+    'if (window.setStage) window.setStage(true);')
+  assert.deepStrictEqual(h.stageCall(JSON.stringify({ stage: false, source: 'manual' })),
+    'if (window.setStage) window.setStage(false);')
+  assert.deepStrictEqual(runOnPage(h.stageCall(JSON.stringify({ stage: true }))),
+    [['setStage', true]])
+  assert.deepStrictEqual(runOnPage(h.stageCall(JSON.stringify({ stage: false }))),
+    [['setStage', false]])
+  for (const bad of ['', '{', '[]', 'null', '{"stage": "true"}', '{"source": "manual"}', '{"stage": 1}']) {
+    assert.strictEqual(h.stageCall(bad), null, bad)
+  }
 })

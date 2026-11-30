@@ -389,7 +389,35 @@
     });
     return work;
   }
+
+  // ── stage view (#854): hide file paths and code layers, show only safe node IDs.
+  // Safe IDs computed from pre-swap tree; in stage mode, unseen nodes render as "[hidden]".
+  var SAFE_IDS = {}; SAFE_IDS[tree.id] = true;
+  (tree.children || []).forEach(function (c) { if (c.id) SAFE_IDS[c.id] = true; });
+
   if (LAYOUT_WORK) { tree = prepareWorkTree(workTree, tree); synapses = workSynapses; }
+
+  var STAGE = /[?&]stage=1\b/.test(location.search) && !SNAPSHOT;
+  var lastStageJson = null; // Track last fetched state to avoid re-applying unchanged files
+  function safeLabel(nd) {
+    if (!STAGE || !nd || !nd.id) return nd ? (nd.name || nd.id) : "";
+    return SAFE_IDS[nd.id] ? (nd.name || nd.id) : "[hidden]";
+  }
+  window.setStage = function (v) {
+    var newVal = !!v;
+    if (newVal === STAGE) return; // No change
+    STAGE = newVal;
+    if (STAGE && typeof openNodeId !== "undefined") {
+      openNodeId = null; // Close code layer when turning on stage
+    }
+    if (typeof renderLegend === "function") renderLegend();
+    if (typeof trayDirty !== "undefined") trayDirty = true; // Force tray rebuild
+    // Re-render text elements (updateCodeLayerNote will be called in draw loop)
+    if (typeof selected !== "undefined" && selected && typeof byId !== "undefined") {
+      var el = document.getElementById("sel-name");
+      if (el) el.textContent = safeLabel(byId[selected]);
+    }
+  };
 
   // ── flatten + index ──────────────────────────────────────────────────
   var byId = {}, allNodes = [], branches = [], synapseDegree = {};
@@ -682,7 +710,8 @@
         sessions[sid] = { node: node.id, ts: ts };
       }
     }
-    trayItems.push({ id: node.id, label: (node.name || node.id) + (f ? " · " + f.split("/").pop() : ""), at: now });
+    // Store just the node id and file; label will be computed at render time so stage changes apply
+    trayItems.push({ id: node.id, file: f, at: now });
     if (trayItems.length > 5000) trayItems.splice(0, trayItems.length - 5000);
     trayDirty = true;
     return true;
@@ -1125,6 +1154,24 @@
         .then(function (doc) { if (doc) applyWork(doc); })
         .catch(function () { /* not written yet: the generated workers stand */ });
     }
+    // Stage view: live-updatable when not wallpaper/snapshot
+    // Only apply file if contents changed; never downgrade a user toggle or query param.
+    if (!WALLPAPER && !SNAPSHOT) {
+      fetch("./stage.json?_=" + Date.now())
+        .then(function (r) { return r.ok ? r.json() : null; })
+        .then(function (doc) {
+          if (doc && typeof doc.stage === "boolean") {
+            var json = JSON.stringify(doc);
+            if (json !== lastStageJson) {
+              lastStageJson = json;
+              // Only apply if file is true, or if file is false but user hasn't toggled it on
+              var hadQueryParam = /[?&]stage=1\b/.test(location.search);
+              if (doc.stage || !hadQueryParam) window.setStage(doc.stage);
+            }
+          }
+        })
+        .catch(function () { /* not written yet: stage defaults to off */ });
+    }
   }
   // In wallpaper mode DesktopLive pushes activity via evaluateJavaScript
   // instead (see triggerActivity above) — polling here too would risk a
@@ -1214,6 +1261,20 @@
     rot.appendChild(rotLabel); rot.appendChild(rotState);
     rot.addEventListener("click", function () { autoRotate = !autoRotate; renderLegend(); });
     legendEl.appendChild(rot);
+    // Stage preview toggle (client-only, not cross-surface) — explicitly documented as local-only
+    var stg = document.createElement("div");
+    stg.className = "row" + (STAGE ? "" : " off");
+    stg.id = "stage-preview-toggle";
+    stg.title = "Local preview only — toggle stage mode to test safe-ID rendering";
+    var stgLabel = document.createElement("div");
+    stgLabel.className = "label";
+    stgLabel.textContent = "stage preview";
+    var stgState = document.createElement("div");
+    stgState.className = "count mono";
+    stgState.textContent = STAGE ? "on" : "off";
+    stg.appendChild(stgLabel); stg.appendChild(stgState);
+    stg.addEventListener("click", function () { window.setStage(!STAGE); renderLegend(); });
+    legendEl.appendChild(stg);
     // Shown only while pulses are batching: how many events one travelling pulse stands for.
     var note = document.createElement("div");
     note.id = "pulse-scale";
@@ -1250,7 +1311,7 @@
       var b = document.createElement("button");
       b.className = "mono";
       b.setAttribute("data-dismiss", n.id);
-      b.textContent = "\u2715 " + (n.name || n.id) + " \u00b7 failed \u00b7 tap to dismiss";
+      b.textContent = "\u2715 " + safeLabel(n) + " \u00b7 failed \u00b7 tap to dismiss";
       b.addEventListener("click", function () { dismissWorker(n.id); buildTrayList(clockNow()); });
       trayList.appendChild(b);
     });
@@ -1258,7 +1319,11 @@
       var b = document.createElement("button");
       b.className = "mono";
       b.setAttribute("data-node", it.id);
-      b.textContent = it.label + " \u00b7 " + Math.max(0, Math.round((now - it.at) / 1000)) + "s ago";
+      // Compute label at render time so stage changes apply
+      var node = byId[it.id];
+      var label = node ? safeLabel(node) : "[removed]";
+      if (it.file && !STAGE) label += " \u00b7 " + it.file.split("/").pop();
+      b.textContent = label + " \u00b7 " + Math.max(0, Math.round((now - it.at) / 1000)) + "s ago";
       b.addEventListener("click", function () { focusOn(it.id); });
       trayList.appendChild(b);
     });
@@ -1379,10 +1444,10 @@
         (expandHint ? '<div class="edges" style="border-top:none;padding-top:0;margin-top:2px;font-style:italic;"></div>' : "") +
         (openHint ? '<div class="edges" style="border-top:none;padding-top:0;margin-top:2px;font-style:italic;"></div>' : "");
       var parts = tooltip.querySelectorAll(".name, .cat, .desc, .edges");
-      tooltip.querySelector(".name").textContent = hovered.name || hovered.id;
+      tooltip.querySelector(".name").textContent = safeLabel(hovered);
       tooltip.querySelector(".cat").textContent = mode === "brain" ? catInfo.brain : catInfo.label;
-      if (hovered.plain) tooltip.querySelector(".plain").textContent = hovered.plain;
-      if (descText) tooltip.querySelector(".desc").textContent = descText;
+      if (hovered.plain) tooltip.querySelector(".plain").textContent = STAGE ? "[hidden]" : hovered.plain;
+      if (descText) tooltip.querySelector(".desc").textContent = STAGE ? "[hidden]" : descText;
       var edgeEls = tooltip.querySelectorAll(".edges");
       var idx = 0;
       if (syns.length) {
@@ -1391,14 +1456,14 @@
       }
       if (expandHint) edgeEls[idx].textContent = expandHint;
       if (openHint) edgeEls[idx].textContent = openHint;
-    } else if (hoveredSynapse) {
+    } else if (hoveredSynapse && !STAGE) {
       tooltip.style.display = "block";
       tooltip.style.left = (mx + 16) + "px";
       tooltip.style.top = (my + 12) + "px";
       tooltip.innerHTML = '<div class="name mono"></div><div class="cat"></div><div class="desc"></div>';
       // node NAMES, not ids: the public snapshot anonymises machines by name and keeps their ids
       var synA = byId[hoveredSynapse.a], synB = byId[hoveredSynapse.b];
-      tooltip.querySelector(".name").textContent = ((synA && synA.name) || hoveredSynapse.a) + " → " + ((synB && synB.name) || hoveredSynapse.b);
+      tooltip.querySelector(".name").textContent = safeLabel(synA) + " → " + safeLabel(synB);
       tooltip.querySelector(".cat").textContent = synapseKind(hoveredSynapse).title;
       tooltip.querySelector(".desc").textContent = hoveredSynapse.label;
     } else {
@@ -1410,7 +1475,7 @@
     if (moved) return; // was a drag, not a click
     if (hovered) {
       // Openable nodes (skills, agents, hooks, dashboard tabs) toggle code layer view
-      if (hovered.openable) {
+      if (hovered.openable && !STAGE) {
         openNodeId = openNodeId === hovered.id ? null : hovered.id;
         return;
       }
@@ -1421,7 +1486,7 @@
       }
       // Select for synapse tracing
       selected = selected === hovered.id ? null : hovered.id;
-      if (selected) { selNote.classList.add("show"); document.getElementById("sel-name").textContent = selected; }
+      if (selected) { selNote.classList.add("show"); document.getElementById("sel-name").textContent = safeLabel(byId[selected]); }
       else selNote.classList.remove("show");
     } else if (!hoveredSynapse) {
       var wasBusy = selected !== null || openNodeId !== null;
@@ -1437,7 +1502,7 @@
   });
 
   // Close code layer view via Esc key or back button
-  function closeCodeLayer() { openNodeId = null; }
+  function closeCodeLayer() { openNodeId = null; updateCodeLayerNote(); }
   window.addEventListener("keydown", function (ev) {
     if (ev.key === "Escape" && openNodeId !== null) {
       closeCodeLayer();
@@ -1459,7 +1524,7 @@
       var node = byId[openNodeId];
       if (node) {
         document.getElementById("code-layer-note").classList.add("show");
-        document.getElementById("code-name").textContent = node.name || node.id;
+        document.getElementById("code-name").textContent = safeLabel(node);
         // Show tests toggle only if code layer has test nodes
         var hasTests = node.code && node.code.tests && node.code.tests.length > 0;
         if (hasTests) {
@@ -1906,7 +1971,7 @@
     drawnLabels = [];
     ctx.textAlign = "center";
     cands.forEach(function (c) {
-      var nd = c.nd, p = c.p, text = nd.name || nd.id;
+      var nd = c.nd, p = c.p, text = safeLabel(nd);
       var size = Math.max(9, (c.alwaysLabel ? 11.5 : 10) * Math.min(1, c.depthT));
       ctx.font = (c.alwaysLabel || c.pulse > 0.1 ? "600 " : "400 ") + size + "px ui-monospace, 'SF Mono', Menlo, Consolas, monospace";
       var w = ctx.measureText(text).width;
@@ -1994,7 +2059,15 @@
         }
       }
       return null;
-    }
+    },
+    // #854: Stage view test helpers
+    getStage: function () { return STAGE; },
+    setStage: window.setStage,
+    getSafeLabel: function (nd) { return safeLabel(nd); },
+    getTrayItems: function () { return trayItems.slice(); },
+    getOpenCodeNode: function () { return openNodeId; },
+    getNodes: function () { return byId; },
+    ingestEvent: ingestEvent
   };
 
   // Body and Work shapes (Gil, 2026-10-30, for review): body parts circles, projects diamonds, workers by kind (chat

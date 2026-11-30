@@ -42,6 +42,14 @@ func workCall(text: String) -> String? {
     return "if (window.applyWork) window.applyWork(\(json));"
 }
 
+/// stage.json (brain-map/scripts/stage.py) to `window.setStage(bool)`, or nil if it doesn't parse or has no `stage` bool.
+func stageCall(text: String) -> String? {
+    guard let data = text.data(using: .utf8),
+          let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+          let stage = obj["stage"] as? NSNumber, CFGetTypeID(stage) == CFBooleanGetTypeID() else { return nil }
+    return "if (window.setStage) window.setStage(\(stage.boolValue));"
+}
+
 /// tree-data.json to `updateTreeData(tree, synapses, work)`. `work` is the Body and Work layout (#854), passed so a
 /// wallpaper showing it regenerates like the browser page does; null when absent. nil when the file doesn't parse.
 func treeCall(text: String) -> String? {

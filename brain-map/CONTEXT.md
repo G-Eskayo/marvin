@@ -36,3 +36,9 @@ Domain terms only. No implementation details — see `docs/adr/` for decisions a
   path constants (e.g., `STAGES_DIR = ~/.agents/stages` in writer → `STAGES_DIR = path.join(homedir(), '.agents', 'stages')` in reader).
   Distinct from `calls:` (direct code dependency), `hook`/`cron` (infrastructure wiring), and `undeclared` (real dependency not in frontmatter).
   Rendered with a unique dash pattern (`— — —`) per ADR 0055.
+- **Stage view** (snapshot-agnostic demos, #854): a rendering mode where the codebase structure is hidden — all text uses `safeLabel(node)`, which shows only "safe" node IDs
+  (the root node "MARVIN" and its direct children, by name) and renders all others as "[hidden]". File paths never appear. The code layer opens normally off-stage but blocks entirely while stage is on.
+  When on, demos and recordings show MARVIN's architecture without exposing sensitive file organization or codebase secrets. Toggle via `?stage=1` on the page, `stage.py on|off` on the
+  filesystem (the page fetches and applies `stage.json` live), or the "stage preview" row in the legend (client-only, local testing). **Snapshot scope pending Decision:**
+  the public website snapshot (#854 Decisions) has not yet chosen whether the stage view applies at build time (the snapshot renders as stage always, hiding the full codebase)
+  or publish time (a separate demo variant of the snapshot is served at a different URL), or not at all. The Feature is built and working locally.

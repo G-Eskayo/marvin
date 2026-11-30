@@ -71,6 +71,13 @@ function workCall(text) {
   return call('applyWork', o)
 }
 
+// stage.json (brain-map/scripts/stage.py) -> `window.setStage(bool)`, or null when it doesn't parse or has no `stage` bool.
+function stageCall(text) {
+  const o = parse(text)
+  if (!o || typeof o !== 'object' || typeof o.stage !== 'boolean') return null
+  return call('setStage', o.stage)
+}
+
 // `tailscale status --json` + marvin-network.json -> calls for devices whose online state changed.
 function livenessCalls(status, registry, last) {
   const byHost = {}
@@ -94,4 +101,4 @@ function livenessCalls(status, registry, last) {
   return { calls, last: next }
 }
 
-module.exports = { call, newLines, linesAfter, activityCalls, demoCalls, treeCall, workCall, livenessCalls }
+module.exports = { call, newLines, linesAfter, activityCalls, demoCalls, treeCall, workCall, stageCall, livenessCalls }

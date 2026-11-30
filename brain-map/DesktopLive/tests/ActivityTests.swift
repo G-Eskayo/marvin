@@ -51,5 +51,15 @@ check(tjs.hasPrefix(#"if (window.updateTreeData) window.updateTreeData({"id":"MA
 check(treeCall(text: #"{"tree":{},"synapses":[]}"#)?.hasSuffix(", null);") == true, "no work: null")
 check(treeCall(text: "{") == nil, "unparseable tree data: nil (the host reloads)")
 
+// Stage view: stage.json with bool stage to `window.setStage(bool)`, or nil on bad shape.
+check(stageCall(text: #"{"stage":true,"source":"manual","set_at":1234567890}"#) == #"if (window.setStage) window.setStage(true);"#,
+      "stage true parsed")
+check(stageCall(text: #"{"stage":false,"source":"manual","set_at":1234567890}"#) == #"if (window.setStage) window.setStage(false);"#,
+      "stage false parsed")
+check(stageCall(text: #"{"stage":"true","source":"manual"}"#) == nil, "non-bool stage rejected")
+check(stageCall(text: #"{"source":"manual"}"#) == nil, "missing stage rejected")
+check(stageCall(text: "{") == nil, "unparseable stage.json: nil")
+check(stageCall(text: "") == nil, "empty stage.json: nil")
+
 if failures > 0 { print("\(failures) failure(s)"); exit(1) }
 print("ActivityTests: all passed")
