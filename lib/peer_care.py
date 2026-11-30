@@ -1,18 +1,22 @@
 #!/usr/bin/env python3
-"""Peer care: the two always-home machines watch each other (marvin#847, design #769 sections 3-5, ADR 0081).
+"""Peer care: the full mesh of machines watches each other (marvin#847, design #769 sections 3-5, ADR 0081).
 
-The watchers are the Mac mini and the 2012 Linux mini (owner, #769: not the laptop, which isn't reliably on). They
-act only on a trigger, never a timer:
+The watchers are every registered device (the Mac mini, the 2012 Linux mini, and the MacBook Pro). They act only on
+a trigger, never a timer:
 
   tailscale    `watch-ipn`: one blocked reader on tailscaled's IPN bus; a watched peer going offline wakes it
   code-sync    the end of each existing code-sync run probes the watched peers (no new clock)
   back         the restarted machine's boot says "I'm back"; `expect-back` waits once, bounded, for it
+  woke         the machine woke from sleep and tells the watchers
   manual       `check <peer>`
 
 On a trigger: one probe, a pure `classify` naming the state, and one rung of that state's fix ladder. Each incident
 gets at most `attempts_per_incident` (3) fixes, then the owner is told once. A lock per peer stops two triggers (or
 two watchers) acting at once, and the attempt is counted before the fix runs, so a crash can't dodge the budget.
 Every step goes to job_events as `peer-care-<peer>` (the Activity tab shows it with no new UI).
+
+Announced state (sleep/shutdown): machines announce when they go down intentionally, short-circuiting the probe on
+the tailscale-offline trigger. The announcement skips the fix ladder and never notifies the owner.
 
 Fixes switch on as the owner's pieces arrive, with no code change: Wake-on-LAN once the peer's Ethernet is seen in
 use, the FileVault unlock once `marvin-peer-unlock` is installed (owner's one-line setup), a power cycle once a smart
@@ -22,6 +26,9 @@ plug is listed in config/peer_care.json `smart_plugs`.
     peer_care.py check-all --trigger code-sync      every peer this machine watches
     peer_care.py watch-ipn                          the long-running IPN reader (launchd KeepAlive / systemd)
     peer_care.py im-back                            at boot: tell the watchers this machine is up
+    peer_care.py woke                               at wake: tell the watchers this machine woke
+    peer_care.py announce <sleep|shutdown>          this machine is about to sleep/shutdown: announce to all watchers
+    peer_care.py mark <peer> <asleep|off>           receive an announcement from a watcher (called via SSH)
     peer_care.py expect-back <peer> [--minutes N]   after a planned restart: wait once for "I'm back"
     peer_care.py status [--json]                    incidents and last probes, for the Health card
 """
@@ -423,6 +430,80 @@ def _save_incident(state_dir: Path, peer: str, inc: dict) -> None:
     os.replace(tmp, p)
 
 
+def expected_path(state_dir: Path, peer: str) -> Path:
+    """Path to the announced expected state file for a peer."""
+    return state_dir / f"{peer}.expected.json"
+
+
+def load_expected(state_dir: Path, peer: str) -> dict:
+    """Load the expected (announced) state for a peer, or {} if none."""
+    try:
+        return json.loads(expected_path(state_dir, peer).read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def load_expected_for(peer: str, state_dir: Path = STATE_DIR) -> dict:
+    """Convenience wrapper: load expected state by peer name with default state_dir."""
+    return load_expected(state_dir, peer)
+
+
+def _save_expected(state_dir: Path, peer: str, exp: dict) -> None:
+    """Save announced state atomically (temp file + rename)."""
+    state_dir.mkdir(parents=True, exist_ok=True)
+    p = expected_path(state_dir, peer)
+    if not exp:
+        p.unlink(missing_ok=True)
+        return
+    tmp = p.with_suffix(".tmp")
+    tmp.write_text(json.dumps(exp))
+    os.replace(tmp, p)
+
+
+def mark(peer: str, state: str, cfg: dict, *, state_dir: Path = STATE_DIR, now: Callable = _now,
+         jobs_dir: Path | None = None) -> dict:
+    """Mark a peer as having an announced state (asleep/off) without probing. Clears any open incident.
+    Returns {"peer": peer, "action": "marked"|"busy"|"rejected", "state": state, "detail": str}.
+    Non-blocking: if the lock is held, returns "busy" immediately."""
+    import job_events
+    if peer not in [p for peers in cfg.get("watch", {}).values() for p in peers] + list(cfg.get("watch", {}).keys()):
+        return {"peer": peer, "action": "rejected", "state": None, "detail": "unknown peer"}
+    if state not in ("asleep", "off"):
+        return {"peer": peer, "action": "rejected", "state": None, "detail": f"unknown state: {state}"}
+
+    state_dir.mkdir(parents=True, exist_ok=True)
+    with open(state_dir / f"{peer}.lock", "w") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return {"peer": peer, "action": "busy", "state": None, "detail": "peer lock held"}
+
+        name = device_name(peer)
+        with job_events.job_run(f"peer-care-{peer}", f"Peer care: {name}", jobs_dir) as run:
+            _save_incident(state_dir, peer, {})
+            exp = {"state": state, "announced_at": now().isoformat()}
+            _save_expected(state_dir, peer, exp)
+            run.step("announce", f"{state}")
+            return {"peer": peer, "action": "marked", "state": state, "detail": f"announced {state}"}
+
+
+def announce_down(me: str, word: str, cfg: dict, *, state_dir: Path = STATE_DIR, now: Callable = _now,
+                  jobs_dir: Path | None = None) -> list[dict]:
+    """Announce this machine as down (asleep/shutdown) to all watchers. Returns one result per watcher
+    (marked or error), never raises even if SSH fails."""
+    state_map = {"sleep": "asleep", "shutdown": "off"}
+    state = state_map.get(word, word)
+    results = []
+    for watcher in watched_by(me, cfg):
+        try:
+            cmd = f"~/.agents/venv/bin/python ~/.agents/lib/peer_care.py mark {me} {state}"
+            _ssh(ts_host(watcher), cmd, timeout=15)
+            results.append({"watcher": watcher, "action": "marked", "state": state})
+        except Exception:  # noqa: BLE001
+            results.append({"watcher": watcher, "action": "ssh-failed", "state": state})
+    return results
+
+
 def _record_probe(state_dir: Path, peer: str, state: str, p: Probe, at: datetime) -> None:
     last = state_dir / f"{peer}.last.json"
     tmp = last.with_suffix(".tmp")
@@ -433,7 +514,8 @@ def _record_probe(state_dir: Path, peer: str, state: str, p: Probe, at: datetime
 def handle(peer: str, trigger: str, cfg: dict, *, probe: Callable = probe, run_fix: Callable | None = None,
            tell: Callable | None = None, state_dir: Path = STATE_DIR, now: Callable = _now,
            facts: Callable | None = None, unlock_script: Path | None = UNLOCK_SCRIPT, jobs_dir: Path | None = None) -> dict:
-    """One trigger for one peer: probe, classify, at most one fix, re-probe. Returns what happened."""
+    """One trigger for one peer: probe, classify, at most one fix, re-probe. Returns what happened.
+    On tailscale-offline trigger with an announced state: skip probe/fix, record the announced state."""
     import job_events
     run_fix = run_fix or (lambda name, pr, p, f: globals()["run_fix"](name, pr, p, f, cfg))
     tell = tell or notify_owner
@@ -448,12 +530,22 @@ def handle(peer: str, trigger: str, cfg: dict, *, probe: Callable = probe, run_f
             return {"peer": peer, "action": "busy", "state": None, "fix": None}
         with job_events.job_run(f"peer-care-{peer}", f"Peer care: {name}", jobs_dir) as run:
             run.step("trigger", trigger)
+            # On tailscale-offline with an announced state, trust the announcement and skip probing
+            if trigger == "tailscale-offline":
+                exp = load_expected(state_dir, peer)
+                if exp:
+                    state = exp.get("state", "unknown")
+                    run.step("probe", f"{state} (announced)")
+                    _record_probe(state_dir, peer, state, Probe(), now())
+                    run.step("result", f"announced {state}")
+                    return {"peer": peer, "action": "announced", "state": state, "fix": None}
             p = probe(peer)
             state = classify(p)
             run.step("probe", f"{state}: {p.summary()}")
             _record_probe(state_dir, peer, state, p, now())
             inc = load_incident(state_dir, peer)
             if state == "healthy":
+                _save_expected(state_dir, peer, {})  # clear any stale announcement
                 if not inc:
                     run.step("result", "healthy")
                     return {"peer": peer, "action": "none", "state": state, "fix": None}
@@ -552,10 +644,56 @@ def watch_ipn(me: str, cfg: dict) -> int:
     return proc.wait()
 
 
-def im_back(me: str, cfg: dict) -> None:
-    """At boot: tell each watcher. It closes any open incident by probing (a healthy probe closes it)."""
+def watch_label(peer: str, cfg: dict, state_dir: Path = STATE_DIR, now: Callable = _now) -> dict:
+    """The four-state Vitals display label for a watched peer: awake/asleep/off/gone-quiet + since + red.
+    Returns {"peer": peer, "label": str, "since": str, "red": bool}."""
+    exp = load_expected(state_dir, peer)
+    inc = load_incident(state_dir, peer)
+    always_on = cfg.get("always_on_red", [])
+
+    # Has an announced state: show that (asleep/off)
+    if exp and exp.get("state"):
+        since_dt = datetime.fromisoformat(exp.get("announced_at", ""))
+        age = (now() - since_dt).total_seconds()
+        if age < 60:
+            since_str = "just now"
+        elif age < 3600:
+            since_str = f"{int(age / 60)} min"
+        else:
+            since_str = f"{int(age / 3600)} h"
+        return {"peer": peer, "label": exp["state"], "since": since_str, "red": False}
+
+    # Has an open incident: show gone-quiet (possibly red if always_on + budget exhausted)
+    if inc:
+        try:
+            opened = datetime.fromisoformat(inc.get("opened_at", ""))
+            age = (now() - opened).total_seconds()
+            if age < 60:
+                since_str = "just now"
+            elif age < 3600:
+                since_str = f"{int(age / 60)} min"
+            else:
+                since_str = f"{int(age / 3600)} h"
+        except (ValueError, TypeError):
+            since_str = "unknown"
+
+        is_red = peer in always_on and inc.get("told", False)
+        return {"peer": peer, "label": "gone quiet", "since": since_str, "red": is_red}
+
+    # No incident, no announcement: awake
+    return {"peer": peer, "label": "awake", "since": "", "red": False}
+
+
+def im_back(me: str, cfg: dict, trigger: str = "back") -> None:
+    """At boot (trigger='back') or wake (trigger='woke'): tell each watcher.
+    It closes any open incident by probing (a healthy probe closes it)."""
     for w in watched_by(me, cfg):
-        _ssh(ts_host(w), f"~/.agents/venv/bin/python ~/.agents/lib/peer_care.py check {me} --trigger back", 60)
+        _ssh(ts_host(w), f"~/.agents/venv/bin/python ~/.agents/lib/peer_care.py check {me} --trigger {trigger}", 60)
+
+
+def woke(me: str, cfg: dict) -> None:
+    """At wake: tell each watcher this machine is back up with the 'woke' trigger."""
+    im_back(me, cfg, trigger="woke")
 
 
 def expect_back(peer: str, cfg: dict, minutes: float | None = None, *, sleep: Callable = time.sleep,
@@ -600,6 +738,12 @@ def main(argv: list[str] | None = None) -> int:
     a_.add_argument("--trigger", default="manual")
     sub.add_parser("watch-ipn")
     sub.add_parser("im-back")
+    sub.add_parser("woke")
+    ann = sub.add_parser("announce")
+    ann.add_argument("word", choices=["sleep", "shutdown"])
+    m = sub.add_parser("mark")
+    m.add_argument("peer")
+    m.add_argument("state", choices=["asleep", "off"])
     e = sub.add_parser("expect-back")
     e.add_argument("peer")
     e.add_argument("--minutes", type=float, default=None)
@@ -617,6 +761,13 @@ def main(argv: list[str] | None = None) -> int:
         return watch_ipn(me, cfg)
     elif a.cmd == "im-back":
         im_back(me, cfg)
+    elif a.cmd == "woke":
+        woke(me, cfg)
+    elif a.cmd == "announce":
+        for r in announce_down(me, a.word, cfg):
+            print(json.dumps(r))
+    elif a.cmd == "mark":
+        print(json.dumps(mark(a.peer, a.state, cfg)))
     elif a.cmd == "expect-back":
         print(json.dumps(expect_back(a.peer, cfg, a.minutes)))
     elif a.cmd == "status":

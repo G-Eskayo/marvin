@@ -1891,3 +1891,28 @@ def test_check_model_availability_untagged_model_match(tmp_path, monkeypatch):
     result = hc.check_model_availability()
     assert result["severity"] == "green"
     assert "all 1 ollama models present" in result["detail"]
+
+
+# ── peer watch cards ────────────────────────────────────────────────────────────────────────────────────────────
+
+def test_check_peer_watch_card_text_matches_the_lexicon_wording(tmp_path, monkeypatch):
+    """check_peer_watch() produces cards with the right wording: device_name state · since."""
+    import peer_care
+
+    cfg = peer_care.load_config()
+    # Mock machine_profile.registry_id() to return mac-mini-1
+    monkeypatch.setattr(hc.machine_profile, "registry_id", lambda: "mac-mini-1")
+
+    # Test awake (no incident, no expected)
+    results = hc.check_peer_watch()
+    # Should have cards for the peers watched by mac-mini-1
+    watched = cfg.get("watch", {}).get("mac-mini-1", [])
+    assert len(results) == len(watched)
+
+    for r in results:
+        assert r["severity"] in ("green", "red")
+        assert r["id"].startswith("peer-watch:")
+        # Text should contain the peer name and a state
+        assert "Mac" in r["label"] or "mini" in r["label"]
+
+

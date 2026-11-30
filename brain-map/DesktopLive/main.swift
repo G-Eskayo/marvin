@@ -287,6 +287,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate {
         let events: [(Notification.Name, String)] = [
             (NSWorkspace.willSleepNotification, "sleep"),
             (NSWorkspace.didWakeNotification, "wake"),
+            (NSWorkspace.willPowerOffNotification, "shutdown"),
             (NSWorkspace.screensDidSleepNotification, "screens-sleep"),
             (NSWorkspace.screensDidWakeNotification, "screens-wake"),
             (NSWorkspace.sessionDidResignActiveNotification, "session-inactive"),
@@ -297,9 +298,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate {
                 guard let self = self else { return }
                 eventLog.write(label, "screens", screenSet(), "windows", self.windowSet())
                 switch label {
-                case "sleep", "screens-sleep", "session-inactive":
+                case "sleep":
                     self.liveness.pause()
-                case "wake", "screens-wake", "session-active":
+                    DispatchQueue.global(qos: .background).async {
+                        let proc = Process()
+                        proc.executableURL = URL(fileURLWithPath: "/Users/gileskayo/.agents/venv/bin/python")
+                        proc.arguments = ["/Users/gileskayo/.agents/lib/peer_care.py", "announce", "sleep"]
+                        try? proc.run()
+                    }
+                case "shutdown":
+                    DispatchQueue.global(qos: .background).async {
+                        let proc = Process()
+                        proc.executableURL = URL(fileURLWithPath: "/Users/gileskayo/.agents/venv/bin/python")
+                        proc.arguments = ["/Users/gileskayo/.agents/lib/peer_care.py", "announce", "shutdown"]
+                        try? proc.run()
+                    }
+                case "wake":
+                    self.liveness.resume(at: Date())
+                    self.scheduleReconcile(label)
+                    DispatchQueue.global(qos: .background).async {
+                        let proc = Process()
+                        proc.executableURL = URL(fileURLWithPath: "/Users/gileskayo/.agents/venv/bin/python")
+                        proc.arguments = ["/Users/gileskayo/.agents/lib/peer_care.py", "woke"]
+                        try? proc.run()
+                    }
+                case "screens-sleep", "session-inactive":
+                    self.liveness.pause()
+                case "screens-wake", "session-active":
                     self.liveness.resume(at: Date())
                     self.scheduleReconcile(label)
                 default: break
@@ -322,6 +347,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate {
         signal(SIGTERM, SIG_IGN)
         let source = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
         source.setEventHandler {
+            DispatchQueue.global(qos: .background).async {
+                let proc = Process()
+                proc.executableURL = URL(fileURLWithPath: "/Users/gileskayo/.agents/venv/bin/python")
+                proc.arguments = ["/Users/gileskayo/.agents/lib/peer_care.py", "announce", "shutdown"]
+                try? proc.run()
+            }
             eventLog.write("exit", "reason", "SIGTERM")
             exit(0)
         }

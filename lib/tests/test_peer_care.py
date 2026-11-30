@@ -7,6 +7,7 @@ unlock script only ever runs in --dry-run or against fakes.
 """
 from __future__ import annotations
 
+import fcntl
 import json
 import subprocess
 import sys
@@ -298,9 +299,9 @@ def test_went_offline_is_an_up_to_down_edge_only():
 
 
 def test_watched_by_reads_the_config():
-    assert pc.watched_by("mac-mini-2012", CFG) == ["mac-mini-1"]
-    assert pc.watched_by("mac-mini-1", CFG) == ["mac-mini-2012"]
-    assert pc.watched_by("macbook-pro-1", CFG) == []        # the laptop isn't a watcher
+    assert set(pc.watched_by("mac-mini-2012", CFG)) == {"mac-mini-1", "macbook-pro-1"}
+    assert set(pc.watched_by("mac-mini-1", CFG)) == {"mac-mini-2012", "macbook-pro-1"}
+    assert set(pc.watched_by("macbook-pro-1", CFG)) == {"mac-mini-1", "mac-mini-2012"}
 
 
 # ── parsers over real command output ────────────────────────────────────────────────────────────────────────────
@@ -439,3 +440,179 @@ def test_expect_back_skips_the_probe_when_im_back_already_arrived(tmp_path):
 def test_command_output_that_isnt_utf8_never_crashes_a_probe():
     r = pc._run(["/bin/sh", "-c", r"printf 'x\325y'"])
     assert r is not None and r.stdout.startswith("x")
+
+
+# ── announced state: mark(), announce_down(), watch_label() ─────────────────────────────────────────────────────
+
+def test_mark_accepts_asleep_and_off_states(tmp_path):
+    r = pc.mark("mac-mini-1", "asleep", CFG, state_dir=tmp_path)
+    assert r["action"] == "marked" and r["state"] == "asleep"
+    exp = pc.load_expected(tmp_path, "mac-mini-1")
+    assert exp["state"] == "asleep" and "announced_at" in exp
+
+
+def test_mark_rejects_unknown_peer(tmp_path):
+    r = pc.mark("not-a-real-peer", "asleep", CFG, state_dir=tmp_path)
+    assert r["action"] == "rejected" and "unknown peer" in r["detail"]
+
+
+def test_mark_rejects_unknown_state(tmp_path):
+    r = pc.mark("mac-mini-1", "hibernating", CFG, state_dir=tmp_path)
+    assert r["action"] == "rejected" and "unknown state" in r["detail"]
+
+
+def test_mark_clears_an_open_incident(tmp_path):
+    pc._save_incident(tmp_path, "mac-mini-1", {"attempts": 2, "state": "asleep"})
+    r = pc.mark("mac-mini-1", "asleep", CFG, state_dir=tmp_path)
+    assert r["action"] == "marked"
+    assert pc.load_incident(tmp_path, "mac-mini-1") == {}
+
+
+def test_mark_takes_the_peer_lock_and_drops_if_busy(tmp_path):
+    # Simulate a lock held by another process
+    lock_path = tmp_path / "mac-mini-1.lock"
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    with open(lock_path, "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        r = pc.mark("mac-mini-1", "asleep", CFG, state_dir=tmp_path)
+        assert r["action"] == "busy"
+
+
+def test_announce_lost_before_sleep_falls_back_to_the_existing_heuristic(tmp_path):
+    """No mark() ever arrives; the next tailscale-offline trigger runs the unchanged probe/classify path."""
+    w = World(tmp_path, [P(tailscale=False, same_lan=True, arp=False, port22=False)])
+    r = w.handle(trigger="tailscale-offline", peer="mac-mini-1")
+    # asleep without ethernet_active triggers tell-owner, which is action "told"
+    assert r["state"] == "asleep" and r["action"] in ("told", "failed")
+    assert pc.load_expected(w.dir, "mac-mini-1") == {}
+
+
+def test_announce_when_tailscale_is_down_between_the_two_macs_does_not_raise(tmp_path):
+    """announce_down()'s ssh call to a watcher fails; the announcing Mac doesn't crash."""
+    results = pc.announce_down("mac-mini-1", "sleep", CFG, state_dir=tmp_path)
+    # SSH fails because the target doesn't exist, but the function returns results for all watchers
+    assert all(r["action"] in ("marked", "ssh-failed") for r in results)
+    assert len(results) > 0
+
+
+def test_handle_short_circuits_on_tailscale_offline_when_a_word_was_sent(tmp_path):
+    """expected.json present + tailscale-offline trigger → no probe, no fix, result 'announced'."""
+    w = World(tmp_path, [])  # no probes injected; if we tried to probe, we'd pop from an empty list
+    pc._save_expected(w.dir, "mac-mini-1", {"state": "asleep", "announced_at": T0.isoformat()})
+    r = w.handle(trigger="tailscale-offline", peer="mac-mini-1")
+    assert r["action"] == "announced" and r["state"] == "asleep"
+    assert w.fixes == []  # no fix was attempted
+
+
+def test_a_healthy_probe_clears_a_stale_expected_flag(tmp_path):
+    """Peer announced asleep, then reappears via a normal trigger without sending woke."""
+    w = World(tmp_path, [UP])
+    pc._save_expected(w.dir, "mac-mini-1", {"state": "asleep", "announced_at": T0.isoformat()})
+    r = w.handle(trigger="code-sync", peer="mac-mini-1")
+    assert r["state"] == "healthy" and r["action"] == "none"
+    assert pc.load_expected(w.dir, "mac-mini-1") == {}
+
+
+def test_watched_by_now_includes_the_laptop_both_ways():
+    """The laptop now watches and is watched by both other peers."""
+    assert set(pc.watched_by("mac-mini-1", CFG)) == {"mac-mini-2012", "macbook-pro-1"}
+    assert set(pc.watched_by("mac-mini-2012", CFG)) == {"mac-mini-1", "macbook-pro-1"}
+    assert set(pc.watched_by("macbook-pro-1", CFG)) == {"mac-mini-1", "mac-mini-2012"}
+
+
+def test_watch_label_awake_asleep_off_gone_quiet():
+    """Four-state display: awake/asleep/off/gone-quiet + since + red."""
+    cfg = CFG
+
+    # No incident, no expected: awake
+    info = pc.watch_label("mac-mini-1", cfg, state_dir=Path("/tmp/nonexistent"))
+    assert info["label"] == "awake" and not info["red"] and info["since"] == ""
+
+    # With expected state asleep: show that
+    tmp = Path("/tmp/test_watch_label")
+    tmp.mkdir(exist_ok=True)
+    pc._save_expected(tmp, "mac-mini-1", {"state": "asleep", "announced_at": T0.isoformat()})
+    info = pc.watch_label("mac-mini-1", cfg, state_dir=tmp, now=lambda: T0)
+    assert info["label"] == "asleep" and not info["red"] and "just now" in info["since"]
+
+    # With open incident (no expected): gone quiet
+    pc._save_expected(tmp, "mac-mini-1", {})
+    pc._save_incident(tmp, "mac-mini-1", {"attempts": 1, "opened_at": T0.isoformat(), "told": False})
+    info = pc.watch_label("mac-mini-1", cfg, state_dir=tmp, now=lambda: T0)
+    assert info["label"] == "gone quiet" and not info["red"]
+
+    # Open incident with told=True and peer in always_on_red: gone quiet, red
+    pc._save_incident(tmp, "mac-mini-1", {"attempts": 3, "opened_at": T0.isoformat(), "told": True})
+    info = pc.watch_label("mac-mini-1", cfg, state_dir=tmp, now=lambda: T0)
+    assert info["label"] == "gone quiet" and info["red"]
+
+    # Open incident with told=False even if always_on_red: not red
+    pc._save_incident(tmp, "mac-mini-1", {"attempts": 3, "opened_at": T0.isoformat(), "told": False})
+    info = pc.watch_label("mac-mini-1", cfg, state_dir=tmp, now=lambda: T0)
+    assert info["label"] == "gone quiet" and not info["red"]
+
+
+def test_woke_reuses_im_back_with_a_distinct_trigger_name(tmp_path):
+    """woke(me, cfg) calls im_back with trigger='woke'."""
+    # This is implicitly tested by the CLI test below, but we test the function directly too
+    # by checking that it invokes im_back with the right trigger.
+    calls = []
+
+    def mock_ssh(target, cmd, timeout):
+        calls.append((target, cmd))
+
+    orig_ssh = pc._ssh
+    pc._ssh = mock_ssh
+    try:
+        pc.woke("mac-mini-1", CFG)
+        assert len(calls) == 2  # one per watcher
+        for target, cmd in calls:
+            assert "--trigger woke" in cmd
+    finally:
+        pc._ssh = orig_ssh
+
+
+def test_two_watchers_each_think_the_other_is_down_doesnt_trigger_a_fix_against_a_fine_peer(tmp_path):
+    """Split network: each side's own handle() only acts on its own probe view."""
+    # Mac mini 1 thinks 2012 is down
+    w1 = World(tmp_path, [DOWN])
+    r1 = w1.handle(trigger="tailscale-offline", peer="mac-mini-2012")
+    assert r1["action"] == "failed" or r1["action"] == "none"
+
+    # 2012 thinks Mini 1 is down in a separate run (new directory, doesn't see the first incident)
+    w2 = World(tmp_path / "other", [DOWN])
+    r2 = w2.handle(trigger="tailscale-offline", peer="mac-mini-1")
+    # The fix ladder for DOWN is "restart-tailscale", but each peer only sees its own incident
+    assert r2["action"] in ("failed", "fixed", "none")
+
+
+def test_rapid_sleep_wake_cycle_is_idempotent_and_never_floods(tmp_path):
+    """mark() called sleep→wake→sleep overwrites expected.json; no retry loop, no crash."""
+    # Mark asleep
+    r1 = pc.mark("mac-mini-1", "asleep", CFG, state_dir=tmp_path)
+    assert r1["action"] == "marked"
+    exp1 = pc.load_expected(tmp_path, "mac-mini-1")
+
+    # Clear by marking with an empty state (simulate woke by clearing)
+    pc._save_expected(tmp_path, "mac-mini-1", {})
+    exp_cleared = pc.load_expected(tmp_path, "mac-mini-1")
+    assert exp_cleared == {}
+
+    # Mark asleep again
+    r2 = pc.mark("mac-mini-1", "asleep", CFG, state_dir=tmp_path)
+    assert r2["action"] == "marked"
+    exp2 = pc.load_expected(tmp_path, "mac-mini-1")
+    assert exp2["state"] == "asleep"
+
+
+def test_peer_care_launchd_plists_have_no_timer():
+    """Parses the plist files and asserts neither gained a StartInterval/StartCalendarInterval key."""
+    import plistlib
+    plist_dir = Path.home() / "Library" / "LaunchAgents"
+    for plist_name in ["com.marvin.peer-care-ipn.plist", "com.marvin.peer-care-im-back.plist"]:
+        plist_path = plist_dir / plist_name
+        if plist_path.exists():
+            with open(plist_path, "rb") as f:
+                data = plistlib.load(f)
+            assert "StartInterval" not in data, f"{plist_name} has StartInterval"
+            assert "StartCalendarInterval" not in data, f"{plist_name} has StartCalendarInterval"

@@ -698,6 +698,32 @@ def check_site_published(gh=None, git=None) -> dict | None:
     return _result(cid, label, r["severity"], r["detail"])
 
 
+def check_peer_watch() -> list[dict]:
+    """The watched peers this machine cares about: awake/asleep/off/gone-quiet status + since + red if always-on and
+    over budget. Per-peer cards for the Vitals tab (ADR 0081 decision 1 + surface decision A)."""
+    try:
+        import peer_care
+    except ImportError:
+        return []
+    cfg = peer_care.load_config()
+    me = machine_profile.registry_id()
+    results = []
+    for peer in cfg.get("watch", {}).get(me, []):
+        label_info = peer_care.watch_label(peer, cfg)
+        peer_name = peer_care.device_name(peer)
+
+        # Format display text: "device_name state · since X" (or just "device_name state" for no-incident awake)
+        if label_info["since"]:
+            detail = f"{peer_name} {label_info['label']} · last seen {label_info['since']}"
+        else:
+            detail = f"{peer_name} {label_info['label']}"
+
+        severity = "red" if label_info["red"] else "green"
+        cid = f"peer-watch:{peer}"
+        results.append(_result(cid, detail, severity, f"watched peer {peer}", value=peer))
+    return results
+
+
 def check_stale_relay(reachability: dict[str, str] | None = None) -> dict:
     """Stale claims caught by the resume check vs leaked to the owner this week, per Mac (marvin#1224). An asleep Mac is
     unknown for the week, not 0."""
@@ -1935,6 +1961,7 @@ def default_checks(reach: dict[str, str] | None = None, reach_results: list[dict
         ("merge:service", "Merge service reachable", check_merge_service, CROSS_MACHINE_BUDGET_S),
         ("cron", "Cron job logs", _cron_job_logs, CHECK_BUDGET_S),
         ("machine", "Machine reachability", lambda: list(reach_results or []), CHECK_BUDGET_S),
+        ("peer:watch", "Watched peers status", check_peer_watch, CHECK_BUDGET_S),
         ("repo:sync", "Repo sync", lambda: check_repo_sync_everywhere(reach), CROSS_MACHINE_BUDGET_S),
         ("mirror:sync", "Mirror sync on pull-only nodes", lambda: _mirror_health().check_mirror_sync_everywhere(reach),
          CROSS_MACHINE_BUDGET_S),
