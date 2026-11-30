@@ -1894,6 +1894,11 @@ def check_merge_service() -> dict:
     return merge_service_result(merge_machines(), waiting_approvals())
 
 
+def _cold_drive_check() -> dict | None:
+    import cold_drive  # lib/cold_drive.py: the external cold-storage drive (marvin#1420); None on a Mac without one
+    return cold_drive.check()
+
+
 def _mirror_health():
     import mirror_health  # lib/mirror_health.py: the pull-only node's mirror, read from this Mac (marvin#910)
     return mirror_health
@@ -1921,6 +1926,7 @@ def default_checks(reach: dict[str, str] | None = None, reach_results: list[dict
         ("triggers:missed", "Dashboard triggers cover every change", check_trigger_coverage, CHECK_BUDGET_S),
         ("catalog:fresh", "Project catalog is current", check_catalog_fresh, CHECK_BUDGET_S),
         ("graphify:fresh", "Code graph is current", check_graphify_fresh, CHECK_BUDGET_S),
+        ("drive:cold", "Cold drive", _cold_drive_check, CHECK_BUDGET_S),
         ("tickets:project-tags", "Tickets are on their project's board", check_project_tags, CHECK_BUDGET_S),
         ("tickets:hold-revisit", "Hold tickets have revisit dates", check_hold_revisit, CHECK_BUDGET_S),
         ("github:budget", "GitHub request budget", check_github_budget, CHECK_BUDGET_S),
