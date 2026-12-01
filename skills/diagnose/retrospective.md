@@ -1,5 +1,10 @@
 # Diagnose — Retrospective
 
+## 2026-11-30 — Silent pipeline stall 11-23..11-30 + cold drive setup
+**I:** Added a gotcha: a dispatch loop that starts nothing while ready work waits must finish **blocked**, not ok. Three other causes stacked with it: a per-item `KeyError` dropped while the cache trim reported ok, a breaker counting `verdict:code` as a failure (12.3 h of false pauses), and `linux-ok` routing keeping work off the idle box.
+**S:** Breaking the breaker's pause time down by cause turned up both the false cause and the real top one (verify-timeout, 42.8 h). Defining "busy" (something in flight on any machine) apart from "stalled" kept the new alarm from firing on a busy machine.
+**F:** All six PRs (#1424–#1434) were unmerged at review time, so the gotcha is marked not yet verified. After #1432 merges, check that `pipeline:stalled` shows on Health. Left out: launchd venv Python can reach the external drive but `/bin/sh` can't (per-machine TCC grant, excluded); macOS 26 can't create encrypted HFS+ and external APFS has no recovery key (one-off setup facts, already in the plan doc §4.4); per-project dispatch audit (point-in-time, in the handoff).
+
 ## 2026-11-16 — Box builds unblocked + UI-evidence fix (11-11..13 MacBook session)
 **I:** Added two gotchas. (1) Validation that resets an over-limit config value to 0 turns an over-ask into a silent outage: the box asked for 2 slots under a cap of 1 and sat off (#1304); it built its first tickets the same night once fixed. (2) Change-detection that runs before the commit sees an empty diff: `ticket_touches_ui` labelled dashboard PRs "no UI" and skipped screenshots (#1300).
 **S:** Both were found by asking why a capability that should be firing wasn't, rather than by an error, which fits the existing silent-failure gotchas (crash-as-0, silent fallback).
