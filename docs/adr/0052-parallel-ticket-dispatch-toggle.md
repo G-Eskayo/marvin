@@ -108,6 +108,7 @@ run log's scan step and surfaced in Health ("Not starting another ticket: disk 9
 - **D1. Across different projects freely; one at a time within a project** (`max_per_project: 1`, adjustable).
 - **D2. Machine slots: Mini 2, MacBook 1.** Marvin's own tickets stay Mini-only.
 - **D3. The control lives in the Activity tab's device strip**, next to the slot display.
+  - **Amendment (2026-11-09):** moved to Workshop ▸ Now, in the Auto throttle card (#1041), when Workshop became the work-focused tab. Device columns in Vitals show slot availability (capacity), not the toggle.
 - **D4. Guard rails pause new starts automatically** (disk, GitHub budget, tripped breaker, missing tools), never
   touching running tickets, and say why in Health and the scan log.
 

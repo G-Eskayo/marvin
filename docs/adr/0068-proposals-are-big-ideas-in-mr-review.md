@@ -50,3 +50,7 @@ Alternatives considered: its own tab (what was built; Gil asked whether it belon
   tickets. Both answer the 30-day cut rule.
 - Every source has to write the plain Problem/Fix/Why lines, which means a model call when an idea is added rather
   than when it's viewed.
+
+## Stale (refreshed 2026-12-01)
+
+This ADR describes Proposals in MR Review. It has been superseded by the Workshop tab's equivalent: the Proposals view in Workshop ▸ Proposals (ticket #864). MR Review is retired as a user-facing tab; see that ticket for the current design.

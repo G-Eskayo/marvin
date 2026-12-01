@@ -107,6 +107,10 @@ their `generated` rule, marked "confirm", never applied silently (some are delib
 - Risk: a template encodes an assumption that is wrong for one project. Mitigated by R5/R6 (nothing is switched on
   without a real passing run) and by the dry-run diff.
 
+## Stale (refreshed 2026-12-01)
+
+This ADR describes project readiness checking in the Health panel. It has been superseded by the Workshop tab's equivalent: the Projects readiness chips and status in Workshop ▸ Projects (ticket #864). The readiness logic stays the same; the presentation moved from Health to Workshop to reflect the split: Vitals shows system health (whether MARVIN can work), Workshop shows project status (which projects are ready, waiting, or stalled).
+
 ## Tasks
 
 Filed 2026-10-06 as tracer-bullet slices (test-first, each shippable on its own):

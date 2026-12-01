@@ -51,3 +51,7 @@ The machinery was duplicated too: 3–4 ways to send a notification (`notify.py`
 - The registry can drift from reality. Tests check that every loop's job is a known job and that every field parses,
   and the panel shows "not wired" instead of guessing.
 - Moving the remaining 7 piles is Phase 2 work. Until each one moves, its old file and parser stay.
+
+## Amendment (2026-11-09)
+
+Decision 6 is updated: pipeline loops also show in the Workshop's pipeline line. Vitals' Loops view shows stalled loops (the broken/not-wired ones); Workshop ▸ Now shows running work and pipeline progress (which loops are open). This reflects the split: Vitals answers "is the system able?", Workshop answers "what is the work?"

@@ -30,3 +30,7 @@ own page already); Docs is a tab of its own.
 - A ticket that is ready but not in the strip is explained elsewhere (blocked, claimed, pinned, work already exists);
   the strip shows only what would run.
 - When parallel dispatch (ADR 0052) lands, the strip's "next" marker becomes "next N".
+
+## Stale (refreshed 2026-12-01)
+
+This ADR describes the Activity tab's "Next up" queue. It has been superseded by the Workshop tab's equivalent: the "Up next" queue in Workshop ▸ Up next (ticket #862). Activity is retired; see that ticket for the current design.

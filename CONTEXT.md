@@ -515,10 +515,10 @@ ever been closed unmerged. Gil approves almost everything; the wait is the cost.
   tap, with the reason.
 - **ROI** (for MARVIN): measured by the north stars, as Independence and Flow over time, not as a separate hours
   ratio.
-- **Monitored system**: MARVIN, plus anything MARVIN is connected to: work MARVIN does on a project (its
-  pipeline, agents and helpers), and products MARVIN runs or keeps updated (the portfolio site, whose purpose is to
+- **Monitored system** (amended 2026-11-09): MARVIN, plus anything MARVIN is connected to: work MARVIN does on a project (its
+  pipeline, running agents and helpers), and products MARVIN runs or keeps updated (the portfolio site, whose purpose is to
   stay current with what we're working on). A product that runs on its own with no tie to MARVIN is *not* one:
-  the Seal Speak app itself isn't watched, but the agents working on Seal Speak are.
+  the Seal Speak app itself isn't watched, but the agents working on Seal Speak are. Work appears in Workshop (the boards, running items, pipeline progress); the machinery that runs it appears in Vitals (capacity, health, stalled loops).
 - **Purpose (of a monitored system)**: the one job it exists to do, stated as a signal that can be measured, e.g.
   the portfolio site's "every active project's page reflects work merged in the last 30 days".
 - **Missed purpose**: a monitored system that is running without errors but not doing its job. Vitals shows it in
@@ -542,18 +542,17 @@ ever been closed unmerged. Gil approves almost everything; the wait is the cost.
 - **Worker**: anything that does work on a project while it runs: a chat helper, a pipeline builder for a ticket, an
   agent a session spawned, a scheduled job. Different from the **Autonomous Agents** branch of today's map, which is
   only the scheduled jobs.
-- **Worker lifecycle on the map**: a worker shows only while it runs. One that finishes cleanly leaves at once (its
-  history is in Activity). One that dies stays red until a retry passes, its ticket closes or its PR merges, or Gil
+- **Worker lifecycle on the map** (amended 2026-11-09): a worker shows only while it runs. One that finishes cleanly leaves at once (its
+  history is in Workshop). One that dies stays red until a retry passes, its ticket closes or its PR merges, or Gil
   dismisses it: the map shows what is actually unresolved, never settled history. Scheduled jobs follow
-  the same rule: visible while running, red if they failed, otherwise not shown. Nothing fades.
+  the same rule: visible while running, red if they failed, otherwise not shown. Nothing fades. Stuck workers appear red at 45 min (amber at 15) on the map and appear in Vitals ▸ Stuck. Unreachable workers stay grey.
 - **The map as background**: the live map is the backdrop of MARVIN, not a page you open. The desktop wallpaper and
   the dashboard show the same map, kept identical, and Vitals sits on top of it.
 - **Map colour**: each region and the Work half has its own clearly different hue, so a colour says what a part is
   without a legend. Red (failure) and amber (missed purpose) are reserved. Brightness shows activity.
   **Shape** is a second cue for every part (what kind of thing it is), whatever the colour, because it reads
   faster.
-- **Vitals tab layout**: a verdict line (healthy or how many things need Gil, Independence, Flow) and a "what needs
-  you" column, worst first, with the live map. Whether the column sits over the map or below it is still open.
+- **Vitals tab layout** (amended 2026-11-09): a verdict line (healthy or how many things need Gil, Independence, Flow) showing system capacity and health. Machine columns show per-Mac load and slot availability. Stuck loops appear in a "Stuck" panel showing what is not closing. The live map behind it shows the machinery (Body) and unreachable work (gray Work nodes—not hearing from it). Workshop ▸ Now shows running items and pipeline progress; Vitals shows whether the system can work.
 - **Leaf node**: the outermost parts on the map (files, functions, sub-agents). They light when touched, the same as
   any other part.
 - **Listening sign**: the map's mark that it is still hearing from the parts that report to it. When a producer
@@ -585,10 +584,10 @@ ever been closed unmerged. Gil approves almost everything; the wait is the cost.
   open. In the bar: this Mac's CPU and GPU as two tiny live bars and a dot in the Vitals verdict colour. Clicked:
   every Mac's CPU, GPU, memory and thermal, its top processes, any Mac asleep or gone quiet, and a way into Vitals.
   It reads the same numbers as Vitals, so the two never disagree.
-- **Dead and stuck** (of a worker): **dead** means its process ended without finishing; it is red at once. **Stuck**
+- **Dead and stuck** (of a worker, amended 2026-11-09): **dead** means its process ended without finishing; it is red at once. **Stuck**
   means alive but with no **progress** (its log or transcript grew, a commit landed, it moved stage) for longer than
   its limit: a builder or chat helper 15 min (amber) and 45 min (red), a spawned agent 10 and 30, a scheduled job 3x
-  and 6x its usual run. **Can't tell** (its Mac is asleep or out of reach) is grey, never red.
+  and 6x its usual run. **Can't tell** (its Mac is asleep or out of reach) is grey, never red. Stuck **loops** show in Vitals ▸ Stuck; stuck **running items** show in Workshop ▸ Now, flagged for attention.
 - **Progress check**: when a worker reaches a limit, MARVIN looks at it before calling it stuck (is it running tests,
   using CPU, talking to the network). If it is really working, it goes back to green and its limit starts again. A check can reset a worker at most
   twice without real progress; the third time it goes amber anyway ("busy but not advancing").
@@ -1094,11 +1093,8 @@ nothing connected them. "Where things are" was only the tidy agent's file-filing
   rebases in marvin's checkout and runs marvin's pytest/vitest. Other projects show "Review on GitHub"
   until each has its own merge profile (open work: a per-project merge profile; clarity-captions is Swift).
   Found on first run: 4 finance-os PRs (#7-#10) had been invisible because only marvin was listed.
-- **Where things live (decided 2026-10-05, Gil's call)**: the **Activity** tab is the project boards and
-  nothing else. A ticket's pipeline history (stage by stage, machine, cost) is the drill-down you click into
-  on its card; the old standalone "Pipeline log" list is retired. Everything about the *machinery* lives in
-  the **Health** tab, in three views: Checks, **Autonomous agents**, **Tool & skill usage**.
-- **Autonomous agents** (Health): every launchd agent on the machine (schedule, running now/pid, last exit)
+- **Where things live (decided 2026-10-05, amended 2026-11-09)**: the **Workshop** tab is the project boards, running work, and pipeline progress. The **Vitals** tab shows the machinery (what MARVIN is made of): whether the system can work at all (machines awake/asleep/load, helper health, loops closing). Activity is retired (it was the old project-boards-only tab). Everything about *capacity and health* lives in **Vitals**, in three views: Health (machinery status, stalled loops), **Autonomous agents**, **Tool & skill usage**. A ticket's pipeline history is the drill-down on its card in Workshop.
+- **Autonomous agents** (Vitals): every launchd agent on the machine (schedule, running now/pid, last exit)
   joined with what it reports about itself. `lib/job_events.py` is the run log for non-ticket jobs (the sibling
   of `ticket_stages`): `@job_events.reported(name)` on a script's entry point records start, steps
   (`job_events.step(...)` from anywhere) and outcome, rewritten after every step, last 20 runs per job in
@@ -1499,11 +1495,11 @@ Status, corrected 2026-10-26 (marvin#699):
 `lib/ticket_evidence.py` checks git/PR facts before `ticket_pipeline` dispatches: an open PR, a `pipeline/*` branch or a `refs/rescue/*` ref means **in-flight**; commits on the base branch mentioning `#N` means **looks-done**. Either one removes the ticket from dispatch (logged `skip repo#N`). Unreadable facts fall back to dispatching, so a gh hiccup never stalls the pipeline. The same evidence is shown on Activity cards (`ticket_evidence.py report <repo>` -> `getEvidence` in boards.js, cached 5 min): a chip, and a ready/backlog card's reason says work already exists. A commit that merely *mentions* #N can be a false positive (e.g. a baseline-metrics commit), so it is worded "commit mentions this", never "done".
 
 
-## Device columns on Activity (2026-10-05)
+## Device columns: capacity view in Vitals (2026-10-05; Amendment 2026-11-09)
 
-`lib/device_status.py` gives one row per device in `marvin-network.json`: idle / busy (task) / unreachable. It reuses task_dispatch's readers, but a failed SSH read is *unreachable*, not idle (task_dispatch's own reader treats failure as idle, which is right for picking a machine and wrong for a status view). The dashboard shows them above the boards (`DeviceColumns.jsx`, cached 8s); this machine's column embeds `DispatchStatusBadge`. Closes #115 and #117.
+`lib/device_status.py` gives one row per device in `marvin-network.json`: idle / busy (task) / unreachable. It reuses task_dispatch's readers, but a failed SSH read is *unreachable*, not idle (task_dispatch's own reader treats failure as idle, which is right for picking a machine and wrong for a status view). These columns originally appeared in Activity, but now live in **Vitals**, where they show machine capacity (slot availability, awake/asleep) rather than the work being done. The capacity view is in `DeviceColumns.jsx` (cached 8s); this machine's column embeds `DispatchStatusBadge`. Closes #115 and #117. See ticket #861 for the move to Vitals.
 
-## Chat helpers in Activity (2026-10-22, #612)
+## Chat helpers: running work and helper health in Workshop (2026-10-22, #612; Amendment 2026-11-09)
 
 Helpers a person's chat starts with the Agent tool showed nowhere ("where is the investigation running?"). Now each one is a
 run log in the jobs folder (`lib/chat_helpers.py`, `~/.claude/logs/jobs/helper-<agent id>.json`, the `job_events` format plus
@@ -1513,19 +1509,16 @@ in `marvin_hooks.HOOKS`, 5 s cap there and 3 s inside the script): SubagentStart
 tickets/PRs its report names, derived from the text; failed if there is no result). Hooks are used, not transcript scans: they are
 the event. No per-tool heartbeat (it would cost a process on every tool call in every chat): a helper killed mid-run is
 "stopped unexpectedly" once its own transcript has been quiet 15 min, decided when the log is read. Newest 30 kept per Mac
-(~2 KB each); a running one is never pruned. Activity lists them under the device columns with Health's agent card, unchanged
-except a "Done" state and the ticket chip Markdown uses; they are not counted among Health's agents. The other Mac's come from
-its webhook server's `GET /helpers` (the `/sessions` channel, #331), read through a 10 s cache with a 30 s backstop, since that
-Mac has no push channel. Gil applies the hooks on each Mac with `marvin_hooks.py install`.
+(~2 KB each); a running one is never pruned. These helpers now appear in **Workshop** (not Activity), showing running work and each helper's health (running / stopped unexpectedly) alongside the items they're working on. The other Mac's helpers come from its webhook server's `GET /helpers` (the `/sessions` channel, #331), read through a 10 s cache with a 30 s backstop, since that Mac has no push channel. Gil applies the hooks on each Mac with `marvin_hooks.py install`. See ticket #861 for the move to Workshop.
 
-## Project goals on the boards and in Activity (2026-10-26, #625's progress strip)
+## Project goals on the boards and in Workshop (2026-10-26, #625's progress strip; Amendment 2026-11-09)
 
 - Every project profile (`instance/config/projects/<repo>.json`, ADR 0071) carries `goal`, `signals` ([{name, better:
   up|down}]), optional `status` (active | parked | done (handed off) | archived) and `goal_set`, set by Gil 2026-10-26.
 - **Board top**: "Goal: …" under the project name, then one chip per signal ("name ↑/↓  —"). No project goal → its
-  status (Parked / Done / Archived) instead. **Activity ▸ Projects**: one row per active project (name, first clause of
+  status (Parked / Done / Archived) instead. **Workshop ▸ Projects**: one row per active project (name, first clause of
   the goal with the full goal as tooltip, signals as "name —", and moving / stuck); parked, done and archived collapse
-  into "N parked or done". Tapping a row opens that board.
+  into "N parked or done". Tapping a row opens that board. Activity's Projects section is retired.
 - **Moving** = that repo's PRs merged in the last 7 days (the Merged view's saved list plus the merge server's own
   record, deduped by URL). **Stuck** = open `hold` tickets + needs-you tickets (the boards' overview) + looping tickets
   (planned 3+ times in 24 h, from the local stage logs); "held" when every stuck ticket is on hold. Signals are not
