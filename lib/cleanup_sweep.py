@@ -260,18 +260,34 @@ def trim_aerial_videos(folder: Path | None = None) -> int:
 
 def pytest_temp_roots() -> list[Path]:
     """The temp folders pytest-of-<user> can live in on this Mac: $TMPDIR (what pytest uses), macOS's per-user temp
-    folder (launchd jobs may run with a different $TMPDIR), and /tmp. TMP_ROOTS overrides (tests)."""
+    folder (launchd jobs may run with a different $TMPDIR), /tmp, and the resolved HDD temp root if the drive is available.
+    TMP_ROOTS overrides (tests)."""
+    cands: list[Path] = []
     if TMP_ROOTS is not None:
-        return list(TMP_ROOTS)
-    import tempfile
-    cands = [Path(tempfile.gettempdir())]
-    try:
-        darwin = os.confstr("CS_DARWIN_USER_TEMP_DIR")
-        if darwin:
-            cands.append(Path(darwin))
-    except (ValueError, OSError, AttributeError):
-        pass
-    cands.append(Path("/tmp"))
+        cands = list(TMP_ROOTS)
+    else:
+        import tempfile
+        cands = [Path(tempfile.gettempdir())]
+        try:
+            darwin = os.confstr("CS_DARWIN_USER_TEMP_DIR")
+            if darwin:
+                cands.append(Path(darwin))
+        except (ValueError, OSError, AttributeError):
+            pass
+        cands.append(Path("/tmp"))
+        try:
+            import build_cache_roots
+            hdd_tmp, _ = build_cache_roots.resolve(
+                "tmp",
+                "temp",
+                default_ssd_path=Path.home() / ".cache" / "build-tmp",
+                replacement_cost="disposable",
+                source_of_truth="MARVIN pytest temp (nightly sweep)",
+            )
+            if hdd_tmp not in cands:
+                cands.append(hdd_tmp)
+        except Exception:  # noqa: BLE001
+            pass
     out: list[Path] = []
     for c in cands:
         try:
@@ -1005,6 +1021,12 @@ def run_daily_sweep(
     try:
         import disk_trim as dt  # noqa: E402
         dt.trim_with_logging(dry_run=False)
+    except Exception:
+        pass
+
+    try:
+        import build_cache_roots as bcr  # noqa: E402
+        bcr.record_in_catalog()
     except Exception:
         pass
 

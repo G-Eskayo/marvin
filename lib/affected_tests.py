@@ -182,6 +182,9 @@ def main(argv: list[str]) -> int:
         return 2
     cmd, env = plan(repo, os.environ.get("MARVIN_BASE") or None)
     import cleanup_sweep
+    import build_cache_roots
+    build_env = build_cache_roots.build_env_for_cache_roots()
+    env.update(build_env)
     try:
         with cleanup_sweep.disposable_basetemp() as basetemp_args:
             code = subprocess.run(cmd + basetemp_args, cwd=repo, env=env).returncode

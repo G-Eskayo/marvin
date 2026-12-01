@@ -124,9 +124,11 @@ def run_rule_tests(repo: Path, full: bool = False) -> tuple[bool, str]:
     if not nodes:
         return True, "no rule tests in this repo"
     import cleanup_sweep
+    import build_cache_roots
+    build_env = build_cache_roots.build_env_for_cache_roots()
     with cleanup_sweep.disposable_basetemp() as basetemp_args:
         p = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", *nodes, *basetemp_args], cwd=repo,
-                           capture_output=True, text=True, timeout=300)
+                           capture_output=True, text=True, timeout=300, env={**os.environ, **build_env})
     return p.returncode == 0, (p.stdout + p.stderr)[-4000:]
 
 

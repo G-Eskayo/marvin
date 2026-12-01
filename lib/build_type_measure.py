@@ -192,7 +192,11 @@ def measure(worktree_path: Path) -> dict:
     nothing to run: a crash is an error, not a zero. Raises TestTimedOut if a
     suite exceeded its timeout."""
     import cleanup_sweep
+    import build_cache_roots
+    import os
 
+    build_env = build_cache_roots.build_env_for_cache_roots()
+    env = {**os.environ, **build_env}
     commands = _measure_commands(worktree_path)
     if len(commands) > 1:
         _ensure_dashboard_deps(worktree_path)
@@ -203,9 +207,9 @@ def measure(worktree_path: Path) -> dict:
         if label == "pytest":
             with cleanup_sweep.disposable_basetemp() as basetemp_args:
                 parsed = capture_test_results(worktree_path, command + basetemp_args,
-                                              timeout_s=suite_timeout(worktree_path, label))
+                                              timeout_s=suite_timeout(worktree_path, label), env=env)
         else:
-            parsed = capture_test_results(worktree_path, command, timeout_s=suite_timeout(worktree_path, label))
+            parsed = capture_test_results(worktree_path, command, timeout_s=suite_timeout(worktree_path, label), env=build_env)
         if parsed.get("passed") is None and parsed.get("failed") is None:
             tail = parsed.get("output_tail") or ""
             if not any(marker in tail.lower() for marker in _NO_TESTS_MARKERS):

@@ -2077,6 +2077,7 @@ runs no merge or test of its own and its memory is normal).
   lost catalog is rebuilt from the drive.
 - **Leftovers**: what git ignores in a worktree (build output, node_modules, caches, downloaded models). It's the only
   part of a worktree that goes to the drive: code comes back from GitHub, and uncommitted edits never leave the SSD.
+- **Build cache roots** (marvin#1455): live cache/temp directories that absorb churn during test runs (pytest basetemps, pip cache, Hugging Face models, temp files). `lib/build_cache_roots.py` resolves each one to HDD or SSD based on drive availability, free space (≥20 GB), and speed (>10% slower → SSD). Recorded once per night to the location catalog. **TCC limitation** (2026-11-30): only the venv Python has "Removable Volumes" access to the drive; npm, Xcode, and shell scripts are blocked. So three items can move to the drive today (pytest temp, pip cache, Hugging Face models), while npm cache and Xcode's build temp stay on the SSD until a fresh grant is issued in System Settings. See `lib/build_cache_roots.resolve()` for the opt-in API and `cleanup_sweep.pytest_temp_roots()` for the nightly collection entry point.
 
 ## Stamped copies (marvin#1223, decided with Gil 2026-11-09)
 

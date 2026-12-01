@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import fcntl
 import json
+import os
 import re
 import subprocess
 import sys
@@ -97,9 +98,11 @@ def _run_suite_in_slot() -> tuple[bool, list[str], str, list[dict]]:
         subprocess.run(["git", "worktree", "add", "-q", "--detach", tmp, "origin/main"], cwd=REPO_DIR, check=True, capture_output=True, timeout=120)
         # Niced: a background backstop must not starve the merge gate or Gil's own work (marvin#457).
         import cleanup_sweep
+        import build_cache_roots
+        build_env = build_cache_roots.build_env_for_cache_roots()
         with cleanup_sweep.disposable_basetemp() as basetemp_args:
             p = subprocess.run(["nice", "-n", "10", str(VENV_PY), "-m", "pytest", "lib/tests", "-q", "-p", "no:cacheprovider",
-                                *parallel_args(), *basetemp_args], cwd=tmp, capture_output=True, text=True, timeout=1800)
+                                *parallel_args(), *basetemp_args], cwd=tmp, capture_output=True, text=True, timeout=1800, env={**os.environ, **build_env})
         last = [l for l in p.stdout.strip().splitlines() if l.strip()][-1:] or [""]
         ok, failed, outside = verdict(p.returncode, p.stdout)
         return ok, failed, last[0].strip(" ="), outside

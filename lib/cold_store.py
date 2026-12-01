@@ -951,8 +951,8 @@ class Drive:
 
     def reconcile(self) -> dict:
         """The catalog against the drive: rebuild a lost catalog from the drive's copy (M15), remove half-written
-        temp files (M14), mark archives deleted by hand as missing (M6), list archives with no record (never
-        deleted: they aren't ours to judge)."""
+        temp files (M14), mark archives deleted by hand as missing (M6), list archives and build-cache entries
+        with no record (never deleted: they aren't ours to judge)."""
         self._connected()
         out = {"rebuilt": 0, "temp_removed": [], "missing": [], "orphans": []}
         for p in sorted(self.root.rglob("*.partial")):
@@ -968,6 +968,16 @@ class Drive:
         known = {r["location"] for r in records}
         out["orphans"] = sorted(str(p.relative_to(self.root)) for p in self.root.rglob("*.tar.zst")
                                 if str(p.relative_to(self.root)) not in known)
+        try:
+            build_cache = self.root / "build-cache"
+            if build_cache.is_dir():
+                for p in sorted(build_cache.iterdir()):
+                    if p.is_dir():
+                        rel = str(p.relative_to(self.root))
+                        if rel not in known:
+                            out["orphans"].append(rel)
+        except (OSError, ValueError):
+            pass
         self.catalog.copy_to(self.drive_catalog.path)
         return out
 

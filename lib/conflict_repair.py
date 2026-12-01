@@ -113,8 +113,10 @@ def default_tests(repo: str, cwd: str, changed: list[str]) -> tuple[bool, str]:
     """The merge gate's tests: marvin = pytest (+ vitest when the PR touches dashboard/); others = their profile's verify."""
     try:
         if repo.lower() == MARVIN.lower():
-            env = {**os.environ, "MARVIN_MERGE_GATE": "1"}
             import cleanup_sweep
+            import build_cache_roots
+            build_env = build_cache_roots.build_env_for_cache_roots()
+            env = {**os.environ, **build_env, "MARVIN_MERGE_GATE": "1"}
             with cleanup_sweep.disposable_basetemp() as basetemp_args:
                 p = subprocess.run([VENV_PYTHON, "-m", "pytest", "-q", "-p", "no:cacheprovider", *basetemp_args], cwd=cwd, env=env,
                                    capture_output=True, text=True, timeout=TEST_TIMEOUT_S)
