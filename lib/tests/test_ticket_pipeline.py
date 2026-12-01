@@ -1600,19 +1600,34 @@ def test_two_concurrent_scans_dispatch_a_ticket_only_once(monkeypatch, tmp_path)
     assert len(dispatches) == 1, f"Dispatch happened {len(dispatches)} times, expected 1"
 
 
-# Research tickets (Gil 2026-10-09): one at a time, only when no build work is waiting.
-def test_research_waits_while_any_build_ticket_is_ready():
+# Research tickets (Gil 2026-12-01, #1470): their own lane, one at a time, next to build work.
+def test_research_goes_first_next_to_builds_when_none_is_running():
     issues = [_issue(1, "2026-01-01T00:00:00Z", labels=["ready-for-agent", "research"]),
-              _issue(2, "2026-01-02T00:00:00Z", labels=["ready-for-agent"])]
+              _issue(2, "2026-01-02T00:00:00Z", labels=["ready-for-agent"]),
+              _issue(3, "2026-01-03T00:00:00Z", labels=["ready-for-agent", "research"]),
+              _issue(4, "2026-01-04T00:00:00Z", labels=["ready-for-agent"])]
+    assert [i["number"] for i in tp._unclaimed_ready_tickets(issues=issues)] == [1, 2, 4]
+
+
+def test_a_running_research_ticket_holds_back_more_research_but_not_builds():
+    issues = [_issue(1, "2026-01-01T00:00:00Z", labels=["ready-for-agent", "research"]),
+              _issue(2, "2026-01-02T00:00:00Z", labels=["ready-for-agent"]),
+              _issue(5, "2026-01-05T00:00:00Z", labels=["ready-for-agent", "research", "claimed:mac-mini"])]
     assert [i["number"] for i in tp._unclaimed_ready_tickets(issues=issues)] == [2]
 
 
-def test_research_runs_when_nothing_else_is_ready_one_at_a_time():
+def test_research_alone_runs_one_at_a_time():
     issues = [_issue(1, "2026-01-01T00:00:00Z", labels=["ready-for-agent", "research"]),
               _issue(3, "2026-01-03T00:00:00Z", labels=["ready-for-agent", "research"])]
     assert [i["number"] for i in tp._unclaimed_ready_tickets(issues=issues)] == [1]
     running = issues + [_issue(5, "2026-01-05T00:00:00Z", labels=["ready-for-agent", "research", "claimed:mac-mini"])]
     assert tp._unclaimed_ready_tickets(issues=running) == []
+
+
+def test_held_research_is_never_offered_even_with_its_own_lane():
+    issues = [_issue(1, "2026-01-01T00:00:00Z", labels=["ready-for-agent", "research", "held"]),
+              _issue(2, "2026-01-02T00:00:00Z", labels=["ready-for-agent"])]
+    assert [i["number"] for i in tp._unclaimed_ready_tickets(issues=issues)] == [2]
 
 
 def test_a_ticket_on_hold_is_never_dispatched():
