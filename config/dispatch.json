@@ -3,7 +3,7 @@
   "max_total": 4,
   "max_per_project": 4,
   "machine_slots": {
-    "mac-mini-1": 2,
+    "mac-mini-1": 1,
     "macbook-pro-1": 2
   },
   "credit_slots": {
