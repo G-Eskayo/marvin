@@ -47,7 +47,8 @@ class _Run:
         self._job = job
         self._label = label
         self.record = {"id": uuid.uuid4().hex[:8], "status": "running", "started_at": _now().isoformat(),
-                       "finished_at": None, "steps": [], "summary": "", "error": ""}
+                       "finished_at": None, "steps": [], "summary": "", "error": "",
+                       "peak_rss_bytes": None, "cpu_time_s": None, "wall_time_s": None}
         self._ok = True
         self._failed = ""
         self._blocked = ""
@@ -98,6 +99,12 @@ class _Run:
 
     def summary(self, text: str) -> None:
         self._mutate(lambda r: r.update(summary=text))
+
+    def resources(self, peak_rss_bytes: int | None = None, cpu_time_s: float | None = None,
+                  wall_time_s: float | None = None) -> None:
+        def apply(r):
+            r.update(peak_rss_bytes=peak_rss_bytes, cpu_time_s=cpu_time_s, wall_time_s=wall_time_s)
+        self._mutate(apply)
 
     def _finish(self, status: str, error: str = "") -> None:
         self._mutate(lambda r: r.update(status=status, finished_at=_now().isoformat(), error=error))

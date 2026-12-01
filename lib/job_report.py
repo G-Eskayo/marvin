@@ -17,7 +17,9 @@ Complexity: O(output lines), streamed (one thread per stream); memory holds only
 """
 from __future__ import annotations
 
+import json
 import re
+import resource
 import subprocess
 import sys
 import threading
@@ -25,6 +27,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import job_events  # noqa: E402
+import job_reservations  # noqa: E402
 
 JOB_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
 REFUSING_RE = re.compile(r"^\s*(\S+\s+)?REFUSING\b")
@@ -59,25 +62,73 @@ def run(job: str, command: list[str], label: str | None = None, directory: Path 
             print(f"job_report: could not start {command[0]}: {exc}", file=sys.stderr)
             return 127
 
-        def pump(src, dst):
-            for line in src:
-                dst.write(line)
-                dst.flush()
-                if line.strip():
-                    seen["last"] = line.strip()[:200]
-                seen["reason"] = seen["reason"] or failure_in(line)
+        lease = None
+        try:
+            # Calculate resource needs from job history or override
+            needs_dict = {"memory_mb": 2048, "duration_s": 3600}  # defaults
+            try:
+                # Check job catalog for override
+                import job_catalog
+                job_config = job_catalog.JOBS.get(job, {})
+                override = job_config.get("needs_override")
+                if override:
+                    needs_dict = job_reservations.needs(job, [], override=override)
+                else:
+                    # Load job history and calculate needs
+                    try:
+                        history_file = job_events.JOBS_DIR / f"{job}.json"
+                        if history_file.exists():
+                            doc = json.loads(history_file.read_text())
+                            runs = doc.get("runs", [])
+                            needs_dict = job_reservations.needs(job, runs)
+                    except Exception:
+                        pass  # Use defaults if we can't load history
+            except Exception:
+                pass  # Use defaults if job_catalog is unavailable
 
-        side = threading.Thread(target=pump, args=(proc.stderr, err or sys.stderr), daemon=True)
-        side.start()
-        pump(proc.stdout, out)
-        side.join()
-        reason, last = seen["reason"], seen["last"]
-        rc = proc.wait()
-        if rc != 0:
-            rec.fail(f"exited with status {rc}" + (f": {last}" if last else ""))
-        elif reason:
-            rec.fail(reason)
-        rec.summary(last)
+            # Acquire a lease for this job (safe defaults, never blocks the run itself)
+            lease = job_reservations.acquire(job, needs_dict, proc.pid)
+
+            def pump(src, dst):
+                for line in src:
+                    dst.write(line)
+                    dst.flush()
+                    if line.strip():
+                        seen["last"] = line.strip()[:200]
+                    seen["reason"] = seen["reason"] or failure_in(line)
+
+            side = threading.Thread(target=pump, args=(proc.stderr, err or sys.stderr), daemon=True)
+            side.start()
+            pump(proc.stdout, out)
+            side.join()
+            reason, last = seen["reason"], seen["last"]
+            rc = proc.wait()
+
+            # Collect resource usage after process completes
+            try:
+                usage = resource.getrusage(resource.RUSAGE_CHILDREN)
+                # ru_maxrss is bytes on darwin, kB on Linux
+                peak_rss = usage.ru_maxrss * (1 if sys.platform == "darwin" else 1024)
+                cpu_time = usage.ru_utime + usage.ru_stime
+                # Wall time from job start to now
+                wall_time = None
+                if rec.record.get("started_at"):
+                    from datetime import datetime, timezone
+                    started = datetime.fromisoformat(rec.record["started_at"])
+                    wall_time = (datetime.now(timezone.utc) - started).total_seconds()
+                rec.resources(peak_rss_bytes=int(peak_rss), cpu_time_s=cpu_time, wall_time_s=wall_time)
+            except Exception:
+                pass  # Resource collection is best-effort
+
+            if rc != 0:
+                rec.fail(f"exited with status {rc}" + (f": {last}" if last else ""))
+            elif reason:
+                rec.fail(reason)
+            rec.summary(last)
+        finally:
+            if lease:
+                job_reservations.release(job)
+
     return rc if rc >= 0 else 128 - rc
 
 

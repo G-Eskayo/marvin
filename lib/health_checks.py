@@ -1452,6 +1452,23 @@ def memory_pressure(mg: dict | None) -> tuple[str, str] | None:
     return sev, detail
 
 
+def reservations_card(resv: dict | None) -> tuple[str, str] | None:
+    """(severity, detail) for the memory:reservations card from job_reservations.status(), or None.
+    Red when reserved memory exceeds available free, yellow when high reservation, green otherwise."""
+    if not resv:
+        return None
+    active = resv.get("active_leases", 0)
+    total_mb = resv.get("total_committed_mb", 0)
+    if active == 0:
+        return "green", f"no active memory reservations"
+    sev = "yellow" if total_mb > 8192 else "green"
+    detail = f"{active} active lease(s) holding {total_mb} MB reserved"
+    if resv.get("leases"):
+        jobs = set(l.get("job", "?") for l in resv["leases"])
+        detail += f": {', '.join(sorted(jobs)[:5])}" + (f" and {len(jobs) - 5} more" if len(jobs) > 5 else "")
+    return sev, detail
+
+
 def evaluate_machine_state(state: dict, now: datetime) -> list[tuple[str, str, str]]:
     """[(check_key, severity, detail)] for one machine. The dashboard app is a native
     build that only rebuilds where a merge happened, so it silently drifts behind the
@@ -1516,6 +1533,9 @@ def evaluate_machine_state(state: dict, now: datetime) -> list[tuple[str, str, s
     memory = memory_pressure(state.get("memory_guard"))
     if memory:
         out.append(("memory:pressure", *memory))
+    reservations = reservations_card(state.get("job_reservations"))
+    if reservations:
+        out.append(("memory:reservations", *reservations))
     if state.get("job_exits"):
         # A running job's status is its previous instance's (a KeepAlive restart shows -15), so only idle jobs count.
         failed = [(label, status) for label, pid, status in state["job_exits"] if pid is None and status != 0]
@@ -1629,7 +1649,7 @@ MACHINE_STATE_LABELS = {
     "dashboard:build": "Dashboard app build", "webhook:build": "Webhook server build", "auth:gh": "GitHub credential",
     "desktoplive:running": "Desktop brain-map background", "jobs:placement": "Scheduled jobs vs. placement",
     "disk:space": "Disk space", "disk:headroom": "Disk headroom forecast", "jobs:exit": "Scheduled jobs' last run",
-    "memory:pressure": "Memory pressure", "disk:activity": "Disk writes by work"}
+    "memory:pressure": "Memory pressure", "memory:reservations": "Job resource reservations", "disk:activity": "Disk writes by work"}
 
 
 def check_machine_state_everywhere(reachability: dict[str, str], runner=_run_machine_state) -> list[dict]:

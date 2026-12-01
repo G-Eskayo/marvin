@@ -130,9 +130,26 @@ def record(event: str, **fields) -> None:
 # ── the check ───────────────────────────────────────────────────────────────────────────────────────────────────
 
 def check(what: str, level=_READ, swap=_READ) -> dict:
-    """{"ok", "level", "swap_used", "message"}. Refuses only at warn or critical."""
+    """{"ok", "level", "swap_used", "message"}. Refuses only at warn or critical, or when
+    reserved memory would exceed free memory."""
     level = read_level() if level is _READ else level
     if level not in HIGH:
+        # Check if we have room for committed reservations
+        try:
+            import test_slot
+            free = test_slot.free_memory()
+            if free is not None:
+                try:
+                    import job_reservations
+                    committed = job_reservations.committed_bytes()
+                    if free - committed < test_slot.RESERVE:
+                        message = (f"The {machine_name()} has reserved memory that would exceed free space, so {what} waits. "
+                                 f"Nothing was stopped to make room. Free: {GB(free)}, Reserved: {GB(committed)}.")
+                        return {"ok": False, "level": level, "swap_used": None, "message": message}
+                except ImportError:
+                    pass
+        except (ImportError, TypeError):
+            pass
         return {"ok": True, "level": level, "swap_used": None, "message": ""}
     swap = read_swap_used() if swap is _READ else swap
     detail = f"Pressure: {level}" + (f", {GB(swap)} of swap in use." if swap else ".")

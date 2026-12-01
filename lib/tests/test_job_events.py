@@ -233,3 +233,32 @@ def test_a_blocked_run_is_not_an_error_log_entry(tmp_path, monkeypatch):
     with je.job_run("demo", directory=tmp_path) as run:
         run.block("no machine")
     assert seen == []   # the stall health check reports it, once, through the one alert path
+
+
+# ── resource tracking ──────────────────────────────────────────────────────────────
+
+def test_resources_are_recorded_when_called(tmp_path):
+    with je.job_run("demo", directory=tmp_path) as run:
+        run.resources(peak_rss_bytes=1024 * 1024, cpu_time_s=5.0, wall_time_s=10.0)
+    last = read(tmp_path)["runs"][-1]
+    assert last["peak_rss_bytes"] == 1024 * 1024
+    assert last["cpu_time_s"] == 5.0
+    assert last["wall_time_s"] == 10.0
+
+
+def test_resources_default_to_none(tmp_path):
+    with je.job_run("demo", directory=tmp_path) as run:
+        pass
+    last = read(tmp_path)["runs"][-1]
+    assert last["peak_rss_bytes"] is None
+    assert last["cpu_time_s"] is None
+    assert last["wall_time_s"] is None
+
+
+def test_resources_can_be_called_with_partial_values(tmp_path):
+    with je.job_run("demo", directory=tmp_path) as run:
+        run.resources(peak_rss_bytes=2048000)
+    last = read(tmp_path)["runs"][-1]
+    assert last["peak_rss_bytes"] == 2048000
+    assert last["cpu_time_s"] is None
+    assert last["wall_time_s"] is None

@@ -8,7 +8,9 @@ Every launchd job declares five things:
     reporter  who records its result, ideally the job itself when it happens
     healthy   what passing means for it, so red always comes with a reason
     consumer  who reads its output (Watts check: output nobody consumes fails)
-and optionally `review`: why a person should check whether its purpose is met.
+and optionally:
+    review    why a person should check whether its purpose is met
+    needs_override  {"memory_mb": int, "duration_s": float} to override auto-calculated resource needs
 
 The sweep never calls a job irrelevant or says to remove it (Gil, 2026-10-26). "Unused" usually means its purpose
 is unmet, not gone. It asks the question; the answer comes from the job's origin (ticket, ADR, plan): either its purpose
