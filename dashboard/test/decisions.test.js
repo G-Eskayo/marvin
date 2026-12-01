@@ -106,6 +106,37 @@ describe('parseDecisions', () => {
     const huge = SEAL + 'x\n'.repeat(200000)
     expect(parseDecisions(huge).questions).toHaveLength(4)
   })
+
+  it('detects the plan marker and sets the plan flag', () => {
+    const plan = SEAL.replace('<!-- marvin:decisions -->', '<!-- marvin:decisions plan -->')
+    expect(parseDecisions(SEAL).plan).toBe(false)
+    expect(parseDecisions(plan).plan).toBe(true)
+  })
+
+  it('marks options with the built marker', () => {
+    const built = SEAL.replace('- [ ] C: Belly slide & wave', '- [ ] C: Belly slide & wave (built here)')
+    const d = parseDecisions(built)
+    const belly = d.questions[0].options.find((o) => o.label.includes('Belly'))
+    expect(belly.built).toBe(true)
+    const clap = d.questions[0].options.find((o) => o.label.includes('Clap'))
+    expect(clap.built).toBe(false)
+  })
+
+  it('recognizes the built marker in various forms', () => {
+    const forms = [
+      { marker: '(built here)', expect: true },
+      { marker: '(built)', expect: true },
+      { marker: 'as built', expect: true },
+      { marker: '(Recommended, built here)', expect: true },
+      { marker: '(BUILT)', expect: true },
+      { marker: 'not built', expect: false }
+    ]
+    for (const { marker, expect: shouldMatch } of forms) {
+      const body = `<!-- marvin:decisions -->\n### q: Pick?\n- [ ] A ${marker}\n- [ ] B`
+      const d = parseDecisions(body)
+      expect(d.questions[0].options[0].built).toBe(shouldMatch)
+    }
+  })
 })
 
 describe('pending decisions', () => {
@@ -260,6 +291,30 @@ describe('assertDecisions (merge server)', () => {
   it('fails closed when GitHub cannot be asked', async () => {
     await expect(assertDecisions(PR, vi.fn().mockRejectedValue(new Error('boom')))).rejects.toMatchObject({ payload: { code: 'DECISIONS_UNCHECKED' } })
     await expect(assertDecisions(PR, vi.fn().mockResolvedValue({ stdout: 'not json' }))).rejects.toMatchObject({ payload: { code: 'DECISIONS_UNCHECKED' } })
+  })
+})
+
+describe('plan marker detection', () => {
+  it('distinguishes between regular and plan markers', () => {
+    const regular = parseDecisions(SEAL)
+    expect(regular.plan).toBe(false)
+
+    const plan = parseDecisions(SEAL.replace('<!-- marvin:decisions -->', '<!-- marvin:decisions plan -->'))
+    expect(plan.plan).toBe(true)
+  })
+
+  it('detects plan marker correctly even with text before and after', () => {
+    const body = `Some text above.
+
+## Decisions
+<!-- marvin:decisions plan -->
+### q: Question?
+- [ ] A
+- [ ] B
+
+More text below.`
+    const d = parseDecisions(body)
+    expect(d.plan).toBe(true)
   })
 })
 

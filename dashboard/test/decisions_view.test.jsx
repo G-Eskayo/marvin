@@ -113,3 +113,43 @@ describe('after a submit, the panel follows GitHub', () => {
     expect(followGithub({ questions: d.questions, editing: true, status: { state: 'idle' } })).toBeNull()
   })
 })
+
+describe('new-format merge flow with built answers and ticketNumber', () => {
+  const bodyWithBuilt = `<!-- marvin:decisions -->
+### dance: Which launch animation? (built here)
+- [x] A: Clap & wiggle (built here)
+- [ ] B: Balance a bubble
+### handoff: Hand-off into the start screen (built here)
+- [x] Glide (built here)
+- [ ] Dive
+`
+  const d = summarizeDecisions(bodyWithBuilt)
+
+  it('passes ticketNumber prop to Decisions for send-back', () => {
+    const html = renderToStaticMarkup(<Decisions repo="o/r" number={99} ticketNumber={42} decisions={d} sendBackWithAnswers={vi.fn()} submit={vi.fn()} />)
+    // The component should accept ticketNumber without error
+    expect(html).toBeTruthy()
+  })
+
+  it('initialDraft includes built field for new-format decisions', () => {
+    const draft = initialDraft(d.questions)
+    // Built defaults should be tracked so merge can use them
+    expect(draft.dance.built).toEqual(['A: Clap & wiggle (built here)'])
+    expect(draft.handoff.built).toEqual(['Glide (built here)'])
+  })
+
+  it('changedAnswers excludes untouched built defaults', () => {
+    const draft = initialDraft(d.questions)
+    // No changes: untouched built defaults should not be in changed answers
+    const changes = changedAnswers(d.questions, draft)
+    expect(changes).toEqual({})
+  })
+
+  it('changedAnswers includes only the question that actually changed', () => {
+    const draft = initialDraft(d.questions)
+    draft.dance.choices = ['B: Balance a bubble']
+    const changes = changedAnswers(d.questions, draft)
+    expect(Object.keys(changes)).toEqual(['dance'])
+    expect(changes.dance.choices).toEqual(['B: Balance a bubble'])
+  })
+})

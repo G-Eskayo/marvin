@@ -1,16 +1,19 @@
 import { useEffect, useState } from 'react'
 import { createPortal } from 'react-dom'
+import { decisionAction, canPress } from '../lib/decision_action.js'
 
 // The owner answers a PR's or ticket's Decisions section here (2026-10-09): big tappable options, a note per question,
 // and text boxes for written answers. Submitting writes the answers into the description on GitHub (decisions_submit.js)
 // and Approve unlocks once every required one is answered. Format: docs/agents/decisions-format.md.
 
-// What the form starts with: whatever the description already holds.
+// What the form starts with: whatever the description already holds. For new-format decisions with built markers,
+// also sets the built flag on each option so decisionAction can decide the button.
 export function initialDraft(questions) {
   return Object.fromEntries((questions || []).map((q) => [q.id, {
     choices: q.options.filter((o) => o.checked).map((o) => o.label),
     text: q.answer || '',
-    note: q.note || ''
+    note: q.note || '',
+    built: q.kind !== 'text' ? q.options.filter((o) => o.built).map((o) => o.label) : undefined
   }]))
 }
 
@@ -18,6 +21,15 @@ export function isDraftAnswered(q, d) {
   if (q.kind === 'text') return !!(d?.text || '').trim()
   const n = (d?.choices || []).length
   return q.kind === 'single' ? n === 1 : n >= 1
+}
+
+// Convert draft format to decisionAction format for new-format decisions
+export function draftToDecisionActionInput(questions, draft, notes) {
+  return {
+    decisions: questions,
+    picks: Object.fromEntries(questions.map((q) => [q.id, draft[q.id]?.choices || []])),
+    notes: notes || {}
+  }
 }
 
 export function missingRequired(questions, draft) {
@@ -81,20 +93,22 @@ function Question({ q, d, onChange, readOnly, refs = [], onSeeImage }) {
           {q.options.map((o) => {
             const on = d.choices.includes(o.label)
             return (
-              <button
-                key={o.label}
-                type="button"
-                role={q.kind === 'multi' ? 'checkbox' : 'radio'}
-                aria-checked={on}
-                disabled={readOnly}
-                onClick={() => onChange({ ...d, choices: toggleChoice(q, d.choices, o.label) })}
-                className={`min-h-[44px] rounded-xl border-2 px-4 py-2 text-left text-sm font-medium transition-transform active:scale-95 disabled:cursor-default ${
-                  on ? 'border-emerald-500 bg-emerald-500/15 text-emerald-200' : 'border-neutral-700 bg-neutral-900 text-neutral-200 hover:border-neutral-500'
-                } ${readOnly && !on ? 'opacity-40' : ''}`}
-              >
-                {on && <span aria-hidden="true" className="mr-1.5">✓</span>}
-                {o.label}
-              </button>
+              <div key={o.label} className="relative">
+                <button
+                  type="button"
+                  role={q.kind === 'multi' ? 'checkbox' : 'radio'}
+                  aria-checked={on}
+                  disabled={readOnly}
+                  onClick={() => onChange({ ...d, choices: toggleChoice(q, d.choices, o.label) })}
+                  className={`min-h-[44px] rounded-xl border-2 px-4 py-2 text-left text-sm font-medium transition-transform active:scale-95 disabled:cursor-default ${
+                    on ? 'border-emerald-500 bg-emerald-500/15 text-emerald-200' : 'border-neutral-700 bg-neutral-900 text-neutral-200 hover:border-neutral-500'
+                  } ${readOnly && !on ? 'opacity-40' : ''}`}
+                >
+                  {on && <span aria-hidden="true" className="mr-1.5">✓</span>}
+                  {o.label}
+                </button>
+                {o.built && <span className="absolute -top-2 -right-2 inline-block rounded-full bg-emerald-600 px-2 py-0.5 text-[10px] font-semibold text-white">Built</span>}
+              </div>
             )
           })}
         </div>
@@ -137,11 +151,12 @@ export function followGithub({ questions, editing, status }) {
 
 // `submitSlot` (the Workshop item page's next-step bar, #863): an element the Submit button renders into instead of the
 // panel's foot. The same button and the same rules; only where it sits changes.
-export default function Decisions({ repo, number, decisions, onSubmitted, refsFor = () => [], onSeeImage, submitSlot = null, submit = (p) => window.api.decisions.submit(p), onRecorded = (cb) => window.api.decisions.onRecorded?.(cb) }) {
+export default function Decisions({ repo, number, decisions, ticketNumber, onSubmitted, refsFor = () => [], onSeeImage, submitSlot = null, submit = (p) => window.api.decisions.submit(p), onRecorded = (cb) => window.api.decisions.onRecorded?.(cb), sendBackWithAnswers = (p) => window.api.decisions.sendBackWithAnswers?.(p) }) {
   const questions = decisions?.questions || []
+  const isNewFormat = decisions?.plan || questions.some((q) => q.options?.some?.((o) => o.built))
   const [draft, setDraft] = useState(() => initialDraft(questions))
   const [editing, setEditing] = useState(() => (decisions?.pending || []).length > 0)
-  const [status, setStatus] = useState({ state: 'idle' }) // idle | saving | saved | error
+  const [status, setStatus] = useState({ state: 'idle' }) // idle | saving | saved | error | sending | merge-failed
   // Local-first: the answers show as soon as GitHub accepted the edit; the record comment lands a moment later.
   const sig = answersSignature(questions)
   useEffect(() => {
@@ -161,6 +176,20 @@ export default function Decisions({ repo, number, decisions, onSubmitted, refsFo
   const dirty = Object.keys(changes).length > 0
   const pendingNow = decisions.pending || []
 
+  // For new-format: use decisionAction to determine button state
+  const decisionState = isNewFormat ? decisionAction({
+    decisions: questions,
+    picks: Object.fromEntries(questions.map((q) => {
+      const d = draft[q.id] || {}
+      // Text questions store answer in .text, choice questions in .choices
+      return [q.id, q.kind === 'text' ? (d.text || '') : (d.choices || [])]
+    })),
+    notes: Object.fromEntries(questions.map((q) => [q.id, draft[q.id]?.note || ''])),
+    plan: decisions.plan || false,
+    status: status.state === 'sending' ? 'sending' : status.state === 'merge-failed' ? 'merge-failed' : 'idle',
+    failure: status.failure
+  }) : null
+
   async function onSubmit() {
     setStatus({ state: 'saving' })
     try {
@@ -174,7 +203,78 @@ export default function Decisions({ repo, number, decisions, onSubmitted, refsFo
     }
   }
 
-  const submitButton = (
+  async function onDecisionAction(action) {
+    if (!canPress(decisionState)) return
+    if (action === 'merge') {
+      // Merge requires both unsent built defaults and changed answers
+      const allAnswers = { ...Object.fromEntries(decisionState.unsent.map((qid) => [qid, decisionState.picks[qid] ? { choices: decisionState.picks[qid] } : {}])), ...changes }
+      setStatus({ state: 'sending' })
+      try {
+        const r = await submit({ repo, number, answers: allAnswers })
+        const out = submitOutcome(r)
+        setStatus(out.status)
+        setEditing(out.editing)
+        onSubmitted?.(r)
+        // After successful submit and answers saved, trigger the approve & merge action
+        if (out.status?.state === 'saved' && number && repo) {
+          try {
+            setStatus({ state: 'merge-failed' })
+            await window.api.mr?.approve?.({ number: Number(number), url: `https://github.com/${repo}/pull/${number}` })
+            setStatus({ state: 'saved', result: { ...out.status.result, merged: true } })
+          } catch (approveErr) {
+            setStatus({ state: 'merge-failed', failure: String(approveErr?.message || approveErr) })
+          }
+        }
+      } catch (err) {
+        setStatus({ state: 'error', message: String(err?.message || err).replace(/^Error invoking remote method '[^']+': (Error: )?/, '') })
+      }
+    } else if (action === 'send-back') {
+      setStatus({ state: 'sending' })
+      try {
+        await sendBackWithAnswers({ repo, number, answers: changes, prUrl: `https://github.com/${repo}/pull/${number}`, ticketNumber: ticketNumber || null })
+        setStatus({ state: 'saved', result: { commentUrl: null } })
+      } catch (err) {
+        setStatus({ state: 'error', message: String(err?.message || err).replace(/^Error invoking remote method '[^']+': (Error: )?/, '') })
+      }
+    } else if (action === 'send') {
+      setStatus({ state: 'sending' })
+      try {
+        const r = await submit({ repo, number, answers: changes })
+        const out = submitOutcome(r)
+        setStatus(out.status)
+        setEditing(out.editing)
+        onSubmitted?.(r)
+      } catch (err) {
+        setStatus({ state: 'error', message: String(err?.message || err).replace(/^Error invoking remote method '[^']+': (Error: )?/, '') })
+      }
+    } else if (action === 'two-step') {
+      // Two-step: submit answers, then approve separately
+      setStatus({ state: 'saving' })
+      try {
+        const r = await submit({ repo, number, answers: changes })
+        const out = submitOutcome(r)
+        setStatus(out.status)
+        setEditing(out.editing)
+        onSubmitted?.(r)
+      } catch (err) {
+        setStatus({ state: 'error', message: String(err?.message || err).replace(/^Error invoking remote method '[^']+': (Error: )?/, '') })
+      }
+    }
+  }
+
+  const submitButton = isNewFormat ? (
+    <button
+      type="button"
+      onClick={() => onDecisionAction(decisionState?.action)}
+      disabled={!canPress(decisionState)}
+      data-submit-decisions="1"
+      className={submitSlot
+        ? 'min-h-[40px] rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white transition-transform hover:bg-blue-500 active:scale-95 disabled:opacity-50'
+        : 'min-h-[44px] rounded-xl bg-blue-600 px-5 py-2 text-sm font-semibold text-white transition-transform hover:bg-blue-500 active:scale-95 disabled:opacity-40'}
+    >
+      {decisionState?.label || 'Answer questions'}
+    </button>
+  ) : (
     <button
       type="button"
       onClick={onSubmit}
@@ -207,7 +307,15 @@ export default function Decisions({ repo, number, decisions, onSubmitted, refsFo
       </div>
       <div className="flex flex-col gap-3">
         {questions.map((q) => (
-          <Question key={q.id} q={q} d={draft[q.id]} readOnly={!editing} refs={refsFor(q)} onSeeImage={onSeeImage} onChange={(d) => setDraft((prev) => ({ ...prev, [q.id]: d }))} />
+          <Question
+            key={q.id}
+            q={q}
+            d={draft[q.id]}
+            readOnly={!editing}
+            refs={refsFor(q)}
+            onSeeImage={onSeeImage}
+            onChange={(d) => setDraft((prev) => ({ ...prev, [q.id]: d }))}
+          />
         ))}
       </div>
       {editing && (

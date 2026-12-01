@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest'
-import { submitDecisions, sendBackForOptions, validateAnswers, OPTIONS_REQUEST } from '../electron/main/decisions_submit.js'
+import { submitDecisions, sendBackForOptions, sendBackWithAnswers, validateAnswers, OPTIONS_REQUEST } from '../electron/main/decisions_submit.js'
 import { parseDecisions } from '../webhook-server/decisions.js'
 
 const BODY = `Images above.
@@ -210,5 +210,44 @@ describe('submitDecisions: GitHub\'s answer to the write, and the record off the
     expect(state.labelEdits).toHaveLength(1) // moved to ready-for-agent while the comment is still held
     release()
     expect((await r.recorded).labelsChanged).toBe(true)
+  })
+})
+
+describe('sendBackWithAnswers', () => {
+  it('applies answers to the description and sends back via deny', async () => {
+    const { exec, state } = fakeGh({ pullRequest: true })
+    const deny = vi.fn(async () => ({}))
+    const r = await sendBackWithAnswers({ prUrl: 'https://github.com/o/r/pull/9', repo: 'o/r', number: 9, ticketNumber: 123, answers: { dance: { choices: ['B: Balance a bubble'] }, handoff: { choices: ['Dive'] } } }, { exec, deny })
+    expect(r.sentBack).toBe(true)
+    expect(state.patched).toContain('- [x] B: Balance a bubble')
+    expect(state.patched).toContain('- [x] Dive')
+    expect(deny).toHaveBeenCalled()
+  })
+
+  it('handles hand-made PRs with no ticket number', async () => {
+    const { exec, state } = fakeGh({ pullRequest: true })
+    const deny = vi.fn(async () => ({}))
+    const r = await sendBackWithAnswers({ prUrl: 'https://github.com/o/r/pull/9', repo: 'o/r', number: 9, ticketNumber: null, answers: { handoff: { choices: ['Glide'] } } }, { exec, deny })
+    expect(r.sentBack).toBe(false)
+    expect(state.patched).toContain('- [x] Glide')
+    expect(deny).not.toHaveBeenCalled()
+  })
+
+  it('uses computed reasons when sending back via deny to ticket', async () => {
+    const { exec, state } = fakeGh({ pullRequest: true })
+    const deny = vi.fn(async () => ({}))
+    const r = await sendBackWithAnswers({ prUrl: 'https://github.com/o/r/pull/9', repo: 'o/r', number: 9, ticketNumber: 123, answers: { dance: { choices: ['B: Balance a bubble'] }, handoff: { choices: ['Dive'] } } }, { exec, deny })
+    expect(deny).toHaveBeenCalledWith(expect.objectContaining({ reasons: expect.arrayContaining(['Which launch animation?', 'Hand-off']) }))
+  })
+
+  it('posts a comment for hand-made PRs when answers are provided', async () => {
+    const { exec, state } = fakeGh({ pullRequest: true })
+    const deny = vi.fn(async () => ({}))
+    const r = await sendBackWithAnswers({ prUrl: 'https://github.com/o/r/pull/9', repo: 'o/r', number: 9, ticketNumber: null, answers: { handoff: { choices: ['Dive'] }, character: { text: 'Better animation' } } }, { exec, deny })
+    expect(r.sentBack).toBe(false)
+    const comments = state.comments.filter((c) => c.includes('Answers saved'))
+    expect(comments.length).toBeGreaterThan(0)
+    expect(comments[0]).toContain('Hand-off')
+    expect(comments[0]).toContain('Changes?')
   })
 })

@@ -97,13 +97,12 @@ describe('the card\'s status from the main process\'s op', () => {
 })
 
 describe('the card subscribes; it does not poll (guard #556 checks the timers, this checks the wiring)', () => {
-  const src = readFileSync(path.join(__dirname, '..', 'src', 'components', 'MrReview.jsx'), 'utf8')
-  const actions = src.slice(src.indexOf('export function ApproveDenyActions'), src.indexOf('async function handleApprove'))
+  const hookSrc = readFileSync(path.join(__dirname, '..', 'src', 'hooks', 'useApprove.js'), 'utf8')
   it('one mergeState read and one onMergeEvent subscription, cleaned up, no timer', () => {
-    expect(actions.match(/mergeState\(/g)).toHaveLength(1)
-    expect(actions).toContain('onMergeEvent')
-    expect(actions).toMatch(/return \(\) => \{ cancelled = true; off\?\.\(\) \}/)
-    expect(actions).not.toMatch(/setTimeout|setInterval/)
+    expect(hookSrc.match(/mergeState\(/g)).toHaveLength(1)
+    expect(hookSrc).toContain('onMergeEvent')
+    expect(hookSrc).toMatch(/return \(\) => \{ cancelled = true; off\?\.\(\) \}/)
+    expect(hookSrc).not.toMatch(/setTimeout|setInterval/)
   })
 })
 

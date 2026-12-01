@@ -18,6 +18,7 @@
 // share it; the merge-server check is in decisions_gate.js.
 
 export const DECISIONS_MARKER = '<!-- marvin:decisions -->'
+export const DECISIONS_PLAN_MARKER = '<!-- marvin:decisions plan -->'
 const QUESTION_RE = /^###\s+([^\s:]+)\s*:\s*(.+?)\s*$/
 const OPTION_RE = /^\s*[-*]\s+\[( |x|X)\]\s+(.+?)\s*$/
 const ANSWER_RE = /^>\s*\*\*Answer:\*\*\s?(.*)$/
@@ -52,24 +53,28 @@ function splitFlags(text) {
 }
 
 // Where the decisions section is: [start, end) line indexes of everything after the marker up to the next "## " heading.
+// Returns { start, end, isPlan } or null if not found.
 function sectionRange(lines) {
-  const start = lines.findIndex((l) => l !== null && l.trim() === DECISIONS_MARKER)
+  const start = lines.findIndex((l) => l !== null && (l.trim() === DECISIONS_MARKER || l.trim() === DECISIONS_PLAN_MARKER))
   if (start < 0) return null
+  const marker = lines[start]?.trim()
+  const isPlan = marker === DECISIONS_PLAN_MARKER
   let end = lines.length
   for (let i = start + 1; i < lines.length; i++) {
     if (lines[i] !== null && /^#{1,2}\s/.test(lines[i])) { end = i; break }
   }
-  return [start + 1, end]
+  return { start: start + 1, end, isPlan }
 }
 
 export function parseDecisions(body) {
   const lines = unfencedLines(body)
   const range = sectionRange(lines)
-  if (!range) return { present: false, questions: [], problems: [] }
+  if (!range) return { present: false, questions: [], problems: [], plan: false }
+  const isPlan = range.isPlan
   const questions = []
   const problems = []
   let q = null
-  for (let i = range[0]; i < range[1]; i++) {
+  for (let i = range.start; i < range.end; i++) {
     const line = lines[i]
     if (line === null) continue
     if (/^###\s/.test(line)) {
@@ -91,7 +96,7 @@ export function parseDecisions(body) {
     }
     if (!q) continue
     const o = line.match(OPTION_RE)
-    if (o) { q.options.push({ label: o[2], checked: o[1] !== ' ' }); continue }
+    if (o) { q.options.push({ label: o[2], checked: o[1] !== ' ', built: BUILT_MARK.test(o[2]) }); continue }
     const a = line.match(ANSWER_RE)
     if (a) { q.answer = a[1].trim() || null; continue }
     const n = line.match(NOTE_RE)
@@ -102,7 +107,7 @@ export function parseDecisions(body) {
     if (x.kind === 'single' && x.options.filter((o) => o.checked).length > 1) problems.push(`"${x.id}" takes one answer but has several ticked`)
   }
   if (!questions.length) problems.push('the decisions section has no questions')
-  return { present: true, questions: questions.map(({ line, ...rest }) => rest), problems }
+  return { present: true, questions: questions.map(({ line, ...rest }) => rest), problems, plan: isPlan }
 }
 
 export function isAnswered(q) {
@@ -156,7 +161,7 @@ export function answersAsBuilt(body) {
 export function summarizeDecisions(body) {
   const parsed = parseDecisions(body)
   if (!parsed.present) return null
-  return { ...parsed, pending: pendingDecisions(parsed) }
+  return { ...parsed, pending: pendingDecisions(parsed), plan: parsed.plan }
 }
 
 // The first heading that asks the owner something, trimmed, else null. The ask word is the whole heading, or is followed
@@ -194,11 +199,11 @@ export function applyAnswers(body, answers) {
   const lines = unfencedLines(src)
   const range = sectionRange(lines)
   if (!range) throw new Error('this description has no decisions section')
-  const out = raw.slice(0, range[0])
+  const out = raw.slice(0, range.start)
   let current = null
   let pendingInsert = null // answer/note lines to write after the current question's options
   const flush = () => { if (pendingInsert) { out.push(...pendingInsert); pendingInsert = null } }
-  for (let i = range[0]; i < range[1]; i++) {
+  for (let i = range.start; i < range.end; i++) {
     const line = lines[i]
     if (line === null) { out.push(raw[i]); continue }
     if (/^###\s/.test(line)) {
@@ -230,7 +235,7 @@ export function applyAnswers(body, answers) {
     out.push(raw[i])
   }
   flush()
-  out.push(...raw.slice(range[1]))
+  out.push(...raw.slice(range.end))
   return out.join('\n')
 }
 

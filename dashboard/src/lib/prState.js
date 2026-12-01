@@ -128,6 +128,7 @@ function describeState(pr, { status = 'idle', errorMessage = null, progress = fa
   // The owner's rule (2026-10-09): if a PR asks him to choose, it gives him options to answer, and it can't be approved
   // until the required ones are answered. Asking in prose, or a broken Decisions section, is too vague to approve.
   const dec = pr.decisions
+  const isNewFormat = dec?.plan || (dec?.questions?.some?.((q) => q.options?.some?.((o) => o.built)))
   if (pr.vague || dec?.problems?.length) {
     const why = pr.vague ? pr.vague.reasons[0] : dec.problems[0]
     return base('needs-options', 'blocked', 'Too vague: needs options',
@@ -139,7 +140,8 @@ function describeState(pr, { status = 'idle', errorMessage = null, progress = fa
     const n = dec.pending.length
     return base('decisions-pending', 'wait', 'Answer the decisions first',
       `${n} decision${n === 1 ? '' : 's'} still open (${dec.pending.join(', ')}). Pick your answers in the Decisions section ` +
-        'and submit; Approve becomes available once every required one is answered.', 'disabled', 'enabled')
+        'and submit; Approve becomes available once every required one is answered.',
+      isNewFormat ? 'hidden' : 'disabled', 'enabled')
   }
 
   if (pr.baseProblem?.parent) {
@@ -197,7 +199,8 @@ function describeState(pr, { status = 'idle', errorMessage = null, progress = fa
   const amNote = !am ? null : am.verdict === 'auto'
     ? `Auto-merge (shadow): would merge${am.score != null ? ` (tests caught ${am.score}% of planted bugs)` : ''}`
     : `Auto-merge (shadow): would wait for you: ${(am.reasons || [])[0] || 'see the rules'}`
-  const notes = [ci.state === 'passing' ? 'GitHub checks passed' : null, rb?.state === 'clean' ? `still merges cleanly onto ${main} after #${rb.after} merged` : null, amNote].filter(Boolean)
+  const decisionNote = isNewFormat && !dec?.pending?.length && dec?.questions?.length ? 'Your answers decide it' : null
+  const notes = [decisionNote, ci.state === 'passing' ? 'GitHub checks passed' : null, rb?.state === 'clean' ? `still merges cleanly onto ${main} after #${rb.after} merged` : null, amNote].filter(Boolean)
   return base('ready', 'ready', 'Ready to merge', null, 'enabled', 'enabled', { note: notes.length ? notes.join(' · ') : null })
 }
 

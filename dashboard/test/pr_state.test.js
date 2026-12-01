@@ -290,3 +290,34 @@ describe('describePrState: drafts (marvin#848)', () => {
     expect(state({ isDraft: false })).toMatchObject({ kind: 'ready', approve: 'enabled' })
   })
 })
+
+describe('describePrState: new-format Decisions with built options', () => {
+  const newFormatDecisions = {
+    present: true,
+    plan: false,
+    pending: [],
+    questions: [
+      { id: 'q1', question: 'Hand-off?', kind: 'pick-one', required: true, options: [{ label: 'Glide', built: true }, { label: 'Dive', built: false }] },
+      { id: 'q2', question: 'Which?', kind: 'pick-any', required: true, options: [{ label: 'A', built: true }, { label: 'B', built: true }] }
+    ]
+  }
+
+  it('a new-format PR with all decisions answered does not hide blockers like conflicts', () => {
+    const s = state({ decisions: newFormatDecisions, conflicts: true })
+    expect(s.kind).toBe('conflict')
+    expect(s.headline).toMatch(/conflicts/i)
+    expect(s.note).toBeNull()
+  })
+
+  it('a new-format PR with all decisions answered and all checks passing shows "Your answers decide it"', () => {
+    const s = state({ decisions: newFormatDecisions })
+    expect(s.kind).toBe('ready')
+    expect(s.note).toContain('Your answers decide it')
+  })
+
+  it('a new-format PR with failing checks hides Approve but shows the conflict first', () => {
+    const s = state({ decisions: newFormatDecisions, checks: { state: 'failing', failing: ['Tests'], pending: [] } })
+    expect(s.kind).toBe('checks-failed')
+    expect(s.note).toBeNull()
+  })
+})

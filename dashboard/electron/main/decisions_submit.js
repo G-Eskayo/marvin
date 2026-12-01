@@ -121,3 +121,45 @@ export async function sendBackForOptions({ prUrl, ticketNumber, reasons }, { exe
   await exec('gh', ['pr', 'comment', prUrl, '--body', comment])
   return { sentBack: false, commented: true }
 }
+
+// Send back with answers: apply the answers to the description and send the PR back to the ticket.
+// Called when every answer differs from what was built, or a note was added, or a text answer was given.
+export async function sendBackWithAnswers({ prUrl, repo, number, ticketNumber, answers }, { exec, deny, writeTemp = writeTempJson }) {
+  if (!REPO_RE.test(String(repo || ''))) throw new Error(`not a repository: ${repo}`)
+  const n = Number(number)
+  if (!Number.isInteger(n) || n <= 0) throw new Error(`not an issue or PR number: ${number}`)
+
+  const { stdout } = await exec('gh', ['api', `repos/${repo}/issues/${n}`])
+  const issue = JSON.parse(stdout)
+  const body = issue.body || ''
+  const parsed = parseDecisions(body)
+  if (!parsed.present) throw new Error('this description has no Decisions section (it may have changed: reload)')
+  validateAnswers(parsed, answers)
+
+  const updated = applyAnswers(body, answers)
+  const tmp = await writeTemp({ body: updated })
+  try {
+    await exec('gh', ['api', '-X', 'PATCH', `repos/${repo}/issues/${n}`, '--input', tmp.file])
+  } finally {
+    await tmp.cleanup()
+  }
+
+  // Send back via the deny path to the ticket
+  const reasons = []
+  for (const q of parsed.questions) {
+    const a = answers[q.id]
+    if (!a) continue
+    const value = q.kind === 'text' ? (a.text || '').trim() : (a.choices || []).join(', ')
+    if (value) reasons.push(q.question)
+  }
+  if (ticketNumber) {
+    await deny({ prUrl, ticketNumber, action: 'send_feedback', reasons: reasons.length ? reasons : ['Decisions answered'], comment: `Answers saved to the PR. MARVIN rebuilds.` })
+    return { sentBack: true }
+  }
+  // Hand-made PR: post the same record as sendBackForOptions
+  if (reasons.length || Object.values(answers).some((a) => a.text?.trim() || a.choices?.length)) {
+    const comment = `Answers saved to the PR. The owner answered: ${reasons.length ? reasons.join(', ') : 'decisions'}. MARVIN rebuilds.`
+    await exec('gh', ['pr', 'comment', prUrl, '--body', comment])
+  }
+  return { sentBack: false }
+}

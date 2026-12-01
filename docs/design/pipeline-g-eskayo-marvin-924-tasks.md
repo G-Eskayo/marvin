@@ -1,0 +1,9 @@
+1. Extend `dashboard/webhook-server/decisions.js`: add `DECISIONS_PLAN_MARKER`, `plan` flag on `parseDecisions`'s result, `built` flag per option; write/extend `decisions.test.js` first per the list above.
+2. Port `answer_state.js` into `dashboard/src/lib/decision_action.js`, wired to the real `built`/`plan` fields; port `answers_are_approval_proto.test.js` into `dashboard/test/decision_action.test.js` plus the added misuse cases.
+3. Add `sendBackWithAnswers` to `decisions_submit.js`, the `mr:sendBackWithAnswers` IPC handler in `index.js`, and its `preload/index.js` exposure; extend `decisions_submit.test.js`.
+4. Extract the approve/merge status machine from `ApproveDenyActions` (`MrReview.jsx`) into a shared `useApprove` hook; update `ApproveDenyActions` to use it (no behavior change — regression-tested by the existing `MrReview`/`mr_detail` tests staying green).
+5. Update `Decisions.jsx`: new-format single-button rendering via `decision_action.js`, new-format `initialDraft` (built-default-but-unsent), "Built here" badge, wiring to submit → merge/send-back/send; extend `decisions_view.test.jsx`.
+6. Update `prState.js`: hide header Approve and set the "Your answers decide it" note for new-format, fully-answered Decisions PRs, without disturbing the existing ranked blockers; extend `pr_state.test.js`.
+7. Update `docs/agents/decisions-format.md` with the two markers and the one-button behavior.
+8. Full dashboard suite run (`vitest`) plus the Python decisions-gate tests, confirming no regressions; spot-check `mr_groups.test.js`/`workshop_item.test.jsx` placement is unchanged.
+9. Build the real PR with screenshots of the real app (not the mock-up) showing all three states (merge/send-back/ballot) per `feedback-simulator-screenshots-in-tickets`/showing-things conventions, referencing PR #934's sign-off as the design source.

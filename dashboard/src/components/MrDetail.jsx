@@ -302,6 +302,7 @@ export default function MrDetail({ pr, onBack, onApproved, onDenied, onOpenDocs,
           key={JSON.stringify(pr.decisions.questions.map((q) => [q.id, q.question, q.options.map((o) => o.label)]))}
           repo={pr.repo}
           number={pr.number}
+          ticketNumber={pr.ticketNumber || pr.ticketRef || null}
           decisions={pr.decisions}
           refsFor={(q) => imageRefsFor(q.question, pr.images)}
           onSeeImage={(index) => showImage(GALLERY, index)}

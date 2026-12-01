@@ -36,7 +36,7 @@ import { mergeMachines, askReady, askForget } from './merge_failover.js'
 import { readPrefs } from './prefs.js'
 import { guardApprove } from './approve_guard.js'
 import { recordRefusal } from '../../webhook-server/refusal_log.js'
-import { sendBackForOptions } from './decisions_submit.js'
+import { sendBackForOptions, sendBackWithAnswers } from './decisions_submit.js'
 import { createLocalFirst, coalesce, createIssueReader, createRepoHeadCheck } from './local_first.js'
 import { createMrActions } from './mr_actions.js'
 import { createInstanceHandlers } from './instance.js'
@@ -1235,6 +1235,17 @@ function registerMrReviewHandlers() {
       deny: (payload) => denyMr(payload, MR_DENY_WEBHOOK_URL, postJson)
     })
     if (result.sentBack) mrActions.denied({ url, ticketNumber, action: 'feedback' })
+    return result
+  })
+
+  ipcMain.handle('decisions:sendBackWithAnswers', async (_event, { prUrl, repo, number, ticketNumber, answers }) => {
+    assertActsHere()
+    assertMergeable(prUrl)
+    const result = await sendBackWithAnswers({ prUrl, repo, number, ticketNumber, answers }, {
+      exec: execFileAsync,
+      deny: (payload) => denyMr(payload, MR_DENY_WEBHOOK_URL, postJson)
+    })
+    if (result.sentBack) mrActions.denied({ url: prUrl, ticketNumber, action: 'feedback' })
     return result
   })
 
