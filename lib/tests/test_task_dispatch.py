@@ -340,3 +340,20 @@ def test_machine_load_local_oserror_no_logging(hook_errors_log, monkeypatch):
 	assert result is None
 	logs = hook_errors_log.read_text() if hook_errors_log.exists() else ""
 	assert "machine_load" not in logs
+
+
+def test_an_explicit_remote_target_can_skip_its_single_busy_flag(monkeypatch):
+    # #1474: under parallel dispatch the pipeline counts live tickets against slots; the busy flag only knows "one".
+    info = {"is_self": False, "tailscale_hostname": "laptop.ts", "accepts": ["general"]}
+    monkeypatch.setattr(td, "_candidates", lambda: {"macbook-pro-1": info})
+    monkeypatch.setattr(td, "_tailscale_online_hosts", lambda: {"laptop.ts"})
+    monkeypatch.setattr(td, "_read_remote_dispatch_state", lambda host: {"busy": True})
+    assert td.select_machine("macbook-pro-1") is None
+    assert td.select_machine("macbook-pro-1", ignore_busy=True)[0] == "macbook-pro-1"
+
+
+def test_skipping_the_busy_flag_still_needs_the_target_online(monkeypatch):
+    info = {"is_self": False, "tailscale_hostname": "laptop.ts", "accepts": ["general"]}
+    monkeypatch.setattr(td, "_candidates", lambda: {"macbook-pro-1": info})
+    monkeypatch.setattr(td, "_tailscale_online_hosts", lambda: set())
+    assert td.select_machine("macbook-pro-1", ignore_busy=True) is None

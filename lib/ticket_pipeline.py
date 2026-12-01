@@ -794,6 +794,28 @@ def _local_slots_used() -> int:
     return max(n, 1 if _flag_busy() else 0)
 
 
+def _remote_macs() -> list[str]:
+    """The other Macs that run tickets on their host (the box builds inside VMs, so it is not one of them)."""
+    import task_dispatch
+    return [d for d in task_dispatch.remote_devices() if d != "mac-mini-2012"]
+
+
+def _remote_slots_used() -> dict[str, int]:
+    """Live tickets per other Mac, from their process tables (#1474). A Mac that can't be read is left out, so the
+    selector refuses it instead of counting it as free."""
+    unreadable: list[str] = []
+    try:
+        import running_tickets
+        runs = running_tickets.current(unreadable)
+    except Exception:  # noqa: BLE001
+        return {}
+    out = {m: 0 for m in _remote_macs() if m not in unreadable}
+    for t in runs:
+        if t["machine"] in out:
+            out[t["machine"]] += 1
+    return out
+
+
 def _free_disk_gb() -> float | None:
     try:
         import shutil
@@ -870,7 +892,8 @@ def _select_for_profile(profile: dict, settings: dict | None = None, taken: dict
     for device in profile.get("machines", []):
         if device in exclude:
             continue
-        selected = select_machine(device)
+        # Parallel: a remote Mac's live tickets are counted against its slots below, so its single busy flag is skipped (#1474).
+        selected = select_machine(device, ignore_busy=True) if parallel else select_machine(device)
         if selected is None:
             if refusals is not None:
                 refusals.append(f"{device} not available (select_machine returned None)")
@@ -888,7 +911,15 @@ def _select_for_profile(profile: dict, settings: dict | None = None, taken: dict
                     refusals.append(f"{device} lacks tools the project needs: {'; '.join(pp.missing_here(profile))}")
                 continue
         if parallel:
-            used = (local_base if is_self else 0) + taken.get(device, 0)
+            live = local_base if is_self else 0
+            remote = settings.get("remote_used")
+            if not is_self and remote is not None:
+                if device not in remote:   # its process table couldn't be read: never assume it is free
+                    if refusals is not None:
+                        refusals.append(f"{device}: couldn't read what it is running")
+                    continue
+                live = remote[device]
+            used = live + taken.get(device, 0)
             ok, why = dispatch_concurrency.can_start_another(
                 device, settings, slots_in_use=lambda m, used=used: used,
                 credit_ready=lambda m: settings.get("credit_ready", {}).get(m, False),
@@ -1042,6 +1073,8 @@ def _scan(run, dry_run: bool) -> str | None:
 
     inflight = _inflight_by_repo(repos) if parallel else {}
     local_base = _local_slots_used() if parallel else 0
+    if parallel:
+        settings = {**settings, "remote_used": _remote_slots_used()}
     taken: dict[str, int] = {}
     started_by_repo: dict[str, int] = {}
     skipped: set[str] = set()
