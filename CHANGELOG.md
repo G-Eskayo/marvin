@@ -1,5 +1,7 @@
 # Changelog
 
+- index/SKILL.md: explain that calls: [self-improve] is for its retrieve.py and rebuild-manifest.py scripts ([#1448](https://github.com/G-Eskayo/marvin/pull/1448))
+
 - Circuit breaker: code review rejecting three tickets is not a broken environment ([#1434](https://github.com/G-Eskayo/marvin/pull/1434))
 
 - Disk ledger: record the cold drive daily (used, free, connected) beside the internal disk ([#1426](https://github.com/G-Eskayo/marvin/pull/1426))
