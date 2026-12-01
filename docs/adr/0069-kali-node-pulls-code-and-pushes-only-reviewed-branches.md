@@ -87,8 +87,11 @@ concrete for ticket builds:
   settles the outcome with run_ticket's settle half, as for any run. The box host never builds a ticket itself, and a box
   build never falls back to it.
 - **What goes there.** A ticket goes to the box only when its project opted in (`"linux_ok": true` in its profile), the
-  ticket is labelled `linux-ok`, nothing in its labels, title or body names a macOS thing (Swift, Xcode, launchd, the
-  dashboard, ...), and the box's registry entry accepts the `box-build` tag. Otherwise it goes to the Macs as before.
+  ticket is labelled `linux-ok` and carries no Mac label (`macos`, `ios`, `xcode`, `ui`, `dashboard`, ...), and the
+  box's registry entry accepts the `box-build` tag. Otherwise it goes to the Macs as before. *(Amended 2026-11-30,
+  marvin#1421: the ticket's title and body are no longer scanned for macOS words. That scan vetoed all 8 labelled
+  tickets on passing mentions, so the box built nothing from 11-21 to 11-30. `linux-ok` is a deliberate call; a build
+  that does need a Mac comes back `env_missing` and gives the claim back with no strike.)*
 - **One at a time.** `config/dispatch.json` `box_builds.slots` (0 or 1, enforced by `dispatch_concurrency`), and a lock
   on the box so two dispatchers can't both get in. The box refuses a build when the VM's memory plus `reserve_mb`
   isn't available or VM disk space is under `guards.min_disk_gb`; box test and trial work keep queuing as before.

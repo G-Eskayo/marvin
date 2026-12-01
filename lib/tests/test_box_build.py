@@ -66,27 +66,24 @@ def test_an_unlabelled_ticket_stays_on_the_macs():
     assert not ok and "linux-ok" in why
 
 
-@pytest.mark.parametrize("title,body,labels", [
-    ("Add a SwiftUI settings pane", "", ()),
-    ("Fix crash", "Repro in Xcode 26 then rerun xcodebuild", ()),
-    ("launchd job for the sweep", "write a plist", ()),
-    ("Keychain read", "uses the macOS keychain", ()),
-    ("Dashboard button", "dashboard/src/App.jsx", ()),
-    ("Fix", "edit Sources/App/Main.swift", ()),
-    ("Fix", "nothing special", ("ui",)),
-    ("Fix", "nothing special", ("MacOS",)),
-    ("Fix the brain-map", "", ()),
-    ("vitest flake", "", ()),
-    ("iOS widget", "", ()),
+@pytest.mark.parametrize("title,body", [
+    ("Topic handoffs", "list them in the dashboard's Docs tab"),
+    ("Lexicon skill", "unlike TestFlight builds, this is plain markdown"),
+    ("Flaky tests", "the gate's vitest and pytest runs"),
+    ("Fix the brain-map", "lib/brain_map.py"),
+    ("Fix", "edit Sources/App/Main.swift"),
 ])
-def test_anything_that_smells_of_macos_stays_on_a_mac_even_when_labelled_linux_ok(title, body, labels):
-    ok, why = route(ticket(title=title, body=body, labels=("linux-ok", *labels)))
+def test_linux_ok_beats_a_mac_word_in_the_text(title, body):
+    # Owner, 2026-11-30 (marvin#1421): linux-ok is a deliberate call. The text scan vetoed all 8 labelled tickets on
+    # passing mentions, so the box built nothing from 11-21 on. A build that does hit something Mac-only comes back
+    # env_missing, which gives the claim back with no strike.
+    assert route(ticket(title=title, body=body)) == (True, None)
+
+
+@pytest.mark.parametrize("label", ["ui", "MacOS", "ios", "xcode", "dashboard", "needs-mac"])
+def test_a_mac_label_still_keeps_it_on_a_mac(label):
+    ok, why = route(ticket(labels=("linux-ok", label)))
     assert not ok and "Mac" in why
-
-
-@pytest.mark.parametrize("text", ["Fix the iostat parser", "the mbrewer util", "scenarios.py", "biosphere", "jsonl"])
-def test_words_that_only_contain_a_mac_word_do_not_block(text):
-    assert route(ticket(title=text, body=text))[0]
 
 
 def test_the_box_must_accept_box_build_work_in_the_registry():
