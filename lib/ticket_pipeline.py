@@ -116,17 +116,52 @@ HOLD_LABELS = frozenset({"pinned", "hold", "held"})  # a person's hands off: nev
 UNSCORED_RANK = 2  # a ticket the prioritizer hasn't scored yet counts as middle priority
 
 
+# marvin#1458: a scan that couldn't read a repo's tickets must say so, never report an empty queue. The gh gate
+# defers a background call (exit 75, "rate limit") while GitHub's short-window limit has every caller paused, usually
+# for 60 s (bin/gh BURST_COOLDOWN); the list waits that out and tries again, within LIST_WAIT_CAP_S.
+GH_DEFERRED_RC = 75
+LIST_RETRIES = 2
+LIST_WAIT_S = 65
+LIST_WAIT_CAP_S = 200
+_UNREADABLE: dict[str, str] = {}   # repo -> why its tickets couldn't be read this scan
+
+
+def _rate_deferred(proc) -> bool:
+    return proc.returncode == GH_DEFERRED_RC or "rate limit" in (proc.stderr or "").lower()
+
+
 def _open_issues(repo: str = REPO) -> list[dict] | None:
-    """Every open ticket in `repo`, in one call (None when GitHub can't be read)."""
-    proc = subprocess.run(
-        ["gh", "issue", "list", "--repo", repo, "--state", "open", "--limit", "1000",
-         "--json", "number,title,labels,createdAt,updatedAt,body"],
-        capture_output=True, text=True, timeout=30,
-    )
-    if proc.returncode != 0:
-        print(f"{LOG_PREFIX} gh issue list failed: {proc.stderr[:300]}", file=sys.stderr)
-        return None
-    return json.loads(proc.stdout)
+    """Every open ticket in `repo`, in one call (None when GitHub can't be read, with the reason in _UNREADABLE)."""
+    waited = 0
+    for attempt in range(LIST_RETRIES + 1):
+        proc = subprocess.run(
+            ["gh", "issue", "list", "--repo", repo, "--state", "open", "--limit", "1000",
+             "--json", "number,title,labels,createdAt,updatedAt,body"],
+            capture_output=True, text=True, timeout=30,
+        )
+        if proc.returncode == 0:
+            _UNREADABLE.pop(repo, None)
+            return json.loads(proc.stdout)
+        if not _rate_deferred(proc) or attempt == LIST_RETRIES:
+            break
+        pause = min(LIST_WAIT_S * (attempt + 1), LIST_WAIT_CAP_S - waited)
+        if pause <= 0:
+            break
+        print(f"{LOG_PREFIX} {repo}: GitHub paused (rate limit), waiting {pause}s to read its tickets", file=sys.stderr)
+        time.sleep(pause)
+        waited += pause
+    why = (proc.stderr or "").strip().splitlines()[-1:] or [f"exit {proc.returncode}"]
+    _UNREADABLE[repo] = why[0][:200]
+    print(f"{LOG_PREFIX} gh issue list failed: {proc.stderr[:300]}", file=sys.stderr)
+    return None
+
+
+def queue_summary(pools: dict, unreadable: dict) -> str:
+    """The scan's one-line verdict when nothing was dispatched: "queue unknown" if any repo couldn't be read."""
+    if unreadable:
+        names = ", ".join(r.split("/")[-1] for r in unreadable)
+        return f"queue unknown: couldn't read {names} ({next(iter(unreadable.values()))[:120]})"
+    return "no unclaimed ready-for-agent tickets"
 
 
 def _unclaimed_ready_tickets(repo: str = REPO, issues: list[dict] | None = None) -> list[dict]:
@@ -982,6 +1017,7 @@ def _scan(run, dry_run: bool) -> str | None:
                     "max_per_project": settings["max_per_project"] + extra}
     step("Scanning tickets", ", ".join(r.split("/")[-1] for r in repos) + ": ready-for-agent, unclaimed, unblocked")
     pools: dict[str, list] = {}
+    _UNREADABLE.clear()
     for r in repos:
         ready = _unclaimed_ready_tickets() if r == REPO else _unclaimed_ready_tickets(repo=r)
         if ready:
@@ -991,9 +1027,12 @@ def _scan(run, dry_run: bool) -> str | None:
         summary("dispatch paused by the circuit breaker")
         return
 
+    if _UNREADABLE and pools:
+        print(f"{LOG_PREFIX} couldn't read {', '.join(_UNREADABLE)}; dispatching from the rest", file=sys.stderr)
     if not pools:
-        print(f"{LOG_PREFIX} no unclaimed ready-for-agent tickets", file=sys.stderr)
-        step("Scanning tickets", "none ready")
+        verdict = queue_summary(pools, _UNREADABLE)
+        print(f"{LOG_PREFIX} {verdict}", file=sys.stderr)
+        step("Scanning tickets", "unknown: GitHub unreadable" if _UNREADABLE else "none ready")
         # If the breaker is tripped, report that even if there are no ready tickets in dispatchable repos.
         if breaker_tripped:
             summary("Pipeline stopped by circuit breaker; no ready tickets elsewhere")
