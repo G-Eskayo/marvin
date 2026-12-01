@@ -6,14 +6,16 @@
 
 ## Conventions
 
-- Create an issue: `gh issue create --title "..." --body "..." [--label ...]`
+- Create an issue: `gh issue create --title "..." --body-file <path> [--label ...]`
 - Read an issue: `gh issue view <number>`
-- Comment on an issue: `gh issue comment <number> --body "..."`
+- Comment on an issue: `gh issue comment <number> --body-file <path>`
 - List open issues: `gh issue list`
 - Apply/remove labels: `gh issue edit <number> --add-label "..."` / `--remove-label "..."`
 
 ## Consumer rules
 
+- Write markdown bodies to a temp file and pass `--body-file <path>`; never `--body "..."` or `--body "$(cat <<EOF …)"` (backticks/`$(` in double quotes run as commands). A call that passes argv as a list, not a shell string, is already safe.
+- A title containing backticks goes in single quotes.
 - `to-issues` creates new issues via `gh issue create`; no project-board automation exists on
   this repo yet, so there's nothing else to add an issue to beyond the issue itself.
 - `triage` reads open issues via `gh issue list` and applies labels from
