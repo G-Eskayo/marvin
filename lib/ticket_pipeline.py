@@ -923,6 +923,7 @@ def _scan(run, dry_run: bool) -> str | None:
     step = run.step if hasattr(run, "step") else run
     summary = run.summary if hasattr(run, "summary") else (lambda *a: None)
     fail = run.fail if hasattr(run, "fail") else (lambda *a: None)
+    block = run.block if hasattr(run, "block") else (lambda *a: None)
 
     paused = _code_pause(step, summary)
     if paused:
@@ -1045,6 +1046,30 @@ def _scan(run, dry_run: bool) -> str | None:
             break                        # off: one ticket per scan, exactly as before
     if parallel and refusals and not started:
         step("Choosing a machine", "; ".join(dict.fromkeys(refusals)))
+    if not started and not dry_run:
+        why = _stall_reason(ready_total, refusals, repos, inflight if parallel else None, local_base, parallel)
+        if why:
+            block(why)
+
+
+def _stall_reason(ready_total: int, refusals: list[str], repos, inflight: dict | None, local_base: int,
+                  parallel: bool) -> str | None:
+    """Why this scan is blocked, or None (marvin#1421). Blocked = tickets were ready, none started, and nothing is being
+    built anywhere: a busy machine is progress, not a stall. Can't tell whether anything runs: None, never a false alarm.
+    The health check pipeline:stalled turns two blocked scans in a row into one alert."""
+    if ready_total <= 0:
+        return None
+    try:
+        counts = inflight if inflight is not None else _inflight_by_repo(repos)
+        if sum(counts.values()) or local_base or (not parallel and _local_busy()):
+            return None
+        import box_build
+        if box_build.running():
+            return None
+    except Exception:  # noqa: BLE001
+        return None
+    why = "; ".join(dict.fromkeys(refusals)) or "every ready ticket is waiting out a retry or has no machine listed"
+    return f"{ready_total} ready, none started: {why}"
 
 
 def _dispatch_one(repo, ticket, ready_total, step, summary, fail, dry_run, settings, taken, local_base, refusals) -> str:

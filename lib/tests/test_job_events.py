@@ -207,3 +207,29 @@ def test_a_clean_exit_after_a_recorded_failure_is_still_a_failure(tmp_path, monk
 
 def test_step_outside_any_run_is_a_harmless_no_op():
     je.step("nothing is running")  # must not raise
+
+
+# ── blocked: the job ran fine but couldn't do its work (marvin#1421) ───────────────────────────────────────────────
+
+def test_a_blocked_run_finishes_blocked_with_its_reason(tmp_path):
+    with je.job_run("demo", directory=tmp_path) as run:
+        run.block("disk 13.4 GB free on mac-mini-1, minimum 15")
+    last = read(tmp_path)["runs"][-1]
+    assert last["status"] == "blocked" and "13.4 GB" in last["error"] and last["finished_at"]
+    assert je.status_of(read(tmp_path)) == "blocked"
+
+
+def test_a_failure_outranks_a_block(tmp_path):
+    with je.job_run("demo", directory=tmp_path) as run:
+        run.block("no machine")
+        run.fail("boom")
+    assert read(tmp_path)["runs"][-1]["status"] == "failed"
+
+
+def test_a_blocked_run_is_not_an_error_log_entry(tmp_path, monkeypatch):
+    import error_log
+    seen = []
+    monkeypatch.setattr(error_log, "record", lambda *a, **k: seen.append(a))
+    with je.job_run("demo", directory=tmp_path) as run:
+        run.block("no machine")
+    assert seen == []   # the stall health check reports it, once, through the one alert path
