@@ -139,12 +139,51 @@ def _failed_headless_runs(path: Path | None = None, days: float = 1, now: dateti
                      if r.get("exit_code") not in (0, None) and (w := _when(r.get("at"))) and w >= cut))
 
 
+def _merged_pr_count(fetch=None, repo: str = "G-Eskayo/marvin", days: float = 7) -> int:
+    """Count merged PRs in the repo over the last `days` days (GitHub search API)."""
+    fetch = fetch or (lambda path: _gh_json(path))
+    cut = _cut(None, days).strftime("%Y-%m-%d")
+    try:
+        result = fetch(f"search/issues?q=repo:{repo}+is:pr+is:merged+merged:>={cut}&per_page=1")
+        return result.get("total_count", 0)
+    except Exception:
+        return 0
+
+
+def _agent_builds_per_merged_prs(fetch=None, repo: str = "G-Eskayo/marvin", days: float = 7) -> float:
+    """Agent builds per merged PR: a proxy for throughput efficiency. Higher = more builds per PR merged."""
+    import ticket_stages
+    stages_dir = ticket_stages.STAGES_DIR
+    cut = _cut(None, days)
+
+    # Count successful builds (stage == "done", status == "passed")
+    build_count = 0
+    if stages_dir.is_dir():
+        for f in sorted(stages_dir.glob("*.json")):
+            try:
+                events = json.loads(f.read_text())
+            except (OSError, ValueError):
+                continue
+            if not isinstance(events, list):
+                continue
+            for e in events:
+                if (isinstance(e, dict) and e.get("stage") == "done" and e.get("status") == "passed"
+                        and (w := _when(e.get("timestamp"))) and w >= cut):
+                    build_count += 1
+
+    merged_count = _merged_pr_count(fetch, repo, days)
+    if merged_count == 0:
+        return 0.0
+    return round(build_count / merged_count, 2)
+
+
 MEASURES: dict[str, Callable[[], float]] = {
     "headless-refusals-per-week": lambda: float(_headless_bash()[0]),
     "headless-bash-calls-per-week": lambda: float(_headless_bash()[1]),
     "github-calls-per-day": lambda: _github_calls(),
     "failed-headless-runs-per-day": lambda: _failed_headless_runs(),
     "ci-python-tests-minutes": lambda: _ci_python_minutes(),
+    "agent-builds-per-merged-pr": lambda: _agent_builds_per_merged_prs(),
 }
 # Not a measure yet: minutes a machine was overloaded. Nothing samples load over time (machine_resources keeps cpu_pct,
 # not the load average, and its collector isn't running on either Mac as of 2026-10-26); run_ticket reads it only live.

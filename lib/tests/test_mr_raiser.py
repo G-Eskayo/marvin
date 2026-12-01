@@ -563,7 +563,7 @@ def test_pushing_over_a_stale_pipeline_branch_succeeds(repo_with_worktree):
     _run(["git", "fetch", "origin"], cwd=wt)  # the lease is measured against what this clone last saw
     _run(["git", "reset", "-q", "--hard", "origin/main"], cwd=wt)  # the rebuild from main
     (wt / "second_attempt.txt").write_text("v2\n")
-    assert mrr._commit_and_push(wt, "G-Eskayo/marvin#1") == "pipeline/ticket-1"
+    assert mrr.commit_and_push(wt, "G-Eskayo/marvin#1") == "pipeline/ticket-1"
     remote = subprocess.run(["git", "rev-parse", "origin/pipeline/ticket-1"], cwd=wt, capture_output=True, text=True).stdout
     assert remote == subprocess.run(["git", "rev-parse", "HEAD"], cwd=wt, capture_output=True, text=True).stdout
 
@@ -572,7 +572,7 @@ def test_a_non_pipeline_branch_is_never_replaced(monkeypatch):
     calls = []
     monkeypatch.setattr(mrr.subprocess, "run", lambda cmd, **kw: calls.append(cmd) or type("R", (), {"stdout": "", "returncode": 0})())
     monkeypatch.setattr(mrr, "_current_branch", lambda wt: "main")
-    mrr._commit_and_push(Path("/x"), "o/r#1")
+    mrr.commit_and_push(Path("/x"), "o/r#1")
     assert not any("--force-with-lease" in c for c in calls)
 
 
@@ -697,14 +697,14 @@ def test_generated_files_are_left_out_of_the_pipeline_commit(repo_with_worktree,
     (wt / "graphify-out").mkdir()
     (wt / "graphify-out" / "graph.json").write_text("noise\n")
     monkeypatch.setattr(pp, "load_profile", lambda repo: {"generated": [{"path": "graphify-out"}]})
-    mrr._commit_and_push(wt, "G-Eskayo/finance-os#3")
+    mrr.commit_and_push(wt, "G-Eskayo/finance-os#3")
     files = subprocess.run(["git", "show", "--name-only", "--format=", "HEAD"], cwd=wt, capture_output=True, text=True).stdout.split()
     assert "new_file.txt" in files and "graphify-out/graph.json" not in files
 
 
 def test_a_project_without_generated_rules_commits_everything_as_before(repo_with_worktree):
     wt = repo_with_worktree
-    mrr._commit_and_push(wt, "G-Eskayo/marvin#1")
+    mrr.commit_and_push(wt, "G-Eskayo/marvin#1")
     assert "new_file.txt" in subprocess.run(["git", "show", "--name-only", "--format=", "HEAD"], cwd=wt, capture_output=True, text=True).stdout
 
 
@@ -717,7 +717,7 @@ def test_a_failed_push_says_what_git_said(repo_with_worktree):
     _run(["git", "remote", "set-url", "origin", "/nonexistent/remote.git"], cwd=wt)
     (wt / "x.txt").write_text("x\n")
     with pytest.raises(RuntimeError, match=r"git push of pipeline/ticket-1 failed.*nonexistent"):
-        mrr._commit_and_push(wt, "G-Eskayo/marvin#1")
+        mrr.commit_and_push(wt, "G-Eskayo/marvin#1")
 
 
 def test_a_raised_pr_gets_a_north_star_fit_check(repo_with_worktree):
@@ -776,24 +776,24 @@ def _head(worktree, fmt):
 
 def test_the_commit_says_what_it_did_not_just_which_ticket(repo_with_worktree, monkeypatch):
     monkeypatch.setattr(mrr, "_ticket_title", lambda ref: "Errors are never silent")
-    mrr._commit_and_push(repo_with_worktree, "G-Eskayo/marvin#422")
+    mrr.commit_and_push(repo_with_worktree, "G-Eskayo/marvin#422")
     assert _head(repo_with_worktree, "%s") == "Errors are never silent (#422)"
 
 
 def test_gil_is_the_author_and_marvin_the_co_author_whatever_the_repo_config_says(repo_with_worktree):
-    mrr._commit_and_push(repo_with_worktree, "G-Eskayo/marvin#1")
+    mrr.commit_and_push(repo_with_worktree, "G-Eskayo/marvin#1")
     assert _head(repo_with_worktree, "%an <%ae>") == mrr.AUTHOR
     assert _head(repo_with_worktree, "%(trailers:key=Co-Authored-By,valueonly)") == mrr.CO_AUTHOR.split(": ", 1)[1]
 
 
 def test_an_unreadable_ticket_title_still_commits_under_the_old_subject(repo_with_worktree):
-    mrr._commit_and_push(repo_with_worktree, "G-Eskayo/marvin#1")
+    mrr.commit_and_push(repo_with_worktree, "G-Eskayo/marvin#1")
     assert _head(repo_with_worktree, "%s") == "Implement G-Eskayo/marvin#1"
 
 
 def test_a_title_that_looks_like_a_flag_or_spans_lines_cannot_break_the_commit(repo_with_worktree, monkeypatch):
     monkeypatch.setattr(mrr, "_ticket_title", lambda ref: "--amend\nCo-Authored-By: Someone Else <x@y>")
-    mrr._commit_and_push(repo_with_worktree, "G-Eskayo/marvin#7")
+    mrr.commit_and_push(repo_with_worktree, "G-Eskayo/marvin#7")
     assert _head(repo_with_worktree, "%s") == "--amend Co-Authored-By: Someone Else <x@y> (#7)"
     assert "Someone Else" not in _head(repo_with_worktree, "%(trailers:key=Co-Authored-By,valueonly)")
 

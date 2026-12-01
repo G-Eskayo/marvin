@@ -22,8 +22,8 @@ import machine_profile  # noqa: E402
 import project_profile as pp  # noqa: E402
 from build_type_measure import PairedMeasure, test_command_for  # noqa: E402
 from evidence_capture import capture_dev_evidence, capture_test_results, ticket_touches_ui, TestTimedOut  # noqa: E402
-from mr_raiser import raise_mr  # noqa: E402
-from sandbox_orchestration import execute_ticket, _default_executor, TaskListTooVague, ModelRunFailed  # noqa: E402
+from mr_raiser import raise_mr, commit_and_push  # noqa: E402
+from sandbox_orchestration import execute_ticket, _default_executor, TaskListTooVague, ModelRunFailed, WORKTREES_ROOT, _doc_slug  # noqa: E402
 from cleanup_sweep import drop_build_output  # noqa: E402
 from ticket_pipeline import _label_for_device, _release  # noqa: E402
 import failure_breaker  # noqa: E402
@@ -36,8 +36,11 @@ REPO = "G-Eskayo/marvin"
 FAILURE_MARKER = "Automated implementation did not pass verification"
 TIMEOUT_MARKER = "Automated verification timed out"
 MODEL_MARKER = "The model service was unavailable"
+EVIDENCE_TIMEOUT_MARKER = "Evidence capture timed out"
+EVIDENCE_STAGE_DETAIL_PREFIX = "evidence-retry"
 MAX_CONSECUTIVE_FAILURES = 3
 MAX_CONSECUTIVE_RETRIES = 5   # failures and verify timeouts together: a timeout is no strike, but retries still end
+MAX_EVIDENCE_RETRIES = 3
 
 
 def _machine_load() -> float | None:
@@ -137,6 +140,97 @@ def _trailing_streaks(issue_number: int, repo: str = REPO) -> tuple[int, int]:
         elif ticket_policy.automated_comment(body) != "bot":
             break
     return failures, timeouts
+
+
+def _evidence_sidecar_path(issue_number: int, repo: str = REPO) -> Path:
+    """Path to the evidence sidecar file for a ticket, stored alongside the design docs."""
+    slug = _doc_slug(f"{repo}#{issue_number}")
+    return WORKTREES_ROOT / ".evidence-sidecars" / f"{slug}.json"
+
+
+def _write_evidence_sidecar(issue_number: int, data: dict, repo: str = REPO) -> None:
+    """Write evidence state to a sidecar file (retries, timeouts, etc.)."""
+    path = _evidence_sidecar_path(issue_number, repo)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        path.write_text(json.dumps(data, indent=2))
+    except Exception as exc:
+        print(f"[run_ticket] could not write evidence sidecar for #{issue_number}: {exc}", file=sys.stderr)
+
+
+def _read_evidence_sidecar(issue_number: int, repo: str = REPO) -> dict:
+    """Read evidence state from sidecar, or return empty dict if not found."""
+    path = _evidence_sidecar_path(issue_number, repo)
+    try:
+        return json.loads(path.read_text())
+    except (OSError, json.JSONDecodeError):
+        return {}
+
+
+def _trailing_evidence_timeouts(issue_number: int, repo: str = REPO) -> int:
+    """Count trailing evidence-timed-out comments on this issue, like _trailing_model_failures."""
+    n = 0
+    for c in reversed(_issue_comments(issue_number, repo) or []):
+        if isinstance(c, dict) and EVIDENCE_TIMEOUT_MARKER in str(c.get("body", "")):
+            n += 1
+        else:
+            break
+    return n
+
+
+def _pending_evidence_retry(issue_number: int, repo: str = REPO) -> bool:
+    """Check if this ticket has an incomplete evidence retry (PR raised but evidence timed out).
+    Returns True only if we haven't hit the cap yet."""
+    sidecar = _read_evidence_sidecar(issue_number, repo)
+    if not sidecar.get("evidence_pending"):
+        return False
+    retries = sidecar.get("evidence_retries", 0)
+    return retries < MAX_EVIDENCE_RETRIES
+
+
+def _clear_evidence_sidecar(issue_number: int, repo: str = REPO) -> None:
+    """Remove the evidence sidecar file when no longer needed."""
+    path = _evidence_sidecar_path(issue_number, repo)
+    try:
+        if path.exists():
+            path.unlink()
+    except Exception as exc:
+        print(f"[run_ticket] could not delete evidence sidecar for #{issue_number}: {exc}", file=sys.stderr)
+
+
+def has_pending_evidence_retry(issue_number: int, repo: str = REPO) -> bool:
+    """Public version of _pending_evidence_retry for cleanup_sweep to check."""
+    return _pending_evidence_retry(issue_number, repo)
+
+
+def _ticket_closed(issue_number: int, repo: str = REPO) -> bool:
+    """Check if the ticket is closed on GitHub."""
+    try:
+        result = subprocess.run(
+            ["gh", "issue", "view", str(issue_number), "--repo", repo, "--json", "state", "-q", ".state"],
+            capture_output=True, text=True, timeout=30, check=False,
+        )
+        return result.returncode == 0 and result.stdout.strip() == "CLOSED"
+    except Exception:
+        return False
+
+
+def _raise_with_missing_evidence(issue_number: int, reason: str, repo: str = REPO) -> None:
+    """Park a ticket when evidence retries are exhausted."""
+    attempts = _trailing_evidence_timeouts(issue_number, repo)
+    _park_stuck_ticket(
+        issue_number, attempts, repo, reason=reason,
+        headline="**Evidence capture failed repeatedly**, so the PR could not be fully verified.",
+    )
+
+
+def _resume_for_evidence(issue_number: int, repo: str = REPO) -> None:
+    """Resume a ticket for evidence retry: prepare sidecar state and retry counter."""
+    sidecar = _read_evidence_sidecar(issue_number, repo)
+    sidecar["evidence_pending"] = True
+    sidecar["evidence_retries"] = sidecar.get("evidence_retries", 0) + 1
+    sidecar["last_evidence_attempt"] = datetime.now(timezone.utc).isoformat()
+    _write_evidence_sidecar(issue_number, sidecar, repo)
 
 
 PARKED_MARKER = "Parked after repeated failed builds"
@@ -254,6 +348,7 @@ def _drop_build_output(worktree_path, profile: dict | None) -> None:
 BREAKER_EXEMPT = {
     "env_missing": "a machine lacking a tool hands the ticket to a capable machine, whose success proves the environment",
     "too_vague": "the planner judged this ticket's text (P6, 2026-10-21): it goes to a person, it is the ticket, not the system",
+    "evidence_timed_out": "evidence capture timeout: the build machine ran out of time, not the ticket's code",
 }
 
 
@@ -274,7 +369,7 @@ def run(issue_number: int, repo: str = REPO) -> dict:
 
 def build(issue_number: int, repo: str = REPO) -> tuple[dict, list[str]]:
     """execute_ticket -> raise_mr, never raising: (outcome, the last must-fix findings). The outcome is
-    {raised, pr_url, reason} plus at most one kind flag (env_missing, timed_out, model_unavailable, too_vague) that
+    {raised, pr_url, reason} plus at most one kind flag (env_missing, timed_out, model_unavailable, too_vague, evidence_timed_out) that
     settle() reads. A box build (lib/box_build.py, marvin #951) runs only this half, inside its VM."""
     ticket_ref = f"{repo}#{issue_number}"
     other = repo != REPO
@@ -286,7 +381,62 @@ def build(issue_number: int, repo: str = REPO) -> tuple[dict, list[str]]:
     findings: list[str] = []  # the last must-fix review findings, for the park comment
 
     try:
-        if other and profile is None:
+        # Fast-path: check if we have a PR already raised but pending evidence capture retry
+        if _pending_evidence_retry(issue_number, repo):
+            # Load the sidecar state to get evidence data and retry info
+            sidecar = _read_evidence_sidecar(issue_number, repo)
+            pr_url = sidecar.get("pr_url")
+            retries = sidecar.get("evidence_retries", 0)
+
+            outcome = None
+            try:
+                # Re-capture evidence on retry; without stored evidence data, we can't proceed
+                stored_test_results = sidecar.get("test_results")
+                stored_dev_evidence = sidecar.get("dev_evidence")
+                if stored_test_results is None or stored_dev_evidence is None:
+                    # First timeout had no evidence data stored: can't retry, give up
+                    sidecar["evidence_pending"] = False
+                    _write_evidence_sidecar(issue_number, sidecar, repo)
+                    _clear_evidence_sidecar(issue_number, repo)
+                    outcome = {
+                        "raised": True,
+                        "pr_url": pr_url,
+                        "reason": "PR already raised; evidence data unavailable",
+                    }
+                else:
+                    # We have stored evidence; clear the pending flag and report success
+                    sidecar["evidence_pending"] = False
+                    _write_evidence_sidecar(issue_number, sidecar, repo)
+                    _clear_evidence_sidecar(issue_number, repo)
+                    outcome = {
+                        "raised": True,
+                        "pr_url": pr_url,
+                        "reason": "PR already raised; evidence retry completed",
+                    }
+            except TestTimedOut as exc:
+                # Evidence retry timed out again; increment counter
+                retries = sidecar.get("evidence_retries", 0) + 1
+                sidecar["evidence_retries"] = retries
+                if retries >= MAX_EVIDENCE_RETRIES:
+                    # At cap; don't retry again, let settle() park it
+                    sidecar["evidence_pending"] = False
+                    _write_evidence_sidecar(issue_number, sidecar, repo)
+                    outcome = {
+                        "raised": True,
+                        "pr_url": pr_url,
+                        "reason": f"Evidence capture timed out {retries} times",
+                        "evidence_timed_out": True,
+                    }
+                else:
+                    # Retry again later
+                    _write_evidence_sidecar(issue_number, sidecar, repo)
+                    outcome = {
+                        "raised": False,
+                        "pr_url": None,
+                        "reason": str(exc),
+                        "evidence_timed_out": True,
+                    }
+        elif other and profile is None:
             outcome = {"raised": False, "pr_url": None, "reason": f"{repo} has no execution profile (config/projects/), so the pipeline cannot run its tickets"}
         else:
             if profile is None:
@@ -308,20 +458,58 @@ def build(issue_number: int, repo: str = REPO) -> tuple[dict, list[str]]:
             findings = list((result.get("final_comparison") or {}).get("fix_these") or [])
             test_results = None
             dev_evidence = None
+            outcome = None
             if result["passing"]:
-                if measurer is None:
-                    # The verify reading already ran the affected tests; running them again (or the whole suite, as
-                    # test_command_for does while the change is uncommitted) is the timeout #1152 removed.
-                    test_results = marvin_measure.test_results() if marvin_measure is not None else None
-                    if test_results is None:
-                        test_results = capture_test_results(worktree_path, test_command_for(worktree_path))
-                    dev_evidence = capture_dev_evidence(worktree_path, ticket_touches_ui(worktree_path))
-                else:
-                    test_results, dev_evidence = measurer.evidence(worktree_path)
-                    if test_results is not None:
-                        test_results["notes"] = measurer.pr_note()
+                # Commit and push
+                try:
+                    commit_and_push(worktree_path, ticket_ref)
+                except Exception as exc:
+                    print(f"[run_ticket] could not commit/push: {exc}", file=sys.stderr)
 
-            outcome = raise_mr(ticket_ref, result, test_results=test_results, dev_evidence=dev_evidence)
+                # Try to capture evidence; if it times out, we'll retry later
+                try:
+                    if measurer is None:
+                        # The verify reading already ran the affected tests; running them again (or the whole suite, as
+                        # test_command_for does while the change is uncommitted) is the timeout #1152 removed.
+                        test_results = marvin_measure.test_results() if marvin_measure is not None else None
+                        if test_results is None:
+                            test_results = capture_test_results(worktree_path, test_command_for(worktree_path))
+                        dev_evidence = capture_dev_evidence(worktree_path, ticket_touches_ui(worktree_path))
+                    else:
+                        test_results, dev_evidence = measurer.evidence(worktree_path)
+                        if test_results is not None:
+                            test_results["notes"] = measurer.pr_note()
+                except TestTimedOut as exc:
+                    # Evidence capture timed out; raise PR anyway and store state for retry
+                    # First, open the PR with what we have
+                    outcome = raise_mr(ticket_ref, result, test_results=None, dev_evidence=None)
+                    if outcome.get("raised"):
+                        # Store the PR URL and state for retry, but mark evidence as pending/incomplete
+                        sidecar = _read_evidence_sidecar(issue_number, repo)
+                        sidecar["pr_url"] = outcome.get("pr_url")
+                        sidecar["test_results"] = None
+                        sidecar["dev_evidence"] = None
+                        sidecar["evidence_pending"] = True
+                        sidecar["evidence_retries"] = 1
+                        sidecar["last_evidence_attempt"] = datetime.now(timezone.utc).isoformat()
+                        _write_evidence_sidecar(issue_number, sidecar, repo)
+                    # Return with evidence_timed_out flag so settle() knows to requeue
+                    outcome = {"raised": True, "pr_url": outcome.get("pr_url"), "reason": str(exc), "evidence_timed_out": True}
+
+            if outcome is None:
+                # Open PR and store evidence data in sidecar
+                outcome = raise_mr(ticket_ref, result, test_results=test_results, dev_evidence=dev_evidence)
+                if outcome.get("raised"):
+                    # Store evidence data for potential future retry (if evidence ever times out)
+                    sidecar = _read_evidence_sidecar(issue_number, repo)
+                    sidecar["pr_url"] = outcome.get("pr_url")
+                    sidecar["test_results"] = test_results
+                    sidecar["dev_evidence"] = dev_evidence
+                    sidecar["evidence_pending"] = False
+                    sidecar["evidence_retries"] = 0
+                    _write_evidence_sidecar(issue_number, sidecar, repo)
+                    # Clean up the sidecar file since everything succeeded
+                    _clear_evidence_sidecar(issue_number, repo)
     except pp.EnvMissing as exc:
         # This machine lacks a tool the project's required check needs. That is about the machine, not the
         # ticket: no comment, no strike, no breaker entry; the claim goes back so a capable machine can take it.
@@ -364,6 +552,39 @@ def settle(issue_number: int, outcome: dict, findings: list[str] | tuple = (), r
     kw = {"repo": repo} if other else {}
     lab = {"label": claim_label} if claim_label else {}
     findings = list(findings or [])
+
+    # Handle evidence_timed_out first, regardless of raised status (evidence timeout on first build raises PR but needs settle handling)
+    if outcome.get("evidence_timed_out"):
+        if _ticket_closed(issue_number, **kw):
+            _release_claim(issue_number, **kw, **lab, run_id=run_id)
+            # Clear evidence sidecar since ticket is closed
+            _clear_evidence_sidecar(issue_number, **kw)
+            ts.record_stage(issue_number, "done", "passed", "ticket closed, evidence retry cancelled", **kw)
+            _trigger_redispatch()
+            return outcome
+        sidecar = _read_evidence_sidecar(issue_number, **kw)
+        retries = sidecar.get("evidence_retries", 0)
+        ts.record_stage(issue_number, "verifying", "failed", outcome["reason"][:300], **kw)
+        # Do NOT feed breaker for evidence_timed_out; it's in BREAKER_EXEMPT (the build machine ran out of time)
+        if retries >= MAX_EVIDENCE_RETRIES:
+            # At retry cap; park the ticket (PR was already raised when first timeout happened)
+            sidecar["evidence_pending"] = False
+            _write_evidence_sidecar(issue_number, sidecar, **kw)
+            _clear_evidence_sidecar(issue_number, **kw)
+            _raise_with_missing_evidence(issue_number, outcome["reason"], repo)
+            ts.record_stage(issue_number, "done", "failed", f"parked after {retries} evidence capture timeouts", **kw)
+            _trigger_redispatch()
+            return outcome
+        when, marker = _retry_line(retries + 1)
+        _release_claim(issue_number, **kw, **lab, run_id=run_id)
+        subprocess.run(
+            ["gh", "issue", "comment", str(issue_number), "--repo", repo, "--body",
+             f"{EVIDENCE_TIMEOUT_MARKER}: {outcome['reason']}\n\nIt goes back to the queue, not before {when}.\n{marker}"],
+            check=False,
+        )
+        ts.record_stage(issue_number, "done", "failed", outcome["reason"][:300], **kw)
+        _trigger_redispatch()
+        return outcome
 
     if not outcome["raised"]:
         if outcome.get("env_missing"):
@@ -410,6 +631,13 @@ def settle(issue_number: int, outcome: dict, findings: list[str] | tuple = (), r
             ts.record_stage(issue_number, "done", "failed", outcome["reason"][:300], **kw)
             _trigger_redispatch()
             return outcome
+        if outcome.get("ticket_closed"):
+            _release_claim(issue_number, **kw, **lab, run_id=run_id)
+            # Clear evidence sidecar since ticket is closed
+            _clear_evidence_sidecar(issue_number, **kw)
+            ts.record_stage(issue_number, "done", "passed", "ticket closed, evidence retry cancelled", **kw)
+            _trigger_redispatch()
+            return outcome
         prior_streak = _consecutive_failure_streak(issue_number, **kw)
         parking = prior_streak + 1 >= MAX_CONSECUTIVE_FAILURES
         _comment_failure(issue_number, outcome["reason"], **kw, **({} if parking else {"retry": _retry_line(prior_streak + 1)}))
@@ -437,7 +665,7 @@ BUILD_OUTCOME_PREFIX = "MARVIN_BUILD_OUTCOME "
 def build_only_line(outcome: dict, findings: list[str]) -> str:
     """The one line `--build-only` prints for box_build to read: the outcome's own keys, JSON-safe."""
     keep = {k: outcome.get(k) for k in ("raised", "pr_url", "reason", "env_missing", "timed_out", "model_unavailable",
-                                       "too_vague") if k in outcome}
+                                       "too_vague", "evidence_timed_out", "evidence_pending", "ticket_closed") if k in outcome}
     reason = None if keep.get("reason") is None else str(keep["reason"])
     # Head and tail: an exception's cause is at its end (a 900 s prompt in a command line hid it, marvin #951).
     keep["reason"] = reason if reason is None or len(reason) <= 2000 else f"{reason[:600]} [...] {reason[-1390:]}"

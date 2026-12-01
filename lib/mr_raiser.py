@@ -84,7 +84,8 @@ def _author_args() -> list[str]:
     return [] if os.environ.get("MARVIN_BOX_BUILD") == "1" else [f"--author={AUTHOR}"]
 
 
-def _commit_and_push(worktree_path: Path, ticket_ref: str) -> str:
+def commit_and_push(worktree_path: Path, ticket_ref: str) -> str:
+    """Commit all changes to the worktree and push to origin. Returns the branch name."""
     branch = _current_branch(worktree_path)
     subprocess.run(["git", "add", "-A"], cwd=worktree_path, check=True)
     _leave_out_generated(worktree_path, ticket_ref)
@@ -117,16 +118,25 @@ def _format_comparison(comparison: dict) -> str:
 
 
 def _format_test_results(test_results: dict | None) -> str:
-    if not test_results or test_results.get("total") is None:
+    if not test_results:
         return "Not available."
-    text = (
-        f"**Suite**: {test_results['suite']}\n"
-        f"**Passed**: {test_results['passed']}\n"
-        f"**Failed**: {test_results['failed']}\n"
-        f"**Total**: {test_results['total']}"
-    )
-    if test_results.get("notes"):  # what the project's profile could NOT verify, so the PR never over-claims
-        text += f"\n\n{test_results['notes']}"
+    text = ""
+    if test_results.get("total") is not None:
+        text = (
+            f"**Suite**: {test_results['suite']}\n"
+            f"**Passed**: {test_results['passed']}\n"
+            f"**Failed**: {test_results['failed']}\n"
+            f"**Total**: {test_results['total']}"
+        )
+    if test_results.get("notes"):
+        # Show notes when total is None (evidence capture failed but build passed)
+        # or when total exists (what the project's profile could NOT verify)
+        if text:
+            text += f"\n\n{test_results['notes']}"
+        else:
+            text = test_results['notes']
+    if not text:
+        return "Not available."
     return text
 
 
@@ -302,7 +312,7 @@ def raise_mr(
     notify = notify or _default_notify_mr_ready
 
     worktree_path = execution_result["worktree_path"]
-    branch = _commit_and_push(worktree_path, ticket_ref)
+    branch = commit_and_push(worktree_path, ticket_ref)
 
     pr_url = open_pr(ticket_ref, branch, execution_result["final_comparison"], test_results, dev_evidence)
     comment_on_ticket(ticket_ref, pr_url)

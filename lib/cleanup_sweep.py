@@ -473,7 +473,7 @@ def sweep_stale_claims(
     return stale
 
 
-def decide_worktree(wt: dict, pr_state: str | None, claimed: bool) -> tuple[str, str]:
+def decide_worktree(wt: dict, pr_state: str | None, claimed: bool, evidence_pending: bool = False) -> tuple[str, str]:
     """("remove" | "backup" | "keep" | "review", reason). "backup" = push its
     leftover work to a backup branch, then remove (#629). "review" = kept for
     now and listed in the log (recent leftover work, or an open PR's)."""
@@ -483,6 +483,8 @@ def decide_worktree(wt: dict, pr_state: str | None, claimed: bool) -> tuple[str,
         return "keep", "a process is working inside it"
     if claimed:
         return "keep", "its ticket is claimed (running)"
+    if evidence_pending:
+        return "keep", "its ticket has a PR raised with pending evidence retry"
     if wt.get("dirty"):
         if pr_state == "OPEN" or wt.get("age_hours", 0) < BACKUP_MIN_AGE_HOURS:
             return "review", "has uncommitted work"
@@ -525,10 +527,15 @@ def sweep_worktrees(
         try:
             state = pr_state(repo, wt["branch"]) if repo else None
             claimed = bool(repo and number is not None and is_claimed(repo, number))
+            # Check for pending evidence retry (local file read only, no GitHub call)
+            evidence_pending = False
+            if repo and number is not None:
+                import run_ticket
+                evidence_pending = run_ticket.has_pending_evidence_retry(number, repo)
         except Exception as exc:  # a GitHub failure must never read as "no PR"
             review.append({**wt, "reason": f"could not check GitHub: {str(exc)[:120]}"})
             continue
-        action, reason = decide_worktree(wt, state, claimed)
+        action, reason = decide_worktree(wt, state, claimed, evidence_pending)
         if action == "backup" and not can_push:
             review.append({**wt, "reason": f"{reason}; not backed up: this is a pull-only node (ADR 0069), kept"})
         elif action == "backup":

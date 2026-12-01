@@ -23,6 +23,9 @@ def _isolate_ticket_stages(tmp_path, monkeypatch):
     # 27, 28...), and ran unmocked they wrote real files under the
     # account's actual ticket-stages directory.
     monkeypatch.setattr(ts, "STAGES_DIR", tmp_path / "ticket-stages")
+    # Mock _pending_evidence_retry to return False by default (no pending evidence)
+    # unless a test explicitly sets up sidecar files
+    monkeypatch.setattr(rt, "_pending_evidence_retry", lambda issue, repo: False)
 
 
 def _passing_result(worktree_path=Path("/tmp/fake-worktree")):
@@ -1269,7 +1272,7 @@ def test_every_non_success_outcome_feeds_the_breaker_unless_it_is_a_named_except
 
 
 def test_the_exemptions_are_named_with_a_reason_and_only_env_missing():
-    assert set(rt.BREAKER_EXEMPT) == {"env_missing", "too_vague"}
+    assert set(rt.BREAKER_EXEMPT) == {"env_missing", "too_vague", "evidence_timed_out"}
     assert all(isinstance(why, str) and len(why) > 20 for why in rt.BREAKER_EXEMPT.values())
 
 
@@ -1313,3 +1316,124 @@ def test_a_profile_projects_verify_is_untouched_by_the_paired_measure(monkeypatc
     assert not hasattr(pp.Measurer, "paired_baseline")
     monkeypatch.delenv("MARVIN_BASE", raising=False)
     assert "MARVIN_BASE" not in pp.build_env({"verify": []})
+
+
+# ── evidence retry logic (ADR 0083: evidence capture can time out and be retried) ──
+
+def test_evidence_timeout_on_first_passing_build(tmp_path, monkeypatch):
+    """When evidence capture times out on a passing build, store state for retry and return for requeue."""
+    monkeypatch.setattr(ts, "STAGES_DIR", tmp_path / "ticket-stages")
+    monkeypatch.setattr(rt, "WORKTREES_ROOT", tmp_path)
+    monkeypatch.setattr(rt, "execute_ticket", lambda *a: _passing_result())
+
+    # Test times out during evidence capture
+    monkeypatch.setattr(rt, "test_command_for", lambda wt: ["pytest"])
+    monkeypatch.setattr(rt, "ticket_touches_ui", lambda wt: False)
+    timeout_exc = rt.TestTimedOut(["pytest"], 300, "partial output")
+    monkeypatch.setattr(rt, "capture_test_results",
+                       lambda wt, cmd: (_ for _ in ()).throw(timeout_exc))
+
+    # commit_and_push should not raise
+    monkeypatch.setattr(rt, "commit_and_push", lambda wt, ref: "ticket/123")
+    # Mock raise_mr to return a PR URL
+    monkeypatch.setattr(rt, "raise_mr", lambda *a, **kw: {"raised": True, "pr_url": "http://pr-url", "reason": None})
+
+    outcome, findings = rt.build(20)
+
+    # Build returns evidence_timed_out=True with raised=True (PR was raised despite timeout)
+    assert outcome["raised"] is True
+    assert outcome.get("evidence_timed_out") is True
+    assert "timed out" in outcome["reason"].lower()
+
+    # Sidecar should be written with evidence_pending=True
+    sidecar = rt._read_evidence_sidecar(20)
+    assert sidecar.get("evidence_pending") is True
+    assert sidecar.get("evidence_retries") == 1
+    assert sidecar.get("pr_url") == "http://pr-url"
+
+
+def test_fast_path_clears_evidence_pending_flag_on_success(tmp_path, monkeypatch):
+    """When evidence retry completes successfully, clear the pending flag."""
+    # Set up sidecar with pending evidence (slug = "pipeline-g-eskayo-marvin-20")
+    sidecar_dir = tmp_path / ".evidence-sidecars"
+    sidecar_dir.mkdir(parents=True)
+    sidecar_path = sidecar_dir / "pipeline-g-eskayo-marvin-20.json"
+    sidecar_path.write_text(__import__("json").dumps({
+        "evidence_pending": True,
+        "evidence_retries": 1,
+        "pr_url": "http://fake-pr",
+        "test_results": {"suite": "pytest", "passed": 10, "failed": 0, "total": 10},
+        "dev_evidence": {"na": True, "reason": "no UI"},
+    }))
+
+    monkeypatch.setattr(rt, "WORKTREES_ROOT", tmp_path)
+    # Override the default False mock to True for this test
+    monkeypatch.setattr(rt, "_pending_evidence_retry", lambda issue, repo: True)
+
+    outcome, findings = rt.build(20)
+
+    # Fast path completes successfully
+    assert outcome["raised"] is True
+    assert outcome["pr_url"] == "http://fake-pr"
+
+    # Sidecar should be cleared after successful fast-path completion
+    sidecar_path = rt._evidence_sidecar_path(20)
+    assert not sidecar_path.exists(), "Sidecar should be cleared after fast-path success"
+
+
+def test_evidence_retry_at_cap_still_opens_pr(tmp_path, monkeypatch):
+    """When evidence retry hits the cap, park the ticket (PR was already raised when first timeout happened)."""
+    monkeypatch.setattr(ts, "STAGES_DIR", tmp_path / "ticket-stages")
+    monkeypatch.setattr(rt, "WORKTREES_ROOT", tmp_path)
+
+    # Track if _raise_with_missing_evidence was called
+    park_called = []
+    monkeypatch.setattr(rt, "_raise_with_missing_evidence", lambda issue, reason, repo: park_called.append(True))
+    monkeypatch.setattr(rt, "_trigger_redispatch", lambda: None)
+    monkeypatch.setattr(rt, "_release_claim", lambda *a, **kw: None)
+    monkeypatch.setattr(rt, "_ticket_closed", lambda *a, **kw: False)  # Ticket is still open
+
+    # Create a sidecar with 3 retries (at cap)
+    sidecar_dir = tmp_path / ".evidence-sidecars"
+    sidecar_dir.mkdir(parents=True)
+    sidecar_path = rt._evidence_sidecar_path(20)
+    sidecar_path.write_text(__import__("json").dumps({
+        "evidence_pending": True,
+        "evidence_retries": 3,
+        "pr_url": "http://old-pr",
+    }))
+
+    outcome = {
+        "raised": True,
+        "pr_url": "http://old-pr",
+        "reason": "Evidence timed out again",
+        "evidence_timed_out": True,
+    }
+
+    rt.settle(20, outcome, findings=[])
+
+    # Verify park was called at cap
+    assert park_called, "_raise_with_missing_evidence should be called at evidence retry cap"
+
+    # Sidecar should be cleared
+    assert not sidecar_path.exists(), "Sidecar should be cleared after parking"
+
+
+def test_sidecar_cleared_on_successful_evidence_capture(tmp_path, monkeypatch):
+    """When evidence capture succeeds, clear the sidecar file."""
+    monkeypatch.setattr(ts, "STAGES_DIR", tmp_path / "ticket-stages")
+    monkeypatch.setattr(rt, "WORKTREES_ROOT", tmp_path)
+    monkeypatch.setattr(rt, "execute_ticket", lambda *a: _passing_result())
+    monkeypatch.setattr(rt, "test_command_for", lambda wt: ["pytest"])
+    monkeypatch.setattr(rt, "capture_test_results", lambda wt, cmd: {"suite": "pytest", "passed": 1, "failed": 0, "total": 1})
+    monkeypatch.setattr(rt, "ticket_touches_ui", lambda wt: False)
+    monkeypatch.setattr(rt, "capture_dev_evidence", lambda wt, touches_ui: {"na": True, "reason": "no UI"})
+    monkeypatch.setattr(rt, "commit_and_push", lambda wt, ref: "ticket/123")
+    monkeypatch.setattr(rt, "raise_mr", lambda *a, **kw: {"raised": True, "pr_url": "http://pr", "reason": None})
+
+    # Note: sidecar is created by build() with the correct slug format
+    rt.build(20)
+
+    # Sidecar file should be cleaned up after successful evidence capture
+    sidecar_path = rt._evidence_sidecar_path(20)
+    assert not sidecar_path.exists(), f"Sidecar should be cleared after successful build, but {sidecar_path} exists"
