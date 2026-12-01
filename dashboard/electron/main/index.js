@@ -38,7 +38,7 @@ import { guardApprove } from './approve_guard.js'
 import { recordRefusal } from '../../webhook-server/refusal_log.js'
 import { sendBackForOptions } from './decisions_submit.js'
 import { createLocalFirst, coalesce, createIssueReader, createRepoHeadCheck } from './local_first.js'
-import { createMrActions } from './mr_actions.js'
+import { createMrActions, denyNeedsConfirm } from './mr_actions.js'
 import { createInstanceHandlers } from './instance.js'
 
 const mergeOps = createMergeOps()
@@ -1254,18 +1254,20 @@ function registerMrReviewHandlers() {
     assertActsHere()
     assertMergeable(url)
     const isDrop = action === 'drop'
-    const { response } = await dialog.showMessageBox(mainWindow, {
-      type: 'warning',
-      buttons: ['Cancel', isDrop ? 'Drop PR & Ticket' : 'Send Feedback'],
-      defaultId: 0,
-      cancelId: 0,
-      message: isDrop ? `Drop PR #${number} and close its ticket?` : `Send deny feedback on PR #${number}?`,
-      detail: isDrop
-        ? `This closes ${url} and its ticket via gh. No re-engagement is expected. This can't be undone from here.`
-        : `This comments the structured feedback on ${url} and its ticket, then releases the claim for a future review/debug/improve pass.`
-    })
-    if (response !== 1) {
-      return { done: false, cancelled: true }
+    if (denyNeedsConfirm(action)) {
+      const { response } = await dialog.showMessageBox(mainWindow, {
+        type: 'warning',
+        buttons: ['Cancel', isDrop ? 'Drop PR & Ticket' : 'Send Feedback'],
+        defaultId: 0,
+        cancelId: 0,
+        message: isDrop ? `Drop PR #${number} and close its ticket?` : `Send deny feedback on PR #${number}?`,
+        detail: isDrop
+          ? `This closes ${url} and its ticket via gh. No re-engagement is expected. This can't be undone from here.`
+          : `This comments the structured feedback on ${url} and its ticket, then releases the claim for a future review/debug/improve pass.`
+      })
+      if (response !== 1) {
+        return { done: false, cancelled: true }
+      }
     }
     await denyMr({ prUrl: url, ticketNumber, action, reasons, comment }, MR_DENY_WEBHOOK_URL, postJson)
     // A saved approval waiting for a Mac (marvin#762) is cancelled by Deny: it must not merge when one comes back.
