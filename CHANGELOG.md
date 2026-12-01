@@ -1,5 +1,7 @@
 # Changelog
 
+- Pipeline: a scan that can't start anything is 'blocked', and two in a row alert the owner ([#1432](https://github.com/G-Eskayo/marvin/pull/1432))
+
 - Health card: is the cold drive connected and usable, and how much space is free ([#1424](https://github.com/G-Eskayo/marvin/pull/1424))
 
 - Mail sorter: iCloud account, real IMAP MOVE, one job per account (part of #1357) ([#1412](https://github.com/G-Eskayo/marvin/pull/1412))
