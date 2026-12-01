@@ -189,3 +189,17 @@ def test_a_hung_du_reads_as_zero_and_does_not_stall_the_trim(monkeypatch, tmp_pa
     t0 = time.monotonic()
     assert dt._get_size_kb(tmp_path) == 0
     assert time.monotonic() - t0 < 8
+
+
+def test_a_broken_worktree_is_kept_and_does_not_stop_the_trim(tmp_path, monkeypatch):
+    # marvin#1421, live on the Mini 2026-11-30: one folder git no longer recognised (listed as {"path", "broken": True},
+    # no branch) raised KeyError: 'branch' here, so every first aid there freed 0 MiB while the disk stayed full.
+    broken, normal = tmp_path / "pipeline-283", tmp_path / "pipeline-900"
+    monkeypatch.setattr(cs, "_default_list_worktrees", lambda: [
+        {"path": broken, "broken": True},
+        {"path": normal, "branch": "pipeline/o/r#900", "repo": "o/r", "ahead": 0, "dirty": False, "age_hours": 1,
+         "in_use": False}])
+    monkeypatch.setattr(cs, "_default_pr_state", lambda repo, branch: "MERGED")
+    monkeypatch.setattr(cs, "_default_is_claimed", lambda repo, n: False)
+    keep = dt._build_never_trim_worktrees()
+    assert broken in keep   # git can't say what's in it: never trim its build output

@@ -684,3 +684,11 @@ def test_disk_first_aid_is_registered_and_runs_the_sweeps_own_step(monkeypatch):
     monkeypatch.setattr(cleanup_sweep, "clear_rebuildable", lambda: {"changed": True, "freed_bytes": 5, "detail": "freed 0 MiB"})
     r = pm.first_aid_here("disk-clear-rebuildable")
     assert r == {"step": "disk-clear-rebuildable", "ok": True, "changed": True, "detail": "freed 0 MiB"}
+
+
+def test_a_first_aid_step_that_reports_failure_is_not_ok(monkeypatch):
+    # marvin#1421: the Mini's first aid said "ok, freed 0 MiB; caches failed: KeyError" every hour for days.
+    import cleanup_sweep
+    monkeypatch.setattr(cleanup_sweep, "clear_rebuildable",
+                        lambda: {"changed": False, "freed_bytes": 0, "detail": "caches failed: KeyError", "ok": False})
+    assert pm.first_aid_here("disk-clear-rebuildable")["ok"] is False

@@ -1103,3 +1103,14 @@ def test_the_daily_run_trims_pytest_temps_and_logs_it(log_path, monkeypatch):
     cs.run_daily_sweep(list_claimed_open_issues=lambda: [], list_worktrees=lambda: [], now=NOW)
     assert not old.exists()
     assert "pytest" in log_path.read_text() and "3 MiB" in log_path.read_text()
+
+
+def test_clear_rebuildable_is_not_ok_when_a_trim_fails(log_path, lock_path, monkeypatch):
+    import disk_trim
+    monkeypatch.setattr(disk_trim, "trim_with_logging", lambda dry_run=True: {}["branch"])
+    r = cs.clear_rebuildable()
+    assert r["ok"] is False and "caches failed: KeyError" in r["detail"]
+
+
+def test_clear_rebuildable_is_ok_when_every_trim_ran(log_path, lock_path):
+    assert cs.clear_rebuildable()["ok"] is True

@@ -800,14 +800,16 @@ def clear_rebuildable() -> dict:
     of the other sweeps (claims, worktrees, simulators). Single flight with the daily sweep (same lock): while that
     runs, this returns at once and touches nothing. Called through purpose_metrics.FIRST_AID "disk-clear-rebuildable"
     by the merge gate's disk check and the health check's low-disk result. Logged to OUTPUT_PATH when it freed
-    anything. Returns {"changed", "freed_bytes", "detail"}."""
+    anything. Returns {"changed", "freed_bytes", "detail", "ok"}: ok is False when any trim failed, so the health check
+    says first aid failed rather than "ok, freed 0 MiB" (marvin#1421)."""
     import fcntl
     LOCK_PATH.parent.mkdir(parents=True, exist_ok=True)
     with open(LOCK_PATH, "a") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError:
-            return {"changed": False, "freed_bytes": 0, "detail": "the cleanup sweep is already running on this Mac"}
+            return {"changed": False, "freed_bytes": 0, "detail": "the cleanup sweep is already running on this Mac",
+                    "ok": True}
         notes = []
         try:
             aerials = trim_aerial_videos()
@@ -828,7 +830,7 @@ def clear_rebuildable() -> dict:
         OUTPUT_PATH.parent.mkdir(parents=True, exist_ok=True)
         existing = OUTPUT_PATH.read_text() if OUTPUT_PATH.exists() else "# MR pipeline cleanup sweep\n\n"
         OUTPUT_PATH.write_text(existing + f"\n## {datetime.now(timezone.utc).isoformat()}\n\n- First aid (disk nearly full): {detail}\n")
-    return {"changed": freed > 0, "freed_bytes": freed, "detail": detail}
+    return {"changed": freed > 0, "freed_bytes": freed, "detail": detail, "ok": not notes}
 
 
 def main() -> dict:

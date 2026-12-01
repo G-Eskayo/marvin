@@ -57,6 +57,12 @@ def _build_never_trim_worktrees() -> set[Path]:
         if not wt_path:
             continue
 
+        if wt.get("broken") or not wt.get("branch"):
+            # git can't say what's in it (marvin#1421: one such folder raised KeyError here and stopped every trim on
+            # the Mini), so its build output is never touched; the cleanup sweep lists it for review.
+            worktrees.add(wt_path)
+            continue
+
         # Check if this worktree should be kept
         repo, number = wt.get("repo"), cs._extract_issue_number(wt["branch"])
         try:

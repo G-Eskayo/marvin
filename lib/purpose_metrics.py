@@ -713,7 +713,9 @@ def first_aid_here(name: str) -> dict:
     try:
         r = FIRST_AID[name][0]()
         r = r if isinstance(r, dict) else {}
-        return {"step": name, "ok": True, "changed": bool(r.get("changed")), "detail": str(r.get("detail", ""))[:300]}
+        # A step may report its own failure (ok: False), e.g. one of its trims raised and was caught (marvin#1421).
+        return {"step": name, "ok": r.get("ok") is not False, "changed": bool(r.get("changed")),
+                "detail": str(r.get("detail", ""))[:300]}
     except Exception as exc:  # noqa: BLE001 -- a broken step must not stop the ladder; the next rung still runs
         return {"step": name, "ok": False, "changed": False, "detail": f"{type(exc).__name__}: {str(exc)[:200]}"}
 
