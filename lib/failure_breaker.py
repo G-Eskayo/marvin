@@ -37,6 +37,12 @@ from pathlib import Path
 LOG_PATH = Path.home() / ".claude" / "logs" / "pipeline-failures.jsonl"
 WINDOW_HOURS = 2
 MIN_DISTINCT_TICKETS = 3
+# Recorded for history, never counted toward a trip. "verdict:code" is the code review rejecting one ticket's work on
+# that ticket's own findings: three of them are three per-ticket outcomes, not one broken environment. 2026-11-30
+# (owner's call): it paused MARVIN 12.3 h on 8 days over 52, every time a false trip, and flapped the alert. Each
+# ticket's own retries and parking still apply. Test-result verdicts (regressed, unchanged, mixed) still count: three
+# tickets' tests going wrong at once can mean main is red.
+NEVER_TRIPS = frozenset({"verdict:code"})
 
 
 def _now() -> datetime:
@@ -126,7 +132,8 @@ def tripped(now: datetime | None = None, project: str | None = None) -> list[dic
         # a success only proves its own project works; a manual `clear` is a person saying "all clear"
         resets = [r["_t"] for r in mine if r["kind"] == "success"] + [r["_t"] for r in records if r["kind"] == "clear"]
         last_reset = max(resets) if resets else None
-        failures = [r for r in mine if r["kind"] == "failure" and (last_reset is None or r["_t"] > last_reset)]
+        failures = [r for r in mine if r["kind"] == "failure" and r.get("sig") not in NEVER_TRIPS
+                    and (last_reset is None or r["_t"] > last_reset)]
         by_sig: dict[str, list[dict]] = {}
         for f in failures:
             by_sig.setdefault(f["sig"], []).append(f)
