@@ -1,5 +1,7 @@
 # Changelog
 
+- Disk first aid: one broken worktree stopped every cache trim on the Mini, and it still said ok ([#1430](https://github.com/G-Eskayo/marvin/pull/1430))
+
 - Pipeline: a scan that can't start anything is 'blocked', and two in a row alert the owner ([#1432](https://github.com/G-Eskayo/marvin/pull/1432))
 
 - Health card: is the cold drive connected and usable, and how much space is free ([#1424](https://github.com/G-Eskayo/marvin/pull/1424))
