@@ -532,6 +532,55 @@ CATALOG_YELLOW_AFTER_HOURS = 3
 CATALOG_RED_AFTER_HOURS = 24
 
 
+PIPELINE_RUNS_PATH = HOME / ".claude" / "logs" / "jobs" / "ticket-pipeline.json"
+STALL_RED_AFTER = 2                         # blocked scans in a row: scans run every 20-60 min, so red within ~2 hours
+STALL_NOT_SCANNER_AFTER = timedelta(hours=3)  # no scan here this long: another Mac scans, this card isn't ours
+
+
+def check_pipeline_stalled(path: Path | None = None, now: datetime | None = None) -> dict | None:
+    """Tickets are ready but no scan can start any, and nothing is being built (marvin#1421). The scan marks such a run
+    "blocked" with its reason; two in a row turn this red, which alert_red_checks tells the owner once, daily while it
+    lasts, and again when it clears. A failed scan is reported by its own error path and is skipped here. None on a Mac
+    that isn't scanning."""
+    cid, label = "pipeline:stalled", "Ticket pipeline is starting work"
+    path = path or PIPELINE_RUNS_PATH
+    now = now or _now()
+    if not path.exists():
+        return None
+    try:
+        runs = json.loads(path.read_text())["runs"]
+        assert isinstance(runs, list)
+    except (OSError, ValueError, KeyError, TypeError, AssertionError) as exc:
+        return _unknown(cid, label, f"its run log is unreadable ({type(exc).__name__})")
+    finished = [r for r in runs if isinstance(r, dict) and r.get("status") not in ("running", None)]
+    latest = max((_parse_ts(r.get("finished_at")) for r in finished), default=None, key=lambda t: t or datetime.min.replace(tzinfo=timezone.utc))
+    if latest is None or now - latest > STALL_NOT_SCANNER_AFTER:
+        return None
+    streak: list[dict] = []
+    for r in reversed(finished):
+        if r.get("status") == "failed":
+            continue
+        if r.get("status") != "blocked":
+            break
+        streak.append(r)
+    if not streak:
+        return _result(cid, label, "green", "the last scan started work, had nothing ready, or found the machines busy", value=0)
+    since = _parse_ts(streak[-1].get("started_at"))
+    hours = f" for {(now - since).total_seconds() / 3600:.1f}h" if since else ""
+    why = str(streak[0].get("error") or "no reason recorded")[:240]
+    n = len(streak)
+    sev = "red" if n >= STALL_RED_AFTER else "yellow"
+    return _result(cid, label, sev, f"No ticket started{hours} ({n} scan{'s' if n != 1 else ''} in a row): {why}", value=n)
+
+
+def _parse_ts(v) -> datetime | None:
+    try:
+        t = datetime.fromisoformat(str(v))
+        return t if t.tzinfo else t.replace(tzinfo=timezone.utc)
+    except (TypeError, ValueError):
+        return None
+
+
 def check_catalog_fresh(path: Path | None = None, now: datetime | None = None) -> dict:
     """The project catalog (and so the master 'Where things are' doc) must keep refreshing on its own;
     it is rebuilt hourly by the ticket pipeline and daily by the tidy agent."""
@@ -1914,6 +1963,7 @@ def default_checks(reach: dict[str, str] | None = None, reach_results: list[dict
         ("model:availability", "Model registry matches what's installed", lambda: check_model_availability(reach), CROSS_MACHINE_BUDGET_S),
         ("dispatch:lock-age", "Local dispatch lock", check_dispatch_lock, CHECK_BUDGET_S),
         ("pipeline:breaker", "Ticket pipeline circuit breaker", lambda: check_pipeline_breaker(reach), CROSS_MACHINE_BUDGET_S),
+        ("pipeline:stalled", "Ticket pipeline is starting work", check_pipeline_stalled, CHECK_BUDGET_S),
         ("sync:stuck", "Code sync", lambda: check_sync_stuck(reach), CROSS_MACHINE_BUDGET_S),
         ("sync:union-review", "Code sync: merged lines to check", check_union_merge_review, CHECK_BUDGET_S),
         ("dispatch:parallel", "Parallel dispatch keeping up", check_parallel_dispatch, CHECK_BUDGET_S),

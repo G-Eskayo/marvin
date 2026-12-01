@@ -50,6 +50,7 @@ class _Run:
                        "finished_at": None, "steps": [], "summary": "", "error": ""}
         self._ok = True
         self._failed = ""
+        self._blocked = ""
 
     def _mutate(self, fn) -> None:
         """Read-modify-write under a lock; any failure disables recording for this run."""
@@ -89,6 +90,12 @@ class _Run:
         """Mark this run failed without raising -- for jobs that handle their own failure."""
         self._failed = error
 
+    def block(self, reason: str) -> None:
+        """The job ran without error but couldn't do its work (marvin#1421: a ticket scan with ready tickets and no machine
+        that can take any). Finishes "blocked" with the reason, unless it also failed. Not an error-log entry: the stall
+        health check reports it once, through the one alert path."""
+        self._blocked = reason or "blocked"
+
     def summary(self, text: str) -> None:
         self._mutate(lambda r: r.update(summary=text))
 
@@ -121,7 +128,12 @@ def job_run(job: str, label: str | None = None, directory: Path | None = None):
         run._finish("failed", f"{type(e).__name__}: {e}")
         raise
     else:
-        run._finish("failed" if run._failed else "passed", run._failed)
+        if run._failed:
+            run._finish("failed", run._failed)
+        elif run._blocked:
+            run._finish("blocked", run._blocked)
+        else:
+            run._finish("passed")
 
 
 _CURRENT: list = []  # the active run(s), so any code can call step() without threading `run` through
@@ -165,7 +177,7 @@ def reported(default_name: str, label: str | None = None):
 
 
 def status_of(doc: dict, now: datetime | None = None) -> str:
-    """running | idle | failed | crashed | never -- what the dashboard shows as the job's state."""
+    """running | idle | failed | blocked | crashed | never -- what the dashboard shows as the job's state."""
     runs = doc.get("runs") or []
     if not runs:
         return "never"
@@ -174,4 +186,4 @@ def status_of(doc: dict, now: datetime | None = None) -> str:
         started = _parse(last.get("started_at"))
         age = ((now or _now()) - started).total_seconds() if started else CRASHED_AFTER_S + 1
         return "running" if age <= CRASHED_AFTER_S else "crashed"
-    return "failed" if last.get("status") == "failed" else "idle"
+    return last["status"] if last.get("status") in ("failed", "blocked") else "idle"

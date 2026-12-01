@@ -2100,3 +2100,119 @@ def test_a_pr_closed_without_merging_makes_ticket_ready_again(monkeypatch):
     monkeypatch.setattr(tp, "_evidence_facts", lambda repo: pr_facts_without_pr)
     result_second = tp._unclaimed_ready_tickets()
     assert [i["number"] for i in result_second] == [7]
+
+
+# ── a scan that can't start anything is blocked, not passed (marvin#1421) ─────────────────────────────────────────
+# 11-23 to 11-30: every scan found ~197 ready tickets, started none (disk under the guard, the MacBook asleep) and was
+# marked passed, so nothing told the owner for a week.
+
+def _scan_run():
+    rec = {"steps": [], "blocked": None}
+    run = SimpleNamespace(step=lambda name, detail=None: rec["steps"].append((name, detail)), summary=lambda *a: None,
+                          fail=lambda *a: None, block=lambda why: rec.update(blocked=why))
+    return run, rec
+
+
+def _no_box(monkeypatch, running=()):
+    import box_build
+    monkeypatch.setattr(box_build, "running", lambda: list(running))
+
+
+def test_ready_tickets_and_nothing_started_or_running_is_blocked_with_the_reason(monkeypatch):
+    got = _parallel(monkeypatch, marvin=[_ticket(5)], disk=9)
+    monkeypatch.setattr(tp, "MARVIN_MACHINES", ("mac-mini-1",))
+    _no_box(monkeypatch)
+    run, rec = _scan_run()
+    tp._scan(run, dry_run=False)
+    assert got["claims"] == []
+    assert rec["blocked"] and "disk 9 GB free" in rec["blocked"]
+
+
+def test_a_busy_machine_is_not_a_stall(monkeypatch):
+    # "mac-mini-1 is full: 1 of 1 slots in use" means work is happening
+    got = _parallel(monkeypatch, marvin=[_ticket(5)], local_used=9, inflight={tp.REPO: 1}, per_project=4)
+    monkeypatch.setattr(tp, "MARVIN_MACHINES", ("mac-mini-1",))
+    _no_box(monkeypatch)
+    run, rec = _scan_run()
+    tp._scan(run, dry_run=False)
+    assert got["claims"] == [] and rec["blocked"] is None
+
+
+def test_a_box_build_running_is_not_a_stall(monkeypatch):
+    got = _parallel(monkeypatch, marvin=[_ticket(5)], disk=9)
+    monkeypatch.setattr(tp, "MARVIN_MACHINES", ("mac-mini-1",))
+    _no_box(monkeypatch, running=[{"run_id": "abc"}])
+    run, rec = _scan_run()
+    tp._scan(run, dry_run=False)
+    assert rec["blocked"] is None
+
+
+def test_a_scan_that_started_a_ticket_is_not_blocked(monkeypatch):
+    got = _parallel(monkeypatch, marvin=[_ticket(5)])
+    _no_box(monkeypatch)
+    run, rec = _scan_run()
+    tp._scan(run, dry_run=False)
+    assert got["claims"] and rec["blocked"] is None
+
+
+def test_nothing_ready_is_not_blocked(monkeypatch):
+    _parallel(monkeypatch)
+    _no_box(monkeypatch)
+    run, rec = _scan_run()
+    tp._scan(run, dry_run=False)
+    assert rec["blocked"] is None
+
+
+def test_a_dry_run_never_blocks(monkeypatch):
+    _parallel(monkeypatch, marvin=[_ticket(5)], disk=9)
+    monkeypatch.setattr(tp, "MARVIN_MACHINES", ("mac-mini-1",))
+    _no_box(monkeypatch)
+    run, rec = _scan_run()
+    tp._scan(run, dry_run=True)
+    assert rec["blocked"] is None
+
+
+def test_parallel_off_with_no_machine_is_blocked_too(monkeypatch):
+    got = _parallel(monkeypatch, marvin=[_ticket(5)])
+    monkeypatch.setattr(tp.dispatch_concurrency, "load", lambda path=None: dict(tp.dispatch_concurrency.DEFAULTS))
+    monkeypatch.setattr(tp, "select_machine", lambda target=None: None)
+    monkeypatch.setattr(tp, "_inflight_by_repo", lambda repos: {})
+    monkeypatch.setattr(tp, "_local_busy", lambda: False)
+    _no_box(monkeypatch)
+    run, rec = _scan_run()
+    tp._scan(run, dry_run=False)
+    assert got["claims"] == [] and rec["blocked"] and "not available" in rec["blocked"]
+
+
+def test_parallel_off_with_a_ticket_running_here_is_not_blocked(monkeypatch):
+    _parallel(monkeypatch, marvin=[_ticket(5)])
+    monkeypatch.setattr(tp.dispatch_concurrency, "load", lambda path=None: dict(tp.dispatch_concurrency.DEFAULTS))
+    monkeypatch.setattr(tp, "select_machine", lambda target=None: None)
+    monkeypatch.setattr(tp, "_inflight_by_repo", lambda repos: {})
+    monkeypatch.setattr(tp, "_local_busy", lambda: True)
+    _no_box(monkeypatch)
+    run, rec = _scan_run()
+    tp._scan(run, dry_run=False)
+    assert rec["blocked"] is None
+
+
+def test_an_unreadable_running_count_never_blocks(monkeypatch):
+    # can't tell whether anything is running: say nothing rather than raise a false alarm
+    _parallel(monkeypatch, marvin=[_ticket(5)], disk=9)
+    monkeypatch.setattr(tp, "MARVIN_MACHINES", ("mac-mini-1",))
+    import box_build
+    monkeypatch.setattr(box_build, "running", lambda: (_ for _ in ()).throw(OSError("ssh")))
+    run, rec = _scan_run()
+    tp._scan(run, dry_run=False)
+    assert rec["blocked"] is None
+
+
+def test_main_records_a_blocked_run_in_the_run_log(monkeypatch):
+    import job_events
+    _parallel(monkeypatch, marvin=[_ticket(5)], disk=9)
+    monkeypatch.setattr(tp, "MARVIN_MACHINES", ("mac-mini-1",))
+    _no_box(monkeypatch)
+    monkeypatch.setattr(sys, "argv", ["ticket_pipeline.py"])
+    tp.main()
+    last = json.loads((job_events.JOBS_DIR / "ticket-pipeline.json").read_text())["runs"][-1]
+    assert last["status"] == "blocked" and "disk 9 GB" in last["error"]
