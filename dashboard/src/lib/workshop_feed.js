@@ -3,6 +3,7 @@
 // view never turns an outage into an empty "nothing waiting". Pure apart from the injected api and storage.
 import { buildNow } from './next_step.js'
 import { readSaved, writeSaved } from './saved_state.js'
+import { searchWorkshop } from './workshop_search.js'
 
 export const SAVED_KEY = 'workshop.now'
 // Trigger topics that change what the Now view shows (electron/main/index.js triggerHub, refresh server pings).
@@ -92,4 +93,55 @@ export function shownRows(list, all) {
 // One click's change to the saved state: the header flips `collapsed`, "Show all"/"Show fewer" flips `all`.
 export function patchSectionState(state, id, patch) {
   return { ...state, [id]: { collapsed: false, all: false, ...state?.[id], ...patch } }
+}
+
+// Track when the user last viewed the Workshop Now section (#1202).
+export const LAST_LOOKED_KEY = 'workshop.now.lastLooked'
+export function readLastLooked(storage) {
+  const v = readSaved(storage, LAST_LOOKED_KEY)?.value
+  if (!v || typeof v !== 'object') return { at: null, yours: [] }
+  return { at: v.at && typeof v.at === 'number' ? v.at : null, yours: Array.isArray(v.yours) ? v.yours : [] }
+}
+export function writeLastLooked(storage, now, yoursKeys) {
+  writeSaved(storage, LAST_LOOKED_KEY, { at: now, yours: yoursKeys || [] })
+}
+
+// Items new since the user last looked: those whose key is in `lastLooked.yours` or were added after `lastLooked.at`.
+export function newSince(items, lastLooked) {
+  if (!Array.isArray(items) || !lastLooked) return items
+  if (lastLooked.at == null) return items
+  const yourKeys = new Set(lastLooked.yours || [])
+  const cutoff = lastLooked.at
+  return items.filter((item) => {
+    if (!item) return false
+    if (yourKeys.has(item.key)) return true
+    const since = item.since || item.createdAt
+    if (since) {
+      try {
+        const ms = Date.parse(since)
+        if (Number.isFinite(ms) && ms >= cutoff) return true
+      } catch {}
+    }
+    return false
+  })
+}
+
+// The filtered sections when a search is active, or the original feed with new items highlighted.
+export function workshopView(data, query) {
+  if (!query || typeof query !== 'string') return data
+  const trimmed = query.trim()
+  if (!trimmed) return data
+  const all = [...(data.sections?.stuck || []), ...(data.sections?.yours || []), ...(data.sections?.marvin || []),
+    ...(data.sections?.next || []), ...(data.sections?.waiting || [])]
+  const matches = searchWorkshop(trimmed, all)
+  if (!matches) return data
+  const matchKeys = new Set(matches.map((m) => m.key))
+  const filtered = {
+    stuck: (data.sections?.stuck || []).filter((item) => matchKeys.has(item.key)),
+    yours: (data.sections?.yours || []).filter((item) => matchKeys.has(item.key)),
+    marvin: (data.sections?.marvin || []).filter((item) => matchKeys.has(item.key)),
+    next: (data.sections?.next || []).filter((item) => matchKeys.has(item.key)),
+    waiting: (data.sections?.waiting || []).filter((item) => matchKeys.has(item.key))
+  }
+  return { ...data, sections: filtered }
 }

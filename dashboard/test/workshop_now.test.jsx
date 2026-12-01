@@ -1,7 +1,8 @@
 import { describe, it, expect } from 'vitest'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { buildNow, nextStep, prStep, ticketStep, SECTIONS, MARVIN_STUCK_MS, projectChip } from '../src/lib/next_step.js'
-import { readSources, loadSaved, save, SAVED_KEY } from '../src/lib/workshop_feed.js'
+import { readSources, loadSaved, save, SAVED_KEY, readLastLooked, writeLastLooked, newSince, workshopView, LAST_LOOKED_KEY } from '../src/lib/workshop_feed.js'
+import { searchWorkshop } from '../src/lib/workshop_search.js'
 import { WorkshopNow } from '../src/components/WorkshopTab.jsx'
 
 // #862 (ADR 0063: these try to break it). Every open ticket, PR and proposal lands in exactly one section; the Now
@@ -129,6 +130,79 @@ describe('nextStep (#862, the Now view\'s slice of #860)', () => {
 const feedOf = (src, extra = {}) => ({ now: buildNow(src, NOW), failed: [], loaded: true, at: NOW, ...extra })
 const render = (feed) => renderToStaticMarkup(<WorkshopNow feed={feed} onOpen={() => {}} now={NOW} />)
 
+describe('search and lastLooked tracking (#1202)', () => {
+  it('searchWorkshop returns null for empty/invalid queries', () => {
+    const items = [ticket(1, ['needs-info'])]
+    expect(searchWorkshop('', items)).toBeNull()
+    expect(searchWorkshop(null, items)).toBeNull()
+    expect(searchWorkshop(undefined, items)).toBeNull()
+    expect(searchWorkshop('  ', items)).toBeNull()
+  })
+
+  it('searchWorkshop matches number, title, project, repo, and labels', () => {
+    const items = [
+      { ...ticket(1, ['p1', 'custom-label']), project: 'myapp' },
+      { ...ticket(2, ['needs-info']), project: 'other' }
+    ]
+    expect(searchWorkshop('#1', items)).toHaveLength(1)
+    expect(searchWorkshop('myapp', items)).toHaveLength(1)
+    expect(searchWorkshop('p1', items)).toHaveLength(1)
+    expect(searchWorkshop('custom', items)).toHaveLength(1)
+    expect(searchWorkshop('Ticket 2', items)).toHaveLength(1)
+    expect(searchWorkshop('xyz', items)).toHaveLength(0)
+  })
+
+  it('newSince returns all items if lastLooked is null or missing "at"', () => {
+    const items = [ticket(1), ticket(2)]
+    expect(newSince(items, null)).toEqual(items)
+    expect(newSince(items, { at: null, yours: [] })).toEqual(items)
+  })
+
+  it('newSince returns items created after lastLooked.at or in lastLooked.yours', () => {
+    const cutoff = NOW - 60_000
+    const items = [
+      { ...ticket(1, ['needs-info']), createdAt: new Date(NOW).toISOString(), key: `${REPO}#1` },
+      { ...ticket(2, ['needs-info']), createdAt: new Date(NOW - 120_000).toISOString(), key: `${REPO}#2` },
+      { ...ticket(3, ['needs-info']), createdAt: new Date(NOW - 120_000).toISOString(), key: `${REPO}#3` }
+    ]
+    const result = newSince(items, { at: cutoff, yours: [`${REPO}#3`] })
+    expect(result.map((i) => i.number).sort()).toEqual([1, 3])
+  })
+
+  it('readLastLooked and writeLastLooked round-trip', () => {
+    const mem = new Map()
+    const storage = { getItem: (k) => mem.get(k) ?? null, setItem: (k, v) => mem.set(k, v) }
+    const keys = [`${REPO}#1`, `${REPO}#2`]
+    writeLastLooked(storage, NOW, keys)
+    const result = readLastLooked(storage)
+    expect(result.at).toBe(NOW)
+    expect(result.yours).toEqual(keys)
+  })
+
+  it('readLastLooked returns defaults for missing/invalid storage', () => {
+    const mem = new Map()
+    const storage = { getItem: (k) => mem.get(k) ?? null, setItem: (k, v) => mem.set(k, v) }
+    expect(readLastLooked(storage)).toEqual({ at: null, yours: [] })
+    mem.set(LAST_LOOKED_KEY, JSON.stringify({ at: 'not-a-number', yours: 'not-array' }))
+    expect(readLastLooked(storage)).toEqual({ at: null, yours: [] })
+  })
+
+  it('workshopView returns unfiltered data for empty/invalid queries', () => {
+    const data = feedOf(snapshot()).now
+    expect(workshopView(data, '')).toBe(data)
+    expect(workshopView(data, '   ')).toBe(data)
+    expect(workshopView(data, null)).toBe(data)
+  })
+
+  it('workshopView filters all sections by search matches', () => {
+    const src = { tickets: [ticket(1, ['p1']), ticket(2, ['p2'])], prs: [pr(50)], projects, proposals: [], running: [], queue: [] }
+    const data = buildNow(src, NOW)
+    const filtered = workshopView(data, '#1')
+    const all = [...filtered.sections.stuck, ...filtered.sections.yours, ...filtered.sections.marvin, ...filtered.sections.next, ...filtered.sections.waiting]
+    expect(all.every((item) => item.number === 1 || item.number === 50)).toBe(true)
+  })
+})
+
 describe('the Now view (#862)', () => {
   it('sections in order, Stuck only when not empty, every shown item once', () => {
     const src = snapshot()
@@ -179,9 +253,10 @@ describe('the Now view (#862)', () => {
     expect(h).toContain('Ticket 1')
     expect(h).not.toContain('Nothing waiting on you.')
     // Never read and nothing saved: an error, not an empty list.
-    const none = render({ now: null, failed: ['tickets'], loaded: true, at: null })
-    expect(none).toMatch(/Can’t reach GitHub/)
-    expect(none).not.toContain('Nothing waiting')
+    const none = render({ now: null, failed: ["tickets"], loaded: true, at: null })
+    expect(none).toContain(‘reach GitHub’)
+    expect(none).toContain(‘and nothing is saved’)
+    expect(none).not.toContain(‘Nothing waiting’)
   })
 
   it('the saved copy round-trips (with events) and survives junk in storage', () => {

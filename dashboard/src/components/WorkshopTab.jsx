@@ -2,7 +2,8 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { buildNow, durationText, stripFor } from '../lib/next_step.js'
 import { itemTarget, targetKey } from '../lib/workshop_item.js'
 import WorkshopItem from './WorkshopItem.jsx'
-import { NOW_TOPICS, SHOWN_ROWS, loadSaved, readEvents, patchSectionState, readSectionState, readSources, save, shownRows, writeSectionState } from '../lib/workshop_feed.js'
+import { NOW_TOPICS, SHOWN_ROWS, loadSaved, readEvents, patchSectionState, readSectionState, readSources, save, shownRows, writeSectionState, readLastLooked, writeLastLooked, newSince, workshopView, LAST_LOOKED_KEY } from '../lib/workshop_feed.js'
+import { searchWorkshop } from '../lib/workshop_search.js'
 
 // Workshop (ADR 0080, #862): the merge of Activity and MR Review. Only its Now view is built; Projects, Shipped and
 // Proposals point at today's screens until #864. Built to the approved mock-up (marvin-instance
@@ -232,6 +233,10 @@ const storageOf = () => {
 
 export function WorkshopNow({ feed, onOpen, now = Date.now(), store = storageOf() }) {
   const [sectionState, setSectionState] = useState(() => readSectionState(store))
+  const [query, setQuery] = useState('')
+  const [lastLooked, setLastLooked] = useState(() => readLastLooked(store))
+  const inputRef = useRef(null)
+
   const ui = {
     state: sectionState,
     set: (id, patch) => setSectionState((s) => {
@@ -240,14 +245,24 @@ export function WorkshopNow({ feed, onOpen, now = Date.now(), store = storageOf(
       return next
     })
   }
+
   const data = feed.now
   const stale = feed.failed?.length > 0
   if (!data) {
     return feed.loaded
-      ? <p className="mt-6 text-sm text-red-400">Can’t reach GitHub ({feed.failed.join(', ')}), and nothing is saved from an earlier read yet.</p>
+      ? <p className="mt-6 text-sm text-red-400">Can't reach GitHub ({feed.failed.join(', ')}), and nothing is saved from an earlier read yet.</p>
       : <p className="mt-6 text-sm text-neutral-500">Loading…</p>
   }
-  const { stuck, yours, marvin, next, waiting } = data.sections
+
+  // Apply search filter to sections
+  const view = workshopView(data, query)
+  const { stuck, yours, marvin, next, waiting } = view.sections
+
+  // Calculate new items only for the "yours" section when not searching and lastLooked has been set before
+  const shouldShowNew = !query && lastLooked.at != null
+  const newItems = shouldShowNew ? newSince(yours, lastLooked) : []
+  const otherYours = !query ? yours.filter((item) => !newItems.find((n) => n.key === item.key)) : yours
+
   const asOf = feed.at ? new Date(feed.at).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false }) : null
   const rows = (list, section) => list.map((item) => <Row key={item.key} item={item} section={section} onOpen={onOpen} now={now} />)
   const long = (list, section) => (
@@ -258,25 +273,88 @@ export function WorkshopNow({ feed, onOpen, now = Date.now(), store = storageOf(
   )
   const nextOpen = !!sectionState.next?.all
   const waitingOpen = sectionState.waiting ? !sectionState.waiting.collapsed : false
+  const newItemsOpen = !!sectionState.new?.collapsed === false
+
+  // Keyboard shortcut: / or ⌘F focuses the search input
+  useEffect(() => {
+    const onKey = (e) => {
+      if (inputRef.current === document.activeElement) return
+      if (e.key === '/' || (e.metaKey && e.key === 'f')) {
+        e.preventDefault()
+        inputRef.current?.focus()
+        inputRef.current?.select()
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [])
+
+  // Persist lastLooked when the tab becomes hidden or component unmounts
+  const feedRef = useRef(feed)
+  feedRef.current = feed
+  useEffect(() => {
+    const handleVisibilityChange = () => {
+      if (document.hidden && feedRef.current?.now) {
+        const yourKeys = (feedRef.current.now.sections?.yours || []).map((item) => item.key)
+        writeLastLooked(store, Date.now(), yourKeys)
+      }
+    }
+    window.addEventListener('visibilitychange', handleVisibilityChange)
+    return () => {
+      window.removeEventListener('visibilitychange', handleVisibilityChange)
+      // Also write on unmount
+      if (feedRef.current?.now) {
+        const yourKeys = (feedRef.current.now.sections?.yours || []).map((item) => item.key)
+        writeLastLooked(store, Date.now(), yourKeys)
+      }
+    }
+  }, [store])
+
   return (
     <div>
+      <div className="mb-4 flex items-center gap-2">
+        <input
+          ref={inputRef}
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          onKeyDown={(e) => e.key === 'Escape' && setQuery('')}
+          placeholder="Search (/, ⌘F)…"
+          className="w-full max-w-md rounded border border-neutral-700 bg-neutral-900 px-3 py-1.5 text-sm text-white placeholder-neutral-600 focus:border-neutral-500 focus:outline-none"
+        />
+        {query && (
+          <button onClick={() => setQuery('')} className="text-neutral-400 hover:text-neutral-200" title="Clear search">
+            ✕
+          </button>
+        )}
+      </div>
       {stale && (
         <p className="mt-4 rounded-md border border-amber-900/60 bg-amber-950/30 px-3 py-2 text-xs text-amber-300" data-testid="as-of">
-          Can’t read {feed.failed.join(', ')} right now: showing the last known list{asOf ? `, as of ${asOf}` : ''}.
+          Can't read {feed.failed.join(', ')} right now: showing the last known list{asOf ? `, as of ${asOf}` : ''}.
         </p>
       )}
+      {shouldShowNew && newItems.length > 0 && (
+        <section className="mt-4" data-testid="now-new" data-collapsed={newItemsOpen ? 'no' : 'yes'}>
+          <Box>
+            <button onClick={() => { ui.set('new', { collapsed: !newItemsOpen }); if (!newItemsOpen) writeLastLooked(store, Date.now(), yours.map((i) => i.key)) }} aria-expanded={newItemsOpen}
+              className="w-full px-4 py-3 text-left text-sm text-neutral-400 hover:text-neutral-200">
+              {newItemsOpen ? '▾' : '▸'} {newItems.length} new since you last looked
+            </button>
+            {newItemsOpen && rows(newItems, 'yours')}
+          </Box>
+        </section>
+      )}
       {stuck.length > 0 && (
-        <Section id="stuck" ui={ui} title="Stuck" aside="nobody’s move, or over its limit (I5)" testid="now-stuck">
+        <Section id="stuck" ui={ui} title="Stuck" aside="nobody's move, or over its limit (I5)" testid="now-stuck">
           <Box tone="stuck">{long(stuck, 'stuck')}</Box>
         </Section>
       )}
-      <Section id="yours" ui={ui} title="Your move" aside={`priority, then oldest wait · ${yours.length}`} testid="now-yours">
-        <Box>{yours.length ? long(yours, 'yours') : <Empty>{stale ? 'Nothing waiting on you in the last known list.' : 'Nothing waiting on you.'}</Empty>}</Box>
+      <Section id="yours" ui={ui} title="Your move" aside={`priority, then oldest wait · ${query ? yours.length : otherYours.length}`} testid="now-yours">
+        <Box>{(query ? yours : otherYours).length ? long(query ? yours : otherYours, 'yours') : <Empty>{stale ? 'Nothing waiting on you in the last known list.' : 'Nothing waiting on you.'}</Empty>}</Box>
       </Section>
       <Section id="marvin" ui={ui} title="MARVIN is on it" aside={`all ${marvin.length} · everything in motion`} testid="now-marvin">
         <Box>{marvin.length ? long(marvin, 'marvin') : <Empty>Nothing in motion.</Empty>}</Box>
       </Section>
-      <Section id="next" ui={ui} title="Up next" aside="the pipeline’s queue" testid="now-next">
+      <Section id="next" ui={ui} title="Up next" aside="the pipeline's queue" testid="now-next">
         <Box>
           {next.length === 0 && <Empty>Nothing ready.</Empty>}
           {rows(nextOpen ? next : next.slice(0, 1), 'next')}
@@ -299,7 +377,7 @@ export function WorkshopNow({ feed, onOpen, now = Date.now(), store = storageOf(
           </Box>
         </section>
       )}
-      <p className="mt-3 text-xs text-neutral-500">Machines, helpers’ health and the parallel toggle: Health.</p>
+      <p className="mt-3 text-xs text-neutral-500">Machines, helpers' health and the parallel toggle: Health.</p>
     </div>
   )
 }
