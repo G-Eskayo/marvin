@@ -6,7 +6,7 @@ tags: [domain:language, intent:define, intent:vocabulary, intent:document, type:
 
 # Lexicon
 
-Shared vocabulary between Giles and Claude. Compressed mental models.
+Shared vocabulary between Gil and Claude. Compressed mental models.
 
 ## When to Run Autonomously
 
@@ -40,8 +40,4 @@ When asked to review the lexicon: read `~/.claude/lexicon.md`, flag any entries 
 
 ## Sections
 
-Current sections in lexicon.md:
-- **Meta** — terms about the skill/agent system itself
-- **Elsewhere** — pointers to glossaries kept outside the lexicon (MCP: `~/.agents/best-practices/mcp-glossary.md`)
-- **Added terms** — new terms land here until they cluster into a section
-- Add new sections as concepts cluster into domains
+Before adding, read lexicon.md's `## ` headings and append under the closest one. New terms with no home go under **Added terms**. Glossary pointers go under **Elsewhere**.
