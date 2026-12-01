@@ -34,6 +34,7 @@ export const ALLOWLIST = {
   'electron/main/chat_helpers.js': { ttl: [1, 'read-through cache bound (10 s) on the other Mac\'s GET /helpers; no timer'] },
   'electron/main/chat_tabs.js': { ttl: [1, 'read-through cache bound (10 s) on the other Mac\'s GET /chats (marvin#1064); no timer'] },
   'electron/main/devices.js': { ttl: [1, 'read-through cache bound (8 s) on an ssh round-trip; no timer, never triggers a read'] },
+  'electron/main/eta.js': { ttl: [1, 'read-through cache bound (8 s) on the Python ETA model; no timer of its own'] },
   'electron/main/github_state.js': { ttl: [1, 'the cache itself: its 30-min safety lifetime (#557 removed the ttlFor hook)'] },
   'electron/main/index.js': { interval: [1, `starts ${CHECK_WATCH}`] },
   'electron/main/queue.js': { ttl: [1, 'read-through cache bound (60 s) on ticket_queue.py; no timer of its own'] },

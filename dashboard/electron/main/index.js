@@ -28,6 +28,7 @@ import { listTicketActivity, getTicketTimeline } from './activity.js'
 import { getDeviceStatuses } from './devices.js'
 import { getQueue, clearQueueCache } from './queue.js'
 import { getConcurrency, setConcurrency, scanNow } from './dispatch_concurrency.js'
+import { clearEtaCache, forPr } from './eta.js'
 import { createMergeOps, receiveMergeMessage } from './merge_ops.js'
 import { createApprovalLedger } from './approval_ledger.js'
 import { createApprovalRetry } from './approval_retry.js'
@@ -426,6 +427,8 @@ function registerDispatchHandlers() {
   ipcMain.handle('dispatch:getConcurrency', () => getConcurrency())
   ipcMain.handle('dispatch:setConcurrency', (_event, settings) => setConcurrency(settings))
   ipcMain.handle('dispatch:scanNow', () => scanNow())
+  // ETA for a queued ticket (repo, number): cache for a few seconds
+  ipcMain.handle('eta:forPr', (_event, repo, number) => forPr(repo, number))
   // The header indicator: dispatched task + every background agent that is mid-run, on this machine.
   ipcMain.handle('working:now', () => buildWorkingNow({ dispatch: readDispatchStatus(), jobs: listJobs() }))
 }

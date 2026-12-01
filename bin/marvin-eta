@@ -1,0 +1,3 @@
+#!/bin/bash
+# marvin-eta: estimate ETA for a queued ticket (repo/issue number, #number, or GitHub URL).
+exec "$HOME/.agents/venv/bin/python" "$HOME/.agents/lib/eta.py" "$@"

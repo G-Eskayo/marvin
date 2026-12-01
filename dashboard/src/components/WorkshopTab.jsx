@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { buildNow, durationText, stripFor } from '../lib/next_step.js'
+import { buildNow, durationText, etaText, stripFor } from '../lib/next_step.js'
 import { itemTarget, targetKey } from '../lib/workshop_item.js'
 import WorkshopItem from './WorkshopItem.jsx'
 import { NOW_TOPICS, SHOWN_ROWS, loadSaved, readEvents, patchSectionState, readSectionState, readSources, save, shownRows, writeSectionState } from '../lib/workshop_feed.js'
@@ -143,6 +143,8 @@ export function metaFor(item, section, now = Date.now()) {
     parts.push(`#${item.number}`)
     if (item.priority) parts.push(item.priority)
     if (item.step.verb === 'Rework') parts.push('sent back')
+    const eta = etaText(item, now)
+    if (eta) parts.push(eta)
     return parts
   }
   if (section !== 'marvin' && section !== 'stuck' && item.priority) parts.push(item.priority)
@@ -168,6 +170,8 @@ export function metaFor(item, section, now = Date.now()) {
     if (item.worker) parts.push(item.worker)
     const ran = durationText(item.startedAt, now)
     if (ran) parts.push(ran)
+    const eta = etaText(item, now)
+    if (eta) parts.push(eta)
   }
   if (section === 'stuck') {
     if (item.worker) parts.push(`held on ${item.worker}`)

@@ -1,0 +1,18 @@
+1. `lib/ticket_stages.py`: add a `dump()`/CLI mode that prints every locally tracked ticket's full event list as one JSON array (for the cross-machine SSH read in step 2).
+2. New `lib/eta_model.py`: `read_all_events()` (local `list_tracked_tickets`/`read_stages` + each reachable peer's `ticket_stages.py dump` over SSH, reusing `usage_report.py`'s `default_ssh`/`peer_machines`), with dedup of identical cross-machine events (test 5, 9).
+3. `lib/eta_model.py`: `stage_durations(events)` → minutes for build/review/merge (queue wait only when a `createdAt` is supplied by the caller); skip missing/out-of-order stages (test 13).
+4. `lib/eta_model.py`: `classify(issue_or_pr)` → `(kind, size)` per the Decisions above; degrade gracefully when `gh` is unreachable (test 8).
+5. `lib/eta_model.py`: `percentile_80(samples)` with the outlier-trim rule (median-relative cap) before taking the percentile, keeping the untrimmed count for the `n >= 5` gate (test 1, 3).
+6. `lib/eta_model.py`: `build_model()` → per (project, kind[, size]) `{p80_minutes, n}` for each duration bucket, written atomically to `~/.claude/logs/eta-model.json` with `generated_at`; handle missing/corrupt/empty inputs (test 6, 7, 11).
+7. Hook `ticket_stages.record_stage()` to call `eta_model.maybe_rebuild()` the same fail-soft way it already calls `_nudge_work()` (event-driven, never a timer); verify idempotent/concurrency-safe (test 10).
+8. New `lib/eta.py`: `queue_eta(repo, number)` — sums the 80th-percentile totals of every queued item ahead (from `ticket_queue.current_queue()`, in `_order_key` order) spread over free lanes, where free lanes come from `device_status.device_statuses()` (reachable) ∩ `dispatch_concurrency` slot config minus `slots_in_use` (test 2, 4); returns `{confident: False, reason: "not enough data yet"}` when the model has no usable samples for that bucket.
+9. `lib/eta.py`: `record_actual()` — on a `done` stage write, compare the estimate captured at claim time against actual elapsed and append to `~/.claude/logs/eta-actuals.jsonl`; `accuracy_report(days=30)` for the backtest numbers the PR must report (test 14).
+10. `lib/eta.py`: CLI entry resolving `<number | #number | owner/repo#number | GitHub URL>` to one line of output, including the ambiguous-bare-number case (test 12).
+11. New `bin/marvin-eta`, matching `bin/marvin-show`'s thin-wrapper pattern.
+12. `lib/ticket_queue.py`: attach an `eta` field to each row of `running_tickets()` and `build_queue()` via `lib/eta.py`.
+13. `dashboard/src/lib/next_step.js`: thread `item.eta` through from the `running`/`queue` sources; add `etaText(item, now)` producing the three Now-view phrasings ("done in about… (by…)", "starts in about… · done by about…", literal "not enough data yet").
+14. `dashboard/src/components/WorkshopTab.jsx`: append `etaText(...)` into `metaFor()` for sections `marvin`/`next` (minimal diff, same place `durationText` is already appended).
+15. New `dashboard/electron/main/eta.js` (+ IPC handle `eta:forPr`, preload method), following `devices.js`/`queue.js`'s `execFile(PY, [CLI])` + cache pattern, calling `lib/eta.py`'s per-PR entry point.
+16. Locate the Node PR-list builder that `mr:list` reads and attach `.eta` to PRs in the `yours` section with pending decisions, for the "MARVIN can finish about… after you answer" row text; wire into `WorkshopTab.jsx`'s `metaFor()` for section `yours`.
+17. `dashboard/src/lib/workshop_item.js`: add an `estimateLine(resolved, model)` (estimate + range + the accuracy line) for the item page (#863).
+18. PR description: report the 30-day backtest (share within estimate, typical overshoot) per acceptance criteria.

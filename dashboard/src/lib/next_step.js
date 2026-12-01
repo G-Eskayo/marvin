@@ -224,7 +224,7 @@ export function buildNow(sources = {}, now = Date.now()) {
     if (covered.has(key) || items.some((i) => i.type === 'ticket' && i.key === key)) continue
     const ticket = { repo: r.repo, number: r.number, title: r.title, labels: [live.has(key) ? `claimed:${r.machine}` : 'ready-for-agent', ...(r.priority ? [r.priority] : [])], createdAt: r.createdAt || null, column: live.has(key) ? 'progress' : 'ready' }
     items.push({ type: 'ticket', key, repo: r.repo, number: r.number, title: r.title, url: null, ticket, covers: [key], priority: priorityOf(ticket.labels),
-      since: ms(r.createdAt), worker: workerOf(key), events: events.get(key) || [], position: queued.get(key) ?? null })
+      since: ms(r.createdAt), worker: workerOf(key), events: events.get(key) || [], position: queued.get(key) ?? null, eta: r.eta })
   }
   for (const p of proposals) {
     items.push({ type: 'proposal', key: `proposal:${p.id}`, repo: null, number: null, title: p.title, proposal: p, covers: [],
@@ -259,4 +259,22 @@ export function durationText(fromMs, now = Date.now()) {
   const h = Math.floor(m / 60)
   if (h < 48) return `${h} h`
   return `${Math.floor(h / 24)} d`
+}
+
+export function etaText(item, now = Date.now()) {
+  // Format ETA from item.eta: returns a string for display, or null if unavailable or not confident.
+  const eta = item?.eta
+  if (!eta) return null
+  if (!eta.confident) return null
+
+  // eta_minutes is the total remaining time in minutes.
+  if (eta.eta_minutes != null) {
+    const remaining = Math.max(0, eta.eta_minutes)
+    const m = remaining
+    if (m < 60) return `${m} min`
+    const h = Math.floor(m / 60)
+    if (h < 48) return `${h} h`
+    return `${Math.floor(h / 24)} d`
+  }
+  return null
 }

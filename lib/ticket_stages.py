@@ -119,6 +119,10 @@ def record_stage(
             _nudge_work()
         except Exception:  # noqa: BLE001 -- the map being behind must never fail a pipeline stage
             pass
+        try:
+            _rebuild_eta_model()
+        except Exception:  # noqa: BLE001 -- eta model rebuild failure must never fail a stage write
+            pass
     return event
 
 
@@ -126,6 +130,12 @@ def _nudge_work() -> None:
     """A builder started, moved or finished: tell the map's Work half (#854, lib/work_nudge.py)."""
     import work_nudge  # noqa: PLC0415
     work_nudge.nudge()
+
+
+def _rebuild_eta_model() -> None:
+    """Stage event recorded: trigger ETA model rebuild (fail-soft, never blocks a stage write)."""
+    import eta_model  # noqa: PLC0415
+    eta_model.maybe_rebuild()
 
 
 def read_stages(ticket_number: int, repo: str | None = None) -> list[dict]:
@@ -163,3 +173,30 @@ def claim_owner(ticket_number: int, repo: str | None = None) -> str | None:
         if event.get("stage") == "claimed":
             return event.get("run_id")
     return None
+
+
+def dump(repo: str | None = None) -> list[dict]:
+    """Every locally tracked ticket's full event list as a flat array: [
+      {"ticket": "#N", "repo": "owner/name", "events": [...]}, ...
+    ]."""
+    tickets = list_tracked_tickets(repo)
+    out = []
+    for number in tickets:
+        events = read_stages(number, repo)
+        if events:
+            out.append({
+                "ticket": number,
+                "repo": repo or MARVIN_REPO,
+                "events": events
+            })
+    return out
+
+
+if __name__ == "__main__":
+    import sys
+    if len(sys.argv) > 1 and sys.argv[1] == "dump":
+        repo = sys.argv[2] if len(sys.argv) > 2 else None
+        print(json.dumps(dump(repo)))
+    else:
+        print("usage: ticket_stages.py dump [repo]", file=sys.stderr)
+        sys.exit(1)
