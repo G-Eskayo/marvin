@@ -31,12 +31,19 @@ ensure: no marker -> return (O(1): one stat, one exists check). Marker -> take a
 Exit codes for scripts: 0 ok, 2 not parked / bad input, 3 cold host unreachable, 4 not enough free space,
 5 verification failed, 6 folder in use or changed while parking, 7 a copy stopped part way (run again).
 
+The cold drive (Drive, marvin#1437) is the second target: a local USB volume, one tar.zst per item, a SQLite
+location catalog (lib/locations.py) on this machine and on the drive.
+
 Usage: marvin-cold park PATH [--name NAME]
        marvin-cold ensure PATH|NAME [--part SUB] [--optional] [--min-free-gb N]   (prints the local path)
        marvin-cold list            (alias: where) what is parked, sizes, free space on every machine
+       marvin-cold drive move-worktrees [--dry-run] [--policy done|parked] [--keep NAME]
+       marvin-cold drive scrub | reconcile | list | restore ID
 """
 from __future__ import annotations
 import argparse
+import contextlib
+import errno
 import fcntl
 import hashlib
 import inspect
@@ -612,6 +619,368 @@ class Store:
         return out
 
 
+# ---- the cold drive: a second target beside the cold host (marvin#1437, storage plan section 3, step 3) ----------
+# MARVIN-Cold is a local USB volume, not a remote host, and it's a slow hard disk, so an item goes there as ONE
+# tar.zst (zstd -3) instead of a tree of small files. The pattern is the cold host's: refuse secrets, refuse in-use
+# folders, hash, copy, verify against the manifest, re-check nothing changed, then delete. Only `Drive` itself is new:
+# the manifest, compare, stat snapshot, lsof check, free-space floor, marker and error codes are shared with Store.
+# Every byte on the drive is read and written by this Python process: macOS grants removable-volume access per
+# program, and /bin/sh, ls, tar and zstd are refused there (plan 4.4, tested 2026-11-30).
+
+DRIVE_FLOOR_BYTES = 100 * 10**9    # moves stop well before the drive is full (plan M3; cold_drive.RED_UNDER_BYTES)
+SECRET_RE = re.compile(r"(^|/)(\.env(\.[^/]*)?|id_(rsa|dsa|ecdsa|ed25519)[^/]*|[^/]*\.(pem|key|p12|pfx|keychain-db))$")
+_GONE = {errno.ENXIO, errno.ENODEV, errno.EIO, errno.ENOENT, errno.ESTALE}
+
+
+def drive_root() -> Path | None:
+    """Where the cold volume is mounted on this machine, or None (no drive configured here, unplugged, locked)."""
+    import cold_drive
+    cfg = cold_drive.load_config()
+    uuid = ((cfg or {}).get("cold") or {}).get("uuid")
+    if not uuid:
+        return None
+    try:
+        sys.path.insert(0, str(HERE))
+        import machine_profile
+        if cfg.get("host") != machine_profile.registry_id():
+            return None
+    except Exception:  # noqa: BLE001 (an unknown machine never claims the drive)
+        return None
+    info = cold_drive.diskutil_info(uuid) or {}
+    mount = info.get("MountPoint")
+    return Path(mount) if mount and not info.get("Locked") else None
+
+
+class _HashingWriter:
+    """Counts and sha256es exactly the bytes handed to the drive, so the read-back can be compared to them."""
+    def __init__(self, raw):
+        self.raw, self.h, self.n = raw, hashlib.sha256(), 0
+
+    def write(self, b) -> int:
+        b = bytes(b)
+        view = memoryview(b)
+        while view:
+            n = self.raw.write(view)
+            view = view[n if n is not None else len(view):]
+        self.h.update(b)
+        self.n += len(b)
+        return len(b)
+
+    def flush(self) -> None:
+        self.raw.flush()
+
+
+def _sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _archive_manifest(path: Path) -> dict:
+    """The manifest of what a tar.zst holds, read back off the drive: O(B) decompress, O(F) memory."""
+    import tarfile
+    import zstandard
+    files, links = {}, {}
+    with open(path, "rb") as fh, zstandard.ZstdDecompressor().stream_reader(fh) as zr, \
+            tarfile.open(fileobj=zr, mode="r|") as tar:
+        for m in tar:
+            if m.issym():
+                links[m.name] = m.linkname
+            elif m.isreg():
+                h, size = hashlib.sha256(), 0
+                f = tar.extractfile(m)
+                for chunk in iter(lambda: f.read(1 << 20), b""):
+                    h.update(chunk)
+                    size += len(chunk)
+                files[m.name] = [size, h.hexdigest()]
+    return {"files": files, "links": links}
+
+
+@dataclass
+class Drive:
+    root: Path                     # the cold volume's mount point (drive_root())
+    machine: str                   # this machine's registry id
+    catalog_path: Path | None = None
+    min_free_bytes: int = DRIVE_FLOOR_BYTES
+    local_min_free_bytes: int = 15 * 10**9   # a restore never takes the internal disk under the pipeline floor
+    free: Callable[[Path], int] = free_bytes
+    in_use: Callable[[Path], list[str]] = files_in_use
+    say: Callable[[str], None] = lambda m: print(m, file=sys.stderr, flush=True)
+    opener: Callable = open        # how a file on the drive is opened for writing (tests stand in an unplug)
+    level: int = 3
+
+    def __post_init__(self):
+        import locations
+        self.root = Path(self.root)
+        self.catalog_path = Path(self.catalog_path or locations.default_path(self.machine))
+
+    @property
+    def catalog(self):
+        import locations
+        return locations.Catalog(self.catalog_path)
+
+    @property
+    def drive_catalog(self):
+        import locations
+        return locations.Catalog(self.root / ".marvin" / "locations.sqlite")
+
+    def _connected(self) -> None:
+        if not self.root.is_dir():
+            raise ColdError(UNREACHABLE, f"the cold drive isn't connected ({self.root} isn't there). Nothing was "
+                                         f"changed; plug it in and run this again.")
+
+    @contextlib.contextmanager
+    def mover_lock(self):
+        """One mover at a time on this machine (plan M10). A second one is refused rather than queued: the next
+        sweep picks up whatever it would have moved."""
+        self.catalog_path.parent.mkdir(parents=True, exist_ok=True)
+        with open(self.catalog_path.parent / "cold-drive-mover.lock", "w") as f:
+            try:
+                fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                raise ColdError(BUSY, "another cold drive mover is running; nothing was moved")
+            yield
+
+    def _record(self, item_id: str) -> dict | None:
+        return self.catalog.get(item_id) or self.drive_catalog.get(item_id)
+
+    def _save(self, rec: dict) -> None:
+        self.catalog.put(rec)
+        self.catalog.copy_to(self.drive_catalog.path)
+
+    @staticmethod
+    def _clean_rels(src: Path, rels: list[str]) -> list[str]:
+        out = []
+        for rel in rels:
+            norm = os.path.normpath(rel.rstrip("/")) if rel else ""
+            if not norm or norm == "." or os.path.isabs(rel) or norm.split(os.sep)[0] == "..":
+                raise ColdError(NOT_PARKED, f"{rel!r} isn't a path inside {src}")
+            p = src / norm
+            if not (p.exists() or p.is_symlink()) or not p.parent.resolve().is_relative_to(src.resolve()):
+                raise ColdError(NOT_PARKED, f"{rel!r} isn't a path inside {src}")
+            out.append(norm)
+        return sorted(set(out))
+
+    @staticmethod
+    def _manifest(src: Path, rels: list[str]) -> dict:
+        merged = {"files": {}, "links": {}}
+        for rel in rels:
+            part = local_manifest(src, rel)
+            for k in merged:
+                merged[k].update(part[k])
+        return merged
+
+    @staticmethod
+    def _snapshot(src: Path, rels: list[str]) -> dict:
+        out = {}
+        for rel in rels:
+            p = src / rel
+            st = os.lstat(p)
+            out[rel] = (st.st_size, st.st_mtime_ns)
+            if p.is_dir() and not p.is_symlink():
+                out.update({f"{rel}/{k}": v for k, v in stat_snapshot(p).items()})
+        return out
+
+    def _write_archive(self, src: Path, rels: list[str], partial: Path) -> tuple[str, int]:
+        import tarfile
+        import zstandard
+        partial.parent.mkdir(parents=True, exist_ok=True)
+        raw = self.opener(partial, "wb")
+        try:
+            hw = _HashingWriter(raw)
+            with zstandard.ZstdCompressor(level=self.level).stream_writer(hw, closefd=False) as zw, \
+                    tarfile.open(fileobj=zw, mode="w|", format=tarfile.PAX_FORMAT) as tar:
+                for rel in rels:
+                    tar.add(str(src / rel), arcname=rel, recursive=True)     # links are stored, never followed
+            raw.flush()
+            os.fsync(raw.fileno())
+        finally:
+            raw.close()
+        return hw.h.hexdigest(), hw.n
+
+    def pack(self, src: Path, rels: list[str], item_id: str, kind: str, project: str | None = None,
+             ticket: str | None = None, replacement_cost: str = "disposable", source_of_truth: str | None = None,
+             marker: bool = False) -> dict:
+        """Move `rels` (paths inside src) onto the drive as one tar.zst: copy -> verify -> delete. The originals are
+        removed only after the archive read back off the drive matches both the bytes written and every file's
+        sha256. Time O(B) to pack plus O(B) to read back; memory O(F)."""
+        src = Path(os.path.abspath(os.path.expanduser(str(src))))
+        self._connected()
+        rels = self._clean_rels(src, rels)
+        with self.mover_lock():
+            prior = self._record(item_id)
+            if prior and prior.get("tier") == "hdd":
+                raise ColdError(NOT_PARKED, f"{item_id} is already on the cold drive; restore it before packing again")
+            manifest = self._manifest(src, rels)
+            secrets = sorted(k for kind_ in ("files", "links") for k in manifest[kind_] if SECRET_RE.search(k))
+            if secrets:
+                raise ColdError(NOT_PARKED, f"{src} holds a secret ({', '.join(secrets[:3])}); secrets never go to "
+                                            f"the cold drive, nothing was moved")
+            busy = self.in_use(src)
+            if busy:
+                raise ColdError(BUSY, f"{src} is in use, nothing was moved: {', '.join(busy[:5])}")
+            snap = self._snapshot(src, rels)
+            raw_bytes = sum(s for s, _ in manifest["files"].values())
+            free = self.free(self.root)
+            if free - raw_bytes < self.min_free_bytes:
+                raise ColdError(NO_SPACE, f"the cold drive has {free / 1e9:.1f} GB free; {raw_bytes / 1e9:.2f} GB "
+                                          f"more would cross its {self.min_free_bytes / 1e9:.0f} GB floor. Nothing "
+                                          f"was moved.")
+            location = f"{kind}/{slug(item_id.split(':', 1)[-1])}/leftovers.tar.zst"
+            final = self.root / location
+            partial = final.with_name(final.name + ".partial")
+            if final.exists() and not prior:
+                raise ColdError(NOT_PARKED, f"{location} is already on the drive with no record; run reconcile")
+
+            def drop_partial():
+                try:
+                    partial.unlink(missing_ok=True)
+                except OSError:
+                    pass
+            self.say(f"packing {raw_bytes / 1e9:.2f} GB of {src.name} onto the cold drive")
+            try:
+                sha, stored = self._write_archive(src, rels, partial)
+            except OSError as e:
+                drop_partial()
+                if e.errno == errno.ENOSPC:
+                    raise ColdError(NO_SPACE, f"the cold drive filled up while packing {item_id}; the original is "
+                                              f"untouched")
+                if e.errno in _GONE or not self.root.is_dir():
+                    raise ColdError(UNREACHABLE, f"the cold drive went away while packing {item_id} ({e.strerror}); "
+                                                 f"the original is untouched")
+                raise ColdError(COPY_STOPPED, f"packing {item_id} stopped: {e}; the original is untouched")
+            try:
+                problems = [] if _sha256_file(partial) == sha else ["the archive on the drive isn't the bytes written"]
+                problems = problems or compare(manifest, _archive_manifest(partial))
+            except Exception as e:  # noqa: BLE001 (an unreadable archive is a failed verify, never a crash)
+                problems = [f"couldn't read the archive back: {e}"]
+            if problems:
+                drop_partial()
+                raise ColdError(VERIFY_FAILED, f"{item_id} didn't read back intact from the cold drive; nothing was "
+                                               f"deleted: {'; '.join(problems[:5])}")
+            if self._snapshot(src, rels) != snap or self.in_use(src):
+                drop_partial()
+                raise ColdError(BUSY, f"{src} changed or came into use while packing; nothing was deleted")
+            os.replace(partial, final)
+            rec = {"id": item_id, "kind": kind, "project": project, "ticket": ticket, "tier": "hdd",
+                   "machine": self.machine, "location": location,
+                   "origin": json.dumps({"path": str(src), "parts": rels}), "form": "tar.zst",
+                   "size_raw": raw_bytes, "size_stored": stored, "checksum": f"sha256:{sha}",
+                   "replacement_cost": replacement_cost, "source_of_truth": source_of_truth or "none",
+                   "last_used": _now(), "use_count": (prior or {}).get("use_count") or 0, "pinned": 0,
+                   "stored_at": _now(), "verified_at": _now()}
+            try:
+                self._save(rec)
+            except Exception as e:  # noqa: BLE001 (no record = the archive can't be found again: undo it)
+                try:
+                    final.unlink(missing_ok=True)
+                except OSError:
+                    pass
+                if prior:
+                    self.catalog.put(prior)
+                raise ColdError(COPY_STOPPED, f"couldn't record {item_id} in the location catalog ({e}); nothing "
+                                              f"was deleted")
+            for rel in rels:
+                p = src / rel
+                if p.is_symlink() or not p.is_dir():
+                    p.unlink()
+                else:
+                    shutil.rmtree(p)
+            if marker:
+                (src / MARKER_JSON).write_text(json.dumps({"id": item_id, "drive": True, "location": location,
+                                                           "parts": rels, "stored_at": rec["stored_at"]}))
+            self.say(f"moved {item_id}: {raw_bytes / 1e9:.2f} GB as {stored / 1e9:.2f} GB, verified")
+            return rec
+
+    def restore(self, item_id: str) -> Path:
+        """Unpack an item back where it came from, after checking the archive's sha256. Never overwrites a file."""
+        import tarfile
+        import zstandard
+        rec = self._record(item_id)
+        if not rec:
+            raise ColdError(NOT_PARKED, f"{item_id} isn't in the location catalog")
+        self._connected()
+        archive = self.root / rec["location"]
+        if not archive.is_file():
+            raise ColdError(VERIFY_FAILED, f"{item_id}'s archive is missing from the cold drive ({rec['location']})")
+        if f"sha256:{_sha256_file(archive)}" != rec["checksum"]:
+            raise ColdError(VERIFY_FAILED, f"{item_id}'s archive on the cold drive doesn't match its checksum; not "
+                                           f"using it")
+        origin = json.loads(rec["origin"])
+        dest = Path(origin["path"])
+        free = self.free(dest)
+        if free - rec["size_raw"] < self.local_min_free_bytes:
+            raise ColdError(NO_SPACE, f"restoring {item_id} needs {rec['size_raw'] / 1e9:.2f} GB and would leave "
+                                      f"{(free - rec['size_raw']) / 1e9:.1f} GB free, under the floor")
+
+        def safe(member, path):
+            name = os.path.normpath(member.name)
+            target = Path(path) / name
+            in_way = (target.exists() or target.is_symlink()) and not (member.isdir() and target.is_dir())
+            if os.path.isabs(member.name) or name.split(os.sep)[0] == ".." or in_way:
+                raise ColdError(VERIFY_FAILED, f"{item_id}: refusing to write {member.name!r} (outside or in the way)")
+            return tarfile.tar_filter(member, path)
+        dest.mkdir(parents=True, exist_ok=True)
+        with open(archive, "rb") as fh, zstandard.ZstdDecompressor().stream_reader(fh) as zr, \
+                tarfile.open(fileobj=zr, mode="r|") as tar:
+            tar.extractall(dest, filter=safe)
+        (dest / MARKER_JSON).unlink(missing_ok=True)
+        self._save({**rec, "tier": "ssd", "last_used": _now(), "use_count": (rec.get("use_count") or 0) + 1})
+        self.say(f"{item_id} is back in {dest}")
+        return dest
+
+    def scrub(self) -> dict:
+        """Re-read every archive on the drive and check its sha256 (plan M4: SMART can't be read over USB)."""
+        self._connected()
+        out = {"ok": [], "bad": [], "missing": []}
+        for rec in self.catalog.all():
+            if rec.get("tier") != "hdd":
+                continue
+            p = self.root / rec["location"]
+            if not p.is_file():
+                out["missing"].append(rec["id"])
+            elif f"sha256:{_sha256_file(p)}" != rec["checksum"]:
+                out["bad"].append(rec["id"])
+            else:
+                out["ok"].append(rec["id"])
+                self.catalog.put({**rec, "verified_at": _now()})
+        self.catalog.copy_to(self.drive_catalog.path)
+        return out
+
+    def reconcile(self) -> dict:
+        """The catalog against the drive: rebuild a lost catalog from the drive's copy (M15), remove half-written
+        temp files (M14), mark archives deleted by hand as missing (M6), list archives with no record (never
+        deleted: they aren't ours to judge)."""
+        self._connected()
+        out = {"rebuilt": 0, "temp_removed": [], "missing": [], "orphans": []}
+        for p in sorted(self.root.rglob("*.partial")):
+            if ".marvin" not in p.relative_to(self.root).parts:
+                p.unlink()
+                out["temp_removed"].append(str(p.relative_to(self.root)))
+        out["rebuilt"] = self.catalog.merge_from(self.drive_catalog)
+        records = self.catalog.all()
+        for rec in records:
+            if rec.get("tier") == "hdd" and not (self.root / rec["location"]).is_file():
+                self.catalog.put({**rec, "tier": "missing"})
+                out["missing"].append(rec["id"])
+        known = {r["location"] for r in records}
+        out["orphans"] = sorted(str(p.relative_to(self.root)) for p in self.root.rglob("*.tar.zst")
+                                if str(p.relative_to(self.root)) not in known)
+        self.catalog.copy_to(self.drive_catalog.path)
+        return out
+
+
+def default_drive() -> Drive:
+    root = drive_root()
+    if root is None:
+        raise ColdError(UNREACHABLE, "the cold drive isn't connected to this machine (or is locked)")
+    sys.path.insert(0, str(HERE))
+    import machine_profile
+    return Drive(root=root, machine=machine_profile.registry_id())
+
+
 def load_config(path: Path = CONFIG_PATH) -> dict:
     try:
         return json.loads(path.read_text())
@@ -663,7 +1032,20 @@ def main(argv: list[str] | None = None) -> int:
     e.add_argument("--min-free-gb", type=float, help="free space to leave after the fetch (default: pipeline floor)")
     sub.add_parser("list", help="what is parked, and free space on each machine")
     sub.add_parser("where", help="same as list")
+    dr = sub.add_parser("drive", help="the cold drive (MARVIN-Cold): move finished worktrees, scrub, reconcile")
+    dsub = dr.add_subparsers(dest="dcmd", required=True)
+    mw = dsub.add_parser("move-worktrees", help="pack finished pipeline worktrees' leftovers onto the drive")
+    mw.add_argument("--dry-run", action="store_true", help="list what would move, move nothing")
+    mw.add_argument("--policy", choices=("done", "parked"), help="done: merged/closed PRs only (default from config)")
+    mw.add_argument("--keep", action="append", default=[], help="a worktree folder name never to move (repeatable)")
+    dsub.add_parser("scrub", help="re-read every archive on the drive and check its checksum")
+    dsub.add_parser("reconcile", help="catalog against drive: rebuild, clean temp files, mark missing, list orphans")
+    rs = dsub.add_parser("restore", help="unpack an item back where it came from")
+    rs.add_argument("item_id")
+    dsub.add_parser("list", help="what the location catalog says is on the drive")
     a = ap.parse_args(argv)
+    if a.cmd == "drive":
+        return _drive_main(a)
     store, hosts = default_store()
     try:
         if a.cmd == "park":
@@ -675,6 +1057,44 @@ def main(argv: list[str] | None = None) -> int:
                 print(got)
         else:
             _print_listing(store.listing(hosts))
+    except ColdError as err:
+        print(f"marvin-cold: {err}", file=sys.stderr)
+        return err.code
+    return OK
+
+
+def _drive_main(a) -> int:
+    try:
+        drive = default_drive()
+        if a.dcmd == "move-worktrees":
+            sys.path.insert(0, str(HERE))
+            import cleanup_sweep
+            policy = a.policy or (load_config().get("drive") or {}).get("worktree_policy", "done")
+            out = cleanup_sweep.move_worktrees_to_cold(drive, policy=policy, dry_run=a.dry_run, protected=set(a.keep))
+            rows = out["would_move"] if a.dry_run else out["moved"]
+            print(("would move" if a.dry_run else "moved") + f" ({policy} policy):")
+            for m in rows:
+                print(f"  {m['name']}: {m['bytes'] / 1e9:.2f} GB ({m['reason']})")
+            print("not moved:")
+            for k in out["kept"]:
+                print(f"  {k['name']}: {k['reason']}")
+            total = sum(m["bytes"] for m in rows)
+            print(f"{'would free' if a.dry_run else 'freed'} {total / 1e9:.2f} GB on the internal disk")
+            if out["stopped"]:
+                print(f"stopped: {out['stopped']}", file=sys.stderr)
+                return UNREACHABLE
+        elif a.dcmd == "scrub":
+            out = drive.scrub()
+            print(json.dumps(out, indent=1))
+            return VERIFY_FAILED if out["bad"] or out["missing"] else OK
+        elif a.dcmd == "reconcile":
+            print(json.dumps(drive.reconcile(), indent=1))
+        elif a.dcmd == "restore":
+            print(drive.restore(a.item_id))
+        else:
+            for r in drive.catalog.all():
+                print(f"  {r['id']}: {r['tier']}, {(r['size_raw'] or 0) / 1e9:.2f} GB as "
+                      f"{(r['size_stored'] or 0) / 1e9:.2f} GB, {r['location']}, stored {r['stored_at']}")
     except ColdError as err:
         print(f"marvin-cold: {err}", file=sys.stderr)
         return err.code

@@ -2068,6 +2068,16 @@ runs no merge or test of its own and its memory is normal).
   (locked, space-checked, verified) and returns. A path inside a parked folder fetches only that part. This is the
   trigger: nothing polls.
 
+- **Cold drive** (marvin#1437, storage plan step 3): MARVIN-Cold, the 6 TB USB drive on the Mini, the second
+  target beside the cold host. `cold_store.Drive` packs an item as **one tar.zst** (zstd -3), reads it back and
+  checks every file's sha256, and only then deletes the original (**copy → verify → delete**). Only the venv Python
+  touches the drive (macOS refuses /bin/sh there). `marvin-cold drive move-worktrees | scrub | reconcile | restore`.
+- **Location catalog**: one record per stored item saying where its real copy is (`lib/locations.py`): SQLite at
+  `~/.claude/storage/locations.<device>.sqlite`, with the drive's own copy at `<drive>/.marvin/locations.sqlite`, so a
+  lost catalog is rebuilt from the drive.
+- **Leftovers**: what git ignores in a worktree (build output, node_modules, caches, downloaded models). It's the only
+  part of a worktree that goes to the drive: code comes back from GitHub, and uncommitted edits never leave the SSD.
+
 ## Stamped copies (marvin#1223, decided with Gil 2026-11-09)
 
 - **Stamp**: the flat envelope every per-Mac file carries on its own JSON object, copied from the github feed:

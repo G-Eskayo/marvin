@@ -1,5 +1,9 @@
 {
   "_doc": "MARVIN's cold store (lib/cold_store.py, bin/marvin-cold). host is a registry id from ~/.claude/marvin-network.json; its ssh name comes from the registry. root is relative to that machine's home. Placement by role (storage plan section 5): the 2012 holds cold data.",
   "host": "mac-mini-2012",
-  "root": "marvin-cold"
+  "root": "marvin-cold",
+  "drive": {
+    "_doc": "The cold drive mover (marvin#1437, `marvin-cold drive move-worktrees`). worktree_policy parked (the default, owner decision on #1437) = also idle attempts (3+ days, no open PR): only their git-ignored output moves; code and edits stay. done = only worktrees whose PR merged or closed, clean and pushed (packed, then removed).",
+    "worktree_policy": "parked"
+  }
 }
