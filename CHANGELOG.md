@@ -1,5 +1,7 @@
 # Changelog
 
+- Circuit breaker: code review rejecting three tickets is not a broken environment ([#1434](https://github.com/G-Eskayo/marvin/pull/1434))
+
 - Disk ledger: record the cold drive daily (used, free, connected) beside the internal disk ([#1426](https://github.com/G-Eskayo/marvin/pull/1426))
 
 - Box builds: the linux-ok label beats Mac words in the ticket text ([#1428](https://github.com/G-Eskayo/marvin/pull/1428))
