@@ -208,6 +208,10 @@ install_deps() {
     "$VENV_PYTHON" -m pip install --upgrade pip --quiet
     "$VENV_PYTHON" -m pip install chromadb rank_bm25 requests --quiet
     log "chromadb, rank_bm25, requests installed"
+    # The cold drive mover packs items as tar.zst inside this Python (marvin#1437): macOS lets only the venv Python,
+    # not the zstd binary, write to the drive.
+    "$VENV_PYTHON" -m pip install "zstandard==0.25.0" --quiet
+    log "zstandard installed (cold drive mover)"
 
     # The test harness: a hung test fails in 2 min by name (pytest.ini `timeout`), and the suite can run in parallel.
     # lib/tests/test_test_harness.py fails on a machine without them, so the merge gate never silently loses its limit.

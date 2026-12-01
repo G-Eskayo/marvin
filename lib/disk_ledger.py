@@ -240,6 +240,8 @@ def append_entry(
                 row = json.loads(line)
                 if not (row.get("device") == device and row.get("date") == iso_date):
                     existing.append(row)
+                elif row.get("moved_to_cold_kb"):
+                    entry["moved_to_cold_kb"] = row["moved_to_cold_kb"]   # the mover's tally survives a re-measure
             except json.JSONDecodeError:
                 pass
 
@@ -261,6 +263,37 @@ def cold_drive_or_none() -> dict | None:
     except Exception as e:  # noqa: BLE001
         print(f"[disk_ledger] cold drive not recorded: {e}", file=sys.stderr)
         return None
+
+
+def add_moved_to_cold(kb: int, device: str | None = None, now: datetime | None = None,
+                      path: Path = LEDGER_PATH) -> None:
+    """Add kb to today's `moved_to_cold_kb` (internal disk freed by the cold drive mover, marvin#1437). With no entry
+    yet today, one is started with free/total read now and its categories marked not measured; the daily run fills
+    them in later and keeps the tally."""
+    device = device or machine_profile.registry_id()
+    now = now or datetime.now(timezone.utc)
+    iso_date = now.date().isoformat()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path.with_suffix(".lock"), "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        rows = []
+        if path.exists():
+            for line in path.read_text().splitlines():
+                try:
+                    rows.append(json.loads(line)) if line.strip() else None
+                except json.JSONDecodeError:
+                    pass
+        today = next((r for r in rows if r.get("device") == device and r.get("date") == iso_date), None)
+        if today is None:
+            stat = os.statvfs(HOME)
+            today = {"device": device, "date": iso_date, "timestamp": now.isoformat(),
+                     "free_kb": (stat.f_bavail * stat.f_frsize) // 1024,
+                     "total_kb": (stat.f_blocks * stat.f_frsize) // 1024, "categories": {}, "not_measured": ["all"]}
+            rows.append(today)
+        today["moved_to_cold_kb"] = int(today.get("moved_to_cold_kb") or 0) + int(kb)
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text("".join(json.dumps(r) + "\n" for r in rows))
+        os.replace(tmp, path)
 
 
 def run_daily_ledger() -> dict:

@@ -549,6 +549,177 @@ def sweep_worktrees(
     return {"removed": removed, "review": review}
 
 
+# ---- finished worktrees' leftovers to the cold drive (marvin#1437, storage plan step 3) ---------------------------
+COLD_DAYS = 3  # owner decision 2026-11-30: an item untouched this long is cold; done work moves at once
+MIN_MOVE_BYTES = 50 * 10**6  # less than this isn't worth a drive spin-up and a catalog record
+DISPATCH_TASKS = Path.home() / ".claude" / "dispatch" / "tasks"
+
+
+def _default_running() -> set[tuple[str, int]]:
+    """(repo, ticket) for every task the pipeline has running on this machine. Any task file counts: a stale one
+    keeps a worktree on the SSD, which costs space, never work."""
+    out = set()
+    for p in DISPATCH_TASKS.glob("*.json") if DISPATCH_TASKS.is_dir() else []:
+        try:
+            t = json.loads(p.read_text())
+            out.add((t.get("repo"), int(t.get("ticket"))))
+        except (OSError, ValueError, TypeError):
+            continue
+    return out
+
+
+def _ignored_paths(path: Path) -> list[str]:
+    """What git ignores in a worktree (build output, node_modules, caches, downloaded models): the leftovers. Source
+    and edits are never in this list. O(F) in git."""
+    r = _git(path, "status", "--porcelain", "--ignored=matching", "-z")
+    if r.returncode != 0:
+        return []
+    return sorted(e[3:].rstrip("/") for e in r.stdout.split("\0") if e.startswith("!! "))
+
+
+def _unpushed(path: Path) -> bool:
+    """True when no remote branch holds HEAD (a squash-merged PR still counts as pushed: its branch holds HEAD)."""
+    r = _git(path, "branch", "-r", "--contains", "HEAD")
+    return r.returncode != 0 or not r.stdout.strip()
+
+
+def _decide_cold(wt: dict, state: str | None, claimed: bool, running: bool, policy: str,
+                 cold_days: float) -> tuple[str | None, str]:
+    """("done" | "parked" | None, reason). done = PR merged or closed, clean, pushed: pack, then remove the worktree.
+    parked (policy "parked" only) = an idle attempt with no open PR: pack only its ignored output, leave the code
+    and every edit where they are, with a marker."""
+    if wt.get("in_use"):
+        return None, "a process is working inside it"
+    if running:
+        return None, "the pipeline is running its ticket"
+    if claimed:
+        return None, "its ticket is claimed (running)"
+    if state == "OPEN":
+        return None, "PR open"
+    if state in ("MERGED", "CLOSED") and not wt.get("dirty") and not _unpushed(Path(wt["path"])):
+        return "done", f"PR {state.lower()}"
+    if policy != "parked":
+        if state in ("MERGED", "CLOSED"):
+            return None, "uncommitted work" if wt.get("dirty") else "commits not on GitHub"
+        return None, "no merged or closed PR"
+    if wt.get("age_hours", 0) < cold_days * 24:
+        return None, f"touched in the last {cold_days:g} days"
+    return "parked", f"idle {wt.get('age_hours', 0) / 24:.0f} days, no open PR"
+
+
+def move_worktrees_to_cold(
+    drive,
+    list_worktrees: Callable[[], list[dict]] | None = None,
+    pr_state: Callable[[str, str], str | None] | None = None,
+    is_claimed: Callable[[str, int], bool] | None = None,
+    running: Callable[[], set] | None = None,
+    remove_worktree: Callable[[dict], bool] | None = None,
+    policy: str = "done",
+    dry_run: bool = False,
+    protected: set[str] | frozenset = frozenset(),
+    log_path: Path | None = None,
+    ledger: Callable[[int], None] | None = None,
+    cold_days: float = COLD_DAYS,
+    min_move_bytes: int = MIN_MOVE_BYTES,
+) -> dict:
+    """Pack each finished worktree's leftovers onto the cold drive (cold_store.Drive: copy -> verify -> delete).
+    The same worktree listing, PR lookup and claim check as sweep_worktrees; a GitHub failure keeps the worktree.
+    Stops at the first drive-level failure (unplugged, full): every later move would fail the same way."""
+    import cold_store
+    list_worktrees = list_worktrees or _default_list_worktrees
+    pr_state = pr_state or _default_pr_state
+    is_claimed = is_claimed or _default_is_claimed
+    running_now = (running or _default_running)()
+    remove_worktree = remove_worktree or _default_remove_worktree
+    out = {"moved": [], "would_move": [], "kept": [], "freed_bytes": 0, "stopped": None}
+
+    def keep(wt, reason):
+        out["kept"].append({"name": Path(wt["path"]).name, "path": str(wt["path"]), "reason": reason})
+
+    for wt in list_worktrees():
+        path = Path(wt["path"])
+        if wt.get("broken"):
+            keep(wt, "no git record; not touched")
+            continue
+        if path.name in protected:
+            keep(wt, "kept on purpose")
+            continue
+        repo, number = wt.get("repo"), _extract_issue_number(wt.get("branch") or "")
+        if repo is None:
+            keep(wt, "not a GitHub clone")
+            continue
+        try:
+            state = pr_state(repo, wt["branch"])
+            claimed = number is not None and is_claimed(repo, number)
+        except Exception as exc:  # a GitHub failure must never read as "merged"
+            keep(wt, f"could not check GitHub: {str(exc)[:120]}")
+            continue
+        mode, reason = _decide_cold(wt, state, claimed, (repo, number) in running_now, policy, cold_days)
+        if mode is None:
+            keep(wt, reason)
+            continue
+        rels = _ignored_paths(path)
+        if not rels:
+            keep(wt, f"{reason}, but nothing to move (no build output)")
+            continue
+        item = f"worktree:{repo}#{number}" if number is not None else f"worktree:{repo}:{path.name}"
+        size = sum(_tree_bytes(path / r) if (path / r).is_dir() and not (path / r).is_symlink()
+                   else os.lstat(path / r).st_size for r in rels)
+        if size < min_move_bytes:
+            keep(wt, f"{reason}, but only {size / 1e6:.0f} MB of build output: not worth a move")
+            continue
+        if dry_run:
+            out["would_move"].append({"name": path.name, "path": str(path), "bytes": size, "reason": reason,
+                                      "mode": mode})
+            continue
+        try:
+            rec = drive.pack(path, rels, item_id=item, kind="worktree", project=repo.split("/")[-1],
+                             ticket=str(number) if number is not None else None,
+                             source_of_truth=f"https://github.com/{repo}/tree/{wt['branch']}",
+                             marker=(mode == "parked"))
+        except cold_store.ColdError as err:
+            keep(wt, str(err))
+            if err.code in (cold_store.UNREACHABLE, cold_store.NO_SPACE):
+                out["stopped"] = str(err)
+                break
+            continue
+        moved = {"name": path.name, "path": str(path), "bytes": rec["size_raw"], "stored": rec["size_stored"],
+                 "reason": reason, "mode": mode, "removed": False}
+        if mode == "done":
+            moved["removed"] = bool(remove_worktree(wt))
+        out["moved"].append(moved)
+        out["freed_bytes"] += rec["size_raw"]
+    if not dry_run:
+        _log_cold_moves(out, log_path or OUTPUT_PATH)
+        if out["freed_bytes"]:
+            try:
+                (ledger or _default_ledger)(out["freed_bytes"] // 1024)
+            except Exception as exc:  # noqa: BLE001 -- the move happened; a ledger hiccup is logged, not raised
+                print(f"[cold mover] couldn't record in the disk ledger: {exc}", file=sys.stderr)
+    return out
+
+
+def _default_ledger(kb: int) -> None:
+    import disk_ledger
+    disk_ledger.add_moved_to_cold(kb)
+
+
+def _log_cold_moves(out: dict, path: Path) -> None:
+    lines = [f"- Moved to the cold drive ({m['reason']}): `{m['path']}`, {m['bytes'] / 1e9:.2f} GB stored as "
+             f"{m['stored'] / 1e9:.2f} GB" + ("; worktree removed" if m["removed"] else
+                                               "; code and edits left in place" if m["mode"] == "parked" else
+                                               "; git refused to remove the worktree")
+             for m in out["moved"]]
+    lines += [f"- Not moved to the cold drive ({k['reason']}): `{k['path']}`" for k in out["kept"]]
+    if out["stopped"]:
+        lines.append(f"- Cold drive mover stopped: {out['stopped']}")
+    lines.append(f"- Cold drive: {out['freed_bytes'] / 1e9:.2f} GB freed on the internal disk")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    existing = path.read_text() if path.exists() else "# MR pipeline cleanup sweep\n\n"
+    path.write_text(existing + f"\n## {datetime.now(timezone.utc).isoformat()} cold drive mover\n\n" +
+                    "\n".join(lines) + "\n")
+
+
 SIM_TICKET_RE = re.compile(r"[-_ #](\d+)$")  # "Seal-118", "clarity_140", "build #7"
 CAPTURE_SIM_RE = re.compile(r"^marvin-[0-9a-f]{8}$")  # simulator_capture._device_name
 
