@@ -899,6 +899,71 @@ def _is_pull_only() -> bool:
         return True
 
 
+TM_THIN_MAX_BACKUP_AGE_HOURS = 36  # a drive backup older than this and the local snapshots may be the newest copy
+TM_THIN_BYTES = 10**12            # "free up to 1 TB": thin every Time Machine snapshot macOS will let go
+TM_TIMEOUT_S = 600
+TM_SNAPSHOT_RE = re.compile(r"^com\.apple\.TimeMachine\.\S+$", re.M)  # never the com.apple.os.update-* ones
+TM_BACKUP_STAMP_RE = re.compile(r"(\d{4}-\d{2}-\d{2}-\d{6})\.backup/?\s*$")
+
+
+def _real_tmutil(*args: str) -> tuple[int, str]:
+    r = subprocess.run(["tmutil", *args], capture_output=True, text=True, timeout=TM_TIMEOUT_S)
+    return r.returncode, (r.stdout or "") + (r.stderr or "")
+
+
+_tmutil = _real_tmutil  # the seam: conftest swaps in a stand-in so no test touches a real Mac's snapshots
+
+
+def _tm_count(run: Callable[..., tuple[int, str]]) -> int:
+    rc, out = run("listlocalsnapshots", "/")
+    return len(TM_SNAPSHOT_RE.findall(out)) if rc == 0 else 0
+
+
+def thin_local_snapshots(run: Callable[..., tuple[int, str]] | None = None, now: datetime | None = None) -> dict:
+    """Thin this Mac's local Time Machine snapshots, without sudo, once they are redundant (marvin#1439).
+
+    2026-12-01: the Mini had 13 GiB free. Four hourly local snapshots held most of ~45 GB nobody could see, including
+    the blocks of a simulator runtime deleted that day. One `tmutil thinlocalsnapshots` took it to 29 GiB. Time Machine
+    makes one every hour and macOS thins only under pressure, so it creeps back; this runs in the nightly sweep.
+
+    Thins only when the last backup to a real drive finished within TM_THIN_MAX_BACKUP_AGE_HOURS (and not in the
+    future). A Mac with no drive backup (the laptop: "No destinations configured") keeps its snapshots, which may be its
+    only copy. Returns {"ok", "before", "after", "thinned", "detail"}; ok is False only when the thin itself failed."""
+    run = run or _tmutil
+    now = now or datetime.now()  # tmutil names backups in local time
+    out = {"ok": True, "before": 0, "after": 0, "thinned": 0, "detail": ""}
+    try:
+        rc, latest = run("latestbackup")
+    except (OSError, subprocess.SubprocessError) as exc:
+        return {**out, "detail": f"skipped: tmutil unavailable ({type(exc).__name__})"}
+    m = TM_BACKUP_STAMP_RE.search(latest.strip()[-200:]) if rc == 0 else None
+    try:
+        backed_up = datetime.strptime(m.group(1), "%Y-%m-%d-%H%M%S") if m else None
+    except ValueError:
+        backed_up = None
+    if backed_up is None:
+        return {**out, "detail": "skipped: no completed backup to a drive, so local snapshots may be the only copy"}
+    age_h = (now - backed_up).total_seconds() / 3600
+    if age_h < -1:
+        return {**out, "detail": f"skipped: last drive backup is dated in the future ({backed_up:%Y-%m-%d %H:%M})"}
+    if age_h > TM_THIN_MAX_BACKUP_AGE_HOURS:
+        return {**out, "detail": f"skipped: last drive backup is too old ({age_h:.0f} h)"}
+    try:
+        out["before"] = _tm_count(run)
+        if not out["before"]:
+            return {**out, "detail": "none to thin"}
+        rc, msg = run("thinlocalsnapshots", "/", str(TM_THIN_BYTES), "4")
+        if rc != 0:
+            return {**out, "ok": False, "detail": f"thin failed (exit {rc}): {msg.strip()[:160]}"}
+        out["after"] = _tm_count(run)
+    except (OSError, subprocess.SubprocessError) as exc:
+        return {**out, "ok": False, "detail": f"thin failed: {type(exc).__name__}"}
+    out["thinned"] = max(out["before"] - out["after"], 0)
+    if not out["thinned"]:
+        return {**out, "detail": f"macOS kept all {out['before']}: still {out['after']} after the thin"}
+    return {**out, "detail": f"thinned {out['thinned']} of {out['before']} (last drive backup {age_h:.0f} h ago)"}
+
+
 def run_daily_sweep(
     list_claimed_open_issues: Callable[[], list[dict]] | None = None,
     list_worktrees: Callable[[], list[dict]] | None = None,
@@ -957,6 +1022,13 @@ def run_daily_sweep(
         pytest_temps = trim_pytest_temps()
     except Exception as exc:  # noqa: BLE001 -- never stops the sweep
         pytest_temps = {"removed": [], "freed_bytes": 0, "detail": f"pytest temp trim failed: {type(exc).__name__}"}
+
+    try:
+        tm = thin_local_snapshots()
+    except Exception as exc:  # noqa: BLE001 -- never stops the sweep
+        tm = {"ok": False, "before": 0, "detail": f"failed ({type(exc).__name__})"}
+    if tm["before"] or not tm["ok"]:  # a routine skip (no drive backup, none to thin) is not news every night
+        notes.append(f"Time Machine local snapshots: {tm['detail']}")
 
     _write_log(stale, worktrees, simulators, compressed, aerials_freed, pytest_temps, notes)
     return {"stale_claims_released": len(stale), "worktrees_removed": len(worktrees["removed"]),

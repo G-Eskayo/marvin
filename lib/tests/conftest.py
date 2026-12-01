@@ -376,3 +376,11 @@ def _no_real_alerts(tmp_path_factory, monkeypatch):
     monkeypatch.setattr(mr_notification, "desktop_notify", lambda *a, **k: None)
     monkeypatch.setattr(mr_notification, "dashboard_refresh_ping", lambda: None)
     monkeypatch.setattr(mr_notification, "phone_notify", None)
+
+
+@pytest.fixture(autouse=True)
+def _no_real_tmutil(monkeypatch):
+    # The nightly sweep thins this Mac's local Time Machine snapshots (marvin#1439). No test may reach the real tmutil:
+    # the stand-in answers every call with "no destinations", so the thin always skips. Tests inject run= instead.
+    import cleanup_sweep
+    monkeypatch.setattr(cleanup_sweep, "_tmutil", lambda *a: (1, "tests: no Time Machine destination\n"))
