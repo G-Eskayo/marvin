@@ -1268,6 +1268,9 @@ if [ -f "$LASTCHK" ]; then echo "disk_last_check=$(cat "$LASTCHK")"; fi
 # marvin#845: the kernel's memory pressure level, what the memory guard holds back and what it refused/resumed today
 MG="$HOME/.agents/lib/memory_guard.py"
 if [ -f "$MG" ]; then echo "memory_guard=$("$HOME/.agents/venv/bin/python" "$MG" status 2>/dev/null | /usr/bin/tail -1)"; fi
+# ticket #1201: job resource reservations (leases)
+RES="$HOME/.claude/reservations"
+if [ -d "$RES" ]; then echo "reservations=$(/bin/ls -1 "$RES" 2>/dev/null | /usr/bin/tr '\n' '|')"; fi
 '''.replace("__ETIME_AWK__", _ETIME_AWK)
 
 
@@ -1332,7 +1335,8 @@ def parse_machine_state(text: str) -> dict:
             "disk_last_check": _parse_last_check(raw.get("disk_last_check", "")),
             "jobs": [j for j in raw.get("jobs", "").strip().split(",") if j],
             "job_exits": _parse_job_exits(raw.get("job_exits", "")),
-            "memory_guard": _parse_memory_guard(raw.get("memory_guard", ""))}
+            "memory_guard": _parse_memory_guard(raw.get("memory_guard", "")),
+            "reservations": _parse_reservations(raw.get("reservations", ""))}
 
 
 def _parse_memory_guard(text: str) -> dict | None:
@@ -1342,6 +1346,13 @@ def _parse_memory_guard(text: str) -> dict | None:
     except (ValueError, TypeError):
         return None
     return v if isinstance(v, dict) else None
+
+
+def _parse_reservations(text: str) -> list[str]:
+    """'lease1.json|lease2.json|...' from the reservation directory listing, or [] when missing/empty."""
+    if not text or not text.strip():
+        return []
+    return [name.rstrip() for name in text.strip().split("|") if name.strip()]
 
 
 def _parse_job_exits(text: str) -> list[tuple[str, int | None, int]]:
@@ -1452,6 +1463,39 @@ def memory_pressure(mg: dict | None) -> tuple[str, str] | None:
     return sev, detail
 
 
+def leases(state: dict | None = None) -> tuple[str, str] | None:
+    """(severity, detail) for job resource leases (ticket #1201), or None. Green when low, yellow when high.
+    With state: evaluates from the collected state (can be a remote machine).
+    Without state: evaluates the local machine."""
+    if state is None:
+        # Evaluate local machine
+        try:
+            import reservations
+            reserved = reservations.reserved_bytes()
+            if reserved == 0:
+                return "green", "no resource leases active"
+            reserved_gb = reserved / 2**30
+            try:
+                import test_slot
+                free = test_slot.free_memory()
+                free_gb = free / 2**30
+                pct = 100 * reserved / (reserved + free) if (reserved + free) > 0 else 0
+                if pct > 70:
+                    return "yellow", f"{reserved_gb:.1f} GB reserved ({pct:.0f}% of available + reserved); starting new jobs may wait"
+                return "green", f"{reserved_gb:.1f} GB reserved ({pct:.0f}% of available + reserved)"
+            except Exception:
+                return "green", f"{reserved_gb:.1f} GB reserved (% unknown)"
+        except Exception:
+            return None  # Leases not available
+    else:
+        # Evaluate from collected state (can be remote)
+        reservations_list = state.get("reservations", [])
+        if not reservations_list:
+            return "green", "no resource leases active"
+        num_leases = len(reservations_list)
+        return "green", f"{num_leases} resource lease(s) active"
+
+
 def evaluate_machine_state(state: dict, now: datetime) -> list[tuple[str, str, str]]:
     """[(check_key, severity, detail)] for one machine. The dashboard app is a native
     build that only rebuilds where a merge happened, so it silently drifts behind the
@@ -1516,6 +1560,9 @@ def evaluate_machine_state(state: dict, now: datetime) -> list[tuple[str, str, s
     memory = memory_pressure(state.get("memory_guard"))
     if memory:
         out.append(("memory:pressure", *memory))
+    leases_result = leases(state)
+    if leases_result:
+        out.append(("reservations:leases", *leases_result))
     if state.get("job_exits"):
         # A running job's status is its previous instance's (a KeepAlive restart shows -15), so only idle jobs count.
         failed = [(label, status) for label, pid, status in state["job_exits"] if pid is None and status != 0]
@@ -1629,7 +1676,7 @@ MACHINE_STATE_LABELS = {
     "dashboard:build": "Dashboard app build", "webhook:build": "Webhook server build", "auth:gh": "GitHub credential",
     "desktoplive:running": "Desktop brain-map background", "jobs:placement": "Scheduled jobs vs. placement",
     "disk:space": "Disk space", "disk:headroom": "Disk headroom forecast", "jobs:exit": "Scheduled jobs' last run",
-    "memory:pressure": "Memory pressure", "disk:activity": "Disk writes by work"}
+    "memory:pressure": "Memory pressure", "disk:activity": "Disk writes by work", "reservations:leases": "Job resource leases"}
 
 
 def check_machine_state_everywhere(reachability: dict[str, str], runner=_run_machine_state) -> list[dict]:

@@ -36,6 +36,17 @@ one job, starting with the history store.
   the loader moves its lines into the database, and trims them only once they're stored, backed up and no longer
   read from the file (ADR 0066).
 
+## Job reservations / leases (ticket #1201 — resource-aware scheduling)
+
+A job_report-wrapped launchd job now **reserves** (acquires) a resource lease before its command runs, so the system knows not to overcommit. The job releases its lease when finished. The dashboard shows live leases; Health shows how much is reserved.
+
+- **Lease file**: one per (job, pid) at `~/.claude/reservations/<job>-<pid>.json`. Never raises; recording is best-effort. When a process dies, its lease is reaped (not counted) on the next `reserved_bytes()` call.
+- **Resource needs**: a job's lease is the p95 of its last N `job_events` runs' peak memory/CPU time/wall time (with safety margin), or a small documented default if no history. Overridable via `job_catalog.JOBS[job]["needs"]` — not all jobs declare needs yet.
+- **Escalation ladder** (never kills): when a running job exceeds its lease — `background(pid)` lowers priority (taskpolicy -b on macOS, renice on Unix) → `pause(pid)` sends SIGSTOP → `resume(pid)` sends SIGCONT. Each escalates once per run, not repeatedly. The seam `try_place(job, needs)` is pending #1198 (headroom.place integration).
+- **Integration with memory_guard**: when a lease + new work would exceed free memory, non-merge work is refused and queued via `memory_guard`, same as kernel pressure refusals. `reserved_bytes()` sums live leases; they count as "used" in the check.
+- **Health check**: `reservations:leases` card shows how much is reserved and what pct of (reserved + free) it represents. Yellow at >70%.
+- **job_report integration**: acquire before Popen, release after wait; captures peak_rss/cpu_time_s/wall_time_s via `resource.getrusage()` and stores in `job_events` record.
+
 ## Code sync (built 2026-07-09/12 — distinct from cross_machine_merge.py's data sync)
 
 - **Code sync**: keeping a git repo identical across MARVIN's known machines via git

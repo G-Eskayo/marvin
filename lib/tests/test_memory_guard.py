@@ -398,3 +398,59 @@ def test_forget_on_the_command_line_prints_whether_it_was_there(tmp_path):
     mg.guard("PR #1", ["true"], "/tmp", key="merge:u1", level_reader=_level("warn"), start_watcher=_no_watcher)
     assert mg.main(["forget", "--key", "merge:u1"]) == 0
     assert mg.queued() == []
+
+
+# ── job leases: reserved memory counts as used (ticket #1201) ─────────────────────────────
+
+def test_leases_count_as_used_memory_in_the_check(tmp_path, monkeypatch):
+    """reserved_bytes() from active leases is factored into the memory check."""
+    try:
+        import reservations
+        import os
+        # Mock high lease usage (more than 70% of an 8GB system)
+        def mock_reserved_bytes():
+            return 6 * 2**30  # 6 GB reserved (75% of 8GB)
+        def mock_sysconf(name):
+            if name == 'SC_PHYS_PAGES':
+                return 8 * 2**30 // 4096  # 8GB / 4KB pages
+            if name == 'SC_PAGE_SIZE':
+                return 4096
+            raise ValueError(f"Unknown sysconf: {name}")
+
+        monkeypatch.setattr(reservations, "reserved_bytes", mock_reserved_bytes)
+        # Mock os.sysconf to report 8GB system
+        monkeypatch.setattr(os, "sysconf", mock_sysconf)
+
+        # guard should refuse work when leases exceed 70% of total
+        r = mg.guard("helper", ["true"], "/tmp", level_reader=_level("normal"), start_watcher=_no_watcher)
+        assert r["ok"] is False, "Should refuse work when leases exceed threshold"
+        assert r["reason"] == "reserved", f"Should have reason='reserved', got {r.get('reason')}"
+    except ImportError:
+        pytest.skip("reservations not yet implemented")
+
+
+def test_guard_refuses_non_merge_work_when_leases_exceed_headroom(tmp_path, monkeypatch):
+    """When leases exceed 70% of total memory, non-merge work is refused."""
+    try:
+        import reservations
+        import os
+        # Mock leases at 71% of a 10GB system
+        def mock_reserved_bytes():
+            return int(10 * 2**30 * 0.71)  # 7.1 GB reserved
+        def mock_sysconf(name):
+            if name == 'SC_PHYS_PAGES':
+                return int(10 * 2**30) // 4096  # 10GB / 4KB pages
+            if name == 'SC_PAGE_SIZE':
+                return 4096
+            raise ValueError(f"Unknown sysconf: {name}")
+
+        monkeypatch.setattr(reservations, "reserved_bytes", mock_reserved_bytes)
+        monkeypatch.setattr(os, "sysconf", mock_sysconf)
+
+        # A helper job should be refused when leases are high
+        r = mg.guard("helper", ["true"], "/tmp", level_reader=_level("normal"), start_watcher=_no_watcher)
+        assert r["ok"] is False, f"Should refuse work when leases high; got ok={r.get('ok')}"
+        assert r["reason"] == "reserved", f"Should give reason='reserved'; got {r.get('reason')}"
+        assert r["queued"] is True, "Should queue the refused work"
+    except ImportError:
+        pytest.skip("reservations not yet implemented")

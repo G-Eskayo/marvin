@@ -225,15 +225,73 @@ def _merge_message(what: str) -> str:
             "It starts by itself when the merge is done.")
 
 
+def _reserved_bytes():
+    """Get reserved bytes from job leases (ticket #1201 integration)."""
+    try:
+        import reservations
+        return reservations.reserved_bytes()
+    except Exception:
+        return 0
+
+
 def guard(what: str, argv: list[str] | None, cwd: str | None, key: str | None = None,
           level_reader: Callable[[], str | None] = read_level, swap_reader: Callable[[], int | None] = read_swap_used,
           start_watcher: Callable[[], None] | None = None, tell: Callable[[str, str], None] | None = None) -> dict:
     """Check before heavy work. Normal: go. Warn or critical: refuse, queue `argv` (when given) to run in `cwd` once
     pressure drops, arm the notification wait, tell the owner once per queued item. Returns check()'s dict plus
-    "queued" and "reason" (memory or merge). Work that is not a merge also waits while a merge waits or runs."""
+    "queued" and "reason" (memory or merge). Work that is not a merge also waits while a merge waits or runs.
+
+    Ticket #1201: also checks job leases (reserved memory) against available headroom."""
     start_watcher = start_watcher or globals()["start_watcher"]
     tell = tell or _tell
     level = level_reader()
+
+    # Check if leases + new work would exceed total memory (ticket #1201)
+    # Leases shouldn't consume > 70% of total physical memory
+    reserved = _reserved_bytes()
+    if level not in HIGH and argv and not is_merge(key) and reserved > 0:
+        try:
+            # Get total physical memory
+            total = None
+            try:
+                if hasattr(os, 'sysconf') and 'SC_PHYS_PAGES' in os.sysconf_names:
+                    total = os.sysconf('SC_PHYS_PAGES') * os.sysconf('SC_PAGE_SIZE')
+            except Exception:
+                pass
+
+            # Fallback: use psutil if available
+            if total is None:
+                try:
+                    import psutil
+                    total = psutil.virtual_memory().total
+                except Exception:
+                    pass
+
+            # Last resort: estimate from free memory
+            if total is None:
+                try:
+                    import test_slot
+                    free = test_slot.free_memory()
+                    if free:
+                        # Rough estimate: free + reserved + 2GB for OS/cache
+                        total = reserved + free + (2 * 2**30)
+                except Exception:
+                    total = None
+
+            # Check if leases already consume > 70% of total; if so, don't start new work
+            if total and reserved > total * 0.7:
+                added = _enqueue(what, argv, cwd, key)
+                start_watcher()
+                pct = 100 * reserved / total if total > 0 else 0
+                message = (f"The {machine_name()}'s reserved memory (leases) is high ({pct:.0f}% of total), so {what} waits. "
+                          f"Reserved: {GB(reserved)} of {GB(total)} total. Nothing was stopped to make room.")
+                record("refused", what=what, level=level, reason="reserved", queued=True, new=added)
+                if added:
+                    tell(f"{what} waits: memory reserved by running jobs", message)
+                return {"ok": False, "level": level, "swap_used": None, "message": message, "queued": True, "reason": "reserved"}
+        except Exception:
+            pass  # Never breaks; fall through to kernel check
+
     if level not in HIGH and argv and not is_merge(key) and merge_pending():
         added = _enqueue(what, argv, cwd, key)
         start_watcher()

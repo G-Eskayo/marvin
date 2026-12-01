@@ -233,3 +233,30 @@ def test_a_blocked_run_is_not_an_error_log_entry(tmp_path, monkeypatch):
     with je.job_run("demo", directory=tmp_path) as run:
         run.block("no machine")
     assert seen == []   # the stall health check reports it, once, through the one alert path
+
+
+# ── resource usage tracking (ticket #1201) ────────────────────────────────────────────────────
+
+def test_record_includes_peak_rss_cpu_time_wall_time_fields(tmp_path):
+    """job_events record carries peak_rss, cpu_time_s, wall_time_s when set."""
+    with je.job_run("demo", directory=tmp_path) as run:
+        # Set resource fields (via a setter or directly on record)
+        run.record["peak_rss"] = 500 * 2**20
+        run.record["cpu_time_s"] = 25.5
+        run.record["wall_time_s"] = 30.0
+    last = read(tmp_path)["runs"][-1]
+    assert last.get("peak_rss") == 500 * 2**20
+    assert last.get("cpu_time_s") == 25.5
+    assert last.get("wall_time_s") == 30.0
+
+
+def test_resource_fields_never_raise_when_unset(tmp_path):
+    """job_events record works without resource fields (never raises, never requires them)."""
+    with je.job_run("demo", directory=tmp_path) as run:
+        run.step("work")
+        # Don't set any resource fields
+    last = read(tmp_path)["runs"][-1]
+    # Must be present but may be missing, None, or absent
+    assert last.get("peak_rss") is None or isinstance(last.get("peak_rss"), int)
+    assert last.get("cpu_time_s") is None or isinstance(last.get("cpu_time_s"), (int, float))
+    assert last.get("wall_time_s") is None or isinstance(last.get("wall_time_s"), (int, float))

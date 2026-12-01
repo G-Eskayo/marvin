@@ -101,3 +101,19 @@ def test_auto_fix_reports_through_its_pr_and_the_owner_reads_it_in_mr_review():
     """2026-10-26: auto-fix opens one gated PR a day instead of editing the shared checkout, so its output is that PR."""
     job = jc.JOBS["auto-fix"]
     assert "PR" in job["reporter"] and "MR Review" in job["consumer"] and "review" not in job
+
+
+# ── resource reservations (ticket #1201) ────────────────────────────────────────────
+
+def test_job_catalog_accepts_optional_needs_key():
+    """job_catalog JOBS entries may have a 'needs' key with peak_rss, cpu_time_s, wall_time_s."""
+    # This is optional -- not all jobs declare needs yet
+    for name, job in jc.JOBS.items():
+        if "needs" in job:
+            needs = job["needs"]
+            assert isinstance(needs, dict)
+            # When present, should have resource fields
+            for field in ("peak_rss", "cpu_time_s", "wall_time_s"):
+                if field in needs:
+                    val = needs[field]
+                    assert isinstance(val, (int, float)) and val > 0, f"{name}.needs[{field}] must be positive: {val}"

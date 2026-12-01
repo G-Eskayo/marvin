@@ -47,7 +47,8 @@ class _Run:
         self._job = job
         self._label = label
         self.record = {"id": uuid.uuid4().hex[:8], "status": "running", "started_at": _now().isoformat(),
-                       "finished_at": None, "steps": [], "summary": "", "error": ""}
+                       "finished_at": None, "steps": [], "summary": "", "error": "",
+                       "peak_rss": None, "cpu_time_s": None, "wall_time_s": None}
         self._ok = True
         self._failed = ""
         self._blocked = ""

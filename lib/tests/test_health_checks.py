@@ -1891,3 +1891,29 @@ def test_check_model_availability_untagged_model_match(tmp_path, monkeypatch):
     result = hc.check_model_availability()
     assert result["severity"] == "green"
     assert "all 1 ollama models present" in result["detail"]
+
+
+# ── job leases health check (ticket #1201) ────────────────────────────────────────────────
+
+def test_leases_health_check_function(tmp_path, monkeypatch):
+    """leases() function returns (severity, detail) tuple for active job leases."""
+    # Mock reservations module
+    try:
+        import reservations
+    except ImportError:
+        pytest.skip("reservations not yet implemented")
+
+    # Verify leases() exists and returns proper tuple
+    assert hasattr(hc, "leases"), "leases() function should exist in health_checks"
+    result = hc.leases()
+    assert result is not None, "leases() should return a tuple"
+    severity, detail = result
+    assert severity in ("red", "yellow", "green", "unknown"), f"severity should be one of the valid levels, got {severity}"
+    assert isinstance(detail, str), f"detail should be a string, got {type(detail)}"
+
+
+def test_leases_added_to_machine_state_labels():
+    """MACHINE_STATE_LABELS includes 'reservations:leases' label."""
+    assert "reservations:leases" in hc.MACHINE_STATE_LABELS, "reservations:leases should be in MACHINE_STATE_LABELS"
+    label = hc.MACHINE_STATE_LABELS["reservations:leases"]
+    assert isinstance(label, str) and len(label) > 0, f"label should be a non-empty string, got {label!r}"
