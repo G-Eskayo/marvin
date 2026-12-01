@@ -1,4 +1,4 @@
-import { readFileSync } from 'fs'
+import { readFileSync, writeFileSync, mkdirSync, existsSync, renameSync } from 'fs'
 import os from 'os'
 import path from 'path'
 import { createServer } from 'http'
@@ -8,11 +8,14 @@ import { createUnbuiltCache, createFixTicketsCache, createQueueLoader, createBas
 import { pendingCheckHeads } from '../electron/main/mr_repos.js'
 import { snapshotExec } from './pr_snapshot.js'
 import { createMergeTracker, createInflightStore, takeInterruptedMerges, recordMergeDuration, estimateMergeMs, machineLoad, approveResponder, wantsStream, createMergeLatch, alreadyMergingBody } from './merge_progress.js'
-import { resolveDeviceId, peerHosts, isPrimaryHost } from '../electron/main/device_identity.js'
+import { resolveDeviceId, peerHosts, macPeerHosts, isPrimaryHost } from '../electron/main/device_identity.js'
 import { sendFeedback, dropEntirely, handleDenyRequest } from './deny.js'
 import { forwardRefreshPing } from './refresh_relay.js'
 import { announceMergeHost, relayMergeHostUp } from './merge_host_announce.js'
 import { createStageRelay, createLiveMerges, allowedPeerAddress, cleanStageMessage, stageFanOut } from './merge_stage_relay.js'
+import { createActivityRelay, cleanActivityMessage, createActivityReceiver } from './activity_relay.js'
+import { recordJobRun, getJobRuns } from './job_runs.js'
+import { recordRawEvent } from './ticket_stages.js'
 import { copyRoute } from './copy_route.js'
 import { loadGhToken } from './gh_auth.js'
 import { useGhGate } from '../electron/main/path.js'
@@ -255,6 +258,122 @@ const server = createServer(async (req, res) => {
     return
   }
 
+  // Activity relay: cross-Mac event dispatch (ticket stages, job events, skill activity).
+  if (req.method === 'POST' && req.url === '/activity-event') {
+    if (!allowedPeerAddress(req.socket?.remoteAddress)) {
+      res.writeHead(403, { 'Content-Type': 'application/json' }).end('{"ok":false}')
+      return
+    }
+    let msg = null
+    try { msg = cleanActivityMessage(JSON.parse(await readBody(req, 64 * 1024))) } catch { msg = null }
+    if (!msg) {
+      res.writeHead(400, { 'Content-Type': 'application/json' }).end('{"ok":false}')
+      return
+    }
+    res.writeHead(200, { 'Content-Type': 'application/json' }).end('{"ok":true}')
+    // Relay to peers before local dispatch (never relayed back onward)
+    const isLocal = msg.machine === machineId
+    if (!isLocal) {
+      relayActivity(msg)
+    }
+    // Persist to activity history for catch-up queries
+    persistActivityEvent(msg)
+    // Dispatch to handlers by kind, with deduplication
+    try {
+      activityReceiver.receive(msg, {
+        ticket_stage: (event) => {
+          const { ticket_number, repo } = event.payload
+          if (typeof ticket_number === 'number') {
+            const eventToRecord = { ...event.payload }
+            delete eventToRecord.ticket_number
+            delete eventToRecord.repo
+            if (!isLocal) {
+              recordRawEvent(ticket_number, eventToRecord, { repo })
+            }
+          }
+        },
+        job_event: (event) => {
+          const { job } = event.payload
+          if (typeof job === 'string') {
+            const eventToRecord = { ...event.payload }
+            delete eventToRecord.job
+            if (!isLocal) {
+              recordJobRun(job, eventToRecord)
+            }
+          }
+        }
+        // skill_activity is recorded locally only, no cross-Mac sync needed
+      })
+    } catch { /* bookkeeping only */ }
+    return
+  }
+
+  // GET /activity-events?since=<seq> - return events since sequence number
+  if (req.method === 'GET' && req.url.split('?')[0] === '/activity-events') {
+    if (!allowedPeerAddress(req.socket?.remoteAddress)) {
+      res.writeHead(403, { 'Content-Type': 'application/json' }).end('{"ok":false}')
+      return
+    }
+    const url = new URL(req.url, 'http://localhost')
+    const sinceSeq = parseInt(url.searchParams.get('since') || '0', 10)
+    // Load recent activity events from state
+    let events = []
+    try {
+      const stateFile = path.join(os.homedir(), '.claude', 'logs', 'activity-relay-state.json')
+      if (existsSync(stateFile)) {
+        const state = JSON.parse(readFileSync(stateFile, 'utf-8'))
+        events = Array.isArray(state.events) ? state.events.filter((e) => e.seq > sinceSeq) : []
+      }
+    } catch { /* return empty */ }
+    res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ events }))
+    return
+  }
+
+  // POST /activity-catch-up {peer} - triggered on wake to sync activity from peer
+  if (req.method === 'POST' && req.url === '/activity-catch-up') {
+    if (!allowedPeerAddress(req.socket?.remoteAddress)) {
+      res.writeHead(403, { 'Content-Type': 'application/json' }).end('{"ok":false}')
+      return
+    }
+    // Fire-and-forget: query peers for recent events and replay them (best-effort)
+    res.writeHead(200, { 'Content-Type': 'application/json' }).end('{"ok":true}')
+    // Async catch-up: query each peer and replay their recent events
+    setImmediate(async () => {
+      try {
+        let lastSeq = 0
+        try {
+          const stateFile = path.join(os.homedir(), '.claude', 'logs', 'activity-relay-state.json')
+          if (existsSync(stateFile)) {
+            const state = JSON.parse(readFileSync(stateFile, 'utf-8'))
+            lastSeq = state.lastSeenSeq || 0
+          }
+        } catch { /* use 0 */ }
+
+        const peers = macPeerHosts()
+        for (const peer of peers) {
+          try {
+            const eventRes = await fetch(`http://${peer.host}:7878/activity-events?since=${lastSeq}`, { signal: AbortSignal.timeout(5000) })
+            if (!eventRes.ok) continue
+            const { events } = await eventRes.json()
+            if (Array.isArray(events)) {
+              for (const e of events) {
+                try {
+                  await fetch('http://localhost:7878/activity-event', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(e),
+                    signal: AbortSignal.timeout(2000)
+                  })
+                } catch { /* skip this event */ }
+              }
+            }
+          } catch { /* next peer */ }
+        }
+      } catch { /* best effort */ }
+    })
+    return
+  }
+
   if (req.method !== 'POST' || (req.url !== '/approve' && req.url !== '/deny')) {
     res.writeHead(404).end()
     return
@@ -347,6 +466,44 @@ const relayStage = createStageRelay({
   post: (url, body, { timeoutMs }) => fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(timeoutMs) }),
   log: (m) => console.warn(m)
 })
+const relayActivity = createActivityRelay({
+  peers: () => macPeerHosts(),
+  post: (url, body, { timeoutMs }) => fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(timeoutMs) }),
+  log: (m) => console.warn(m)
+})
+const activityReceiver = createActivityReceiver()
+
+// Store recent activity events for catch-up queries
+function persistActivityEvent(event) {
+  try {
+    const stateFile = path.join(os.homedir(), '.claude', 'logs', 'activity-relay-state.json')
+    const lockFile = stateFile + '.lock'
+    mkdirSync(path.dirname(stateFile), { recursive: true })
+
+    // Read current state
+    let state = { seq: 0, outbox: [], events: [], lastSeenSeq: 0 }
+    if (existsSync(stateFile)) {
+      try {
+        state = JSON.parse(readFileSync(stateFile, 'utf-8'))
+      } catch { /* use defaults */ }
+    }
+
+    // Append event to in-memory list
+    state.events = Array.isArray(state.events) ? state.events : []
+    state.events.push(event)
+    // Keep last 500 events
+    if (state.events.length > 500) {
+      state.events = state.events.slice(-500)
+    }
+    state.lastSeenSeq = Math.max(state.lastSeenSeq || 0, event.seq || 0)
+
+    // Write atomically
+    const tmpFile = stateFile + '.tmp'
+    writeFileSync(tmpFile, JSON.stringify(state))
+    renameSync(tmpFile, stateFile)
+  } catch { /* fail soft */ }
+}
+
 const repoOfPr = (url) => (String(url).match(/github\.com\/([^/]+\/[^/]+)\/pull\//) || [])[1] || null
 
 // One merge through the existing gate, exactly as an Approve ran it before the queue (marvin#568 stages, #845 memory,

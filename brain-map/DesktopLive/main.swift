@@ -301,6 +301,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate {
                     self.liveness.pause()
                 case "wake", "screens-wake", "session-active":
                     self.liveness.resume(at: Date())
+                    if label == "wake" {
+                        self.triggerActivityCatchUp()
+                    }
                     self.scheduleReconcile(label)
                 default: break
                 }
@@ -506,6 +509,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate {
             let js = "if (window.setDeviceStatus) window.setDeviceStatus('\(escaped)', \(online));"
             for webView in webViews { webView.evaluateJavaScript(js, completionHandler: nil) }
         }
+    }
+
+    func triggerActivityCatchUp() {
+        // Fire-and-forget POST to local webhook on wake (matches tailscaleBinary Process pattern at line 464).
+        let devices = loadDevices()
+        guard !devices.isEmpty else { return }
+        let peers = peersForCatchUp(systemEvent: "wake", from: devices)
+        guard !peers.isEmpty else { return }
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+        process.arguments = ["curl", "-X", "POST", "-H", "Content-Type: application/json",
+                             "-d", "{\"source\":\"wake\"}", "http://localhost:7878/activity-catch-up"]
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        try? process.run()
     }
 }
 

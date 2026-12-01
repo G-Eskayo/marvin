@@ -86,3 +86,12 @@ export function peerHosts(readHardwareUuid = defaultReadHardwareUuid, networkPat
     .filter(([id, info]) => id !== me && info && info.tailscale_hostname)
     .map(([id, info]) => ({ id, host: info.tailscale_hostname }))
 }
+
+// macOS peers only, for activity relay (every other registered Mac). OS-filtered mirror of peerHosts().
+export function macPeerHosts(readHardwareUuid = defaultReadHardwareUuid, networkPath = NETWORK_PATH) {
+  const registry = loadRegistry(networkPath)
+  const me = resolveDeviceId(readHardwareUuid, networkPath)
+  return Object.entries(registry)
+    .filter(([id, info]) => id !== me && info && info.os === 'darwin' && info.tailscale_hostname)
+    .map(([id, info]) => ({ id, host: info.tailscale_hostname }))
+}

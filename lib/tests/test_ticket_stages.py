@@ -6,10 +6,31 @@ import json
 import sys
 from pathlib import Path
 
+import pytest
+
 LIB = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(LIB))
 
 import ticket_stages as ts  # noqa: E402
+
+
+class MockActivityRelay:
+  """Mock activity_relay to avoid touching real state files and spawning subprocesses."""
+  _seq = 0
+  @staticmethod
+  def next_seq():
+    MockActivityRelay._seq += 1
+    return MockActivityRelay._seq
+  @staticmethod
+  def push(kind, payload):
+    pass
+
+
+@pytest.fixture(autouse=True)
+def mock_activity_relay(monkeypatch):
+  """Automatically mock activity_relay for all tests."""
+  monkeypatch.setitem(sys.modules, 'activity_relay', MockActivityRelay)
+  MockActivityRelay._seq = 0
 
 
 def test_record_stage_appends_and_returns_the_event(tmp_path, monkeypatch):
@@ -227,3 +248,49 @@ def test_a_map_nudge_that_blows_up_never_fails_the_stage(tmp_path, monkeypatch):
     monkeypatch.setattr(ts, "_nudge_work", boom)
     assert ts.record_stage(42, "planning", "started")["status"] == "started"
     assert len(ts.read_stages(42)) == 1
+
+
+def test_relayed_ticket_stage_includes_ticket_number_and_repo(tmp_path, monkeypatch):
+    # Defect 4: ticket_stage events must include ticket_number and repo for relay dispatch
+    # activity_relay is imported inside record_stage, so we patch sys.modules
+    import sys
+    pushed_events = []
+
+    class MockRelay:
+        @staticmethod
+        def next_seq():
+            return 1
+        @staticmethod
+        def push(kind, payload):
+            pushed_events.append({"kind": kind, "payload": payload})
+
+    monkeypatch.setattr(ts, "STAGES_DIR", tmp_path)
+    monkeypatch.setattr(ts, "DEFAULT_STAGES_DIR", tmp_path)
+
+    # Patch sys.modules so the import inside record_stage gets our mock
+    old_relay = sys.modules.get('activity_relay')
+    sys.modules['activity_relay'] = MockRelay
+
+    try:
+        # Record a ticket stage
+        ts.record_stage(123, "claimed", "started", repo="G-Eskayo/test")
+
+        # Verify the relay received the event with ticket_number and repo
+        assert len(pushed_events) == 1
+        event = pushed_events[0]
+        assert event["kind"] == "ticket_stage"
+        assert event["payload"]["ticket_number"] == 123
+        assert event["payload"]["repo"] == "G-Eskayo/test"
+
+        # Verify that repo defaults to None for marvin tickets
+        pushed_events.clear()
+        ts.record_stage(456, "planning", "started", repo=None)
+        assert len(pushed_events) == 1
+        assert pushed_events[0]["payload"]["ticket_number"] == 456
+        assert pushed_events[0]["payload"]["repo"] is None
+    finally:
+        # Restore original module
+        if old_relay is not None:
+            sys.modules['activity_relay'] = old_relay
+        elif 'activity_relay' in sys.modules:
+            del sys.modules['activity_relay']

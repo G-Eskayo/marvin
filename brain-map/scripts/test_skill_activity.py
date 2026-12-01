@@ -16,6 +16,32 @@ sys.path.insert(0, str(Path(__file__).parent))
 import skill_activity  # noqa: E402
 
 
+class MockRelay:
+    """Mock activity_relay to avoid touching real state files and spawning subprocesses."""
+    _seq = 0
+    @staticmethod
+    def next_seq():
+        MockRelay._seq += 1
+        return MockRelay._seq
+    @staticmethod
+    def push(kind, payload):
+        pass
+
+
+class MockMachineProfile:
+    @staticmethod
+    def registry_id():
+        return 'test-machine'
+
+
+@pytest.fixture(autouse=True)
+def mock_activity_relay(monkeypatch):
+    """Automatically mock activity_relay and machine_profile for all tests."""
+    monkeypatch.setattr(skill_activity, 'activity_relay', MockRelay)
+    monkeypatch.setattr(skill_activity, 'machine_profile', MockMachineProfile)
+    MockRelay._seq = 0  # Reset counter between tests
+
+
 @pytest.fixture
 def agents(tmp_path):
     root = tmp_path / "agents"
@@ -25,7 +51,8 @@ def agents(tmp_path):
 
 def test_a_skill_call_names_the_skill_tool_and_session(agents):
     e = skill_activity.entry_for({"tool_name": "Skill", "tool_input": {"skill": "tdd"}, "session_id": "s1"}, agents, 5.0)
-    assert e == {"skill": "tdd", "ts": 5.0, "tool": "Skill", "session": "s1"}
+    assert e["skill"] == "tdd" and e["ts"] == 5.0 and e["tool"] == "Skill" and e["session"] == "s1"
+    assert "machine" in e and e["machine"] is not None and "seq" in e and e["seq"] > 0
 
 
 def test_a_skill_call_without_a_skill_is_dropped(agents):
@@ -37,7 +64,8 @@ def test_a_skill_call_without_a_skill_is_dropped(agents):
 def test_an_edit_in_the_agents_folder_names_the_file_relative_to_it(agents):
     f = agents / "skills" / "tdd" / "SKILL.md"
     e = skill_activity.entry_for({"tool_name": "Edit", "tool_input": {"file_path": str(f)}, "session_id": "s"}, agents, 2.0)
-    assert e == {"skill": "MARVIN", "ts": 2.0, "tool": "Edit", "session": "s", "file": "skills/tdd/SKILL.md"}
+    assert e["skill"] == "MARVIN" and e["ts"] == 2.0 and e["tool"] == "Edit" and e["session"] == "s" and e["file"] == "skills/tdd/SKILL.md"
+    assert "machine" in e and "seq" in e
 
 
 def test_a_notebook_edit_uses_its_notebook_path(agents):

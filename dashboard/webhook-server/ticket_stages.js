@@ -76,6 +76,17 @@ export function readStages(ticketNumber, dir = STAGES_DIR, repo = null) {
   }
 }
 
+function recordRawEvent(ticketNumber, event, { dir = STAGES_DIR, repo = null } = {}) {
+  if (!event || typeof event !== 'object') return null
+  mkdirSync(dir, { recursive: true })
+  const legacy = legacyFile(ticketNumber, dir, repo)
+  if (legacy && existsSync(legacy) && !existsSync(stageFile(ticketNumber, dir, repo))) renameSync(legacy, stageFile(ticketNumber, dir, repo))
+  const events = readStages(ticketNumber, dir, repo)
+  events.push(event)
+  writeFileSync(stageFile(ticketNumber, dir, repo), JSON.stringify(events, null, 2))
+  return event
+}
+
 export function recordStage(ticketNumber, stage, status, detail = '', { machine, costUsd = null, title = null, dir = STAGES_DIR, resolveId = resolveDeviceId, repo = null } = {}) {
   if (!VALID_STAGES.has(stage)) {
     throw new Error(`unknown stage: ${stage} (expected one of ${[...VALID_STAGES].sort().join(', ')})`)
@@ -98,11 +109,7 @@ export function recordStage(ticketNumber, stage, status, detail = '', { machine,
     // available.
     title
   }
-  mkdirSync(dir, { recursive: true })
-  const legacy = legacyFile(ticketNumber, dir, repo)
-  if (legacy && existsSync(legacy) && !existsSync(stageFile(ticketNumber, dir, repo))) renameSync(legacy, stageFile(ticketNumber, dir, repo))
-  const events = readStages(ticketNumber, dir, repo)
-  events.push(event)
-  writeFileSync(stageFile(ticketNumber, dir, repo), JSON.stringify(events, null, 2))
-  return event
+  return recordRawEvent(ticketNumber, event, { dir, repo })
 }
+
+export { recordRawEvent }

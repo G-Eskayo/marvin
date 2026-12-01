@@ -460,6 +460,19 @@ def handle(peer: str, trigger: str, cfg: dict, *, probe: Callable = probe, run_f
                 _save_incident(state_dir, peer, {})
                 if inc.get("told"):
                     tell("MARVIN: back up", f"The {name} is back up.")
+                # Trigger activity catch-up on the recovered peer (fire-and-forget)
+                try:
+                    import subprocess  # noqa: F401, PLC0415
+                    subprocess.Popen(
+                        [sys.executable, "-c", f"import urllib.request; urllib.request.urlopen('http://localhost:7878/activity-catch-up', data=b'{{\"peer\":\"{peer}\"}}', timeout=2)"],
+                        stdin=subprocess.DEVNULL,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        start_new_session=True,
+                        close_fds=True
+                    )
+                except Exception:  # noqa: BLE001 -- catch-up trigger is best-effort
+                    pass
                 run.step("result", f"recovered after {inc.get('attempts', 0)} attempt(s)")
                 return {"peer": peer, "action": "recovered", "state": state, "fix": None}
             if not inc:

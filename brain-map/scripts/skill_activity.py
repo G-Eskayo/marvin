@@ -26,6 +26,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path.home() / ".agents" / "lib"))
 from hook_errors import log_hook_error  # noqa: E402
+import machine_profile  # noqa: E402
+import activity_relay  # noqa: E402
 
 ACTIVITY_PATH = Path.home() / ".agents" / "brain-map" / "activity.jsonl"
 AGENTS_DIR = Path.home() / ".agents"
@@ -60,7 +62,11 @@ def entry_for(payload: dict, agents_dir: Path, now: float):
             return None
     else:
         skill = "MARVIN"
-    entry = {"skill": skill, "ts": now, "tool": tool_name}
+    try:
+        seq = activity_relay.next_seq()
+    except Exception:  # noqa: BLE001
+        seq = 0
+    entry = {"skill": skill, "ts": now, "tool": tool_name, "machine": machine_profile.registry_id(), "seq": seq}
     session = payload.get("session_id")
     if isinstance(session, str) and session:
         entry["session"] = session
@@ -95,6 +101,8 @@ def main() -> None:
         lines.append(json.dumps(entry))
         lines = lines[-MAX_LINES:]
         ACTIVITY_PATH.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        # Note: skill_activity events are recorded locally only, not synced across Macs,
+        # so there's no need to relay them via activity_relay.push()
     except Exception as e:
         log_hook_error("skill_activity", f"writing activity log to {ACTIVITY_PATH}", e)
         return

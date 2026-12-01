@@ -57,3 +57,16 @@ func treeCall(text: String) -> String? {
     let synStr = String(data: syn, encoding: .utf8) ?? "[]"
     return "if (window.updateTreeData) window.updateTreeData(\(treeStr), \(synStr), \(workStr));"
 }
+
+/// Decide whether a system event should trigger activity catch-up. Returns the peer ids to sync from.
+func peersForCatchUp(systemEvent: String, from registry: [String: [String: Any]]) -> [String] {
+    // Only wake events trigger catch-up: a Mac just woke, so sync activity from peers.
+    guard systemEvent == "wake" else { return [] }
+    // Return Mac peers only (darwin), excluding self if known (self has no hardware_uuid in this call).
+    return registry.compactMap { id, info -> String? in
+        guard let os = info["os"] as? String, os == "darwin",
+              let tailscale = info["tailscale_hostname"] as? String else { return nil }
+        return tailscale
+    }
+}
+

@@ -81,12 +81,22 @@ def record_stage(
     if status not in VALID_STATUSES:
         raise ValueError(f"unknown status: {status!r} (expected one of {sorted(VALID_STATUSES)})")
 
+    machine_id = machine or machine_profile.registry_id()
+
+    # Import here to avoid circular dependency
+    try:
+        import activity_relay  # noqa: PLC0415
+        seq = activity_relay.next_seq()
+    except Exception:  # noqa: BLE001
+        seq = 0
+
     event = {
         "stage": stage,
         "status": status,
         "detail": detail,
         "timestamp": datetime.now(timezone.utc).isoformat(),
-        "machine": machine or machine_profile.registry_id(),
+        "machine": machine_id,
+        "seq": seq,
         # Per-call cost in USD, from claude -p's own reported
         # total_cost_usd (Gil's 2026-10-01 ask: usage visibility alongside
         # Health/Metrics, not a separate subsystem) -- None, not 0.0, for
@@ -118,6 +128,12 @@ def record_stage(
         try:
             _nudge_work()
         except Exception:  # noqa: BLE001 -- the map being behind must never fail a pipeline stage
+            pass
+        try:
+            # Include ticket_number and repo in the relayed event so the receiver can route it
+            relayed_event = {**event, "ticket_number": ticket_number, "repo": repo}
+            activity_relay.push("ticket_stage", relayed_event)
+        except Exception:  # noqa: BLE001 -- relay must never fail a pipeline stage
             pass
     return event
 

@@ -6,6 +6,9 @@ import json
 import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from unittest.mock import MagicMock
+
+import pytest
 
 LIB = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(LIB))
@@ -13,6 +16,25 @@ sys.path.insert(0, str(LIB))
 import job_events as je  # noqa: E402
 
 T0 = datetime(2026, 10, 5, 12, tzinfo=timezone.utc)
+
+
+class MockActivityRelay:
+  """Mock activity_relay to avoid touching real state files and spawning subprocesses."""
+  _seq = 0
+  @staticmethod
+  def next_seq():
+    MockActivityRelay._seq += 1
+    return MockActivityRelay._seq
+  @staticmethod
+  def push(kind, payload):
+    pass
+
+
+@pytest.fixture(autouse=True)
+def mock_activity_relay(monkeypatch):
+  """Automatically mock activity_relay for all tests."""
+  monkeypatch.setitem(sys.modules, 'activity_relay', MockActivityRelay)
+  MockActivityRelay._seq = 0
 
 
 def read(tmp_path, job="demo"):
@@ -207,3 +229,43 @@ def test_a_clean_exit_after_a_recorded_failure_is_still_a_failure(tmp_path, monk
 
 def test_step_outside_any_run_is_a_harmless_no_op():
     je.step("nothing is running")  # must not raise
+
+
+def test_relayed_job_event_includes_job_id(tmp_path, monkeypatch):
+    # Defect 5: job_event must include the job ID for relay dispatch
+    # activity_relay is imported inside _finish, so we patch sys.modules
+    import sys
+    pushed_events = []
+
+    class MockRelay:
+        @staticmethod
+        def next_seq():
+            return 1
+        @staticmethod
+        def push(kind, payload):
+            pushed_events.append({"kind": kind, "payload": payload})
+
+    monkeypatch.setattr(je, "JOBS_DIR", tmp_path)
+
+    # Patch sys.modules so the import inside _finish gets our mock
+    old_relay = sys.modules.get('activity_relay')
+    sys.modules['activity_relay'] = MockRelay
+
+    try:
+        with je.job_run("test-job", "Test Job") as run:
+            run.step("step1", "detail1")
+            run.summary("done")
+
+        # Verify the relay received the event with job ID
+        assert len(pushed_events) == 1
+        event = pushed_events[0]
+        assert event["kind"] == "job_event"
+        assert event["payload"]["job"] == "test-job"
+        assert event["payload"]["status"] == "passed"
+        assert "id" in event["payload"]  # the run id
+    finally:
+        # Restore original module
+        if old_relay is not None:
+            sys.modules['activity_relay'] = old_relay
+        elif 'activity_relay' in sys.modules:
+            del sys.modules['activity_relay']

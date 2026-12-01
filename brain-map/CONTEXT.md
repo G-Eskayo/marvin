@@ -23,8 +23,9 @@ Domain terms only. No implementation details — see `docs/adr/` for decisions a
   own. Shown once, faded, at the edge of the cluster. Shared code is never a system node itself.
 - **Live event**: something MARVIN actually did, as it happens — a skill call, a file touched (in
   MARVIN's own code or a project repo), a recurring job starting/finishing/failing, a pipeline stage
-  change. Each one lands on a system node (and a code node, when that node is open). Live events
-  exist only on the local machine; the website snapshot has none.
+  change. Each one lands on a system node (and a code node, when that node is open). Ticket stages
+  and job events are shared cross-Mac via activity relay (every dashboard sees every Mac's activity);
+  skill activity is local-only. The website snapshot has no live events.
 - **Pulse** vs **state**: a live event shows as a pulse — brief, then gone. Machine health and
   online/offline are states — a lasting tint that changes only when the condition does.
 - **Map surfaces**: the one map, shown three ways — the **wallpaper** (system layer only, live,

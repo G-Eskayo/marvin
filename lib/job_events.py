@@ -24,6 +24,9 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import machine_profile  # noqa: E402
+
 JOBS_DIR = Path.home() / ".claude" / "logs" / "jobs"
 KEEP_RUNS = 20
 CRASHED_AFTER_S = 30 * 60  # a run "in progress" this long with no finish is a crashed run, not a slow one
@@ -46,8 +49,13 @@ class _Run:
         self._dir = directory
         self._job = job
         self._label = label
+        try:
+            seq = __import__("activity_relay").next_seq()
+        except Exception:  # noqa: BLE001
+            seq = 0
         self.record = {"id": uuid.uuid4().hex[:8], "status": "running", "started_at": _now().isoformat(),
-                       "finished_at": None, "steps": [], "summary": "", "error": ""}
+                       "finished_at": None, "steps": [], "summary": "", "error": "",
+                       "machine": machine_profile.registry_id(), "seq": seq}
         self._ok = True
         self._failed = ""
 
@@ -94,6 +102,13 @@ class _Run:
 
     def _finish(self, status: str, error: str = "") -> None:
         self._mutate(lambda r: r.update(status=status, finished_at=_now().isoformat(), error=error))
+        try:
+            import activity_relay
+            # Include job ID in the relayed event so the receiver can route it
+            relayed_event = {**self.record, "job": self._job}
+            activity_relay.push("job_event", relayed_event)
+        except Exception:  # noqa: BLE001 -- relay must never break the job
+            pass
         if status in ("failed", "crashed"):
             # marvin#422: a failed run also goes to the one error log Health shows, not only this job's history.
             try:
