@@ -121,7 +121,7 @@ def test_parallel_args_follow_the_gates_count_then_free_memory_and_never_go_seri
 # ── measure() (injected capture_test_results via monkeypatch) ──────────────
 
 def test_measure_returns_raw_passed_and_failed_counts(monkeypatch, tmp_path):
-    monkeypatch.setattr(btm, "capture_test_results", lambda wt, cmd: {
+    monkeypatch.setattr(btm, "capture_test_results", lambda wt, cmd, **kw: {
         "suite": "pytest", "passed": 8, "failed": 3, "total": 11,
     })
     result = btm.measure(tmp_path)
@@ -132,7 +132,7 @@ def test_measure_returns_raw_passed_and_failed_counts(monkeypatch, tmp_path):
 def test_measure_returns_zero_counts_when_the_runner_explicitly_says_no_tests_ran(monkeypatch, tmp_path):
     # A subsystem with genuinely no tests yet is a legitimate 0 -- distinct
     # from a crashed run (see the MeasureError tests below).
-    monkeypatch.setattr(btm, "capture_test_results", lambda wt, cmd: {
+    monkeypatch.setattr(btm, "capture_test_results", lambda wt, cmd, **kw: {
         "suite": "pytest", "passed": None, "failed": None, "total": None,
         "output_tail": "no tests ran in 0.01s",
     })
@@ -148,13 +148,13 @@ def test_measure_a_baseline_and_a_current_run_produce_a_real_improvement(monkeyp
     sys.path.insert(0, str(LIB))
     import metrics_registry as mr
 
-    monkeypatch.setattr(btm, "capture_test_results", lambda wt, cmd: {
+    monkeypatch.setattr(btm, "capture_test_results", lambda wt, cmd, **kw: {
         "suite": "pytest", "passed": None, "failed": None, "total": None,
         "output_tail": "no tests ran in 0.01s",
     })
     baseline = btm.measure(tmp_path)
 
-    monkeypatch.setattr(btm, "capture_test_results", lambda wt, cmd: {
+    monkeypatch.setattr(btm, "capture_test_results", lambda wt, cmd, **kw: {
         "suite": "pytest", "passed": 5, "failed": 0, "total": 5,
     })
     current = btm.measure(tmp_path)
@@ -172,12 +172,12 @@ def test_measure_detects_new_passing_tests_added_to_an_already_fully_passing_sui
     sys.path.insert(0, str(LIB))
     import metrics_registry as mr
 
-    monkeypatch.setattr(btm, "capture_test_results", lambda wt, cmd: {
+    monkeypatch.setattr(btm, "capture_test_results", lambda wt, cmd, **kw: {
         "suite": "pytest", "passed": 34, "failed": 0, "total": 34,
     })
     baseline = btm.measure(tmp_path)
 
-    monkeypatch.setattr(btm, "capture_test_results", lambda wt, cmd: {
+    monkeypatch.setattr(btm, "capture_test_results", lambda wt, cmd, **kw: {
         "suite": "pytest", "passed": 37, "failed": 0, "total": 37,
     })
     current = btm.measure(tmp_path)
@@ -191,12 +191,12 @@ def test_measure_a_new_failure_does_not_register_as_improved_even_if_more_pass_t
     sys.path.insert(0, str(LIB))
     import metrics_registry as mr
 
-    monkeypatch.setattr(btm, "capture_test_results", lambda wt, cmd: {
+    monkeypatch.setattr(btm, "capture_test_results", lambda wt, cmd, **kw: {
         "suite": "pytest", "passed": 34, "failed": 0, "total": 34,
     })
     baseline = btm.measure(tmp_path)
 
-    monkeypatch.setattr(btm, "capture_test_results", lambda wt, cmd: {
+    monkeypatch.setattr(btm, "capture_test_results", lambda wt, cmd, **kw: {
         "suite": "pytest", "passed": 36, "failed": 1, "total": 37,
     })
     current = btm.measure(tmp_path)
@@ -216,7 +216,7 @@ def test_measure_a_new_failure_does_not_register_as_improved_even_if_more_pass_t
 def _record_commands(monkeypatch):
     seen = []
 
-    def fake(wt, cmd):
+    def fake(wt, cmd, **kw):
         seen.append(list(cmd))
         return {"suite": "x", "passed": 1, "failed": 0, "total": 1}
 
@@ -254,7 +254,7 @@ def test_measure_includes_vitest_and_sums_counts_when_a_dashboard_exists(monkeyp
     (tmp_path / "dashboard" / "package.json").write_text("{}")
     monkeypatch.setattr(btm, "_ensure_dashboard_deps", lambda wt: None)
 
-    def fake(wt, cmd):
+    def fake(wt, cmd, **kw):
         if any("vitest" in part for part in cmd):
             return {"suite": "vitest", "passed": 100, "failed": 2, "total": 102}
         return {"suite": "pytest", "passed": 540, "failed": 1, "total": 541}
@@ -271,7 +271,7 @@ def test_measure_skips_vitest_and_dependency_install_when_there_is_no_dashboard(
     monkeypatch.setattr(btm, "_ensure_dashboard_deps", lambda wt: installs.append(wt))
     cmds = []
     monkeypatch.setattr(btm, "capture_test_results",
-                        lambda wt, cmd: cmds.append(cmd) or {"suite": "p", "passed": 3, "failed": 0, "total": 3})
+                        lambda wt, cmd, **kw: cmds.append(cmd) or {"suite": "p", "passed": 3, "failed": 0, "total": 3})
 
     btm.measure(tmp_path)
 
@@ -285,7 +285,7 @@ def test_measure_skips_vitest_and_dependency_install_when_there_is_no_dashboard(
 # that produced no summary because it crashed is an error, not a zero.
 
 def _fake_suites(monkeypatch, pytest_result, vitest_result):
-    def fake(wt, cmd):
+    def fake(wt, cmd, **kw):
         return vitest_result if any("vitest" in part for part in cmd) else pytest_result
     monkeypatch.setattr(btm, "capture_test_results", fake)
     monkeypatch.setattr(btm, "_ensure_dashboard_deps", lambda wt: None)
@@ -324,7 +324,7 @@ def test_measure_raises_when_a_suite_crashes_without_a_summary(monkeypatch, tmp_
 
 
 def test_measure_raises_when_pytest_dies_with_an_environment_error(monkeypatch, tmp_path):
-    monkeypatch.setattr(btm, "capture_test_results", lambda wt, cmd: {
+    monkeypatch.setattr(btm, "capture_test_results", lambda wt, cmd, **kw: {
         "suite": "p", "passed": None, "failed": None, "total": None,
         "output_tail": "OSError: [Errno 24] Too many open files",
     })
