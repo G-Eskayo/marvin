@@ -100,7 +100,7 @@ def test_main_dry_run_does_not_claim_or_dispatch(monkeypatch, capsys):
     issues = [_issue(20, "2026-01-01T00:00:00Z", labels=["ready-for-agent"])]
     monkeypatch.setattr(tp.subprocess, "run", lambda *a, **kw: SimpleNamespace(
         returncode=0, stdout=json.dumps(issues), stderr=""))
-    monkeypatch.setattr(tp, "select_machine", lambda target=None: ("mac-mini-1", {"is_self": True}))
+    monkeypatch.setattr(tp, "select_machine", lambda target=None, **_: ("mac-mini-1", {"is_self": True}))
     claim_calls = []
     monkeypatch.setattr(tp, "_claim", lambda n, l, **kw: claim_calls.append((n, l)) or True)
     dispatch_calls = []
@@ -128,7 +128,7 @@ def test_main_no_machine_available_does_not_claim(monkeypatch, capsys):
     monkeypatch.setattr(tp, "_unclaimed_ready_tickets", lambda: [
         {"number": 20, "title": "x", "createdAt": "2026-01-01T00:00:00Z", "labels": []}
     ])
-    monkeypatch.setattr(tp, "select_machine", lambda target=None: None)
+    monkeypatch.setattr(tp, "select_machine", lambda target=None, **_: None)
     claim_calls = []
     monkeypatch.setattr(tp, "_claim", lambda n, l, **kw: claim_calls.append((n, l)) or True)
     monkeypatch.setattr(sys, "argv", ["ticket_pipeline.py"])
@@ -151,7 +151,7 @@ def test_main_claims_and_dispatches_oldest_unclaimed(monkeypatch):
     monkeypatch.setattr(tp, "_unclaimed_ready_tickets", lambda: [
         {"number": 20, "title": "paper-graph traversal", "createdAt": "2026-01-01T00:00:00Z", "labels": []}
     ])
-    monkeypatch.setattr(tp, "select_machine", lambda target=None: ("mac-mini-1", {"is_self": True}))
+    monkeypatch.setattr(tp, "select_machine", lambda target=None, **_: ("mac-mini-1", {"is_self": True}))
     claim_calls = []
     monkeypatch.setattr(tp, "_claim", lambda n, l, **kw: claim_calls.append((n, l, kw.get("title"))) or True)
     dispatch_calls = []
@@ -174,7 +174,7 @@ def test_main_releases_claim_if_dispatch_fails(monkeypatch):
     monkeypatch.setattr(tp, "_unclaimed_ready_tickets", lambda: [
         {"number": 20, "title": "x", "createdAt": "2026-01-01T00:00:00Z", "labels": []}
     ])
-    monkeypatch.setattr(tp, "select_machine", lambda target=None: ("mac-mini-1", {"is_self": True}))
+    monkeypatch.setattr(tp, "select_machine", lambda target=None, **_: ("mac-mini-1", {"is_self": True}))
     monkeypatch.setattr(tp, "_claim", lambda n, l, **kw: True)
     monkeypatch.setattr(tp, "dispatch", lambda *a, **kw: SimpleNamespace(ok=False, error="boom"))
     release_calls = []
@@ -361,7 +361,7 @@ def _setup_projects(monkeypatch, marvin=(), cc=(), profile=CC_PROFILE, missing_h
     monkeypatch.setattr(sys, "argv", ["ticket_pipeline.py"])
 
 
-def _capture(monkeypatch, select=lambda target=None: ("mac-mini-1", {"is_self": True})):
+def _capture(monkeypatch, select=lambda target=None, **_: ("mac-mini-1", {"is_self": True})):
     got = {"claims": [], "dispatches": [], "releases": []}
     monkeypatch.setattr(tp, "select_machine", select)
     monkeypatch.setattr(tp, "_claim", lambda n, l, **kw: got["claims"].append((n, l, kw.get("repo"))) or True)
@@ -414,7 +414,7 @@ def test_a_machine_that_cannot_run_the_projects_required_checks_is_not_used(monk
 def test_only_machines_the_profile_allows_are_considered(monkeypatch):
     _setup_projects(monkeypatch, cc=[_ticket(17)])
     asked = []
-    got = _capture(monkeypatch, select=lambda target=None: asked.append(target) or None)
+    got = _capture(monkeypatch, select=lambda target=None, **_: asked.append(target) or None)
     tp.main()
     assert asked == ["mac-mini-1"] and got["claims"] == []
 
@@ -465,28 +465,28 @@ def test_a_claim_that_fails_for_another_reason_is_not_retried_or_papered_over(mo
 def test_a_machine_that_is_already_running_a_ticket_is_not_chosen_again_for_another_project(monkeypatch):
     # task_dispatch.select_machine(<explicit device>) skips the busy check for the local machine, so asking for the
     # profile's machine by name let a second ticket start on top of the first (found live 2026-10-05).
-    monkeypatch.setattr(tp, "select_machine", lambda target=None: (target, {"is_self": True}))
+    monkeypatch.setattr(tp, "select_machine", lambda target=None, **_: (target, {"is_self": True}))
     monkeypatch.setattr(tp.pp, "missing_here", lambda p: [])
     monkeypatch.setattr(tp, "_local_busy", lambda: True)
     assert tp._select_for_profile({"machines": ["mac-mini-1"]}) is None
 
 
 def test_the_same_machine_is_chosen_once_it_is_free(monkeypatch):
-    monkeypatch.setattr(tp, "select_machine", lambda target=None: (target, {"is_self": True}))
+    monkeypatch.setattr(tp, "select_machine", lambda target=None, **_: (target, {"is_self": True}))
     monkeypatch.setattr(tp.pp, "missing_here", lambda p: [])
     monkeypatch.setattr(tp, "_local_busy", lambda: False)
     assert tp._select_for_profile({"machines": ["mac-mini-1"]})[0] == "mac-mini-1"
 
 
 def test_a_remote_machine_is_not_blocked_by_this_machines_busy_flag(monkeypatch):
-    monkeypatch.setattr(tp, "select_machine", lambda target=None: (target, {"is_self": False}))
+    monkeypatch.setattr(tp, "select_machine", lambda target=None, **_: (target, {"is_self": False}))
     monkeypatch.setattr(tp, "_local_busy", lambda: True)
     assert tp._select_for_profile({"machines": ["macbook-pro-1"]})[0] == "macbook-pro-1"  # select_machine already checked it
 
 
 def test_select_for_profile_skips_machines_in_exclude_set(monkeypatch):
     """Excluded machines should be skipped entirely, even if they would be viable."""
-    monkeypatch.setattr(tp, "select_machine", lambda target=None: (target, {"is_self": False}))
+    monkeypatch.setattr(tp, "select_machine", lambda target=None, **_: (target, {"is_self": False}))
     monkeypatch.setattr(tp.pp, "missing_here", lambda p: [])
     result = tp._select_for_profile(
         {"machines": ["mac-mini-1", "macbook-pro-1"]},
@@ -497,7 +497,7 @@ def test_select_for_profile_skips_machines_in_exclude_set(monkeypatch):
 
 def test_select_for_profile_records_refusal_reason_when_select_machine_returns_none(monkeypatch):
     """When select_machine returns None, a refusal reason should be recorded."""
-    monkeypatch.setattr(tp, "select_machine", lambda target=None: None)
+    monkeypatch.setattr(tp, "select_machine", lambda target=None, **_: None)
     refusals = []
     result = tp._select_for_profile({"machines": ["mac-mini-1"]}, refusals=refusals)
     assert result is None
@@ -508,7 +508,7 @@ def test_select_for_profile_records_refusal_reason_when_select_machine_returns_n
 
 def test_select_for_profile_records_refusal_reason_when_local_busy(monkeypatch):
     """When local machine is busy, a refusal reason should be recorded."""
-    monkeypatch.setattr(tp, "select_machine", lambda target=None: (target, {"is_self": True}))
+    monkeypatch.setattr(tp, "select_machine", lambda target=None, **_: (target, {"is_self": True}))
     monkeypatch.setattr(tp, "_local_busy", lambda: True)
     monkeypatch.setattr(tp.pp, "missing_here", lambda p: [])
     refusals = []
@@ -521,7 +521,7 @@ def test_select_for_profile_records_refusal_reason_when_local_busy(monkeypatch):
 
 def test_select_for_profile_records_refusal_reason_when_tools_missing(monkeypatch):
     """When required tools are missing, a refusal reason should be recorded."""
-    monkeypatch.setattr(tp, "select_machine", lambda target=None: (target, {"is_self": True}))
+    monkeypatch.setattr(tp, "select_machine", lambda target=None, **_: (target, {"is_self": True}))
     monkeypatch.setattr(tp, "_local_busy", lambda: False)
     monkeypatch.setattr(tp.pp, "missing_here", lambda p: ["tool1", "tool2"])
     refusals = []
@@ -535,7 +535,7 @@ def test_select_for_profile_records_refusal_reason_when_tools_missing(monkeypatc
 
 def test_select_for_profile_with_exclude_records_no_refusal_for_excluded_machines(monkeypatch):
     """Excluded machines should not add refusal reasons."""
-    monkeypatch.setattr(tp, "select_machine", lambda target=None: (target, {"is_self": False}))
+    monkeypatch.setattr(tp, "select_machine", lambda target=None, **_: (target, {"is_self": False}))
     refusals = []
     result = tp._select_for_profile(
         {"machines": ["mac-mini-1", "macbook-pro-1"]},
@@ -549,7 +549,7 @@ def test_select_for_profile_with_exclude_records_no_refusal_for_excluded_machine
 
 def test_select_for_profile_parallel_mode_with_exclude(monkeypatch):
     """In parallel mode, excluded machines should be skipped before concurrency checks."""
-    monkeypatch.setattr(tp, "select_machine", lambda target=None: (target, {"is_self": False}))
+    monkeypatch.setattr(tp, "select_machine", lambda target=None, **_: (target, {"is_self": False}))
     monkeypatch.setattr(tp.dispatch_concurrency, "can_start_another",
                        lambda *a, **k: (True, ""))
     refusals = []
@@ -885,7 +885,7 @@ def test_marvins_own_tickets_are_only_offered_to_the_machines_named_for_them(mon
     """Marvin's own tickets name their machines here (the mac-mini first), not in a project profile."""
     monkeypatch.setattr(tp, "_unclaimed_ready_tickets", lambda: [{"number": 20, "title": "x", "createdAt": "2026-01-01T00:00:00Z", "labels": []}])
     asked = []
-    monkeypatch.setattr(tp, "select_machine", lambda target=None: asked.append(target) or None)
+    monkeypatch.setattr(tp, "select_machine", lambda target=None, **_: asked.append(target) or None)
     monkeypatch.setattr(sys, "argv", ["ticket_pipeline.py"])
     tp.main()
     assert asked == ["mac-mini-1", "macbook-pro-1"] and tp.MARVIN_MACHINES == ("mac-mini-1", "macbook-pro-1")
@@ -949,11 +949,12 @@ def _parallel(monkeypatch, marvin=(), cc=(), total=2, per_project=1, local_used=
     settings = {**tp.dispatch_concurrency.DEFAULTS, "parallel": True, "max_total": total, "max_per_project": per_project}
     monkeypatch.setattr(tp.dispatch_concurrency, "load", lambda path=None: settings)
     monkeypatch.setattr(tp, "_local_slots_used", lambda: local_used)
+    monkeypatch.setattr(tp, "_remote_slots_used", lambda: {"macbook-pro-1": 0})   # the laptop is reachable and idle
     monkeypatch.setattr(tp, "_inflight_by_repo", lambda repos: dict(inflight or {}))
     monkeypatch.setattr(tp, "_free_disk_gb", lambda: disk)
     monkeypatch.setattr(tp, "_github_budget_pct", lambda: budget)
     monkeypatch.setattr(tp, "MARVIN_MACHINES", tuple(BOTH))
-    return _capture(monkeypatch, select=lambda target=None: (target, {"is_self": target == "mac-mini-1"}))
+    return _capture(monkeypatch, select=lambda target=None, **_: (target, {"is_self": target == "mac-mini-1"}))
 
 
 def _targets(got):
@@ -1336,7 +1337,7 @@ def test_dispatch_one_generates_a_run_id_and_passes_it_to_claim_and_command(monk
 
     monkeypatch.setattr(tp, "_claim", mock_claim)
     monkeypatch.setattr(tp, "dispatch", mock_dispatch)
-    monkeypatch.setattr(tp, "select_machine", lambda target=None: ("mac-mini-1", {"is_self": True}))
+    monkeypatch.setattr(tp, "select_machine", lambda target=None, **_: ("mac-mini-1", {"is_self": True}))
 
     run = SimpleNamespace(step=lambda *a: None, summary=lambda *a: None, fail=lambda *a: None)
     ticket = {"number": 20, "title": "t"}
@@ -1928,7 +1929,7 @@ def test_credit_readiness_only_asks_machines_that_have_credit_slots(monkeypatch)
 def _one_ready(monkeypatch, device=("mac-mini-1", {"is_self": True})):
     monkeypatch.setattr(tp, "_unclaimed_ready_tickets", lambda: [
         {"number": 845, "title": "memory guard", "createdAt": "2026-01-01T00:00:00Z", "labels": []}])
-    monkeypatch.setattr(tp, "select_machine", lambda target=None: device)
+    monkeypatch.setattr(tp, "select_machine", lambda target=None, **_: device)
     monkeypatch.setattr(sys, "argv", ["ticket_pipeline.py"])
 
 
@@ -1978,7 +1979,7 @@ def _box_env(monkeypatch, routes=(True, None), start_ok=True, claim_ok=True):
     monkeypatch.setattr(tp, "_claim", lambda n, label, **kw: calls["claims"].append((n, label, kw)) or claim_ok)
     monkeypatch.setattr(tp, "_release", lambda n, label, *a, **kw: calls["releases"].append((n, label)))
     monkeypatch.setattr(tp, "dispatch", lambda cmd, **kw: calls["dispatches"].append(cmd) or SimpleNamespace(ok=True))
-    monkeypatch.setattr(tp, "select_machine", lambda target=None: ("mac-mini-1", {"is_self": True}))
+    monkeypatch.setattr(tp, "select_machine", lambda target=None, **_: ("mac-mini-1", {"is_self": True}))
     run = SimpleNamespace(step=lambda *a: None, summary=lambda *a: None, fail=lambda *a: calls.setdefault("fail", a))
     return calls, run
 
@@ -2190,7 +2191,7 @@ def test_a_dry_run_never_blocks(monkeypatch):
 def test_parallel_off_with_no_machine_is_blocked_too(monkeypatch):
     got = _parallel(monkeypatch, marvin=[_ticket(5)])
     monkeypatch.setattr(tp.dispatch_concurrency, "load", lambda path=None: dict(tp.dispatch_concurrency.DEFAULTS))
-    monkeypatch.setattr(tp, "select_machine", lambda target=None: None)
+    monkeypatch.setattr(tp, "select_machine", lambda target=None, **_: None)
     monkeypatch.setattr(tp, "_inflight_by_repo", lambda repos: {})
     monkeypatch.setattr(tp, "_local_busy", lambda: False)
     _no_box(monkeypatch)
@@ -2202,7 +2203,7 @@ def test_parallel_off_with_no_machine_is_blocked_too(monkeypatch):
 def test_parallel_off_with_a_ticket_running_here_is_not_blocked(monkeypatch):
     _parallel(monkeypatch, marvin=[_ticket(5)])
     monkeypatch.setattr(tp.dispatch_concurrency, "load", lambda path=None: dict(tp.dispatch_concurrency.DEFAULTS))
-    monkeypatch.setattr(tp, "select_machine", lambda target=None: None)
+    monkeypatch.setattr(tp, "select_machine", lambda target=None, **_: None)
     monkeypatch.setattr(tp, "_inflight_by_repo", lambda repos: {})
     monkeypatch.setattr(tp, "_local_busy", lambda: True)
     _no_box(monkeypatch)
@@ -2231,3 +2232,70 @@ def test_main_records_a_blocked_run_in_the_run_log(monkeypatch):
     tp.main()
     last = json.loads((job_events.JOBS_DIR / "ticket-pipeline.json").read_text())["runs"][-1]
     assert last["status"] == "blocked" and "disk 9 GB" in last["error"]
+
+
+# ── a remote Mac fills its machine_slots under parallel dispatch (#1474) ──────
+
+def _remote_parallel(monkeypatch, remote_used, slots=2):
+    calls = []
+    def select(target=None, **kw):
+        calls.append(kw)
+        return (target, {"is_self": False})
+    monkeypatch.setattr(tp, "select_machine", select)
+    settings = {**tp.dispatch_concurrency.DEFAULTS, "parallel": True, "max_total": 5, "max_per_project": 4,
+                "machine_slots": {"mac-mini-1": 2, "macbook-pro-1": slots}, "remote_used": remote_used}
+    monkeypatch.setattr(tp, "_free_disk_gb", lambda: 100)
+    monkeypatch.setattr(tp, "_github_budget_pct", lambda: 90)
+    return settings, calls
+
+
+def test_a_remote_mac_with_one_live_ticket_and_two_slots_is_offered(monkeypatch):
+    settings, calls = _remote_parallel(monkeypatch, {"macbook-pro-1": 1})
+    assert tp._select_for_profile({"machines": ["macbook-pro-1"]}, settings)[0] == "macbook-pro-1"
+    assert calls == [{"ignore_busy": True}]   # its single busy flag no longer speaks for two slots
+
+
+def test_a_remote_mac_whose_slots_are_full_is_refused(monkeypatch):
+    settings, _ = _remote_parallel(monkeypatch, {"macbook-pro-1": 2})
+    refusals = []
+    assert tp._select_for_profile({"machines": ["macbook-pro-1"]}, settings, refusals=refusals) is None
+    assert refusals
+
+
+def test_this_scans_own_dispatch_counts_on_top_of_the_live_ones(monkeypatch):
+    settings, _ = _remote_parallel(monkeypatch, {"macbook-pro-1": 1})
+    assert tp._select_for_profile({"machines": ["macbook-pro-1"]}, settings, taken={"macbook-pro-1": 1}) is None
+
+
+def test_a_remote_mac_that_cannot_be_read_is_never_assumed_free(monkeypatch):
+    settings, _ = _remote_parallel(monkeypatch, {})   # read failed: not in the map
+    refusals = []
+    assert tp._select_for_profile({"machines": ["macbook-pro-1"]}, settings, refusals=refusals) is None
+    assert any("couldn't read" in r for r in refusals)
+
+
+def test_with_parallel_off_the_busy_flag_still_decides(monkeypatch):
+    calls = []
+    monkeypatch.setattr(tp, "select_machine", lambda target=None, **kw: calls.append(kw) or (target, {"is_self": False}))
+    tp._select_for_profile({"machines": ["macbook-pro-1"]})
+    assert calls == [{}]
+
+
+def test_remote_slots_used_counts_live_tickets_per_reachable_mac(monkeypatch):
+    import running_tickets
+    def current(unreadable=None):
+        unreadable.append("macbook-air-1")
+        return [{"machine": "macbook-pro-1", "repo": "r", "number": 1}, {"machine": "macbook-pro-1", "repo": "r", "number": 2},
+                {"machine": "mac-mini-1", "repo": "r", "number": 3}]
+    monkeypatch.setattr(running_tickets, "current", current)
+    monkeypatch.setattr(tp, "_remote_macs", lambda: ["macbook-pro-1", "macbook-air-1"])
+    assert tp._remote_slots_used() == {"macbook-pro-1": 2}
+
+
+def test_remote_slots_used_is_empty_when_nothing_can_be_read(monkeypatch):
+    import running_tickets
+    def boom(unreadable=None):
+        raise OSError("no network")
+    monkeypatch.setattr(running_tickets, "current", boom)
+    monkeypatch.setattr(tp, "_remote_macs", lambda: ["macbook-pro-1"])
+    assert tp._remote_slots_used() == {}

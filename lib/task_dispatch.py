@@ -156,9 +156,12 @@ def accepts(info: dict, need: str) -> bool:
     return need in {str(t).strip().lower() for t in tags}
 
 
-def select_machine(explicit_target: str | None = None, need: str | None = None) -> tuple[str, dict] | None:
+def select_machine(explicit_target: str | None = None, need: str | None = None,
+                   ignore_busy: bool = False) -> tuple[str, dict] | None:
     """Pick a device to run on. Explicit target skips liveness/load checks
     on OTHER machines but still validates the target itself is usable.
+    `ignore_busy` (explicit remote target only): skip its single busy flag, for a caller that counts live tickets
+    against the machine's slots itself (parallel dispatch, #1474); it must still be online.
     Only devices that accept `need` qualify (untagged work is "general"), named targets included: there is
     no fallback to a device that doesn't accept it, so quarantine work can never land on a Mac."""
     need = _normalise_need(need)
@@ -173,6 +176,8 @@ def select_machine(explicit_target: str | None = None, need: str | None = None) 
         online = _tailscale_online_hosts()
         if info["tailscale_hostname"] not in online:
             return None
+        if ignore_busy:
+            return explicit_target, info
         state = _read_remote_dispatch_state(info["tailscale_hostname"])
         if state.get("busy"):
             return None
