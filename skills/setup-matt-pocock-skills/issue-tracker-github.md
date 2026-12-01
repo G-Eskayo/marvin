@@ -7,18 +7,20 @@ Seed template for `docs/agents/issue-tracker.md` when the repo uses GitHub Issue
 
 **Type**: GitHub Issues
 **Repo**: [owner/repo, from `git remote -v`]
-**CLI**: `gh` (must be authenticated — `gh auth status` to check)
+**CLI**: `gh` (must be authenticated — `gh auth status` to check). On MARVIN machines, `gh` resolves to the `~/.agents/bin/gh` gate and should be called as `gh`, not `/opt/homebrew/bin/gh` directly.
 
 ## Conventions
 
-- Create an issue: `gh issue create --title "..." --body "..." [--label ...]`
+- Create an issue: `gh issue create --title "..." --body-file <path> [--label ...]`
 - Read an issue: `gh issue view <number>`
-- Comment on an issue: `gh issue comment <number> --body "..."`
+- Comment on an issue: `gh issue comment <number> --body-file <path>`
 - List open issues: `gh issue list`
 - Apply/remove labels: `gh issue edit <number> --add-label "..."` / `--remove-label "..."`
 
 ## Consumer rules
 
+- Write markdown bodies to a temp file and pass `--body-file <path>`; never `--body "..."` or `--body "$(cat <<EOF …)"` (backticks/`$(` in double quotes run as commands). A call that passes argv as a list, not a shell string, is already safe.
+- A title containing backticks goes in single quotes.
 - `to-issues` creates new issues via `gh issue create`; it does not assume any project-board
   automation exists — if this repo uses one, note it here so the skill knows to also add the
   issue to the right project/column.
