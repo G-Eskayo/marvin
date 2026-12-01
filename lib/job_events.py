@@ -24,6 +24,8 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
 JOBS_DIR = Path.home() / ".claude" / "logs" / "jobs"
 KEEP_RUNS = 20
 CRASHED_AFTER_S = 30 * 60  # a run "in progress" this long with no finish is a crashed run, not a slow one
@@ -50,6 +52,7 @@ class _Run:
                        "finished_at": None, "steps": [], "summary": "", "error": ""}
         self._ok = True
         self._failed = ""
+        self._worker_run = None  # for tracking with worker_runs module
 
     def _mutate(self, fn) -> None:
         """Read-modify-write under a lock; any failure disables recording for this run."""
@@ -84,6 +87,12 @@ class _Run:
             else:
                 r["steps"].append(entry)
         self._mutate(apply)
+        # Mark progress on the worker_run if tracked
+        if self._worker_run is not None:
+            try:
+                self._worker_run.progress()
+            except Exception:  # noqa: BLE001
+                pass
 
     def fail(self, error: str) -> None:
         """Mark this run failed without raising -- for jobs that handle their own failure."""
@@ -97,8 +106,7 @@ class _Run:
         if status in ("failed", "crashed"):
             # marvin#422: a failed run also goes to the one error log Health shows, not only this job's history.
             try:
-                sys.path.insert(0, str(Path(__file__).resolve().parent))
-                import error_log
+                import error_log  # noqa: F401
                 error_log.record(f"job:{self._job}", f"{self._label or self._job} {status}", raw=error)
             except Exception:  # noqa: BLE001 -- recording must never break the job
                 pass
@@ -107,6 +115,19 @@ class _Run:
 @contextmanager
 def job_run(job: str, label: str | None = None, directory: Path | None = None):
     run = _Run(job, directory or JOBS_DIR, label)
+
+    # Track this job for liveness monitoring
+    try:
+        import worker_runs as wr  # noqa: F401
+        run._worker_run = wr.start(
+            kind="job",
+            run_id=job,
+            machine=None,  # filled in later if available
+            project=job,
+        )
+    except Exception:  # noqa: BLE001 -- must not break the job
+        pass
+
     run._mutate(lambda r: None)  # appear immediately as "running"
     try:
         yield run
@@ -122,6 +143,14 @@ def job_run(job: str, label: str | None = None, directory: Path | None = None):
         raise
     else:
         run._finish("failed" if run._failed else "passed", run._failed)
+    finally:
+        # Finish tracking: _failed is a string (error message) if job failed, empty string if passed
+        if run._worker_run is not None:
+            try:
+                status = "passed" if not run._failed else "failed"
+                run._worker_run.finish(status)
+            except Exception:  # noqa: BLE001
+                pass
 
 
 _CURRENT: list = []  # the active run(s), so any code can call step() without threading `run` through
@@ -162,6 +191,18 @@ def reported(default_name: str, label: str | None = None):
                     _CURRENT.pop()
         return wrapper
     return deco
+
+
+def read_runs(job: str, directory: Path | None = None) -> list[dict]:
+    """Read the run history for a job, or [] if not found. Used by worker_runs to compute job limits."""
+    path = (directory or JOBS_DIR) / f"{job}.json"
+    if not path.exists():
+        return []
+    try:
+        doc = json.loads(path.read_text())
+        return doc.get("runs", []) if isinstance(doc, dict) else []
+    except (OSError, ValueError):
+        return []
 
 
 def status_of(doc: dict, now: datetime | None = None) -> str:

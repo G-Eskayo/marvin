@@ -745,18 +745,54 @@ def _ticket_process_alive() -> bool:
 
 
 def _local_busy() -> bool:
-    return _flag_busy() or _ticket_process_alive()
+    """Check if a ticket is running locally. Uses both old busy flag and new worker_runs records for safety."""
+    flag_busy = _flag_busy()
+
+    # Check new worker_runs records
+    try:
+        import worker_runs
+        builders = worker_runs.read_runs(kind="builder")
+        for rec in builders:
+            if rec.get("finished_at") is None:  # still running
+                from datetime import datetime, timezone
+                now = datetime.now(timezone.utc)
+                result = worker_runs.evaluate(rec, now)
+                if result["status"] != "red":  # not dead/failed
+                    return True
+    except Exception:  # noqa: BLE001
+        pass
+
+    return flag_busy or _ticket_process_alive()
 
 
 def _local_slots_used() -> int:
     """How many tickets are running on THIS machine: live run_ticket processes (the shared busy flag cannot count, and the
     first of two overlapping runs to finish clears it). Unreadable means "as many as the flag says", never zero."""
+    # Try new worker_runs records first
+    worker_runs_count = 0
+    try:
+        import worker_runs
+        from datetime import datetime, timezone
+        builders = worker_runs.read_runs(kind="builder")
+        now = datetime.now(timezone.utc)
+        live_builders = []
+        for rec in builders:
+            if rec.get("finished_at") is None:  # still running
+                result = worker_runs.evaluate(rec, now)
+                if result["status"] != "red":  # not dead/failed
+                    live_builders.append(rec)
+        worker_runs_count = len(live_builders)
+    except Exception:  # noqa: BLE001
+        pass
+
+    # Fallback to old pgrep method and take the maximum (most conservative)
+    pgrep_count = 0
     try:
         p = subprocess.run(["pgrep", "-f", "lib/run_ticket.py"], capture_output=True, text=True, timeout=10)
-        n = len([l for l in p.stdout.splitlines() if l.strip()]) if p.returncode == 0 else 0
+        pgrep_count = len([l for l in p.stdout.splitlines() if l.strip()]) if p.returncode == 0 else 0
     except Exception:  # noqa: BLE001
-        n = 0
-    return max(n, 1 if _flag_busy() else 0)
+        pass
+    return max(worker_runs_count, pgrep_count, 1 if _flag_busy() else 0)
 
 
 def _free_disk_gb() -> float | None:

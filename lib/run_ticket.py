@@ -30,6 +30,7 @@ import failure_breaker  # noqa: E402
 import ticket_stages as ts  # noqa: E402
 import redispatch_trigger  # noqa: E402
 import ticket_policy  # noqa: E402
+import worker_runs  # noqa: E402
 from datetime import datetime, timedelta, timezone  # noqa: E402
 
 REPO = "G-Eskayo/marvin"
@@ -38,6 +39,14 @@ TIMEOUT_MARKER = "Automated verification timed out"
 MODEL_MARKER = "The model service was unavailable"
 MAX_CONSECUTIVE_FAILURES = 3
 MAX_CONSECUTIVE_RETRIES = 5   # failures and verify timeouts together: a timeout is no strike, but retries still end
+
+_CURRENT_RUN: worker_runs.WorkerRun | None = None
+
+
+def _record_progress() -> None:
+    """Record progress on the current builder run if tracked."""
+    if _CURRENT_RUN is not None:
+        _CURRENT_RUN.progress()
 
 
 def _machine_load() -> float | None:
@@ -369,6 +378,7 @@ def settle(issue_number: int, outcome: dict, findings: list[str] | tuple = (), r
         if outcome.get("env_missing"):
             _release_claim(issue_number, **kw, **lab, run_id=run_id)
             ts.record_stage(issue_number, "done", "failed", outcome["reason"][:300], **kw)
+            _record_progress()
             _trigger_redispatch()
             return outcome
         if outcome.get("model_unavailable"):
@@ -382,15 +392,18 @@ def settle(issue_number: int, outcome: dict, findings: list[str] | tuple = (), r
             )
             _feed_breaker(issue_number, outcome["reason"], repo)
             ts.record_stage(issue_number, "done", "failed", outcome["reason"][:300], **kw)
+            _record_progress()
             _trigger_redispatch()
             return outcome
         if outcome.get("timed_out"):
             tries = sum(_trailing_streaks(issue_number, **kw)) + 1
             ts.record_stage(issue_number, "verifying", "failed", outcome["reason"][:300], **kw)
+            _record_progress()
             _feed_breaker(issue_number, outcome["reason"], repo)   # no strike for the ticket, but counted (#881)
             if tries >= MAX_CONSECUTIVE_RETRIES:
                 _park_stuck_ticket(issue_number, tries, **kw, **lab, reason=outcome["reason"])
                 ts.record_stage(issue_number, "done", "failed", f"parked after {tries} consecutive failed or timed-out runs", **kw)
+                _record_progress()
                 _trigger_redispatch()
                 return outcome
             when, marker = _retry_line(tries)
@@ -401,6 +414,7 @@ def settle(issue_number: int, outcome: dict, findings: list[str] | tuple = (), r
                 check=False,
             )
             ts.record_stage(issue_number, "done", "failed", outcome["reason"][:300], **kw)
+            _record_progress()
             _trigger_redispatch()
             return outcome
         if outcome.get("too_vague"):
@@ -408,6 +422,7 @@ def settle(issue_number: int, outcome: dict, findings: list[str] | tuple = (), r
                                headline="**The planner says this ticket is too vague to build**, so it is handed to a person "
                                         "instead of being retried.")
             ts.record_stage(issue_number, "done", "failed", outcome["reason"][:300], **kw)
+            _record_progress()
             _trigger_redispatch()
             return outcome
         prior_streak = _consecutive_failure_streak(issue_number, **kw)
@@ -422,8 +437,10 @@ def settle(issue_number: int, outcome: dict, findings: list[str] | tuple = (), r
         else:
             _release_claim(issue_number, **kw, **lab, run_id=run_id)
             ts.record_stage(issue_number, "done", "failed", outcome["reason"][:300], **kw)
+        _record_progress()
     else:
         ts.record_stage(issue_number, "done", "passed", f"PR raised: {outcome['pr_url']}", **kw)
+        _record_progress()
         failure_breaker.record_success(issue_number, **({"project": repo} if other else {}))  # proves this project's environment works
 
     _trigger_redispatch()
@@ -461,9 +478,34 @@ def main() -> None:
         outcome, findings = build(number, repo) if repo != REPO else build(number)
         print(build_only_line(outcome, findings), flush=True)
         sys.exit(0)
-    outcome = run(number, repo) if repo != REPO else run(number)
-    print(outcome)
-    sys.exit(0 if outcome["raised"] else 1)
+
+    # Track this builder run for liveness monitoring
+    global _CURRENT_RUN
+    run_id = os.environ.get("MARVIN_RUN_ID")
+    builder_run = None
+    outcome = None
+    try:
+        builder_run = worker_runs.start(
+            kind="builder",
+            run_id=run_id,
+            pid=os.getpid(),
+            machine=machine_profile.registry_id(),
+            project=repo if repo != REPO else None,
+            ticket_number=number,
+        )
+        _CURRENT_RUN = builder_run
+        outcome = run(number, repo) if repo != REPO else run(number)
+        builder_run.finish("passed" if outcome["raised"] else "failed")
+    except Exception:
+        if builder_run is not None:
+            builder_run.finish("failed")
+        raise
+    finally:
+        _CURRENT_RUN = None
+
+    if outcome is not None:
+        print(outcome)
+        sys.exit(0 if outcome["raised"] else 1)
 
 
 if __name__ == "__main__":

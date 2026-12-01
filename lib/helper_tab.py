@@ -27,6 +27,7 @@ SEP = " · "
 MARKS = {"running": "●", "done": "✓", "failed": "✗"}
 HERE = Path(__file__).resolve()
 sys.path.insert(0, str(HERE.parent))
+import machine_profile  # noqa: E402  must come after sys.path is set
 import wezterm_cli  # noqa: E402  every wezterm cli call goes through it (marvin#1059)
 PY = Path.home() / ".agents" / "venv" / "bin" / "python"
 LUA = HERE.parents[1] / "config" / "wezterm" / "helper_tabs_marvin.lua"
@@ -83,18 +84,41 @@ def run_helper(group: str, title: str, command: list[str], on_exit: str | None =
     """Run the command in this tab, then fire everything its exit triggers. The recording steps are best-effort:
     none of them may change the helper's own exit code. The helper is told where downloads go
     ($MARVIN_DOWNLOAD_CACHE), and its exit puts that cache back under its cap (marvin#765)."""
-    sys.path.insert(0, str(HERE.parent))
     import download_cache
     import job_events
+    import worker_runs
     jobs_dir = Path(os.environ["HELPER_TAB_JOBS_DIR"]) if os.environ.get("HELPER_TAB_JOBS_DIR") else None
     rc = 1
+    child_pid = None
     try:
         env = {**os.environ, "MARVIN_DOWNLOAD_CACHE": str(download_cache.cache_dir()),
                "MARVIN_HELPER_TAB": "1"}  # a helper is never recorded as a chat tab (marvin#1060)
         with job_events.job_run(job_name(group, title), f"{group}: {title}", jobs_dir) as run:
-            rc = subprocess.run(command, env=env).returncode
-            if rc:
-                run.fail(f"exited with status {rc}")
+            # Track the helper with worker_runs; use Popen to capture the child PID
+            run_id = f"{group.lower().replace(' ', '-')}-{title.lower().replace(' ', '-')}"[:60]
+            proc = subprocess.Popen(command, env=env)
+            child_pid = proc.pid
+            helper_run = None
+            try:
+                helper_run = worker_runs.start(
+                    kind="helper",
+                    run_id=run_id,
+                    pid=child_pid,
+                    machine=machine_profile.registry_id(),
+                )
+                rc = proc.wait()
+                if rc:
+                    run.fail(f"exited with status {rc}")
+                if helper_run is not None:
+                    helper_run.finish("passed" if rc == 0 else "failed")
+            except Exception:  # noqa: BLE001 -- tracking must not break the helper
+                proc.wait()  # ensure child is reaped even if tracking fails
+                if helper_run is not None:
+                    try:
+                        helper_run.finish("failed")
+                    except Exception:  # noqa: BLE001
+                        pass
+                raise
     except Exception:  # noqa: BLE001 -- job_run re-raises nothing we need; the exit code is what matters
         pass
     try:
@@ -118,7 +142,10 @@ def run_helper(group: str, title: str, command: list[str], on_exit: str | None =
         import notify
         notify.notify(f"{group}: {'finished' if rc == 0 else 'failed'}", title)
     if on_exit:
-        subprocess.run(["zsh", "-c", on_exit], env={**os.environ, "HELPER_RC": str(rc)})
+        try:
+            subprocess.run(["zsh", "-c", on_exit], env={**os.environ, "HELPER_RC": str(rc)}, timeout=30)
+        except subprocess.TimeoutExpired:
+            pass  # timeout on on_exit must never change the helper's result
     print(f"\n── {tab_title(group, title, state)}: exit {rc} ──")
     return rc
 
@@ -143,7 +170,6 @@ def disk_ok(group: str, title: str) -> bool:
     HELPER_TAB_SKIP_DISK_CHECK=1 skips it on purpose."""
     if os.environ.get("HELPER_TAB_SKIP_DISK_CHECK") == "1":
         return True
-    sys.path.insert(0, str(HERE.parent))
     import disk_triggers
     r = disk_triggers.preflight(f"helper {group}: {title}")
     if r["ok"]:
@@ -163,7 +189,6 @@ def memory_ok(group: str, title: str, command: list[str], cwd: str, on_exit: str
     """marvin#845: at warn or critical memory pressure the helper is refused, and this same launch (its --on-exit
     included, so a lane carries on) is queued to run when macOS reports pressure back at normal. Nothing running is
     stopped to make room."""
-    sys.path.insert(0, str(HERE.parent))
     import memory_guard
     argv = [str(HELPER_TAB_BIN), "--group", group, "--title", title, "--cwd", cwd]
     if on_exit:
@@ -225,7 +250,6 @@ def group_name(group: str) -> str:
     Speak` make the same tab. Anything that isn't a project (Disk, Research) stays as given; so does every group when
     the catalog can't be read, because a helper must never fail over a name."""
     try:
-        sys.path.insert(0, str(HERE.parent))
         import project_catalog
         return project_catalog.display_name(group) or group
     except Exception:  # noqa: BLE001

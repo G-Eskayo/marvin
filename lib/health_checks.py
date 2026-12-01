@@ -1899,6 +1899,52 @@ def _mirror_health():
     return mirror_health
 
 
+def check_worker_liveness() -> list[dict]:
+    """Check health of running workers (builders, helpers, agents, jobs) using worker_runs records."""
+    try:
+        import worker_runs
+        from datetime import datetime, timezone
+
+        results = []
+        now = datetime.now(timezone.utc)
+
+        # Read all live worker records
+        records = worker_runs.read_runs()
+
+        if not records:
+            return [_result("workers:live", "Live workers", "green", "no workers currently running")]
+
+        # Evaluate each worker
+        for rec in records:
+            kind = rec.get("kind", "unknown")
+            run_id = rec.get("run_id", "?")
+            cid = f"worker:{kind}:{run_id}"
+
+            result = worker_runs.evaluate(rec, now)
+            status = result.get("status", "unknown")
+            reason = result.get("reason", "unable to evaluate")
+
+            # Map worker_runs status to health severity
+            if status == "green":
+                sev = "green"
+            elif status == "amber":
+                sev = "yellow"
+            elif status == "red":
+                sev = "red"
+            elif status == "unknown":
+                # Can't determine status -> grey, never alarm (design #920, case 7)
+                results.append(_unknown(cid, f"{kind}: {run_id}", reason))
+                continue
+            else:
+                sev = "yellow"
+
+            results.append(_result(cid, f"{kind}: {run_id}", sev, reason))
+
+        return results
+    except Exception as exc:
+        return [_unknown("workers:live", "Live workers", str(exc))]
+
+
 def default_checks(reach: dict[str, str] | None = None, reach_results: list[dict] | None = None) -> list[tuple]:
     """Every check the sweep runs, in the order the Health tab shows them. `reach` maps machine:<id> -> severity from
     the reachability check, which runs first; `reach_results` are its rows, listed where they always appeared."""
@@ -1908,6 +1954,7 @@ def default_checks(reach: dict[str, str] | None = None, reach_results: list[dict
         ("route:intent-routing-collection", "route.py embedding classifier (ChromaDB)", check_intent_routing_collection, CHECK_BUDGET_S),
         ("model:availability", "Model registry matches what's installed", lambda: check_model_availability(reach), CROSS_MACHINE_BUDGET_S),
         ("dispatch:lock-age", "Local dispatch lock", check_dispatch_lock, CHECK_BUDGET_S),
+        ("workers:live", "Running workers health", check_worker_liveness, CHECK_BUDGET_S),
         ("pipeline:breaker", "Ticket pipeline circuit breaker", lambda: check_pipeline_breaker(reach), CROSS_MACHINE_BUDGET_S),
         ("sync:stuck", "Code sync", lambda: check_sync_stuck(reach), CROSS_MACHINE_BUDGET_S),
         ("sync:union-review", "Code sync: merged lines to check", check_union_merge_review, CHECK_BUDGET_S),
