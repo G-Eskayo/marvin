@@ -1,0 +1,3 @@
+1. Edit `skills/index/SKILL.md`: after the `retrieve.py` command block (currently ending at line 20, right before the `--intent` explanation on line 22), insert one sentence: "The `calls: [self-improve]` edge is for the two scripts above, which live in self-improve's folder; there is no need to load self-improve's SKILL.md to use this skill."
+2. Verify `calls: [self-improve]` at line 5 is unchanged, and that no other line in the file was touched (diff should show exactly one inserted line).
+3. No manifest rebuild, no other file changes — ticket explicitly states none is needed.
