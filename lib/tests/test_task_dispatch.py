@@ -357,3 +357,11 @@ def test_skipping_the_busy_flag_still_needs_the_target_online(monkeypatch):
     monkeypatch.setattr(td, "_candidates", lambda: {"macbook-pro-1": info})
     monkeypatch.setattr(td, "_tailscale_online_hosts", lambda: set())
     assert td.select_machine("macbook-pro-1", ignore_busy=True) is None
+
+
+def test_dispatch_hands_ignore_busy_to_the_machine_check(monkeypatch):
+    seen = []
+    monkeypatch.setattr(td, "select_machine", lambda target=None, need=None, ignore_busy=False: seen.append(ignore_busy) or None)
+    assert not td.dispatch("true", target="macbook-pro-1", mode="async", ignore_busy=True).ok
+    assert not td.dispatch("true", target="macbook-pro-1", mode="async").ok
+    assert seen == [True, False]
