@@ -96,3 +96,9 @@ export function createMrActions({ state, exec, localFirst, listOpenPrs, card, he
     }
   }
 }
+
+// marvin#1460: a Deny with feedback was already written and submitted in the review panel, so it sends at once. Only
+// Drop (closes the PR and its ticket, no undo from here) asks first, and so does anything unrecognised.
+export function denyNeedsConfirm(action) {
+  return action !== 'send_feedback'
+}
