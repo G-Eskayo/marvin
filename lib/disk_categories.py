@@ -220,3 +220,31 @@ def summary(
                 "growth_pct": None,
             })
     return result
+
+
+def cold_drive_summary(device_id: str | None = None, path: Path | None = None, days: int = 7) -> dict | None:
+    """MARVIN's cold drive from the ledger (marvin#1420), kept apart from the internal disk's categories.
+
+    Returns {latest: <newest cold_drive record>, week_growth_kb: int | None}, or None when this device has never
+    recorded one. Growth compares cold data used now with the newest connected entry at least `days` old (the oldest
+    connected entry if there's less history); None when the drive is unplugged now or there's nothing to compare.
+    """
+    device_id = device_id or machine_profile.registry_id()
+    rows = [e for e in read_ledger(path or LEDGER_PATH)
+            if e.get("device") == device_id and isinstance(e.get("cold_drive"), dict)]
+    if not rows:
+        return None
+    latest = rows[-1]
+    rec = latest["cold_drive"]
+    growth = None
+    now_t = _parse_date(latest.get("timestamp") or latest.get("date") or "")
+    if rec.get("connected") and isinstance(rec.get("cold_used_kb"), int) and now_t is not None:
+        earlier = [e for e in rows[:-1] if e["cold_drive"].get("connected")
+                   and isinstance(e["cold_drive"].get("cold_used_kb"), int)
+                   and _parse_date(e.get("timestamp") or e.get("date") or "") is not None]
+        cutoff = now_t - timedelta(days=days)
+        old_enough = [e for e in earlier if _parse_date(e.get("timestamp") or e.get("date")) <= cutoff]
+        base = old_enough[-1] if old_enough else (earlier[0] if earlier else None)
+        if base is not None:
+            growth = rec["cold_used_kb"] - base["cold_drive"]["cold_used_kb"]
+    return {"latest": rec, "week_growth_kb": growth}

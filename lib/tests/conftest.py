@@ -79,6 +79,15 @@ def _no_real_disk_housekeeping(request, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_real_cold_drive(monkeypatch):
+    # The instance's config/cold-drive.json names the real external drive (marvin#1420): with it, the health sweep and
+    # the disk ledger would run diskutil and write a probe file on whatever Mac runs the tests. Tests pass their own
+    # config and diskutil stand-in.
+    import cold_drive
+    monkeypatch.setattr(cold_drive, "load_config", lambda *a, **k: None)
+
+
+@pytest.fixture(autouse=True)
 def _no_du_on_the_real_home(monkeypatch):
     # The hang behind the merge gate's 20-minute cuts (pipeline review 2026-10-21, F3): a test reached the real
     # disk_ledger.du on ~/Documents, which blocks forever under launchd (iCloud/TCC). du runs only on temp folders in
