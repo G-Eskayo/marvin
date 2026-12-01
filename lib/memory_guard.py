@@ -225,15 +225,40 @@ def _merge_message(what: str) -> str:
             "It starts by itself when the merge is done.")
 
 
+def _lease_message(what: str, reason: str | None) -> str:
+    """Format message for lease conflicts."""
+    machine = machine_name()
+    detail = f" {reason}" if reason else ""
+    return (f"A job lease holds memory on the {machine}, so {what} waits. Nothing was stopped.{detail} "
+            "It starts by itself when the job finishes.")
+
+
 def guard(what: str, argv: list[str] | None, cwd: str | None, key: str | None = None,
           level_reader: Callable[[], str | None] = read_level, swap_reader: Callable[[], int | None] = read_swap_used,
           start_watcher: Callable[[], None] | None = None, tell: Callable[[str, str], None] | None = None) -> dict:
     """Check before heavy work. Normal: go. Warn or critical: refuse, queue `argv` (when given) to run in `cwd` once
     pressure drops, arm the notification wait, tell the owner once per queued item. Returns check()'s dict plus
-    "queued" and "reason" (memory or merge). Work that is not a merge also waits while a merge waits or runs."""
+    "queued" and "reason" (memory or merge or lease). Work that is not a merge also waits while a merge waits or runs."""
     start_watcher = start_watcher or globals()["start_watcher"]
     tell = tell or _tell
     level = level_reader()
+
+    # Check for job lease conflicts (before memory pressure)
+    if level not in HIGH and argv and not is_merge(key):
+        try:
+            import job_reservation
+            conflicts, reason = job_reservation.lease_conflict(what)
+            if conflicts:
+                added = _enqueue(what, argv, cwd, key)
+                start_watcher()
+                message = _lease_message(what, reason)
+                record("refused", what=what, level=level, reason="lease", queued=True, new=added)
+                if added:
+                    tell(f"{what} waits: job lease holds memory", message)
+                return {"ok": False, "level": level, "swap_used": None, "message": message, "queued": True, "reason": "lease"}
+        except Exception:
+            pass  # Job reservation unavailable; proceed normally
+
     if level not in HIGH and argv and not is_merge(key) and merge_pending():
         added = _enqueue(what, argv, cwd, key)
         start_watcher()

@@ -99,6 +99,20 @@ class _Run:
     def summary(self, text: str) -> None:
         self._mutate(lambda r: r.update(summary=text))
 
+    def metrics(self, peak_rss: int | None = None, cpu_time_s: float | None = None, wall_time_s: float | None = None) -> None:
+        """Record resource usage metrics: peak memory (bytes), CPU time (seconds), wall time (seconds)."""
+        def apply(r):
+            m = {}
+            if peak_rss is not None:
+                m["peak_rss"] = peak_rss
+            if cpu_time_s is not None:
+                m["cpu_time_s"] = cpu_time_s
+            if wall_time_s is not None:
+                m["wall_time_s"] = wall_time_s
+            if m:
+                r.update(m)
+        self._mutate(apply)
+
     def _finish(self, status: str, error: str = "") -> None:
         self._mutate(lambda r: r.update(status=status, finished_at=_now().isoformat(), error=error))
         if status in ("failed", "crashed"):
