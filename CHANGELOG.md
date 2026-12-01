@@ -1,5 +1,7 @@
 # Changelog
 
+- Disk ledger: record the cold drive daily (used, free, connected) beside the internal disk ([#1426](https://github.com/G-Eskayo/marvin/pull/1426))
+
 - Box builds: the linux-ok label beats Mac words in the ticket text ([#1428](https://github.com/G-Eskayo/marvin/pull/1428))
 
 - Disk first aid: one broken worktree stopped every cache trim on the Mini, and it still said ok ([#1430](https://github.com/G-Eskayo/marvin/pull/1430))
