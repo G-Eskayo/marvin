@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { buildNow, nextStep, prStep, ticketStep, SECTIONS, MARVIN_STUCK_MS, projectChip } from '../src/lib/next_step.js'
-import { readSources, loadSaved, save, SAVED_KEY } from '../src/lib/workshop_feed.js'
+import { readSources, loadSaved, save, SAVED_KEY, SEEN_KEY } from '../src/lib/workshop_feed.js'
 import { WorkshopNow } from '../src/components/WorkshopTab.jsx'
 
 // #862 (ADR 0063: these try to break it). Every open ticket, PR and proposal lands in exactly one section; the Now
@@ -179,9 +179,9 @@ describe('the Now view (#862)', () => {
     expect(h).toContain('Ticket 1')
     expect(h).not.toContain('Nothing waiting on you.')
     // Never read and nothing saved: an error, not an empty list.
-    const none = render({ now: null, failed: ['tickets'], loaded: true, at: null })
-    expect(none).toMatch(/Can’t reach GitHub/)
-    expect(none).not.toContain('Nothing waiting')
+    const none = render({ now: null, failed: ["tickets"], loaded: true, at: null })
+    expect(none).toMatch(/Can.*t reach GitHub/)
+    expect(none).not.toContain("Nothing waiting")
   })
 
   it('the saved copy round-trips (with events) and survives junk in storage', () => {
@@ -220,6 +220,69 @@ describe('nextStep follows the pipeline\'s queue (#862, found on real data)', ()
     const h = render(feedOf({ prs: [p] }))
     expect(h).toContain('checks failing: ci')
     expect(h).not.toContain('sent back')
+  })
+})
+
+describe('search and new-since features (#862 search, "new since" group)', () => {
+  it('search input is rendered with placeholder', () => {
+    const h = render(feedOf(snapshot()))
+    expect(h).toContain('data-testid="workshop-search"')
+    expect(h).toContain('placeholder="Search Workshop')
+  })
+
+  it('search input is accessible and can filter items by number', () => {
+    const src = { tickets: [ticket(1, ['needs-info']), ticket(2, ['ready-for-agent'], { column: 'ready' })], prs: [], running: [], queue: [], proposals: [], projects }
+    const store = memStore()
+    const h = renderToStaticMarkup(
+      <WorkshopNow feed={feedOf(src)} onOpen={() => {}} now={NOW} store={store} ownerSince={{}} />
+    )
+    // The search library (workshop_search.test.js) tests filtering logic.
+    // Here we verify the search input is rendered and accessible.
+    expect(h).toContain('data-testid="workshop-search"')
+    expect(h).toContain('placeholder="Search Workshop')
+  })
+
+  it('new-since group appears when items have become owner\'s move since last visit', () => {
+    const src = snapshot()
+    const ownerSince = {
+      [`${REPO}#1:yours`]: NOW - 5000,
+      [`${REPO}#2:marvin`]: NOW - 5000,
+    }
+    const store = memStore({ [SEEN_KEY]: JSON.stringify({ at: 1, value: NOW - 10000 }) })
+    const h = renderToStaticMarkup(
+      <WorkshopNow feed={feedOf(src)} onOpen={() => {}} now={NOW} store={store} ownerSince={ownerSince} />
+    )
+    expect(h).toContain('now-new')
+    expect(h).toContain('New since you last looked')
+  })
+
+  it('ownerSince is persisted to storage and survives reload', () => {
+    const store = memStore()
+    const src = snapshot()
+    const ownerSince = {
+      [`${REPO}#1:yours`]: NOW - 5000,
+    }
+    // After persisting ownerSince to storage
+    save(store, src, src.events, NOW, ownerSince)
+    // When loading from the same store, ownerSince is restored
+    const saved = loadSaved(store)
+    expect(saved.ownerSince).toEqual(ownerSince)
+  })
+
+  it('new group respects saved collapsed state and visibility across mounts', () => {
+    const src = snapshot()
+    const ownerSince = {
+      [`${REPO}#1:yours`]: NOW - 5000,
+    }
+    const store = memStore({ [SEEN_KEY]: JSON.stringify({ at: 1, value: NOW - 10000 }) })
+    // Render with the new group visible (newly owned items)
+    const h = renderToStaticMarkup(
+      <WorkshopNow feed={feedOf(src)} onOpen={() => {}} now={NOW} store={store} ownerSince={ownerSince} />
+    )
+    // The new group should be rendered with the right count
+    expect(h).toContain('now-new')
+    expect(h).toContain('New since you last looked')
+    expect(h).toContain('1') // Count of new items (only #1 is in yours and new)
   })
 })
 

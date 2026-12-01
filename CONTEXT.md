@@ -135,6 +135,34 @@ one job, starting with the history store.
   to `suggestions.md` for review, unimplemented — no new dedicated findings file, reusing the
   queue that already exists for exactly this purpose.
 
+## Workshop search and "new since" group (2026-12-01, #862)
+
+The Workshop Now view (#862) added two navigation aids:
+
+- **Search** (`/` or `Cmd+F`/`Ctrl+F`): match items by ticket or PR number (e.g., "123" or "app#456"),
+  or by text substring in the title (case-insensitive). Results use `searchWorkshop(query, items)` from
+  `workshop_search.js`. Search excludes "waiting" section items (held, blocked, untriaged) since the Now
+  view focuses on "your move" — items that need action. When a search is active, sections with zero
+  matching items are hidden, but saved collapsed/expanded state is left untouched so clearing the search
+  restores the earlier layout.
+- **"New since you last looked"**: a group at the top of the Now view showing items that became "owner's
+  move" (moved to yours/marvin/next/stuck) *since the user last visited the tab*. Captured once on mount
+  and on visibility-regain (when the app was backgrounded, then returned to foreground). Timestamps for
+  each item are tracked via `trackOwnerSince(state, items, now)`, which records when each item entered
+  an owner-move section. `newSince(items, lastLookedAt, ownerSince)` filters items newer than the
+  baseline. The group respects search filtering like all other sections, and always shows during search
+  (even with zero matches from other sections) so you can spot what arrived while you were gone.
+- **Mechanism**: built into the Workshop's `WorkshopNow` component. Search reuses `searchWorkshop()` from
+  `workshop_search.js`, which filters items on the client side as the query is typed. "New since" uses
+  `localStorage` to persist the user's last-looked-at timestamp (`readSeenState`/`writeSeenState`), and
+  `trackOwnerSince()` to remember when each item entered an owner-move section. No external API calls or
+  background jobs — all state is local and synchronous.
+- **State persistence**: `ownerSince` state is serialized with the feed snapshot when it arrives, so
+  the "new" group survives a reload. The `lastLookedAt` baseline advances on mount and on visibility-regain
+  (when the app is backgrounded and returns to foreground), not on every render. Both values survive
+  localStorage being absent or throwing; the tab degrades gracefully (no "new" group if storage is unavailable,
+  no crash).
+
 ## MARVIN Mobile (in design, not yet built)
 
 - **MARVIN Mobile**: the project and naming-convention name for MARVIN's native iPhone app — used

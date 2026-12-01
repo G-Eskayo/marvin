@@ -60,20 +60,21 @@ const slimPr = (pr) => Object.fromEntries(Object.entries(pr || {}).filter(([k]) 
 export function loadSaved(storage) {
   const saved = readSaved(storage, SAVED_KEY)
   if (!saved || typeof saved.value !== 'object' || !saved.value) return null
-  const { events = [], ...value } = saved.value
+  const { events = [], ownerSince = {}, ...value } = saved.value
   let map
   try { map = new Map(Array.isArray(events) ? events : []) } catch { map = new Map() }
   const clean = Object.fromEntries(Object.entries(EMPTY).map(([k, d]) => [k, Array.isArray(d) ? (Array.isArray(value[k]) ? value[k] : d) : (value[k] && typeof value[k] === 'object' && !Array.isArray(value[k]) ? value[k] : d)]))
-  return { value: clean, events: map, at: saved.at }
+  return { value: clean, events: map, at: saved.at, ownerSince: (ownerSince && typeof ownerSince === 'object' && !Array.isArray(ownerSince)) ? ownerSince : {} }
 }
 
-export function save(storage, value, events = new Map(), now = Date.now()) {
-  writeSaved(storage, SAVED_KEY, { ...value, prs: (value.prs || []).map(slimPr), events: [...events] }, now)
+export function save(storage, value, events = new Map(), now = Date.now(), ownerSince = {}) {
+  writeSaved(storage, SAVED_KEY, { ...value, prs: (value.prs || []).map(slimPr), events: [...events], ownerSince }, now)
 }
 
 // Each section's open/closed state and whether it shows every row, per viewer (owner, PR #1030: "for long lists make
 // them collapsable so not to overwhelm the length of the page"). Storage may be missing or throwing.
 export const SECTION_STATE_KEY = 'workshop.now.sections'
+export const SEEN_KEY = 'workshop.now.seen'
 export const SHOWN_ROWS = 10
 export function readSectionState(storage) {
   const v = readSaved(storage, SECTION_STATE_KEY)?.value
@@ -85,6 +86,17 @@ export function readSectionState(storage) {
 export function writeSectionState(storage, state) {
   writeSaved(storage, SECTION_STATE_KEY, state)
 }
+
+// Read and write the timestamp of when the user last looked at the Workshop (for "new since" group).
+// Returns the timestamp (ms) or null if not set.
+export function readSeenState(storage) {
+  const v = readSaved(storage, SEEN_KEY)?.value
+  if (typeof v === 'number' && v > 0) return v
+  return null
+}
+export function writeSeenState(storage, now) {
+  writeSaved(storage, SEEN_KEY, now)
+}
 // The rows a section shows: all of them when asked, else the first SHOWN_ROWS.
 export function shownRows(list, all) {
   return all || list.length <= SHOWN_ROWS ? list : list.slice(0, SHOWN_ROWS)
@@ -92,4 +104,47 @@ export function shownRows(list, all) {
 // One click's change to the saved state: the header flips `collapsed`, "Show all"/"Show fewer" flips `all`.
 export function patchSectionState(state, id, patch) {
   return { ...state, [id]: { collapsed: false, all: false, ...state?.[id], ...patch } }
+}
+
+// Track when each item became the owner's move (moved to yours/marvin/next/stuck section). Returns updated state.
+// First call with an initial state: once per session, before visibility tracking starts. After that, call on every
+// feed update to remember which items are newly "your move" (or newly in marvin, etc).
+// Prunes entries for items no longer in the feed to prevent unbounded storage growth.
+export function trackOwnerSince(seenState, items, now) {
+  const state = { ...seenState }
+  // Record timestamps for items in owner-move sections.
+  for (const item of items) {
+    const section = item.step?.section
+    if (section && section !== 'waiting') {
+      const key = `${item.key}:${section}`
+      if (!state[key]) state[key] = now
+    }
+  }
+  // Prune entries for items no longer present. Build a set of all current item keys across all sections.
+  const currentKeys = new Set()
+  for (const item of items) {
+    if (item.step?.section && item.step.section !== 'waiting') {
+      currentKeys.add(`${item.key}:${item.step.section}`)
+    }
+  }
+  // Remove entries for sections that no longer contain the item (e.g., item left that section).
+  for (const key of Object.keys(state)) {
+    if (!currentKeys.has(key)) {
+      delete state[key]
+    }
+  }
+  return state
+}
+
+// Items that became owner's move since `lastLookedAt`. Checks section history: if an item is now in a "move" section
+// (yours, marvin, next, stuck) and its ownerSince timestamp is after lastLookedAt, it's new.
+export function newSince(items, lastLookedAt, ownerSince = {}) {
+  if (!lastLookedAt) return []
+  return items.filter((item) => {
+    const section = item.step?.section
+    if (section === 'waiting') return false
+    const key = `${item.key}:${section}`
+    const since = ownerSince[key]
+    return since && since > lastLookedAt
+  })
 }

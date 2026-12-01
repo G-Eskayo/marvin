@@ -1,0 +1,9 @@
+1. Add `dashboard/src/lib/workshop_search.js`: pure `searchWorkshop(query, items)` plus `numberMatches`/`textOf`/`itemNumbers` helpers (fixed, non-dynamic regexes only for number-shape detection; plain `.includes()` for everything else).
+2. Extend `dashboard/src/lib/workshop_feed.js`: add `SEEN_KEY`, `readSeenState`/`writeSeenState` (reusing `readSaved`/`writeSaved`), `trackOwnerSince(seenState, items, now)`, `newSince(items, lastLookedAt, ownerSince)`.
+3. In `WorkshopTab.jsx`'s `useWorkshopNow()`: after computing `now`, update and persist `ownerSince` via `trackOwnerSince` whenever `now.items` changes; return `ownerSince` alongside the hook's existing fields.
+4. In `WorkshopNow`: add search `query` state, the input (reusing the DocsExplorer markup), focus-on-`/`/⌘F/Ctrl+F (reusing the PdfView keydown pattern) scoped to the tab container, Esc/✕-to-clear.
+5. Wire search into section rendering: when a query is active, bypass `shownRows`/"Show all"/"N more ready" and the saved collapsed flag per section, hide sections with zero matches, and leave saved state untouched so clearing restores it automatically.
+6. Add the "New since you last looked" group: capture the pre-visit `lastLookedAt` baseline in a `useState` initializer, stamp `lastLookedAt = now` on mount/visibility-regain only while `document.visibilityState !== 'hidden'` (reusing the MergeMotion `visibilitychange` pattern), compute the group via `newSince`, render it above "Stuck", and run it through the same search filter as the other sections.
+7. Write the tests listed above (`workshop_search.test.js` new; additions to `workshop_now.test.jsx`).
+8. Run the dashboard test suite; capture a screenshot of a filtered Workshop at normal and <900 px width via `marvin-show` for the PR.
+9. Add a short CONTEXT.md entry (new dated section, matching the existing "Cold store"/"Loops" convention) documenting `searchWorkshop`'s match rules and the "last looked"/"newly owner-move" semantics.

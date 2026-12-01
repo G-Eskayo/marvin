@@ -2,7 +2,8 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { buildNow, durationText, stripFor } from '../lib/next_step.js'
 import { itemTarget, targetKey } from '../lib/workshop_item.js'
 import WorkshopItem from './WorkshopItem.jsx'
-import { NOW_TOPICS, SHOWN_ROWS, loadSaved, readEvents, patchSectionState, readSectionState, readSources, save, shownRows, writeSectionState } from '../lib/workshop_feed.js'
+import { NOW_TOPICS, SHOWN_ROWS, loadSaved, readEvents, patchSectionState, readSectionState, readSources, save, shownRows, writeSectionState, readSeenState, writeSeenState, trackOwnerSince, newSince, SEEN_KEY } from '../lib/workshop_feed.js'
+import { searchWorkshop } from '../lib/workshop_search.js'
 
 // Workshop (ADR 0080, #862): the merge of Activity and MR Review. Only its Now view is built; Projects, Shipped and
 // Proposals point at today's screens until #864. Built to the approved mock-up (marvin-instance
@@ -18,6 +19,10 @@ export function useWorkshopNow() {
   const [state, setState] = useState(() => {
     const saved = loadSaved(storage())
     return saved ? { value: saved.value, events: saved.events, at: saved.at, failed: [], loaded: false, saved: true } : { value: null, events: new Map(), at: null, failed: [], loaded: false, saved: false }
+  })
+  const [ownerSince, setOwnerSince] = useState(() => {
+    const saved = loadSaved(storage())
+    return saved?.ownerSince || {}
   })
   const latest = useRef(state)
   latest.current = state
@@ -53,7 +58,25 @@ export function useWorkshopNow() {
   }, [load])
 
   const now = state.value ? buildNow({ ...state.value, events: state.events }) : null
-  return { ...state, now, reload: load }
+  const prevItemKeysRef = useRef(null)
+
+  // Track when each item becomes owner's move (newly "yours" / "marvin" / "next" / "stuck").
+  // Update when items or sections change, not just count. Use a stable signature to detect changes.
+  useEffect(() => {
+    if (!now?.items) return
+    const itemKeysAndSections = now.items.map((i) => `${i.key}:${i.step?.section}`).sort().join("|")
+    if (itemKeysAndSections !== prevItemKeysRef.current) {
+      prevItemKeysRef.current = itemKeysAndSections
+      setOwnerSince((prev) => trackOwnerSince(prev, now.items, Date.now()))
+    }
+  }, [now?.items, state.value, state.events])
+
+  // Persist ownerSince whenever it changes (after setOwnerSince completes).
+  useEffect(() => {
+    save(storage(), state.value, state.events, state.at, ownerSince)
+  }, [ownerSince, state.value, state.events, state.at])
+
+  return { ...state, now, reload: load, ownerSince }
 }
 
 const VIEWS = [
@@ -230,8 +253,61 @@ const storageOf = () => {
   try { return globalThis.localStorage } catch { return null }
 }
 
-export function WorkshopNow({ feed, onOpen, now = Date.now(), store = storageOf() }) {
+export function WorkshopNow({ feed, onOpen, now = Date.now(), store = storageOf(), ownerSince = {} }) {
   const [sectionState, setSectionState] = useState(() => readSectionState(store))
+  const [query, setQuery] = useState("")
+  const [lastLookedAt, setLastLookedAt] = useState(() => readSeenState(store))
+  const containerRef = useRef(null)
+  const inputRef = useRef(null)
+
+  // On mount (when visible), set the baseline to now. If this is the first visit (lastLookedAt was null),
+  // initialize it to a past time so the "new" group is empty. Only advance the baseline while document is visible.
+  useEffect(() => {
+    if (document.visibilityState === "hidden") return
+    setLastLookedAt((prev) => {
+      const now = Date.now()
+      if (prev === null) {
+        // First visit: initialize to epoch so current items are not marked as "new" until more arrive.
+        writeSeenState(store, 0)
+        return 0
+      }
+      // Subsequent visit: advance baseline to now (mark all current items as read).
+      writeSeenState(store, now)
+      return now
+    })
+  }, [store])
+
+  // On visibility regain, advance the baseline (update "last looked at" to now).
+  useEffect(() => {
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === "visible") {
+        const now = Date.now()
+        writeSeenState(store, now)
+        setLastLookedAt(now)
+      }
+    }
+    document.addEventListener("visibilitychange", handleVisibilityChange)
+    return () => document.removeEventListener("visibilitychange", handleVisibilityChange)
+  }, [store])
+
+  // Handle keyboard shortcuts: / or Cmd+F / Ctrl+F to focus search, Escape to clear.
+  useEffect(() => {
+    const handleKeyDown = (e) => {
+      if (!containerRef.current?.contains(e.target)) return
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() == "f") {
+        e.preventDefault()
+        e.stopPropagation()
+        inputRef.current?.focus()
+      } else if (e.key == "/" && e.target !== inputRef.current) {
+        e.preventDefault()
+        e.stopPropagation()
+        inputRef.current?.focus()
+      }
+    }
+    document.addEventListener("keydown", handleKeyDown)
+    return () => document.removeEventListener("keydown", handleKeyDown)
+  }, [])
+
   const ui = {
     state: sectionState,
     set: (id, patch) => setSectionState((s) => {
@@ -244,58 +320,112 @@ export function WorkshopNow({ feed, onOpen, now = Date.now(), store = storageOf(
   const stale = feed.failed?.length > 0
   if (!data) {
     return feed.loaded
-      ? <p className="mt-6 text-sm text-red-400">Can’t reach GitHub ({feed.failed.join(', ')}), and nothing is saved from an earlier read yet.</p>
+      ? <p className="mt-6 text-sm text-red-400">Can't reach GitHub ({feed.failed.join(", ")}), and nothing is saved from an earlier read yet.</p>
       : <p className="mt-6 text-sm text-neutral-500">Loading…</p>
   }
+
+  // Apply search filter: if query is active, only show matching items and their sections.
   const { stuck, yours, marvin, next, waiting } = data.sections
-  const asOf = feed.at ? new Date(feed.at).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false }) : null
-  const rows = (list, section) => list.map((item) => <Row key={item.key} item={item} section={section} onOpen={onOpen} now={now} />)
-  const long = (list, section) => (
-    <>
-      {rows(shownRows(list, !!sectionState[section]?.all), section)}
-      <ShowAll id={section} list={list} ui={ui} />
-    </>
-  )
+  const all = [...stuck, ...yours, ...marvin, ...next, ...waiting]
+  const searchResult = query ? searchWorkshop(query, all) : { matches: new Set(), sections: new Set() }
+  const isSearching = !!query
+
+  // "New since you last looked": items that became owner's move since the last visit.
+  const newItems = lastLookedAt ? newSince(all, lastLookedAt, ownerSince) : []
+  const matchedNewItems = isSearching ? newItems.filter((i) => searchResult.matches.has(i.key)) : newItems
+  if (isSearching && matchedNewItems.length > 0) searchResult.sections.add("new")
+
+  // Filter sections by search: show only sections with matches, or bypass if no query.
+  const filter = (list, section) => isSearching ? list.filter((i) => searchResult.matches.has(i.key)) : list
+  const shouldShowSection = (section) => !isSearching || searchResult.sections.has(section)
+
+  const asOf = feed.at ? new Date(feed.at).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false }) : null
+
+  // Rows helper: render a list of items (possibly filtered by search).
+  const rows = (list, section) => filter(list, section).map((item) => <Row key={item.key} item={item} section={section} onOpen={onOpen} now={now} />)
+
+  // Long list with show-all button, respecting saved state only when not searching.
+  const long = (list, section) => {
+    const filtered = filter(list, section)
+    if (isSearching) return rows(filtered, section)
+    return (
+      <>
+        {rows(shownRows(filtered, !!sectionState[section]?.all), section)}
+        <ShowAll id={section} list={filtered} ui={ui} />
+      </>
+    )
+  }
+
   const nextOpen = !!sectionState.next?.all
   const waitingOpen = sectionState.waiting ? !sectionState.waiting.collapsed : false
+
+  const newShown = matchedNewItems.length > 0
+
   return (
-    <div>
+    <div ref={containerRef}>
+      <div className="flex items-center gap-2 border-b border-neutral-800 p-3">
+        <input
+          ref={inputRef}
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          onKeyDown={(e) => e.key == "Escape" && setQuery("")}
+          placeholder="Search Workshop  (number or text)"
+          className="flex-1 rounded border border-neutral-700 bg-neutral-900 px-3 py-1.5 text-sm text-white placeholder-neutral-600 focus:border-neutral-500 focus:outline-none"
+          data-testid="workshop-search"
+        />
+        {query && (
+          <button onClick={() => setQuery("")} className="text-xs text-neutral-400 hover:text-neutral-200" title="Clear search">
+            X
+          </button>
+        )}
+      </div>
       {stale && (
         <p className="mt-4 rounded-md border border-amber-900/60 bg-amber-950/30 px-3 py-2 text-xs text-amber-300" data-testid="as-of">
-          Can’t read {feed.failed.join(', ')} right now: showing the last known list{asOf ? `, as of ${asOf}` : ''}.
+          Can't read {feed.failed.join(", ")} right now: showing the last known list{asOf ? `, as of ${asOf}` : ""}.
         </p>
       )}
-      {stuck.length > 0 && (
-        <Section id="stuck" ui={ui} title="Stuck" aside="nobody’s move, or over its limit (I5)" testid="now-stuck">
-          <Box tone="stuck">{long(stuck, 'stuck')}</Box>
+      {newShown && (
+        <Section id="new" ui={ui} title="New since you last looked" aside={`${matchedNewItems.length}`} testid="now-new">
+          <Box>{rows(matchedNewItems, "new")}</Box>
         </Section>
       )}
-      <Section id="yours" ui={ui} title="Your move" aside={`priority, then oldest wait · ${yours.length}`} testid="now-yours">
-        <Box>{yours.length ? long(yours, 'yours') : <Empty>{stale ? 'Nothing waiting on you in the last known list.' : 'Nothing waiting on you.'}</Empty>}</Box>
-      </Section>
-      <Section id="marvin" ui={ui} title="MARVIN is on it" aside={`all ${marvin.length} · everything in motion`} testid="now-marvin">
-        <Box>{marvin.length ? long(marvin, 'marvin') : <Empty>Nothing in motion.</Empty>}</Box>
-      </Section>
-      <Section id="next" ui={ui} title="Up next" aside="the pipeline’s queue" testid="now-next">
-        <Box>
-          {next.length === 0 && <Empty>Nothing ready.</Empty>}
-          {rows(nextOpen ? next : next.slice(0, 1), 'next')}
-          {next.length > 1 && (
-            <button onClick={() => ui.set('next', { all: !nextOpen })} className="w-full px-4 py-3 text-left text-sm text-neutral-400 hover:text-neutral-200">
-              {nextOpen ? '▾ Show fewer' : `▸ ${next.length - 1} more ready`}
-            </button>
-          )}
-        </Box>
-      </Section>
-      {waiting.length > 0 && (
-        // Held, blocked and untriaged: nobody's move yet, so one closed line (owner, PR #1030).
-        <section className="mt-4" data-testid="now-waiting" data-collapsed={waitingOpen ? 'no' : 'yes'}>
+      {stuck.length > 0 && shouldShowSection("stuck") && (
+        <Section id="stuck" ui={ui} title="Stuck" aside="nobody's move, or over its limit (I5)" testid="now-stuck">
+          <Box tone="stuck">{long(stuck, "stuck")}</Box>
+        </Section>
+      )}
+      {shouldShowSection("yours") && (
+        <Section id="yours" ui={ui} title="Your move" aside={`priority, then oldest wait · ${filter(yours, "yours").length}`} testid="now-yours">
+          <Box>{filter(yours, "yours").length ? long(yours, "yours") : <Empty>{stale ? "Nothing waiting on you in the last known list." : "Nothing waiting on you."}</Empty>}</Box>
+        </Section>
+      )}
+      {shouldShowSection("marvin") && (
+        <Section id="marvin" ui={ui} title="MARVIN is on it" aside={`all ${filter(marvin, "marvin").length} · everything in motion`} testid="now-marvin">
+          <Box>{filter(marvin, "marvin").length ? long(marvin, "marvin") : <Empty>Nothing in motion.</Empty>}</Box>
+        </Section>
+      )}
+      {shouldShowSection("next") && (
+        <Section id="next" ui={ui} title="Up next" aside="the pipeline's queue" testid="now-next">
           <Box>
-            <button onClick={() => ui.set('waiting', { collapsed: waitingOpen })} aria-expanded={waitingOpen}
+            {filter(next, "next").length === 0 && <Empty>Nothing ready.</Empty>}
+            {rows(isSearching || nextOpen ? filter(next, "next") : filter(next, "next").slice(0, 1), "next")}
+            {filter(next, "next").length > 1 && !isSearching && (
+              <button onClick={() => ui.set("next", { all: !nextOpen })} className="w-full px-4 py-3 text-left text-sm text-neutral-400 hover:text-neutral-200">
+                {nextOpen ? "▾ Show fewer" : `▸ ${filter(next, "next").length - 1} more ready`}
+              </button>
+            )}
+          </Box>
+        </Section>
+      )}
+      {waiting.length > 0 && shouldShowSection("waiting") && (
+        // Held, blocked and untriaged: nobody's move yet, so one closed line (owner, PR #1030).
+        <section className="mt-4" data-testid="now-waiting" data-collapsed={waitingOpen ? "no" : "yes"}>
+          <Box>
+            <button onClick={() => ui.set("waiting", { collapsed: waitingOpen })} aria-expanded={waitingOpen}
               className="w-full px-4 py-3 text-left text-sm text-neutral-400 hover:text-neutral-200">
-              {waitingOpen ? '▾' : '▸'} {waiting.length} waiting on something else
+              {waitingOpen ? "▾" : "▸"} {filter(waiting, "waiting").length} waiting on something else
             </button>
-            {waitingOpen && long(waiting, 'waiting')}
+            {waitingOpen && long(waiting, "waiting")}
           </Box>
         </section>
       )}
@@ -339,7 +469,7 @@ export default function WorkshopTab({ feed, navigate, nav = null }) {
   return (
     <div className="max-w-[1100px] px-4 py-5 lg:px-6" data-testid="workshop">
       <WorkshopControl onPick={pick} />
-      <WorkshopNow feed={feed} onOpen={open} />
+      <WorkshopNow feed={feed} onOpen={open} ownerSince={feed.ownerSince} />
     </div>
   )
 }
