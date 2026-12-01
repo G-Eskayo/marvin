@@ -1,5 +1,7 @@
 # Changelog
 
+- Ticket view loads a cross-project ticket from the board's repo instead of its own ([#1451](https://github.com/G-Eskayo/marvin/pull/1451))
+
 - Deny with feedback sends at once: no confirmation popup after Submit ([#1461](https://github.com/G-Eskayo/marvin/pull/1461))
 
 - Build verify uses the required check's own test timeout (1800s), not a 1200s default ([#1453](https://github.com/G-Eskayo/marvin/pull/1453))
