@@ -19,6 +19,8 @@ Pull exactly the boxes the task needs. Nothing else.
 ~/.agents/venv/bin/python ~/.agents/skills/self-improve/scripts/retrieve.py "<task description>" --intent <intent> --model <your-tier>
 ```
 
+The `calls: [self-improve]` edge is for the two scripts above, which live in self-improve's folder; there is no need to load self-improve's SKILL.md to use this skill.
+
 `--intent` tunes precision/recall: `debug`/`fix`/`diagnose` (precise), `create`/`ideate`/`brainstorm` (recall), `plan`/`research`/`tdd` (mid). Omit if unsure.
 
 `--model` (optional) filters results by which Claude model can run them. Pass your current tier (`haiku`, `sonnet`, or `opus`) — you'll find it in your system context. Add `--json` for structured output.
