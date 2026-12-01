@@ -66,14 +66,11 @@ SSH_OPTS = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "ServerAlive
 REST_S = {"memory": 600, "busy": 0, "disk": 3600, "no-image": 6 * 3600, "no-secret": 6 * 3600,
           "bot-token-rejected": 6 * 3600, "engine-sha": 3600, "no-token-here": 6 * 3600, "infra": 1800}
 
-# A ticket that names any of these needs a Mac (Xcode, Swift, the Electron dashboard, launchd...). Fail closed: a
-# Python ticket that only mentions macOS in passing goes to a Mac, which can build anything.
+# A ticket labelled any of these needs a Mac, even when it's also labelled linux-ok. The ticket's text is not scanned:
+# linux-ok is a deliberate call, and the old word scan vetoed every labelled ticket on passing mentions ("dashboard",
+# "vitest"), so the box built nothing from 11-21 to 11-30 (owner, 2026-11-30, marvin#1421). A build that does need a
+# Mac comes back env_missing, which gives the claim back with no strike.
 MAC_LABELS = frozenset({"macos", "mac-only", "needs-mac", "ios", "swift", "xcode", "ui", "dashboard", "design"})
-_MAC_WORDS = re.compile(
-    r"(?<![\w-])(?:swift(?:ui|pm)?|xcode(?:build)?|xcrun|testflight|simulator|launchd|launchctl|plists?|osascript|"
-    r"applescript|keychain|core ?ml|coreml|appkit|uikit|cocoa|homebrew|brew|macos|mac ?os|mac-only|ios|ipados|iphone|"
-    r"ipad|watchos|electron|dashboard|brain-map|vitest|jsx|tcc|notarize|codesign)(?![\w])"
-    r"|\.(?:swift|plist|xcodeproj|xcworkspace|jsx?|tsx?)\b", re.IGNORECASE)
 _REF = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[1-9][0-9]{0,6}$")
 _SHA = re.compile(r"^[0-9a-f]{40}$")
 _RUN_ID = re.compile(r"^[0-9a-f]{6,32}$")
@@ -114,13 +111,10 @@ def _label_names(ticket: dict) -> set[str]:
 # ── routing ─────────────────────────────────────────────────────────────────────────────────────────────────────
 
 def macos_reason(ticket: dict) -> str | None:
-    """Why this ticket needs a Mac, or None. O(title + body)."""
+    """Why this ticket needs a Mac (a Mac label), or None. O(labels)."""
     hit = sorted(_label_names(ticket) & MAC_LABELS)
     if hit:
         return f"labelled {hit[0]}, which needs a Mac"
-    m = _MAC_WORDS.search(f"{ticket.get('title') or ''}\n{ticket.get('body') or ''}")
-    if m:
-        return f"it mentions {m.group(0).strip()!r}, which needs a Mac"
     return None
 
 
