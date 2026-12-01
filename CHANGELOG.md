@@ -1,5 +1,7 @@
 # Changelog
 
+- Nightly sweep thins local Time Machine snapshots once a drive backup exists ([#1454](https://github.com/G-Eskayo/marvin/pull/1454))
+
 - Fix seed issue-tracker templates teaching unsafe `--body "..."` shell command substitution ([#1450](https://github.com/G-Eskayo/marvin/pull/1450))
 
 - Lexicon skill: replace its hand-kept Sections list with "read the headings" and fix "Giles" ([#1447](https://github.com/G-Eskayo/marvin/pull/1447))
