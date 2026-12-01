@@ -57,6 +57,8 @@ import project_catalog  # noqa: E402
 import ticket_evidence  # noqa: E402
 import project_onboard  # noqa: E402
 import dispatch_concurrency  # noqa: E402
+import check_rerun  # noqa: E402
+import required_checks  # noqa: E402
 
 VENV_PYTHON = str(Path.home() / ".agents" / "venv" / "bin" / "python")
 RUN_TICKET_SCRIPT = str(Path.home() / ".agents" / "lib" / "run_ticket.py")
@@ -318,6 +320,21 @@ def _still_needs_sending_back(gh, repo: str, pr: dict, red: list) -> bool:
     return cur.get("mergeable") == "CONFLICTING"
 
 
+def _gate_covers_for(repo: str) -> list[str]:
+    """Get the list of check names that the merge gate covers (and will rerun itself)."""
+    try:
+        clone, _ = check_rerun.where(repo)
+        if not clone:
+            return []
+        checks = required_checks.load(Path(clone))
+        if not checks:
+            return []
+        # Only return checks that the gate covers (where="both", not "ci"-only)
+        return [c["name"] for c in checks if c.get("where", "both") == "both"]
+    except Exception:  # noqa: BLE001
+        return []
+
+
 def _requeue_conflicted_prs(repo: str) -> list[int]:
     """A PR that GitHub says CONFLICTS with its base can never be merged as it stands, and the first anyone
     learned was a human clicking Approve (finance-os #9, clarity #48). So the pipeline sends the ticket back
@@ -338,10 +355,24 @@ def _requeue_conflicted_prs(repo: str) -> list[int]:
     except (ValueError, KeyError, TypeError):
         return []
     sent: list[int] = []
+    gate_covers = _gate_covers_for(repo)
     for pr in pr_list:
         m = _CLOSES.search(pr.get("body") or "")
+        # Only process PRs owned by the pipeline (have a Closes #N marker)
+        if not m:
+            continue
+
+        # Try to rerun no-runner checks and exclude them from failures
+        try:
+            rerun_state = check_rerun.attempt(repo, pr, gate_covers, subprocess.run)
+        except (subprocess.TimeoutExpired, OSError, TypeError) as e:
+            print(f"{LOG_PREFIX} check_rerun.attempt failed for {repo}#{pr.get('number')}: {e}", file=sys.stderr)
+            rerun_state = {}
+
         red = _failing_checks(pr.get("statusCheckRollup"))
-        if not m or not (pr.get("mergeable") == "CONFLICTING" or red):
+        # Remove any check names that are classified as no_runner (not real failures)
+        red = [name for name in red if rerun_state.get(name, {}).get("classification") != "no_runner"]
+        if not (pr.get("mergeable") == "CONFLICTING" or red):
             continue
         n = int(m.group(1))
         names = labels_of.get(n)
