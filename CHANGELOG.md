@@ -1,5 +1,7 @@
 # Changelog
 
+- Fix seed issue-tracker templates teaching unsafe `--body "..."` shell command substitution ([#1450](https://github.com/G-Eskayo/marvin/pull/1450))
+
 - Lexicon skill: replace its hand-kept Sections list with "read the headings" and fix "Giles" ([#1447](https://github.com/G-Eskayo/marvin/pull/1447))
 
 - index/SKILL.md: explain that calls: [self-improve] is for its retrieve.py and rebuild-manifest.py scripts ([#1448](https://github.com/G-Eskayo/marvin/pull/1448))
