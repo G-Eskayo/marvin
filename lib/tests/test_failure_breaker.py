@@ -223,3 +223,36 @@ def test_every_verify_timeout_has_one_signature(reason):
 
 def test_a_claude_timeout_is_still_its_own_signature():
     assert fb.signature("Unhandled exception: Command '['/x/claude', '-p']' timed out after 300 seconds") == "claude-timeout"
+
+
+# --- the code review rejecting three tickets' work is three per-ticket outcomes, not one broken environment ---
+REVIEW = "Did not reach a passing comparison after 3 iterations (max_iterations). Final verdict: code review found must-fix issues."
+
+
+def test_three_tickets_failing_code_review_do_not_trip_it():
+    # 2026-11-30: #902, #1422 and #909 each failed review on their own findings (a reload race, test timing, ...); the
+    # breaker paused all MARVIN dispatch and flapped red, cleared, red within the hour. Over 52 days this signature
+    # paused MARVIN 12.3 h on 8 days, every time a false trip. Each ticket's own retries and parking still apply.
+    for t, m in ((902, 100), (1422, 60), (909, 10)):
+        _fail(t, REVIEW, minutes_ago=m)
+    assert fb.signature(REVIEW) == "verdict:code"
+    assert fb.tripped(now=NOW) == []
+
+
+def test_review_failures_are_still_recorded_for_history():
+    _fail(902, REVIEW)
+    assert [r["sig"] for r in fb._read()] == ["verdict:code"]
+
+
+def test_test_result_verdicts_still_trip_it():
+    # three tickets whose tests got worse at once can mean main is red: that is the environment
+    for t in (1, 2, 3):
+        _fail(t, "Did not reach a passing comparison after 3 iterations (max_iterations). Final verdict: regressed.")
+    assert [x["signature"] for x in fb.tripped(now=NOW)] == ["verdict:regressed"]
+
+
+def test_review_failures_do_not_hide_a_real_trip_beside_them():
+    for t in (1, 2, 3):
+        _fail(t, REVIEW)
+        _fail(t, VITEST)
+    assert [x["signature"] for x in fb.tripped(now=NOW)] == ["measure:vitest-no-summary"]
