@@ -1891,3 +1891,60 @@ def test_check_model_availability_untagged_model_match(tmp_path, monkeypatch):
     result = hc.check_model_availability()
     assert result["severity"] == "green"
     assert "all 1 ollama models present" in result["detail"]
+
+
+# ── tool coverage (declared tools per machine) ──────────────────────────────
+
+def test_tools_coverage_check_appears_in_default_checks(monkeypatch):
+    """The tools:coverage check is registered in default_checks()."""
+    checks = hc.default_checks()
+    check_ids = {c[0] for c in checks}
+    assert "tools:coverage" in check_ids
+
+
+def test_tools_coverage_in_run_all_output(monkeypatch):
+    """run_all() includes tool coverage results."""
+    import tool_coverage
+    monkeypatch.setattr(tool_coverage, "everywhere", lambda macs=None, remote=None, local_fn=None: [
+        {"machine": "mini", "known": True, "tools": {"rg": {"found": True}}}
+    ])
+    monkeypatch.setattr(tool_coverage, "declared_tools", lambda root=None: {"rg": ["test_a.py:1"]})
+
+    out = hc.run_all()
+    check_ids = {r["id"] for r in out["checks"]}
+    assert any(cid.startswith("tools:coverage") for cid in check_ids)
+
+
+def test_tools_coverage_skips_asleep_machines_via_reach(monkeypatch):
+    """Unreachable machines (asleep) in the reach dict are skipped, like other cross-machine checks."""
+    import tool_coverage
+
+    # Mock reach to show laptop is "unknown" (asleep)
+    reach = {"machine:laptop": "unknown"}
+    reach_results = [{"id": "machine:laptop", "severity": "unknown"}]
+
+    # Mock tool_coverage.everywhere to verify it's called with reachability parameter
+    called_with = []
+    def mock_everywhere(*args, **kwargs):
+        called_with.append((args, kwargs))
+        # Return only mini (laptop is unreachable so skipped)
+        return [{"machine": "mini", "known": True, "tools": {"rg": {"found": True}}}]
+
+    monkeypatch.setattr(tool_coverage, "everywhere", mock_everywhere)
+    monkeypatch.setattr(tool_coverage, "declared_tools", lambda root=None: {"rg": ["test_a.py:1"]})
+
+    checks_list = hc.default_checks(reach=reach, reach_results=reach_results)
+    # Find the tool coverage check
+    tool_check = None
+    for cid, label, check_fn, budget in checks_list:
+        if cid == "tools:coverage":
+            tool_check = (cid, label, check_fn, budget)
+            break
+
+    assert tool_check is not None, "tools:coverage check should be in default_checks"
+    # Call the check and verify it was called with reachability
+    result = tool_check[2]()  # Call check_fn
+    assert result is not None
+    # Verify the check function was called with the reachability parameter
+    assert called_with, "mock_everywhere should have been called"
+    assert called_with[0][1].get("reachability") == reach, "everywhere should be called with reach dict"

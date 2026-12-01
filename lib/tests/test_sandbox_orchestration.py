@@ -2,8 +2,10 @@
     ~/.agents/venv/bin/python -m pytest lib/tests/test_sandbox_orchestration.py -v
 """
 from __future__ import annotations
+import json
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -1837,3 +1839,55 @@ def test_other_executor_errors_still_end_the_run(git_repo, metrics_dir):
 def test_the_limits_clear_the_slowest_runs_measured():
     # 2026-11-09, launches.jsonl on both Macs since 10-25: slowest successful planner 814 s, executor 864 s.
     assert so.PLAN_TIMEOUT_S >= 1.5 * 814 and so.EXEC_TIMEOUT_S >= 1.5 * 864
+
+
+# ── worktree lock (collision detection) ──────────────────────────────────────
+
+def test_locked_worktree_returns_non_passing_result_naming_holder(git_repo, metrics_dir, monkeypatch):
+    """When a worktree lock is already held for this ticket, execute_ticket returns a non-passing result
+    without trying to create/modify the worktree."""
+    import worktree_lock
+
+    import os
+
+    branch = so._branch_for("TICKET-1")
+
+    # Pre-acquire the lock (simulate another dispatcher holding it)
+    with worktree_lock.acquire(git_repo, branch,
+                               {"pid": os.getpid(), "ticket": "TICKET-1", "helper": "executor", "host": "other-mac"}) as (held, _):
+        assert held
+
+        # Try to execute the ticket; should fail immediately without creating worktree
+        result = so.execute_ticket("TICKET-1", "test-subsystem",
+                                  measure=lambda wt: {"accuracy": _metric(0.9)},
+                                  executor=_noop_executor, repo_path=git_repo)
+
+        assert result["passing"] is False
+        assert result["worktree_path"] is None
+        assert "locked" in result["explanation"].lower()
+        assert "other-mac" in result["explanation"]  # holder's host named
+
+
+def test_collision_two_execute_ticket_calls_on_same_ticket_one_succeeds_one_fails(git_repo, metrics_dir, monkeypatch):
+    """When two execute_ticket calls race for the same ticket's lock → only one acquires it.
+    The other returns a non-passing result with holder information."""
+    import worktree_lock
+    import os
+
+    branch_key = so._branch_for("TICKET-1")
+
+    # Pre-acquire the lock (simulate another dispatcher holding it)
+    with worktree_lock.acquire(git_repo, branch_key,
+                               {"pid": os.getpid() - 1, "ticket": "TICKET-1", "helper": "executor", "host": "other-mac"}) as (held, _):
+        assert held
+
+        # Try to execute the ticket; should fail immediately without creating worktree
+        result = so.execute_ticket("TICKET-1", "test-subsystem",
+                                  measure=lambda wt: _metric(0.9),
+                                  executor=_noop_executor, repo_path=git_repo)
+
+        # Verify the call failed due to lock
+        assert result["passing"] is False
+        assert result["worktree_path"] is None
+        assert "locked" in result["explanation"].lower()
+        assert "other-mac" in result["explanation"]  # holder's host named

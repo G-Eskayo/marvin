@@ -60,6 +60,7 @@ import gh_env  # noqa: E402
 import host_os  # noqa: E402
 import machine_profile  # noqa: E402
 import ticket_claim  # noqa: E402
+import worktree_lock  # noqa: E402
 from sandbox_orchestration import WORKTREES_ROOT  # noqa: E402
 
 OUTPUT_PATH = Path.home() / ".claude" / "logs" / "mr-pipeline-sweep.md"
@@ -529,21 +530,31 @@ def sweep_worktrees(
             review.append({**wt, "reason": f"could not check GitHub: {str(exc)[:120]}"})
             continue
         action, reason = decide_worktree(wt, state, claimed)
-        if action == "backup" and not can_push:
-            review.append({**wt, "reason": f"{reason}; not backed up: this is a pull-only node (ADR 0069), kept"})
-        elif action == "backup":
-            ref = backup(wt)
-            if not ref:
-                review.append({**wt, "reason": f"{reason}; backup failed, kept"})
-            elif remove_worktree(wt):
-                removed.append({**wt, "reason": f"{reason}, backed up to {ref}"})
-            else:
-                review.append({**wt, "reason": f"{reason}, backed up to {ref}, but git refused to remove it"})
-        elif action == "remove":
-            if remove_worktree(wt):
-                removed.append({**wt, "reason": reason})
-            else:
-                review.append({**wt, "reason": f"{reason}, but git refused to remove it"})
+
+        # Acquire lock while removing/backing up to prevent executor from racing us
+        if action in ("backup", "remove"):
+            lock_meta = {"pid": os.getpid(), "helper": "sweep", "host": machine_profile.machine_label()}
+            with worktree_lock.acquire(Path(wt["clone"]), wt["branch"], lock_meta, wait_s=0) as (held, holder):
+                if not held:
+                    # Lock is held by executor; skip this worktree
+                    host = holder.get("host", "?") if holder else "?"
+                    pid = holder.get("pid", "?") if holder else "?"
+                    review.append({**wt, "reason": f"{reason}; held by active executor on {host}:{pid}, kept"})
+                elif action == "backup" and not can_push:
+                    review.append({**wt, "reason": f"{reason}; not backed up: this is a pull-only node (ADR 0069), kept"})
+                elif action == "backup":
+                    ref = backup(wt)
+                    if not ref:
+                        review.append({**wt, "reason": f"{reason}; backup failed, kept"})
+                    elif remove_worktree(wt):
+                        removed.append({**wt, "reason": f"{reason}, backed up to {ref}"})
+                    else:
+                        review.append({**wt, "reason": f"{reason}, backed up to {ref}, but git refused to remove it"})
+                elif action == "remove":
+                    if remove_worktree(wt):
+                        removed.append({**wt, "reason": reason})
+                    else:
+                        review.append({**wt, "reason": f"{reason}, but git refused to remove it"})
         elif action == "review":
             review.append({**wt, "reason": reason})
     return {"removed": removed, "review": review}

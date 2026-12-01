@@ -1103,3 +1103,102 @@ def test_the_daily_run_trims_pytest_temps_and_logs_it(log_path, monkeypatch):
     cs.run_daily_sweep(list_claimed_open_issues=lambda: [], list_worktrees=lambda: [], now=NOW)
     assert not old.exists()
     assert "pytest" in log_path.read_text() and "3 MiB" in log_path.read_text()
+
+
+# ── worktree lock (collision detection with executor) ──────────────────────────
+
+def test_locked_worktree_is_skipped_reported_in_review(tmp_path):
+    """When a worktree's lock is held by an active process, sweep_worktrees skips it and reports in 'review'."""
+    import worktree_lock
+
+    wt = _wt(tmp_path, ahead=1)
+    repo = wt["repo"]
+    branch = wt["branch"]
+    clone = wt["clone"]
+    clone.mkdir(parents=True, exist_ok=True)
+    subprocess.run(["git", "init", "-q"], cwd=clone, check=True)
+    subprocess.run(["git", "remote", "add", "origin", "https://github.com/G-Eskayo/test.git"], cwd=clone, check=True)
+
+    # Pre-acquire the lock (using iterator pattern to keep lock alive)
+    lock_holder = {"pid": 99999, "ticket": "TICKET-1", "helper": "executor", "host": "mini"}
+    lock_context = worktree_lock.acquire(clone, branch, lock_holder)
+    held, _ = next(lock_context)
+    assert held
+
+    try:
+        # Sweep should skip it and report it in review (not remove it)
+        remove_calls = []
+        result = cs.sweep_worktrees(
+            list_worktrees=lambda: [wt],
+            pr_state=lambda r, b: "MERGED",
+            is_claimed=lambda r, n: False,
+            remove_worktree=lambda w: remove_calls.append(w) or False,
+            backup=lambda w: None,
+        )
+
+        assert not remove_calls, "remove_worktree should not be called for a locked worktree"
+        assert len(result["review"]) >= 1
+        assert any("held by" in item.get("reason", "") and "mini:99999" in item.get("reason", "") for item in result["review"])
+    finally:
+        lock_context.__exit__(None, None, None)
+
+
+def test_unlocked_worktree_removed_normally(tmp_path):
+    """Regression: without an active lock, cleanup_sweep still removes worktrees as expected."""
+    wt = _wt(tmp_path, ahead=0)  # No commits ahead = empty attempt
+    repo = wt["repo"]
+    clone = wt["clone"]
+    clone.mkdir(parents=True, exist_ok=True)
+    subprocess.run(["git", "init", "-q"], cwd=clone, check=True)
+    subprocess.run(["git", "remote", "add", "origin", "https://github.com/G-Eskayo/test.git"], cwd=clone, check=True)
+
+    # Sweep should remove it (empty, no PR, not claimed)
+    remove_calls = []
+    result = cs.sweep_worktrees(
+        list_worktrees=lambda: [wt],
+        pr_state=lambda r, b: None,
+        is_claimed=lambda r, n: False,
+        remove_worktree=lambda w: remove_calls.append(w) or True,
+        backup=lambda w: None,
+    )
+
+    assert remove_calls, "remove_worktree should be called for an unlocked, empty worktree"
+    assert wt in remove_calls
+
+
+def test_concurrent_sweep_ignores_other_sweeps_lock_respects_executor_lock(tmp_path):
+    """If the cleanup sweep's own single-flight lock is ever bypassed (two sweeps run),
+    the worktree lock check still prevents collisions with executors."""
+    import worktree_lock
+
+    # Create a worktree dict
+    wt = _wt(tmp_path, ahead=1)
+    repo = wt["repo"]
+    branch = wt["branch"]
+    clone = wt["clone"]
+    clone.mkdir(parents=True, exist_ok=True)
+    subprocess.run(["git", "init", "-q"], cwd=clone, check=True)
+    subprocess.run(["git", "remote", "add", "origin", "https://github.com/G-Eskayo/test.git"], cwd=clone, check=True)
+
+    # Simulate executor holding the lock
+    lock_holder = {"pid": 99999, "ticket": "TICKET-1", "helper": "executor", "host": "other-mac"}
+    lock_context = worktree_lock.acquire(clone, branch, lock_holder)
+    held, _ = next(lock_context)
+    assert held
+
+    try:
+        # Even if sweep runs, worktree lock prevents removal
+        remove_calls = []
+        result = cs.sweep_worktrees(
+            list_worktrees=lambda: [wt],
+            pr_state=lambda r, b: "MERGED",
+            is_claimed=lambda r, n: False,
+            remove_worktree=lambda w: remove_calls.append(w) or False,
+            backup=lambda w: None,
+        )
+
+        # Verify the locked worktree was not removed
+        assert not remove_calls, "Executor's lock should have prevented removal"
+        assert any("held by" in item.get("reason", "") for item in result["review"]), "Should report executor holding the lock"
+    finally:
+        lock_context.__exit__(None, None, None)

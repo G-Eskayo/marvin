@@ -42,6 +42,8 @@ import test_change_rule  # noqa: E402
 import code_review_gate  # noqa: E402
 import project_profile as pp
 import ticket_stages as ts
+import worktree_lock  # noqa: E402
+import machine_profile  # noqa: E402
 
 WORKTREES_ROOT = Path.home() / ".agents-pipeline-worktrees"
 
@@ -514,9 +516,49 @@ def execute_ticket(
 ) -> dict:
     """Drive `ticket_ref` through an isolated worktree and a tune-and-compare
     loop. Returns {"passing", "worktree_path", "iterations", "final_comparison",
-    "explanation"}."""
+    "explanation"}.
+
+    Acquires a lock keyed by (repo_path, branch) before starting work. If the lock
+    cannot be acquired, returns a non-passing result with the holder info."""
     executor = executor or _default_executor
     repo_path = repo_path or (Path.home() / ".agents")
+    branch_key = _branch_for(ticket_ref)
+
+    metadata = {
+        "pid": os.getpid(),
+        "ticket": ticket_ref,
+        "helper": "executor",
+        "host": machine_profile.machine_label(),
+    }
+
+    with worktree_lock.acquire(repo_path, branch_key, metadata, wait_s=0) as (held, holder):
+        if not held:
+            return {
+                "passing": False,
+                "worktree_path": None,
+                "iterations": 0,
+                "final_comparison": None,
+                "explanation": f"Worktree locked by another process: {holder}",
+            }
+
+        return _execute_ticket_impl(
+            ticket_ref, subsystem, measure, executor, state_setup, repo_path,
+            max_iterations, base_branch, reviewer
+        )
+
+
+def _execute_ticket_impl(
+    ticket_ref: str,
+    subsystem: str,
+    measure: Callable[[Path], dict],
+    executor: Callable[[Path, str, dict | None], str] | None = None,
+    state_setup: Callable[[Path], None] | None = None,
+    repo_path: Path | None = None,
+    max_iterations: int = 3,
+    base_branch: str = "main",
+    reviewer: Callable[[Path, str], dict] | None = None,
+) -> dict:
+    """Implementation of execute_ticket, called after lock acquisition."""
     ticket_number = _parse_ticket_number(ticket_ref)
 
     worktree_path = _create_worktree(repo_path, ticket_ref, base_branch)
