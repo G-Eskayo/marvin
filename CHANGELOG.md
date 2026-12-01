@@ -1,5 +1,7 @@
 # Changelog
 
+- Deny with feedback sends at once: no confirmation popup after Submit ([#1461](https://github.com/G-Eskayo/marvin/pull/1461))
+
 - Build verify uses the required check's own test timeout (1800s), not a 1200s default ([#1453](https://github.com/G-Eskayo/marvin/pull/1453))
 
 - Nightly sweep thins local Time Machine snapshots once a drive backup exists ([#1454](https://github.com/G-Eskayo/marvin/pull/1454))
