@@ -20,7 +20,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import functools  # noqa: E402
 import machine_profile  # noqa: E402
 import project_profile as pp  # noqa: E402
-from build_type_measure import PairedMeasure, test_command_for  # noqa: E402
+from build_type_measure import PairedMeasure, _suite_label, suite_timeout, test_command_for  # noqa: E402
 from evidence_capture import capture_dev_evidence, capture_test_results, ticket_touches_ui, TestTimedOut  # noqa: E402
 from mr_raiser import raise_mr  # noqa: E402
 from sandbox_orchestration import execute_ticket, _default_executor, TaskListTooVague, ModelRunFailed  # noqa: E402
@@ -314,7 +314,9 @@ def build(issue_number: int, repo: str = REPO) -> tuple[dict, list[str]]:
                     # test_command_for does while the change is uncommitted) is the timeout #1152 removed.
                     test_results = marvin_measure.test_results() if marvin_measure is not None else None
                     if test_results is None:
-                        test_results = capture_test_results(worktree_path, test_command_for(worktree_path))
+                        command = test_command_for(worktree_path)
+                        test_results = capture_test_results(worktree_path, command,
+                                                            timeout_s=suite_timeout(worktree_path, _suite_label(command)))
                     dev_evidence = capture_dev_evidence(worktree_path, ticket_touches_ui(worktree_path))
                 else:
                     test_results, dev_evidence = measurer.evidence(worktree_path)

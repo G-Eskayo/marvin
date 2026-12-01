@@ -52,7 +52,7 @@ def test_run_calls_execute_ticket_with_the_right_ticket_ref_and_subsystem(monkey
 
     monkeypatch.setattr(rt, "execute_ticket", fake_execute_ticket)
     monkeypatch.setattr(rt, "test_command_for", lambda wt: ["pytest", "-q"])
-    monkeypatch.setattr(rt, "capture_test_results", lambda wt, cmd: {"suite": "pytest", "passed": 1, "failed": 0, "total": 1})
+    monkeypatch.setattr(rt, "capture_test_results", lambda wt, cmd, **kw: {"suite": "pytest", "passed": 1, "failed": 0, "total": 1})
     monkeypatch.setattr(rt, "ticket_touches_ui", lambda wt: False)
     monkeypatch.setattr(rt, "capture_dev_evidence", lambda wt, touches_ui: {"na": True, "reason": "no UI"})
     monkeypatch.setattr(rt, "raise_mr", lambda *a, **kw: {"raised": True, "pr_url": "http://fake-pr", "reason": None})
@@ -70,7 +70,7 @@ def test_each_run_gets_its_own_paired_measure(monkeypatch):
     seen = []
     monkeypatch.setattr(rt, "execute_ticket", lambda ref, sub, m: seen.append(m) or _passing_result())
     monkeypatch.setattr(rt, "test_command_for", lambda wt: ["pytest", "-q"])
-    monkeypatch.setattr(rt, "capture_test_results", lambda wt, cmd: {"suite": "pytest", "passed": 1, "failed": 0, "total": 1})
+    monkeypatch.setattr(rt, "capture_test_results", lambda wt, cmd, **kw: {"suite": "pytest", "passed": 1, "failed": 0, "total": 1})
     monkeypatch.setattr(rt, "ticket_touches_ui", lambda wt: False)
     monkeypatch.setattr(rt, "capture_dev_evidence", lambda wt, touches_ui: {"na": True, "reason": "no UI"})
     monkeypatch.setattr(rt, "raise_mr", lambda *a, **kw: {"raised": True, "pr_url": "http://fake-pr", "reason": None})
@@ -88,7 +88,7 @@ def test_the_pr_reports_the_verify_reading_instead_of_running_the_whole_suite_ag
     monkeypatch.setattr(rt, "PairedMeasure", Measured)
     monkeypatch.setattr(rt, "execute_ticket", lambda *a: _passing_result())
     ran = []
-    monkeypatch.setattr(rt, "capture_test_results", lambda wt, cmd: ran.append(cmd) or {})
+    monkeypatch.setattr(rt, "capture_test_results", lambda wt, cmd, **kw: ran.append(cmd) or {})
     monkeypatch.setattr(rt, "ticket_touches_ui", lambda wt: False)
     monkeypatch.setattr(rt, "capture_dev_evidence", lambda wt, touches_ui: {"na": True, "reason": "no UI"})
     captured = {}
@@ -103,7 +103,7 @@ def test_the_pr_reports_the_verify_reading_instead_of_running_the_whole_suite_ag
 def test_run_captures_test_results_and_dev_evidence_on_a_passing_result(monkeypatch):
     monkeypatch.setattr(rt, "execute_ticket", lambda *a: _passing_result())
     monkeypatch.setattr(rt, "test_command_for", lambda wt: ["pytest", "-q"])
-    monkeypatch.setattr(rt, "capture_test_results", lambda wt, cmd: {"suite": "pytest", "passed": 11, "failed": 0, "total": 11})
+    monkeypatch.setattr(rt, "capture_test_results", lambda wt, cmd, **kw: {"suite": "pytest", "passed": 11, "failed": 0, "total": 11})
     monkeypatch.setattr(rt, "ticket_touches_ui", lambda wt: False)
     monkeypatch.setattr(rt, "capture_dev_evidence", lambda wt, touches_ui: {"na": True, "reason": "no UI"})
 
@@ -126,7 +126,7 @@ def test_run_captures_test_results_and_dev_evidence_on_a_passing_result(monkeypa
 def test_run_skips_evidence_capture_on_a_failing_result(monkeypatch):
     monkeypatch.setattr(rt, "execute_ticket", lambda *a: _failing_result())
     capture_calls = []
-    monkeypatch.setattr(rt, "capture_test_results", lambda wt, cmd: capture_calls.append("test_results") or {})
+    monkeypatch.setattr(rt, "capture_test_results", lambda wt, cmd, **kw: capture_calls.append("test_results") or {})
     monkeypatch.setattr(rt, "capture_dev_evidence", lambda wt, touches_ui: capture_calls.append("dev_evidence") or {})
 
     captured = {}
@@ -185,7 +185,7 @@ def test_run_releases_the_claim_when_not_raised(monkeypatch):
 def test_run_does_not_release_a_claim_on_a_successful_raise(monkeypatch):
     monkeypatch.setattr(rt, "execute_ticket", lambda *a: _passing_result())
     monkeypatch.setattr(rt, "test_command_for", lambda wt: ["pytest", "-q"])
-    monkeypatch.setattr(rt, "capture_test_results", lambda wt, cmd: {})
+    monkeypatch.setattr(rt, "capture_test_results", lambda wt, cmd, **kw: {})
     monkeypatch.setattr(rt, "ticket_touches_ui", lambda wt: False)
     monkeypatch.setattr(rt, "capture_dev_evidence", lambda wt, touches_ui: {})
     monkeypatch.setattr(rt, "raise_mr", lambda *a, **kw: {"raised": True, "pr_url": "http://fake-pr", "reason": None})
@@ -213,7 +213,7 @@ def test_release_claim_removes_the_label_for_this_machine(monkeypatch):
 def test_run_does_not_comment_on_a_successful_raise(monkeypatch):
     monkeypatch.setattr(rt, "execute_ticket", lambda *a: _passing_result())
     monkeypatch.setattr(rt, "test_command_for", lambda wt: ["pytest", "-q"])
-    monkeypatch.setattr(rt, "capture_test_results", lambda wt, cmd: {})
+    monkeypatch.setattr(rt, "capture_test_results", lambda wt, cmd, **kw: {})
     monkeypatch.setattr(rt, "ticket_touches_ui", lambda wt: False)
     monkeypatch.setattr(rt, "capture_dev_evidence", lambda wt, touches_ui: {})
     monkeypatch.setattr(rt, "raise_mr", lambda *a, **kw: {"raised": True, "pr_url": "http://fake-pr", "reason": None})
@@ -238,7 +238,7 @@ def test_comment_failure_calls_gh_issue_comment(monkeypatch):
 def test_run_triggers_redispatch_on_a_successful_raise(monkeypatch):
     monkeypatch.setattr(rt, "execute_ticket", lambda *a: _passing_result())
     monkeypatch.setattr(rt, "test_command_for", lambda wt: ["pytest", "-q"])
-    monkeypatch.setattr(rt, "capture_test_results", lambda wt, cmd: {})
+    monkeypatch.setattr(rt, "capture_test_results", lambda wt, cmd, **kw: {})
     monkeypatch.setattr(rt, "ticket_touches_ui", lambda wt: False)
     monkeypatch.setattr(rt, "capture_dev_evidence", lambda wt, touches_ui: {})
     monkeypatch.setattr(rt, "raise_mr", lambda *a, **kw: {"raised": True, "pr_url": "http://fake-pr", "reason": None})
@@ -497,7 +497,7 @@ def test_a_crash_before_any_result_still_parks_with_the_crash_as_the_cause(monke
 def test_run_recovers_when_raise_mr_itself_raises_unexpectedly(monkeypatch):
     monkeypatch.setattr(rt, "execute_ticket", lambda *a: _passing_result())
     monkeypatch.setattr(rt, "test_command_for", lambda wt: ["pytest", "-q"])
-    monkeypatch.setattr(rt, "capture_test_results", lambda wt, cmd: {})
+    monkeypatch.setattr(rt, "capture_test_results", lambda wt, cmd, **kw: {})
     monkeypatch.setattr(rt, "ticket_touches_ui", lambda wt: False)
     monkeypatch.setattr(rt, "capture_dev_evidence", lambda wt, touches_ui: {})
 
@@ -541,7 +541,7 @@ def test_a_successful_run_records_a_success_which_clears_the_breaker(monkeypatch
     monkeypatch.setattr(fb, "record_success", lambda ticket, now=None: seen.append(ticket))
     monkeypatch.setattr(rt, "execute_ticket", lambda *a, **k: _passing_result())
     monkeypatch.setattr(rt, "test_command_for", lambda wt: ["pytest", "-q"])
-    monkeypatch.setattr(rt, "capture_test_results", lambda wt, cmd: {})
+    monkeypatch.setattr(rt, "capture_test_results", lambda wt, cmd, **kw: {})
     monkeypatch.setattr(rt, "ticket_touches_ui", lambda wt: False)
     monkeypatch.setattr(rt, "capture_dev_evidence", lambda wt, touches_ui: {})
     monkeypatch.setattr(rt, "raise_mr", lambda *a, **k: {"raised": True, "pr_url": "https://x/pr/1", "reason": None})
@@ -707,7 +707,7 @@ def test_build_output_dropped_after_a_raised_pr(monkeypatch):
     drops = _capture_drops(monkeypatch)
     monkeypatch.setattr(rt, "execute_ticket", lambda *a: _passing_result())
     monkeypatch.setattr(rt, "test_command_for", lambda wt: ["pytest", "-q"])
-    monkeypatch.setattr(rt, "capture_test_results", lambda wt, cmd: {"suite": "pytest", "passed": 1, "failed": 0, "total": 1})
+    monkeypatch.setattr(rt, "capture_test_results", lambda wt, cmd, **kw: {"suite": "pytest", "passed": 1, "failed": 0, "total": 1})
     monkeypatch.setattr(rt, "ticket_touches_ui", lambda wt: False)
     monkeypatch.setattr(rt, "capture_dev_evidence", lambda wt, touches_ui: {"na": True})
     monkeypatch.setattr(rt, "raise_mr", lambda *a, **kw: {"raised": True, "pr_url": "http://fake-pr", "reason": None})

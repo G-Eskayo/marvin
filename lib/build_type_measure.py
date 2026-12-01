@@ -29,6 +29,32 @@ from evidence_capture import capture_test_results, TestTimedOut  # noqa: E402
 VENV_PYTHON = str(Path.home() / ".agents" / "venv" / "bin" / "python")
 
 
+# marvin#1452: the build's test readings get the same time as the merge gate gives that suite, read from the repo's
+# .github/required-checks.json (pytest -> the "python" check, vitest -> "dashboard"). Before this they got
+# capture_test_results' 1200 s default while the gate gave the Python tests 1800 s, so #1201 timed out at verify.
+DEFAULT_SUITE_TIMEOUT_S = 1800
+_SUITE_CHECK = {"pytest": "python", "vitest": "dashboard"}
+_MAX_SUITE_TIMEOUT_S = 6 * 3600
+
+
+def suite_timeout(repo: Path, label: str) -> int:
+    """Seconds a `label` ("pytest" or "vitest") reading may run in `repo`: its required check's timeout_s, or
+    DEFAULT_SUITE_TIMEOUT_S when the list is missing, broken or gives no sane number."""
+    import math
+    import required_checks
+    try:
+        checks = required_checks.load(Path(repo)) or []
+    except (ValueError, OSError, TypeError, AttributeError):
+        return DEFAULT_SUITE_TIMEOUT_S
+    for c in checks:
+        if c.get("id") == _SUITE_CHECK.get(label):
+            t = c.get("timeout_s")
+            if isinstance(t, (int, float)) and not isinstance(t, bool) and math.isfinite(t) and 0 < t <= _MAX_SUITE_TIMEOUT_S:
+                return int(t)
+            return DEFAULT_SUITE_TIMEOUT_S
+    return DEFAULT_SUITE_TIMEOUT_S
+
+
 def _touched_files(worktree_path: Path, base_branch: str = "main") -> list[str]:
     result = subprocess.run(
         ["git", "diff", "--name-only", f"{base_branch}...HEAD"],
@@ -176,9 +202,10 @@ def measure(worktree_path: Path) -> dict:
         label = _suite_label(command)
         if label == "pytest":
             with cleanup_sweep.disposable_basetemp() as basetemp_args:
-                parsed = capture_test_results(worktree_path, command + basetemp_args)
+                parsed = capture_test_results(worktree_path, command + basetemp_args,
+                                              timeout_s=suite_timeout(worktree_path, label))
         else:
-            parsed = capture_test_results(worktree_path, command)
+            parsed = capture_test_results(worktree_path, command, timeout_s=suite_timeout(worktree_path, label))
         if parsed.get("passed") is None and parsed.get("failed") is None:
             tail = parsed.get("output_tail") or ""
             if not any(marker in tail.lower() for marker in _NO_TESTS_MARKERS):
@@ -317,7 +344,8 @@ class PairedMeasure:
 
     def _vitest(self, wt: Path) -> tuple[int, int]:
         _ensure_dashboard_deps(wt)
-        return _suite_reading("vitest", capture_test_results(wt, ["bash", "-c", "cd dashboard && npx vitest run"]))
+        return _suite_reading("vitest", capture_test_results(wt, ["bash", "-c", "cd dashboard && npx vitest run"],
+                                                                timeout_s=suite_timeout(wt, "vitest")))
 
     def _selection(self, wt: Path) -> list[str] | None:
         """The test files to run on both sides, or None for all. Computed from the change alone."""
@@ -352,7 +380,8 @@ class PairedMeasure:
         try:
             command = [VENV_PYTHON, "-m", "pytest", "-q", *parallel_args()]
             with cleanup_sweep.disposable_basetemp() as basetemp_args:
-                parsed = capture_test_results(wt, command + basetemp_args, env=self._env(path))
+                parsed = capture_test_results(wt, command + basetemp_args, env=self._env(path),
+                                              timeout_s=suite_timeout(wt, "pytest"))
             return _suite_reading("pytest", parsed)
         finally:
             if path:
