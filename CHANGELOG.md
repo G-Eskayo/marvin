@@ -1,5 +1,7 @@
 # Changelog
 
+- Health card: is the cold drive connected and usable, and how much space is free ([#1424](https://github.com/G-Eskayo/marvin/pull/1424))
+
 - Mail sorter: iCloud account, real IMAP MOVE, one job per account (part of #1357) ([#1412](https://github.com/G-Eskayo/marvin/pull/1412))
 
 - The two Macs look after each other: notice the other is down, fix it or call the owner, and a safe daily reset ([#1413](https://github.com/G-Eskayo/marvin/pull/1413))
