@@ -39,6 +39,7 @@ import { resolveServiceDefaults } from '../electron/main/device_identity.js'
 import { createRebuildCheckTrigger } from './rebuild_check.js'
 import { supportRepos, createSupportSync } from './support_sync.js'
 import { handleSafetyRequest, SAFETY_MAX_BODY } from './safety_labels.js'
+import { handleActivityPush, handleActivityEventsGet } from './activity_sync.js'
 
 // Authenticate gh/git children from the pipeline's shared credential file (see gh_auth.js).
 const ghTokenSource = loadGhToken()
@@ -221,6 +222,18 @@ const server = createServer(async (req, res) => {
     }
     res.writeHead(200, { 'Content-Type': 'application/json' }).end('{"ok":true}')
     forwardRefreshPing(DASHBOARD_REFRESH_URL, (url) => postJson(url, { topics: ['merge'], source: 'merge-relay', merge: msg }))
+    return
+  }
+
+  // ADR 0083: activity sync across machines. POST to push one event (from Python peer_care heartbeat + relays).
+  if (req.method === 'POST' && req.url === '/activity-push') {
+    await handleActivityPush(req, res, (r, limit) => readBody(r, limit))
+    return
+  }
+
+  // ADR 0083: activity sync across machines. GET to retrieve events with seq > since (for catch-up pulls).
+  if (req.method === 'GET' && req.url.split('?')[0] === '/activity-events') {
+    handleActivityEventsGet(req, res)
     return
   }
 

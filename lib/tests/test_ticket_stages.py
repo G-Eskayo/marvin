@@ -122,7 +122,9 @@ def test_marvin_is_keyed_the_same_with_or_without_the_repo_given(tmp_path, monke
     monkeypatch.setattr(ts, "STAGES_DIR", tmp_path)
     ts.record_stage(9, "claimed", "started", machine="m", repo="G-Eskayo/marvin")
     ts.record_stage(9, "planning", "started", machine="m")
-    assert [p.name for p in tmp_path.iterdir()] == ["g-eskayo__marvin-9.json"]
+    # Filter out lock files; only the JSON file and lock files should exist
+    files = sorted([p.name for p in tmp_path.iterdir() if not p.name.startswith(".")])
+    assert files == ["g-eskayo__marvin-9.json"]
     assert len(ts.read_stages(9)) == 2
 
 

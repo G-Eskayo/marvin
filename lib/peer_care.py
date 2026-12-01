@@ -454,6 +454,16 @@ def handle(peer: str, trigger: str, cfg: dict, *, probe: Callable = probe, run_f
             _record_probe(state_dir, peer, state, p, now())
             inc = load_incident(state_dir, peer)
             if state == "healthy":
+                # Activity sync: catch up on events from this peer (ADR 0083)
+                try:
+                    import activity_catchup
+                    peer_host = ts_host(peer)
+                    if peer_host:
+                        caught = activity_catchup.catchup_from_peer(peer_host)
+                        if caught > 0:
+                            run.step("activity-catchup", f"caught up {caught} events")
+                except Exception:  # noqa: BLE001 -- catchup never breaks peer_care
+                    pass
                 if not inc:
                     run.step("result", "healthy")
                     return {"peer": peer, "action": "none", "state": state, "fix": None}

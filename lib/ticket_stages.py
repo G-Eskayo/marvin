@@ -7,7 +7,7 @@ time -- exactly what finding PR #119's real failure point required before
 this existed).
 
 One JSON file per ticket: ~/.claude/logs/ticket-stages/<owner>__<repo>-<n>.json, an
-append-only list of {stage, status, detail, timestamp, machine}. Shared
+append-only list of {stage, status, detail, timestamp, machine, seq}. Shared
 format with webhook-server/ticket_stages.js (Node) -- the merge gate's
 rebase/test/merge stages happen in the Node process, planning/executing/
 verifying happen here in Python, both write the same file so one timeline
@@ -16,16 +16,25 @@ covers a ticket's whole life, not two disconnected halves.
 Stages, in pipeline order: claimed, planning, executing, verifying,
 gate (rebase+retest, only if behind main), merging, rebuilding, done.
 status is one of: started, passed, failed.
+
+Thread-safe and cross-machine (since ADR 0083): uses fcntl locking for atomic
+read-modify-write (the ticket-stages file is shared between Python and Node,
+both languages, so writes from either are concurrent); each event tagged with
+{machine, seq} for dedup and ordering on remote machines.
 """
 from __future__ import annotations
 
+import fcntl
 import json
+import os
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import machine_profile  # noqa: E402
+import activity_seq  # noqa: E402
+import activity_relay  # noqa: E402
 
 STAGES_DIR = Path.home() / ".claude" / "logs" / "ticket-stages"
 DEFAULT_STAGES_DIR = STAGES_DIR  # only stages written here are real ones the map's Work half hears about (#854)
@@ -81,12 +90,16 @@ def record_stage(
     if status not in VALID_STATUSES:
         raise ValueError(f"unknown status: {status!r} (expected one of {sorted(VALID_STATUSES)})")
 
+    machine_id = machine or machine_profile.registry_id()
+    seq = activity_seq.next_seq()
+
     event = {
         "stage": stage,
         "status": status,
         "detail": detail,
         "timestamp": datetime.now(timezone.utc).isoformat(),
-        "machine": machine or machine_profile.registry_id(),
+        "machine": machine_id,
+        "seq": seq,
         # Per-call cost in USD, from claude -p's own reported
         # total_cost_usd (Gil's 2026-10-01 ask: usage visibility alongside
         # Health/Metrics, not a separate subsystem) -- None, not 0.0, for
@@ -106,14 +119,20 @@ def record_stage(
         # present in the event dict, but only checked/compared when non-None.
         "run_id": run_id,
     }
-    path = _stage_file(ticket_number, repo)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    legacy = _legacy_file(ticket_number, repo)
-    if legacy and legacy.exists() and not path.exists():
-        legacy.rename(path)
-    events = read_stages(ticket_number, repo)
-    events.append(event)
-    path.write_text(json.dumps(events, indent=2))
+    _write_stage_event(ticket_number, event, repo)
+    # Push to peers for cross-machine sync (best-effort, never blocks)
+    try:
+        activity_relay.push({
+            "kind": "ticket-stage",
+            "machine": machine_id,
+            "seq": seq,
+            "ticket_number": ticket_number,
+            "repo": repo,
+            "timestamp": event["timestamp"],
+            "data": event
+        })
+    except Exception:  # noqa: BLE001 -- push never breaks the pipeline
+        pass
     if STAGES_DIR == DEFAULT_STAGES_DIR:
         try:
             _nudge_work()
@@ -138,6 +157,34 @@ def read_stages(ticket_number: int, repo: str | None = None) -> list[dict]:
         return json.loads(path.read_text())
     except (json.JSONDecodeError, OSError):
         return []
+
+
+def _write_stage_event(ticket_number: int, event: dict, repo: str | None = None) -> None:
+    """Atomic read-modify-write of a ticket's stage events under a lock."""
+    path = _stage_file(ticket_number, repo)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    lock_path = path.parent / f".{path.stem}.lock"
+    with open(lock_path, "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            # Handle legacy file migration
+            legacy = _legacy_file(ticket_number, repo)
+            if legacy and legacy.exists() and not path.exists():
+                legacy.rename(path)
+            # Read current events or start fresh
+            try:
+                events = json.loads(path.read_text())
+                if not isinstance(events, list):
+                    raise ValueError("not a list")
+            except (OSError, ValueError):
+                events = []
+            # Append and write atomically
+            events.append(event)
+            tmp = path.with_suffix(".tmp")
+            tmp.write_text(json.dumps(events, indent=2))
+            os.replace(tmp, path)
+        finally:
+            fcntl.flock(lock, fcntl.LOCK_UN)
 
 
 def list_tracked_tickets(repo: str | None = None) -> list[int]:

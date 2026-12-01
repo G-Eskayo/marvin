@@ -10,6 +10,8 @@ within the window, on a node that skill has a thread to. So each line carries:
   map falls back to when nothing more specific matches. Kept for every older reader (DesktopLive, the Linux host).
 - ``ts``: wall-clock seconds.
 - ``tool``: the tool name (Skill, Bash, Edit, Read, Agent, ...).
+- ``machine``: the registry id of the machine that emitted the event (ADR 0083: shared truth for activity).
+- ``seq``: the sequence number for this machine's event (for dedup and ordering on remote machines).
 - ``session``: Claude Code's session id, when the payload has one. Pairs are only ever made inside one session.
 - ``agent``: the helper's agent id, when the call ran inside a helper (#854: the map's Work half lights that worker).
 - ``file``: the file a Read/Edit/Write/NotebookEdit touched, relative to the agents folder, only when it is inside
@@ -17,6 +19,7 @@ within the window, on a node that skill has a thread to. So each line carries:
 
 Never blocks or errors the originating tool call: any failure exits silently, matching the other PostToolUse hooks.
 """
+import fcntl
 import json
 import os
 import re
@@ -26,6 +29,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path.home() / ".agents" / "lib"))
 from hook_errors import log_hook_error  # noqa: E402
+import activity_seq  # noqa: E402
+import machine_profile  # noqa: E402
+import activity_relay  # noqa: E402
 
 ACTIVITY_PATH = Path.home() / ".agents" / "brain-map" / "activity.jsonl"
 AGENTS_DIR = Path.home() / ".agents"
@@ -60,7 +66,7 @@ def entry_for(payload: dict, agents_dir: Path, now: float):
             return None
     else:
         skill = "MARVIN"
-    entry = {"skill": skill, "ts": now, "tool": tool_name}
+    entry = {"skill": skill, "ts": now, "tool": tool_name, "machine": machine_profile.registry_id(), "seq": activity_seq.next_seq()}
     session = payload.get("session_id")
     if isinstance(session, str) and session:
         entry["session"] = session
@@ -89,12 +95,31 @@ def main() -> None:
 
     try:
         ACTIVITY_PATH.parent.mkdir(parents=True, exist_ok=True)
-        lines = []
-        if ACTIVITY_PATH.exists():
-            lines = ACTIVITY_PATH.read_text(encoding="utf-8").splitlines()
-        lines.append(json.dumps(entry))
-        lines = lines[-MAX_LINES:]
-        ACTIVITY_PATH.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        lock_path = ACTIVITY_PATH.parent / ".activity.lock"
+        with open(lock_path, "w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            try:
+                lines = []
+                if ACTIVITY_PATH.exists():
+                    lines = ACTIVITY_PATH.read_text(encoding="utf-8").splitlines()
+                lines.append(json.dumps(entry))
+                lines = lines[-MAX_LINES:]
+                tmp = ACTIVITY_PATH.with_suffix(".tmp")
+                tmp.write_text("\n".join(lines) + "\n", encoding="utf-8")
+                os.replace(tmp, ACTIVITY_PATH)
+            finally:
+                fcntl.flock(lock, fcntl.LOCK_UN)
+        # Push to peers for cross-machine sync (best-effort, never blocks)
+        try:
+            activity_relay.push({
+                "kind": "map-line",
+                "machine": entry.get("machine"),
+                "seq": entry.get("seq"),
+                "timestamp": entry.get("ts"),
+                "data": entry
+            })
+        except Exception:  # noqa: BLE001 -- push never breaks the hook
+            pass
     except Exception as e:
         log_hook_error("skill_activity", f"writing activity log to {ACTIVITY_PATH}", e)
         return

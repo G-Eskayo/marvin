@@ -24,6 +24,11 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import activity_seq  # noqa: E402 -- get machine's seq counter
+import machine_profile  # noqa: E402
+import activity_relay  # noqa: E402
+
 JOBS_DIR = Path.home() / ".claude" / "logs" / "jobs"
 KEEP_RUNS = 20
 CRASHED_AFTER_S = 30 * 60  # a run "in progress" this long with no finish is a crashed run, not a slow one
@@ -47,7 +52,8 @@ class _Run:
         self._job = job
         self._label = label
         self.record = {"id": uuid.uuid4().hex[:8], "status": "running", "started_at": _now().isoformat(),
-                       "finished_at": None, "steps": [], "summary": "", "error": ""}
+                       "finished_at": None, "steps": [], "summary": "", "error": "",
+                       "machine": machine_profile.registry_id(), "seq": activity_seq.next_seq()}
         self._ok = True
         self._failed = ""
 
@@ -60,19 +66,22 @@ class _Run:
             with open(self._dir / f".{self._job}.lock", "w") as lock:
                 fcntl.flock(lock, fcntl.LOCK_EX)
                 try:
-                    doc = json.loads(self._file.read_text())
-                    if not isinstance(doc.get("runs"), list):
-                        raise ValueError("bad shape")
-                except (OSError, ValueError):
-                    doc = {"job": self._job, "label": self._label or self._job, "runs": []}
-                doc["label"] = self._label or doc.get("label") or self._job
-                runs = [r for r in doc["runs"] if r.get("id") != self.record["id"]]
-                fn(self.record)
-                runs.append(self.record)
-                doc["runs"] = runs[-KEEP_RUNS:]
-                tmp = self._file.with_suffix(".tmp")
-                tmp.write_text(json.dumps(doc))
-                os.replace(tmp, self._file)
+                    try:
+                        doc = json.loads(self._file.read_text())
+                        if not isinstance(doc.get("runs"), list):
+                            raise ValueError("bad shape")
+                    except (OSError, ValueError):
+                        doc = {"job": self._job, "label": self._label or self._job, "runs": []}
+                    doc["label"] = self._label or doc.get("label") or self._job
+                    runs = [r for r in doc["runs"] if r.get("id") != self.record["id"]]
+                    fn(self.record)
+                    runs.append(self.record)
+                    doc["runs"] = runs[-KEEP_RUNS:]
+                    tmp = self._file.with_suffix(".tmp")
+                    tmp.write_text(json.dumps(doc))
+                    os.replace(tmp, self._file)
+                finally:
+                    fcntl.flock(lock, fcntl.LOCK_UN)
         except Exception:  # noqa: BLE001 -- observing must never break the job
             self._ok = False
 
@@ -94,6 +103,19 @@ class _Run:
 
     def _finish(self, status: str, error: str = "") -> None:
         self._mutate(lambda r: r.update(status=status, finished_at=_now().isoformat(), error=error))
+        # Push to peers for cross-machine sync (best-effort, never blocks)
+        try:
+            activity_relay.push({
+                "kind": "job-event",
+                "machine": self.record.get("machine"),
+                "seq": self.record.get("seq"),
+                "job": self._job,
+                "label": self._label or self._job,
+                "timestamp": self.record.get("started_at"),
+                "data": self.record
+            })
+        except Exception:  # noqa: BLE001 -- push never breaks the job
+            pass
         if status in ("failed", "crashed"):
             # marvin#422: a failed run also goes to the one error log Health shows, not only this job's history.
             try:

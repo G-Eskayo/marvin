@@ -601,7 +601,8 @@ ever been closed unmerged. Gil approves almost everything; the wait is the cost.
 - **Shared truth**: one owner per kind of thing, not "the Mini wins". GitHub owns PRs, tickets, claims and its call
   allowance (each Mac only holds a copy; the newer read wins). The Mac mini owns merges and the shared sync repo.
   Each Mac owns its own load, tokens, sessions and failures. Whether a Mac is alive is owned by the others. Each Mac
-  pushes its own activity to the others as it happens, so every map shows the same work with no hub.
+  pushes its own activity to the others as it happens, so every map shows the same work with no hub (ADR 0083:
+  ticket-stages, job-runs, and skill-activity synced via watermark-dedup'd event push + catch-up pulls on reconnect).
 - **Mac state**: **awake**; **asleep** or **off** (it said so before it went: calm, with "last seen", never an
   error); **gone quiet** (it dropped off without a word). A laptop that is asleep or off is never shown as dead or
   failing. Only an always-on machine (the Mac mini) turns red, and only after a grace period.

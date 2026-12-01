@@ -1,7 +1,8 @@
-import { readFileSync, writeFileSync, mkdirSync, existsSync, readdirSync, renameSync } from 'fs'
+import { readFileSync, writeFileSync, mkdirSync, existsSync, readdirSync, renameSync, openSync, closeSync } from 'fs'
 import { homedir } from 'os'
 import path from 'path'
 import { resolveDeviceId } from '../electron/main/device_identity.js'
+import { nextSeq } from './activity_seq.js'
 
 // Node-side mirror of ~/.agents/lib/ticket_stages.py -- same file format,
 // same path convention (~/.claude/logs/ticket-stages/<owner>__<repo>-<n>.json), so one
@@ -76,6 +77,32 @@ export function readStages(ticketNumber, dir = STAGES_DIR, repo = null) {
   }
 }
 
+function writeStageEventLocked(ticketNumber, event, dir, repo) {
+  const file = stageFile(ticketNumber, dir, repo)
+  mkdirSync(dir, { recursive: true })
+  const lockPath = path.join(path.dirname(file), `.${path.basename(file, '.json')}.lock`)
+  const lockFd = openSync(lockPath, 'w')
+  try {
+    const legacy = legacyFile(ticketNumber, dir, repo)
+    if (legacy && existsSync(legacy) && !existsSync(file)) renameSync(legacy, file)
+    let events = []
+    if (existsSync(file)) {
+      try {
+        events = JSON.parse(readFileSync(file, 'utf-8'))
+        if (!Array.isArray(events)) events = []
+      } catch {
+        events = []
+      }
+    }
+    events.push(event)
+    const tmpPath = file.replace(/\.json$/, '.tmp')
+    writeFileSync(tmpPath, JSON.stringify(events, null, 2))
+    renameSync(tmpPath, file)
+  } finally {
+    closeSync(lockFd)
+  }
+}
+
 export function recordStage(ticketNumber, stage, status, detail = '', { machine, costUsd = null, title = null, dir = STAGES_DIR, resolveId = resolveDeviceId, repo = null } = {}) {
   if (!VALID_STAGES.has(stage)) {
     throw new Error(`unknown stage: ${stage} (expected one of ${[...VALID_STAGES].sort().join(', ')})`)
@@ -84,12 +111,16 @@ export function recordStage(ticketNumber, stage, status, detail = '', { machine,
     throw new Error(`unknown status: ${status} (expected one of ${[...VALID_STATUSES].sort().join(', ')})`)
   }
 
+  const machineId = machine || resolveId() || 'unknown'
+  const seq = nextSeq()
+
   const event = {
     stage,
     status,
     detail,
     timestamp: new Date().toISOString(),
-    machine: machine || resolveId() || 'unknown',
+    machine: machineId,
+    seq,
     cost_usd: costUsd,
     // Found live 2026-10-01: a bare ticket number is opaque in any UI --
     // Python's claim-time event is the usual source of truth for this
@@ -98,11 +129,6 @@ export function recordStage(ticketNumber, stage, status, detail = '', { machine,
     // available.
     title
   }
-  mkdirSync(dir, { recursive: true })
-  const legacy = legacyFile(ticketNumber, dir, repo)
-  if (legacy && existsSync(legacy) && !existsSync(stageFile(ticketNumber, dir, repo))) renameSync(legacy, stageFile(ticketNumber, dir, repo))
-  const events = readStages(ticketNumber, dir, repo)
-  events.push(event)
-  writeFileSync(stageFile(ticketNumber, dir, repo), JSON.stringify(events, null, 2))
+  writeStageEventLocked(ticketNumber, event, dir, repo)
   return event
 }
