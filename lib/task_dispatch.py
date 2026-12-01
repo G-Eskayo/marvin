@@ -455,7 +455,7 @@ wait "$!"
 def dispatch(command: str, target: str | None = None, mode: str = "sync",
              timeout: int = 300, task_label: str | None = None, ticket: str | None = None,
              repo: str | None = None, need: str | None = None, queue_argv: list[str] | None = None,
-             fallback: bool = True, stdin: str | None = None) -> DispatchResult:
+             fallback: bool = True, stdin: str | None = None, ignore_busy: bool = False) -> DispatchResult:
     """Run `command` on an available device. mode: "sync" (wait, capture
     output) or "async" (fire-and-forget, returns immediately). Fails loud,
     no automatic retry on a different machine -- except `test`/`bench` work (FALLBACK_NEEDS, ADR 0069's amendment,
@@ -467,7 +467,9 @@ def dispatch(command: str, target: str | None = None, mode: str = "sync",
     plain message; given `queue_argv` (a command that re-runs this dispatch) that is queued until pressure drops and
     the result says `waiting`. Nothing running is stopped.
     `stdin` (sync only) is fed to the command's standard input and never written to disk on the machine that runs it:
-    how a file the box must not keep (the retrieval questions, which live only in the instance) is handed in per run."""
+    how a file the box must not keep (the retrieval questions, which live only in the instance) is handed in per run.
+    `ignore_busy` goes to select_machine: a caller that counts the target's live tickets against its slots itself
+    (parallel ticket dispatch, #1474) skips the target's single busy flag."""
     tag = _normalise_need(need)
     if stdin is not None and mode == "async":
         return DispatchResult(ok=False, error="stdin can only be handed to a sync dispatch")
@@ -476,7 +478,7 @@ def dispatch(command: str, target: str | None = None, mode: str = "sync",
     if may_fall_back and mode == "async":
         return _detach_sync_dispatch(command, tag, timeout, target, label)
 
-    selected = select_machine(target, need=need)
+    selected = select_machine(target, need=need, ignore_busy=True) if ignore_busy else select_machine(target, need=need)
     if selected is None:
         if may_fall_back:
             return _fall_back(command, tag, "unavailable", target, "no box that accepts it is online and idle",
