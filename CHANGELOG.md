@@ -1,5 +1,7 @@
 # Changelog
 
+- Cold store: park can re-park a folder whose parts were fetched back, so ensure → job → park frees the disk again ([#1469](https://github.com/G-Eskayo/marvin/pull/1469))
+
 - Ticket view loads a cross-project ticket from the board's repo instead of its own ([#1451](https://github.com/G-Eskayo/marvin/pull/1451))
 
 - Deny with feedback sends at once: no confirmation popup after Submit ([#1461](https://github.com/G-Eskayo/marvin/pull/1461))
