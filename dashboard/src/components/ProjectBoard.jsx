@@ -13,6 +13,7 @@ import CompletedView from './CompletedView.jsx'
 import { useScrollPlace } from './ScrollPlaces.jsx'
 import StageStrip from './StageStrip.jsx'
 import { GoalHeader, useGoals } from './ProjectGoals.jsx'
+import { ticketRepoOf } from '../lib/ticket_repo.js'
 
 // Backstop only: triggers (window.api.triggers) drive refreshes; a poll that
 // finds a change no trigger announced is logged as a gap.
@@ -97,9 +98,11 @@ export function Card({ card, repo, onSelect, onOpenMr, activeTags, onTag }) {
 
   useEffect(() => {
     if (card.hasTimeline) {
-      window.api.activity.timeline(card.number, repo).then(setCardEvents).catch(() => {})
+      let ticketRepo
+      try { ticketRepo = ticketRepoOf(card, repo) } catch { return }
+      window.api.activity.timeline(card.number, ticketRepo).then(setCardEvents).catch(() => {})
     }
-  }, [card.number, repo, card.hasTimeline])
+  }, [card.number, card.repo, repo, card.hasTimeline])
 
   return (
     <button
@@ -262,7 +265,12 @@ function PipelineHistory({ events, historyRef }) {
   )
 }
 
-function TicketDrilldown({ repo, card, boardCards, onBack, onOpenMr, onOpenDocs, onOpenTicket }) {
+function TicketDrilldown({ repo: boardRepo, card, boardCards, onBack, onOpenMr, onOpenDocs, onOpenTicket }) {
+  // Everything about the ticket comes from the repo it lives in, which for a cross-project card is not the board's
+  // (marvin#1446). The project context stays the board's.
+  let repo = boardRepo
+  let repoError = null
+  try { repo = ticketRepoOf(card, boardRepo) } catch (e) { repoError = e.message }
   const [detail, setDetail] = useState(null)
   const [events, setEvents] = useState([])
   const [error, setError] = useState(null)
@@ -273,20 +281,21 @@ function TicketDrilldown({ repo, card, boardCards, onBack, onOpenMr, onOpenDocs,
   // Titles of tickets on this board, so a "#123" in the body reads "#123 Title" with no extra lookup.
   // Keyed on the titles' text, not the board object: a poll that changes nothing must not re-render the body.
   const titlesKey = (boardCards || []).map((k) => `${k.number}\u0000${k.title}`).join('\u0001')
-  const titles = useMemo(() => Object.fromEntries((boardCards || []).map((k) => [`${repo}#${k.number}`, k.title])), [titlesKey, repo])
+  const titles = useMemo(() => Object.fromEntries((boardCards || []).map((k) => [`${k.repo || boardRepo}#${k.number}`, k.title])), [titlesKey, boardRepo])
   const onLink = useMemo(() => (l) => (l.type === 'ticket' ? onOpenTicket?.(l.repo, l.number) : onOpenDocs?.(l.project, l.path)), [onOpenTicket, onOpenDocs])
 
   useEffect(() => {
-    window.api.relations.context(projectIdOf(repo)).then(setCtx).catch(() => {})
-  }, [repo])
+    window.api.relations.context(projectIdOf(boardRepo)).then(setCtx).catch(() => {})
+  }, [boardRepo])
 
   useEffect(() => {
+    if (repoError) return setError(repoError)
     window.api.boards
       .ticket(repo, card.number)
       .then(setDetail)
       .catch((e) => setError(cleanIpcError(e)))
     if (card.hasTimeline) window.api.activity.timeline(card.number, repo).then(setEvents).catch(() => {})
-  }, [repo, card.number, card.hasTimeline])
+  }, [repo, repoError, card.number, card.hasTimeline])
 
   return (
     <div className="max-w-3xl p-6">
