@@ -1891,3 +1891,96 @@ def test_check_model_availability_untagged_model_match(tmp_path, monkeypatch):
     result = hc.check_model_availability()
     assert result["severity"] == "green"
     assert "all 1 ollama models present" in result["detail"]
+
+
+# ── machine resources ────────────────────────────────────────────────────
+
+def test_check_machine_resources_everywhere_no_samples():
+    """When no samples exist locally, report yellow."""
+    import machine_resources as mrs
+    import tempfile
+    with tempfile.TemporaryDirectory() as d:
+        monkeypatch_mr = pytest.fixture
+        # Mock so read_samples returns empty
+        results = hc.check_machine_resources_everywhere(
+            reachability={},
+            runner=lambda host: ""
+        )
+        # Should have at least one result per device
+        assert len(results) > 0
+        assert any(r["severity"] in ("yellow", "asleep") for r in results)
+
+
+def test_check_machine_resources_everywhere_healthy_sample(tmp_path, monkeypatch):
+    """With healthy samples, report green."""
+    import json
+    import machine_resources as mrs
+
+    # Mock machine_profile
+    monkeypatch.setattr(hc.machine_profile, "registry_id", lambda: "macbook-pro")
+    monkeypatch.setattr(hc.machine_profile, "remote_devices", lambda: {})
+
+    # Mock read_samples to return a healthy sample
+    healthy_sample = {
+        "timestamp": int(datetime.now(timezone.utc).timestamp()),
+        "mem_pressure": 45.0,
+        "cpu_pct": 25.0,
+        "gpu_pct": 10.0,
+        "thermal_pct": 60.0,
+        "thermal_level": "ok",
+        "swap_pct": 5.0,
+        "disk_pct": 50.0
+    }
+    monkeypatch.setattr(mrs, "read_samples", lambda d, path=None: [healthy_sample])
+    monkeypatch.setattr(mrs, "is_stale", lambda s: False)
+
+    results = hc.check_machine_resources_everywhere(reachability={})
+    assert len(results) > 0
+    # At least local device should be green
+    assert any(r["severity"] == "green" for r in results)
+
+
+def test_check_machine_resources_everywhere_critical_memory(tmp_path, monkeypatch):
+    """High memory pressure (>95%) should be red."""
+    import machine_resources as mrs
+
+    monkeypatch.setattr(hc.machine_profile, "registry_id", lambda: "macbook-pro")
+    monkeypatch.setattr(hc.machine_profile, "remote_devices", lambda: {})
+
+    critical_sample = {
+        "timestamp": int(datetime.now(timezone.utc).timestamp()),
+        "mem_pressure": 98.0,
+        "cpu_pct": 50.0,
+        "thermal_pct": 70.0,
+        "thermal_level": "ok",
+        "swap_pct": 10.0,
+        "disk_pct": 50.0
+    }
+    monkeypatch.setattr(mrs, "read_samples", lambda d, path=None: [critical_sample])
+    monkeypatch.setattr(mrs, "is_stale", lambda s: False)
+
+    results = hc.check_machine_resources_everywhere(reachability={})
+    assert any(r["severity"] == "red" and "critical" in r["detail"].lower() for r in results)
+
+
+def test_check_machine_resources_everywhere_thermal_critical(tmp_path, monkeypatch):
+    """Thermal critical should be red."""
+    import machine_resources as mrs
+
+    monkeypatch.setattr(hc.machine_profile, "registry_id", lambda: "macbook-pro")
+    monkeypatch.setattr(hc.machine_profile, "remote_devices", lambda: {})
+
+    critical_thermal = {
+        "timestamp": int(datetime.now(timezone.utc).timestamp()),
+        "mem_pressure": 50.0,
+        "cpu_pct": 50.0,
+        "thermal_pct": 98.0,
+        "thermal_level": "critical",
+        "swap_pct": 5.0,
+        "disk_pct": 50.0
+    }
+    monkeypatch.setattr(mrs, "read_samples", lambda d, path=None: [critical_thermal])
+    monkeypatch.setattr(mrs, "is_stale", lambda s: False)
+
+    results = hc.check_machine_resources_everywhere(reachability={})
+    assert any(r["severity"] == "red" and "thermal" in r["detail"].lower() for r in results)

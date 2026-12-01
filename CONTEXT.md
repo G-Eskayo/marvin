@@ -607,7 +607,9 @@ ever been closed unmerged. Gil approves almost everything; the wait is the cost.
   failing. Only an always-on machine (the Mac mini) turns red, and only after a grace period.
 - **Machine health**: each computer's own load (CPU, GPU, memory, thermal) shown in Vitals per Mac. It belongs to
   MARVIN's health because the point is for the computers to work together as one; work should go to whichever Mac
-  has room, and to the GPU where it can.
+  has room, and to the GPU where it can. Implemented via `lib/health_checks.py:check_machine_resources_everywhere()`
+  which reads local/remote resource samples (macOS via `pmset -g therm`, Linux via `/proc/`) and displays severity
+  based on thermal throttling, memory pressure (critical >95%), and elevated CPU/GPU/swap usage.
 
 
 ## Health monitoring (in design, 2026-10-01)

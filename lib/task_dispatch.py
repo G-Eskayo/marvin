@@ -160,7 +160,11 @@ def select_machine(explicit_target: str | None = None, need: str | None = None) 
     """Pick a device to run on. Explicit target skips liveness/load checks
     on OTHER machines but still validates the target itself is usable.
     Only devices that accept `need` qualify (untagged work is "general"), named targets included: there is
-    no fallback to a device that doesn't accept it, so quarantine work can never land on a Mac."""
+    no fallback to a device that doesn't accept it, so quarantine work can never land on a Mac.
+
+    When no explicit target: pick the least-loaded idle, accepting device, with memory pressure veto
+    (best-effort: skip a device if its latest resource sample shows critical memory, never block dispatch).
+    """
     need = _normalise_need(need)
     devices = {d: info for d, info in _candidates().items() if accepts(info, need)}
 
@@ -179,23 +183,43 @@ def select_machine(explicit_target: str | None = None, need: str | None = None) 
         return explicit_target, info
 
     online = _tailscale_online_hosts()
-    # Prefer self first (no SSH round-trip needed), then remotes in registry order.
+    # Idle candidates: not marked busy in dispatch-state
+    idle_candidates = {}
     self_id = registry_id()
     ordered_ids = [d for d in [self_id] if d in devices] + [d for d in devices if d != self_id]
+
     for device_id in ordered_ids:
         info = devices[device_id]
         if info["is_self"]:
             state = _read_local_dispatch_state()
             if not state.get("busy"):
-                return device_id, info
-            continue
-        if info["tailscale_hostname"] not in online:
-            continue
-        state = _read_remote_dispatch_state(info["tailscale_hostname"])
-        if not state.get("busy"):
-            return device_id, info
+                idle_candidates[device_id] = info
+        else:
+            if info["tailscale_hostname"] not in online:
+                continue
+            state = _read_remote_dispatch_state(info["tailscale_hostname"])
+            if not state.get("busy"):
+                idle_candidates[device_id] = info
 
-    return None
+    if not idle_candidates:
+        return None
+
+    # Among idle, pick least-loaded, vetoing critical memory (never block dispatch: fails open)
+    vetoed = set()
+    for device_id, info in idle_candidates.items():
+        mem_pct = memory_pressure(device_id, info)
+        if mem_pct == "critical":
+            vetoed.add(device_id)
+
+    candidates_to_pick = {d: info for d, info in idle_candidates.items() if d not in vetoed}
+    if not candidates_to_pick:
+        # All vetoed: take the least-loaded anyway (veto is best-effort)
+        candidates_to_pick = idle_candidates
+
+    choice = pick_least_loaded(candidates_to_pick, load_fn=machine_load, tie_to_desktop=True)
+    if choice is None:
+        return None
+    return choice, candidates_to_pick[choice]
 
 
 def machine_load(device_id: str, info: dict) -> tuple[float, int, int] | None:
@@ -240,6 +264,64 @@ def load_score(reading: tuple[float, int, int] | None) -> float | None:
     return load1 / cores + runs
 
 
+def memory_pressure(device_id: str, info: dict) -> str | None:
+    """Latest memory pressure classification from the most recent resource sample.
+    Returns 'critical', 'warning', 'ok', or None when unknown/unavailable."""
+    try:
+        import machine_resources as mr
+        samples = mr.read_samples(device_id)
+        if not samples:
+            return None
+        latest = samples[-1]
+        mem_pct = latest.get("mem_pressure")
+        if mem_pct is None:
+            return None
+        if mem_pct > 95:
+            return "critical"
+        elif mem_pct > 80:
+            return "warning"
+        else:
+            return "ok"
+    except Exception:
+        return None
+
+
+def pick_least_loaded(candidates: dict[str, dict], load_fn=None, tie_to_desktop: bool = True) -> str | None:
+    """Pick the least-loaded of a set of candidate devices. Reused by pick_fallback_mac and select_machine.
+
+    Args:
+        candidates: {device_id: info dict} to choose from
+        load_fn: function(device_id, info) -> (load_score or None); defaults to machine_load
+        tie_to_desktop: when tied, prefer a desktop (more cores) over others
+
+    Returns: device_id of the least-loaded, or None if no candidates have readable load.
+    """
+    if not candidates:
+        return None
+    load_fn = load_fn or machine_load
+    scores = {d: load_score(load_fn(d, info)) for d, info in candidates.items()}
+
+    # If any score is None, tie-break to desktop or first readable device
+    if any(v is None for v in scores.values()):
+        desktops = [d for d, info in candidates.items() if info.get("kind") == "desktop"]
+        readable = [d for d, s in scores.items() if s is not None]
+        if desktops:
+            choice = next((d for d in desktops if d in readable), desktops[0] if desktops else None)
+        else:
+            choice = readable[0] if readable else next(iter(candidates), None)
+        return choice
+
+    # All scores are readable: pick the minimum, with tie-break to desktop
+    best = min(scores, key=scores.get)
+    if tie_to_desktop:
+        tied = [d for d in candidates if scores[d] - scores[best] < TIE_MARGIN]
+        desktops = [d for d in tied if candidates[d].get("kind") == "desktop"]
+        choice = next(iter(desktops), best)
+    else:
+        choice = best
+    return choice
+
+
 def pick_fallback_mac() -> tuple[str, dict, float | None] | None:
     """The less busy online Mac (general work), for a fallback rerun. A busy dispatch-state does not rule a Mac out:
     the fallback must not be dropped because both Macs have builds going; it goes where there's most room. A tie or
@@ -249,16 +331,12 @@ def pick_fallback_mac() -> tuple[str, dict, float | None] | None:
             if accepts(info, GENERAL) and (info["is_self"] or info.get("tailscale_hostname") in online)}
     if not macs:
         return None
-    scores = {d: load_score(machine_load(d, info)) for d, info in macs.items()}
-    minis = [d for d, info in macs.items() if info.get("kind") == "desktop"]
-    if any(v is None for v in scores.values()):
-        choice = minis[0] if minis else next(d for d in macs if scores[d] is not None) if any(
-            v is not None for v in scores.values()) else next(iter(macs))
-        return choice, macs[choice], scores[choice]
-    best = min(scores, key=scores.get)
-    tied = [d for d in macs if scores[d] - scores[best] < TIE_MARGIN]
-    choice = next((d for d in tied if d in minis), best)
-    return choice, macs[choice], scores[choice]
+
+    choice = pick_least_loaded(macs, load_fn=machine_load, tie_to_desktop=True)
+    if choice is None:
+        return None
+    score = load_score(machine_load(choice, macs[choice]))
+    return choice, macs[choice], score
 
 
 def _pid_alive(pid: int) -> bool:

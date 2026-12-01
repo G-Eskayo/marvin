@@ -1686,6 +1686,122 @@ def overall_severity(severities: list[str]) -> str:
     return "red" if "red" in severities else "yellow" if ("yellow" in severities or UNKNOWN in severities) else "green"
 
 
+MACHINE_RESOURCES_LABELS = {
+    "machine:resources": "Machine resource usage",
+}
+
+
+def check_machine_resources_everywhere(reachability: dict[str, str] | None = None, runner=None) -> list[dict]:
+    """Check machine resource usage across all devices: CPU, memory, thermal throttling.
+    Local samples come from ~/.claude/logs/machine-resources.*.jsonl; remote samples are
+    SSH-run on demand (no persistent job). Green: all metrics normal. Yellow: elevated
+    CPU/memory/thermal or unreadable. Red: memory critical or thermal throttled."""
+    import machine_resources as mr
+
+    runner = runner or (lambda host: subprocess.run(
+        ["ssh", *SSH_OPTS, host, "python3 ~/.agents/lib/machine_resources.py --json"],
+        capture_output=True, text=True, timeout=10
+    ).stdout if host else "")
+
+    results = []
+    me = machine_profile.registry_id()
+    devices = [(me, None, "local")] + [
+        (dev, info.get("tailscale_hostname"), reachability.get(f"machine:{dev}", "yellow") if reachability else None)
+        for dev in machine_profile.remote_devices().keys()
+    ]
+
+    for dev, host, reach in devices:
+        cid = f"machine:resources@{dev}"
+        label = f"Resource usage -- {dev}"
+
+        # Skip asleep/unreachable devices
+        if reach == "asleep":
+            results.append(_result(cid, label, "asleep", "cannot check while the machine is asleep"))
+            continue
+        if reach and reach not in ("local", "green"):
+            results.append(_result(cid, label, "yellow", f"machine unreachable ({reach}) -- unverifiable"))
+            continue
+
+        # Read the latest sample
+        try:
+            if host is None:
+                # Local: read from file
+                samples = mr.read_samples(dev)
+                if not samples:
+                    results.append(_result(cid, label, "yellow", "no resource samples collected yet"))
+                    continue
+                sample = samples[-1]
+                stale = mr.is_stale(samples)
+            else:
+                # Remote: SSH-run sampler
+                proc = runner(host) if callable(runner) else runner
+                if isinstance(proc, str):
+                    proc_stdout = proc
+                else:
+                    proc_stdout = proc.stdout
+                if not proc_stdout.strip():
+                    results.append(_result(cid, label, "yellow", f"could not read resources from {dev}"))
+                    continue
+                try:
+                    sample = json.loads(proc_stdout)
+                except json.JSONDecodeError:
+                    results.append(_result(cid, label, "yellow", f"malformed resource data from {dev}"))
+                    continue
+                stale = False  # Fresh from live SSH run
+        except Exception as exc:
+            results.append(_result(cid, label, "yellow", f"error reading resources: {str(exc)[:100]}"))
+            continue
+
+        # Evaluate severity
+        mem_pressure = sample.get("mem_pressure")
+        swap_pct = sample.get("swap_pct")
+        thermal_level = sample.get("thermal_level")
+        cpu_pct = sample.get("cpu_pct")
+        gpu_pct = sample.get("gpu_pct")
+
+        severity = "green"
+        detail_parts = []
+
+        # Critical: memory pressure or thermal throttled
+        if mem_pressure is not None and mem_pressure > 95:
+            severity = "red"
+            detail_parts.append(f"memory critical ({mem_pressure:.0f}%)")
+        elif thermal_level == "critical":
+            severity = "red"
+            detail_parts.append(f"thermal critical ({sample.get('thermal_pct', 0):.0f}%)")
+
+        # Warning: elevated metrics or throttled thermal
+        if severity != "red":
+            warnings = []
+            if cpu_pct is not None and cpu_pct > 80:
+                warnings.append(f"CPU high ({cpu_pct:.0f}%)")
+            if mem_pressure is not None and mem_pressure > 80:
+                warnings.append(f"memory elevated ({mem_pressure:.0f}%)")
+            if gpu_pct is not None and gpu_pct > 80:
+                warnings.append(f"GPU high ({gpu_pct:.0f}%)")
+            if swap_pct is not None and swap_pct > 50:
+                warnings.append(f"swap active ({swap_pct:.0f}%)")
+            if thermal_level == "warning":
+                warnings.append(f"thermal warning ({sample.get('thermal_pct', 0):.0f}%)")
+
+            if warnings:
+                severity = "yellow"
+                detail_parts.extend(warnings)
+
+        if stale:
+            severity = "yellow" if severity == "green" else severity
+            detail_parts.append("(stale sample)")
+
+        if not detail_parts:
+            detail = "healthy"
+        else:
+            detail = "; ".join(detail_parts)
+
+        results.append(_result(cid, label, severity, detail))
+
+    return results
+
+
 def check_machine_reachability() -> list[dict]:
     results = []
     for device_id, info in machine_profile.remote_devices().items():
@@ -1939,6 +2055,7 @@ def default_checks(reach: dict[str, str] | None = None, reach_results: list[dict
         ("mirror:sync", "Mirror sync on pull-only nodes", lambda: _mirror_health().check_mirror_sync_everywhere(reach),
          CROSS_MACHINE_BUDGET_S),
         ("machine-state", "Machine state", lambda: check_machine_state_everywhere(reach), CROSS_MACHINE_BUDGET_S),
+        ("machine-resources", "Machine resources", lambda: check_machine_resources_everywhere(reach), CROSS_MACHINE_BUDGET_S),
     ]
 
 

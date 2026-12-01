@@ -340,3 +340,92 @@ def test_machine_load_local_oserror_no_logging(hook_errors_log, monkeypatch):
 	assert result is None
 	logs = hook_errors_log.read_text() if hook_errors_log.exists() else ""
 	assert "machine_load" not in logs
+
+
+# ── load-based selection (ticket #909) ──────────────────────────────────
+
+def test_pick_least_loaded_all_readable():
+	"""When all loads are readable, pick the minimum."""
+	import task_dispatch as td
+	candidates = {
+		"mac1": {"kind": "desktop"},
+		"mac2": {"kind": "laptop"}
+	}
+	def mock_load(device_id, info):
+		return (1.5, 4, 0) if device_id == "mac1" else (2.0, 2, 1)  # mac1: 1.5/4=0.375, mac2: 2.0/2+1=2.0
+
+	result = td.pick_least_loaded(candidates, load_fn=mock_load)
+	assert result == "mac1"
+
+
+def test_pick_least_loaded_tie_goes_to_desktop():
+	"""When tied on load, prefer desktop."""
+	import task_dispatch as td
+	candidates = {
+		"mac1": {"kind": "desktop"},
+		"mac2": {"kind": "laptop"}
+	}
+	def mock_load(device_id, info):
+		return (1.0, 4, 0)  # Both have score 0.25
+
+	result = td.pick_least_loaded(candidates, load_fn=mock_load, tie_to_desktop=True)
+	assert result == "mac1"
+
+
+def test_pick_least_loaded_handles_none_scores():
+	"""When some loads are unreadable, pick a readable one or desktop."""
+	import task_dispatch as td
+	candidates = {
+		"mac1": {"kind": "desktop"},
+		"mac2": {"kind": "laptop"}
+	}
+	def mock_load(device_id, info):
+		return (1.0, 4, 0) if device_id == "mac1" else None
+
+	result = td.pick_least_loaded(candidates, load_fn=mock_load)
+	# Should pick mac1 (the one with readable load, also a desktop)
+	assert result == "mac1"
+
+
+def test_memory_pressure_critical():
+	"""Memory pressure >95% returns 'critical'."""
+	import task_dispatch as td
+	import machine_resources as mr
+	from unittest.mock import Mock, patch
+
+	with patch.object(mr, "read_samples", return_value=[{"mem_pressure": 98.0}]):
+		result = td.memory_pressure("test-device", {})
+		assert result == "critical"
+
+
+def test_memory_pressure_warning():
+	"""Memory pressure 80-95% returns 'warning'."""
+	import task_dispatch as td
+	import machine_resources as mr
+	from unittest.mock import Mock, patch
+
+	with patch.object(mr, "read_samples", return_value=[{"mem_pressure": 85.0}]):
+		result = td.memory_pressure("test-device", {})
+		assert result == "warning"
+
+
+def test_memory_pressure_ok():
+	"""Memory pressure <80% returns 'ok'."""
+	import task_dispatch as td
+	import machine_resources as mr
+	from unittest.mock import Mock, patch
+
+	with patch.object(mr, "read_samples", return_value=[{"mem_pressure": 50.0}]):
+		result = td.memory_pressure("test-device", {})
+		assert result == "ok"
+
+
+def test_memory_pressure_unavailable():
+	"""Missing samples return None."""
+	import task_dispatch as td
+	import machine_resources as mr
+	from unittest.mock import Mock, patch
+
+	with patch.object(mr, "read_samples", return_value=[]):
+		result = td.memory_pressure("test-device", {})
+		assert result is None

@@ -128,6 +128,54 @@ mem_pressure=30.0
 swap_pct=5.0
 """
 
+SAMPLE_WITH_THERMAL_OK = """\
+timestamp=1728484200
+mem_pressure=42.5
+swap_pct=15.3
+cpu_pct=28.4
+gpu_pct=65
+thermal_pct=45.0
+disk_total_kb=2097152000
+disk_free_kb=524288000
+disk_pct=25
+"""
+
+SAMPLE_WITH_THERMAL_WARNING = """\
+timestamp=1728484200
+thermal_pct=85.0
+cpu_pct=50.0
+"""
+
+SAMPLE_WITH_THERMAL_CRITICAL = """\
+timestamp=1728484200
+thermal_pct=98.0
+cpu_pct=75.0
+"""
+
+SAMPLE_LINUX_IDLE = """\
+timestamp=1728484200
+cpu_pct=5.2
+mem_pressure=15.3
+swap_pct=0.0
+gpu_pct=
+disk_total_kb=1048576000
+disk_free_kb=524288000
+disk_pct=50
+thermal_pct=
+"""
+
+SAMPLE_LINUX_BUSY = """\
+timestamp=1728484200
+cpu_pct=78.5
+mem_pressure=68.9
+swap_pct=12.3
+gpu_pct=
+disk_total_kb=1048576000
+disk_free_kb=104857600
+disk_pct=10
+thermal_pct=
+"""
+
 # ─── Test: Parser ──────────────────────────────────────────────────────────
 
 class TestParseResources:
@@ -145,6 +193,8 @@ class TestParseResources:
         assert result["disk_total_kb"] == 2097152000
         assert result["disk_free_kb"] == 524288000
         assert result["disk_pct"] == 25
+        assert result["thermal_pct"] is None
+        assert result["thermal_level"] is None
 
     def test_empty_string_input(self):
         """Empty input yields all None."""
@@ -250,6 +300,49 @@ class TestParseResources:
         eastern = timezone(timedelta(hours=-5))
         result = mr.parse_resources(SAMPLE_HEALTHY, tz=eastern)
         assert result["timestamp_iso"] == "2024-10-09T09:30:00-05:00"
+
+    def test_thermal_ok(self):
+        """Thermal at 45% classifies as 'ok'."""
+        result = mr.parse_resources(SAMPLE_WITH_THERMAL_OK)
+        assert result["thermal_pct"] == 45.0
+        assert result["thermal_level"] == "ok"
+
+    def test_thermal_warning(self):
+        """Thermal at 85% classifies as 'warning'."""
+        result = mr.parse_resources(SAMPLE_WITH_THERMAL_WARNING)
+        assert result["thermal_pct"] == 85.0
+        assert result["thermal_level"] == "warning"
+
+    def test_thermal_critical(self):
+        """Thermal at 98% classifies as 'critical'."""
+        result = mr.parse_resources(SAMPLE_WITH_THERMAL_CRITICAL)
+        assert result["thermal_pct"] == 98.0
+        assert result["thermal_level"] == "critical"
+
+    def test_thermal_missing(self):
+        """Missing thermal is None, not an error."""
+        result = mr.parse_resources(SAMPLE_HEALTHY)
+        assert result["thermal_pct"] is None
+        assert result["thermal_level"] is None
+
+    def test_linux_idle_sample(self):
+        """Parse a Linux idle sample (CPU/mem present, GPU absent)."""
+        result = mr.parse_resources(SAMPLE_LINUX_IDLE)
+        assert result["timestamp"] == 1728484200
+        assert result["cpu_pct"] == 5.2
+        assert result["mem_pressure"] == 15.3
+        assert result["swap_pct"] == 0.0
+        assert result["gpu_pct"] is None
+        assert result["thermal_pct"] is None
+        assert result["disk_total_kb"] == 1048576000
+
+    def test_linux_busy_sample(self):
+        """Parse a Linux busy sample with high memory/swap."""
+        result = mr.parse_resources(SAMPLE_LINUX_BUSY)
+        assert result["cpu_pct"] == 78.5
+        assert result["mem_pressure"] == 68.9
+        assert result["swap_pct"] == 12.3
+        assert result["gpu_pct"] is None
 
 
 class TestSampleNow:
