@@ -184,5 +184,33 @@ def check(config: dict | None = "load", here: str | None = None, info=diskutil_i
     return _result("green", detail, value=free)
 
 
+def ledger_record(config: dict | None = "load", here: str | None = None, info=diskutil_info) -> dict | None:
+    """The daily disk ledger's view of the drive, from diskutil alone (it never spins the disk up), in KB like the
+    rest of the ledger. None on a Mac that doesn't own a cold drive; {"connected": False} when it's unplugged or
+    locked, so a gap in the history shows as a gap rather than as zero. A figure diskutil doesn't give is left out."""
+    if config == "load":
+        config = load_config()
+    if not config or not (config.get("cold") or {}).get("uuid"):
+        return None
+    if here is None:
+        import machine_profile
+        here = machine_profile.registry_id()
+    if config.get("host") != here:
+        return None
+    cold = info(config["cold"]["uuid"])
+    if cold is None or cold.get("Locked") or not cold.get("MountPoint"):
+        return {"connected": False}
+    tm_cfg = config.get("time_machine") or {}
+    tm = info(tm_cfg["uuid"]) if tm_cfg.get("uuid") else None
+    rec: dict = {"connected": True}
+    for key, value in (("cold_used_kb", cold.get("CapacityInUse")),
+                       ("tm_used_kb", (tm or {}).get("CapacityInUse")),
+                       ("free_kb", usable_free(cold, tm, tm_cfg.get("quota_bytes"))),
+                       ("size_kb", cold.get("APFSContainerSize"))):
+        if isinstance(value, int):
+            rec[key] = value // 1024
+    return rec
+
+
 if __name__ == "__main__":
     print(json.dumps(check(), indent=2))

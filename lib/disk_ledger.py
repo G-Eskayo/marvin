@@ -203,6 +203,7 @@ def append_entry(
     now: datetime | None = None,
     path: Path = LEDGER_PATH,
     not_measured: list | None = None,
+    cold_drive: dict | None = None,
 ) -> None:
     """Append one entry to the ledger (JSONL format).
 
@@ -224,6 +225,8 @@ def append_entry(
     }
     if not_measured:
         entry["not_measured"] = not_measured
+    if cold_drive is not None:
+        entry["cold_drive"] = cold_drive  # its own field: `categories` are shares of the internal disk
 
     path.parent.mkdir(parents=True, exist_ok=True)
 
@@ -244,6 +247,20 @@ def append_entry(
 
     lines = [json.dumps(e) for e in existing]
     path.write_text("\n".join(lines) + "\n" if lines else "")
+
+
+def _cold_drive_record() -> dict | None:
+    import cold_drive  # lib/cold_drive.py (marvin#1420)
+    return cold_drive.ledger_record()
+
+
+def cold_drive_or_none() -> dict | None:
+    """The cold drive's ledger record; a failure there never costs the internal disk's daily entry."""
+    try:
+        return _cold_drive_record()
+    except Exception as e:  # noqa: BLE001
+        print(f"[disk_ledger] cold drive not recorded: {e}", file=sys.stderr)
+        return None
 
 
 def run_daily_ledger() -> dict:
@@ -268,7 +285,9 @@ def run_daily_ledger() -> dict:
         categories = with_other(categories, total_kb - free_kb)
 
         now = datetime.now(timezone.utc)
-        append_entry(categories, free_kb, total_kb, device=None, now=now, path=LEDGER_PATH, not_measured=not_measured)
+        cold = cold_drive_or_none()
+        append_entry(categories, free_kb, total_kb, device=None, now=now, path=LEDGER_PATH, not_measured=not_measured,
+                     cold_drive=cold)
 
         return {
             "timestamp": now.isoformat(),
@@ -277,6 +296,7 @@ def run_daily_ledger() -> dict:
             "total_kb": total_kb,
             "categories": categories,
             "not_measured": not_measured,
+            "cold_drive": cold,
         }
 
 
