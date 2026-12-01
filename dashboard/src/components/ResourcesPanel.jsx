@@ -7,6 +7,7 @@ const METRICS = [
   { key: 'swap_pct', label: 'Swap usage', unit: '%', higherIsBetter: false, color: '#fbbf24' },
   { key: 'cpu_pct', label: 'CPU usage', unit: '%', higherIsBetter: false, color: '#34d399' },
   { key: 'gpu_pct', label: 'GPU usage', unit: '%', higherIsBetter: false, color: '#a78bfa' },
+  { key: 'thermal_pct', label: 'Thermal throttle', unit: '%', higherIsBetter: false, color: '#fb923c' },
 ]
 
 function formatTime(iso) {

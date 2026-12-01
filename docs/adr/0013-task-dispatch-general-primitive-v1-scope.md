@@ -75,3 +75,14 @@ shape of decision). Real near-term benefit: a general primitive that composes wi
 built (data sync via `cross_machine_merge.py`, compute sync via `exo`) rather than a narrow patch
 that would need reworking the moment a second real use case (which already exists: the interactive
 "run this somewhere available" case) showed up.
+
+## Amendment: AC1 / ticket #909 (2026-11-30)
+
+**Conditional resolved: "no real data behind it" blocking dispatch-state optimization.** The original
+decision to use explicit dispatch-state (not raw OS load) cited "no real data behind it" as the
+reason for rejecting OS-load-based selection. `machine_resources.py` (#130, ticket #909 AC1) now
+collects real per-machine CPU/mem/thermal data every 30s, persisted 24h. General dispatch (not just
+fallback rerun) now also uses load_score (1-min load / cores + dispatch runs in-flight) to pick the
+least busy idle machine among candidates. The busy dispatch-state remains a hard gate: a machine
+marked busy is excluded regardless of load score. The original constraint is therefore no longer
+binding, and the decision stands but with new evidence.

@@ -40,6 +40,7 @@ import { sendBackForOptions } from './decisions_submit.js'
 import { createLocalFirst, coalesce, createIssueReader, createRepoHeadCheck } from './local_first.js'
 import { createMrActions } from './mr_actions.js'
 import { createInstanceHandlers } from './instance.js'
+import { readResourcesSamples } from './resources.js'
 
 const mergeOps = createMergeOps()
 // marvin#568: every change to a merge op is pushed to the renderer (the card subscribes; it reads once on mount).
@@ -420,6 +421,7 @@ function registerMetricsHandlers() {
 function registerDispatchHandlers() {
   ipcMain.handle('dispatch:status', () => readDispatchStatus())
   ipcMain.handle('devices:status', () => getDeviceStatuses())
+  ipcMain.handle('resources:samples', (_event, device) => readResourcesSamples(device))
   // The queue and running list span every project and come from GitHub labels: from memory until anything changes,
   // with a 10-minute safety refresh (the Python helper keeps its own 60 s cache, so it is cleared before a real read).
   ipcMain.handle('queue:list', () => githubState.get('queue', null, () => { clearQueueCache(); return getQueue() }, { safetyMs: 10 * 60_000 }))

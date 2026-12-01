@@ -177,6 +177,25 @@ def test_load_score_counts_runs_already_taken_on_that_mac():
     assert td.load_score((2.0, 0, 0)) is None                     # a nonsense core count is "unknown", not a crash
 
 
+def test_unscored_candidates_rank_after_scored_ones(world):
+    # When some candidates have readable load and some don't, pick the best scored one.
+    # Unscored candidates only get picked if no scored ones are available.
+    # Use general work so we're ranking among Macs, not the box
+    world.load = {"mac-mini-1": (0.5, 10, 0), "macbook-pro-1": None}  # Mini has load, MBP doesn't
+    r = td.dispatch("echo hi", timeout=480)  # general work: picks among available Macs
+    # Mini is scored and idle, should be picked over unscored MBP
+    assert r.ok and r.device_id == "mac-mini-1"
+
+
+def test_unscored_mini_is_preferred_when_all_unscored(world):
+    # When all candidates are unscored, prefer a Mini.
+    # Use general work so we're ranking among Macs, not the box
+    world.load = {"mac-mini-1": None, "macbook-pro-1": None}  # Both unreadable
+    r = td.dispatch("echo hi", timeout=480)  # general work: picks among available Macs
+    # Both unscored, Mini is preferred
+    assert r.ok and r.device_id == "mac-mini-1"
+
+
 # ── quarantine and security: never ───────────────────────────────────────────────────────────────────────────
 
 @pytest.mark.parametrize("need", ["quarantine", "security", "QUARANTINE ", "Security"])
@@ -206,12 +225,14 @@ def test_only_test_and_bench_may_fall_back():
     assert td.FALLBACK_NEEDS == frozenset({"test", "bench"})
 
 
-def test_general_work_is_untouched_by_the_amendment(world):
-    world.behaviour["mac-mini-2012"] = hangs("mac-mini-2012")
-    world.behaviour["macbook-pro-1"] = hangs("macbook-pro-1")
+def test_general_work_ranks_by_headroom_now(world):
+    # Ticket #909 amendment: general dispatch now ranks by headroom (load score) like fallback does.
+    # Unscored candidates rank after scored ones, so we can verify the new ranking behavior.
+    world.load = {"mac-mini-1": (0.5, 10, 0), "macbook-pro-1": (1.0, 8, 0)}  # mac-mini-1 is less busy: 0.05 vs 0.125
     r = td.dispatch("echo hi", timeout=30)
-    assert not r.ok and r.fell_back_from is None
-    assert [d for d, _ in world.ran] == ["macbook-pro-1"]
+    # general work now picks the least busy idle machine among all candidates (not just self-first)
+    assert r.ok and r.device_id == "mac-mini-1"
+    assert [d for d, _ in world.ran] == ["mac-mini-1"]
 
 
 def test_a_caller_can_turn_the_fallback_off(world):

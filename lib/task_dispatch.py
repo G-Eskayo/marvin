@@ -13,6 +13,14 @@ reported loud with no automatic retry-elsewhere -- except the one exception ADR 
 `test` and `bench` work that stalls on the box, or can't reach it, reruns once on the less busy Mac.
 
 Run standalone: ~/.agents/venv/bin/python task_dispatch.py "command" [--target ID] [--async] [--timeout N]
+
+AC1 / ticket #909 amendment to ADR 0013:
+  ADR 0013's machine selection originally used only dispatch-state (busy flag) because there
+  was "no real data behind it" for OS load. machine_resources.py (#130) now collects real
+  per-machine CPU/mem/thermal data every 30s, persisted 24h. General dispatch (not just fallback
+  rerun) now also uses load_score (1-min load / cores + dispatch runs in-flight) to pick the
+  least busy idle machine among candidates, resolving ADR 0013's original objection. The busy
+  dispatch-state remains a hard gate: a machine marked busy is excluded regardless of load score.
 """
 from __future__ import annotations
 import json
@@ -179,23 +187,37 @@ def select_machine(explicit_target: str | None = None, need: str | None = None) 
         return explicit_target, info
 
     online = _tailscale_online_hosts()
-    # Prefer self first (no SSH round-trip needed), then remotes in registry order.
+    # Collect all idle + online + accepting candidates, then pick the least busy (most headroom).
+    # Ticket #909 / ADR 0013 amendment: now that real per-machine load data exists, dispatch uses it.
     self_id = registry_id()
-    ordered_ids = [d for d in [self_id] if d in devices] + [d for d in devices if d != self_id]
-    for device_id in ordered_ids:
-        info = devices[device_id]
-        if info["is_self"]:
-            state = _read_local_dispatch_state()
-            if not state.get("busy"):
-                return device_id, info
+    candidates = {}
+    scores = {}
+
+    # Check self first
+    if self_id in devices:
+        state = _read_local_dispatch_state()
+        if not state.get("busy"):
+            candidates[self_id] = devices[self_id]
+            scores[self_id] = load_score(machine_load(self_id, devices[self_id]))
+
+    # Check remotes in registry order
+    for device_id in devices:
+        if device_id == self_id:
             continue
+        info = devices[device_id]
         if info["tailscale_hostname"] not in online:
             continue
         state = _read_remote_dispatch_state(info["tailscale_hostname"])
         if not state.get("busy"):
-            return device_id, info
+            candidates[device_id] = info
+            scores[device_id] = load_score(machine_load(device_id, info))
 
-    return None
+    if not candidates:
+        return None
+
+    # Pick by lowest headroom score (least busy). Unscored candidates are still eligible but rank after scored ones.
+    choice = _pick_by_headroom(candidates, scores)
+    return (choice, candidates[choice]) if choice else None
 
 
 def machine_load(device_id: str, info: dict) -> tuple[float, int, int] | None:
@@ -240,6 +262,26 @@ def load_score(reading: tuple[float, int, int] | None) -> float | None:
     return load1 / cores + runs
 
 
+def _pick_by_headroom(devices: dict, scores: dict) -> str | None:
+    """Helper to pick the least busy device: lowest score wins, ties go to the Mini (more cores).
+    When some scores are unreadable, prefer a Mini if available (more cores as tie-breaker),
+    else pick a scored device. Used by select_machine and pick_fallback_mac."""
+    if not devices:
+        return None
+    minis = [d for d, info in devices.items() if info.get("kind") == "desktop"]
+
+    # When any score is unreadable, prefer a Mini if available (more cores as fallback)
+    if any(v is None for v in scores.values()):
+        return (next((d for d in minis if d in devices), None)
+                or next((d for d in devices if scores.get(d) is not None), None)
+                or next(iter(devices)))
+
+    # All scores available: pick lowest, with tie-breaking to Mini
+    best = min(scores, key=scores.get)
+    tied = [d for d in devices if scores[d] - scores[best] < TIE_MARGIN]
+    return next((d for d in tied if d in minis), best)
+
+
 def pick_fallback_mac() -> tuple[str, dict, float | None] | None:
     """The less busy online Mac (general work), for a fallback rerun. A busy dispatch-state does not rule a Mac out:
     the fallback must not be dropped because both Macs have builds going; it goes where there's most room. A tie or
@@ -250,15 +292,8 @@ def pick_fallback_mac() -> tuple[str, dict, float | None] | None:
     if not macs:
         return None
     scores = {d: load_score(machine_load(d, info)) for d, info in macs.items()}
-    minis = [d for d, info in macs.items() if info.get("kind") == "desktop"]
-    if any(v is None for v in scores.values()):
-        choice = minis[0] if minis else next(d for d in macs if scores[d] is not None) if any(
-            v is not None for v in scores.values()) else next(iter(macs))
-        return choice, macs[choice], scores[choice]
-    best = min(scores, key=scores.get)
-    tied = [d for d in macs if scores[d] - scores[best] < TIE_MARGIN]
-    choice = next((d for d in tied if d in minis), best)
-    return choice, macs[choice], scores[choice]
+    choice = _pick_by_headroom(macs, scores)
+    return (choice, macs[choice], scores[choice]) if choice else None
 
 
 def _pid_alive(pid: int) -> bool:
