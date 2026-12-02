@@ -225,7 +225,7 @@ def test_a_scan_with_nothing_ready_leaves_a_run_log_saying_so(monkeypatch):
     run = json.loads((job_events.JOBS_DIR / "ticket-pipeline.json").read_text())["runs"][-1]
     assert run["status"] == "passed" and run["summary"] == "no ready tickets"
     steps = [s["step"] for s in run["steps"]]
-    assert steps == ["Code freshness", "Board discovery", "Onboarding plans", "Project catalog", "Conflicted PRs", "Owner decisions", "Parked choices", "Circuit breaker", "Scanning tickets"]
+    assert steps == ["Code freshness", "Board discovery", "Onboarding plans", "Project catalog", "Conflicted PRs", "Owner decisions", "Parked choices", "Box settle retry", "Circuit breaker", "Scanning tickets"]
 
 
 def test_a_tripped_breaker_is_visible_in_the_run_log(monkeypatch):
@@ -2315,3 +2315,77 @@ def test_with_parallel_off_the_dispatch_keeps_the_busy_flag(monkeypatch):
     monkeypatch.setattr(tp, "_local_busy", lambda: False)
     tp.main()
     assert got["dispatches"] and all(not kw.get("ignore_busy") for _a, kw in got["dispatches"])
+
+
+# ── box settles GitHub refused (#1486) ─────────────────────────────────────────
+
+def _box_scan_state(monkeypatch, tmp_path):
+    """_live_runs over the real running_tickets/box_build readers, with no other Mac and an empty box."""
+    import box_build
+    import running_tickets
+    import task_dispatch
+    monkeypatch.setattr(box_build, "SETTLE_QUEUE_DIR", tmp_path / "box-settle-queue")
+    monkeypatch.setattr(box_build, "RECORDS_DIR", tmp_path / "box")
+    monkeypatch.setattr(box_build, "LOG_PATH", tmp_path / "box-builds.jsonl")
+    monkeypatch.setattr(task_dispatch, "registry_id", lambda: "mac-mini-1")
+    monkeypatch.setattr(task_dispatch, "remote_devices", lambda: {})
+    monkeypatch.setattr(running_tickets, "_local_ps", lambda: "")
+    return box_build
+
+
+def _stale_releases(live, hours_idle=7):
+    from datetime import timedelta
+    import ticket_agents as ta
+    now = datetime.now(timezone.utc)
+    t = {"number": 961, "title": "t", "body": "", "labels": [{"name": "claimed:mac-mini-2012"}],
+         "createdAt": (now - timedelta(days=2)).isoformat(), "updatedAt": (now - timedelta(hours=hours_idle)).isoformat()}
+    running = None if live is None else {n for r, n in live if r == tp.REPO}
+    return [a for a in ta.plan_stale_claims(tp.REPO, [t], set(), now, running=running) if a["op"] == "remove_label"]
+
+
+def test_a_box_claim_with_a_queued_settle_is_not_released_by_the_scan(monkeypatch, tmp_path):
+    bb = _box_scan_state(monkeypatch, tmp_path)
+    assert bb._queue_settle(961, {"raised": False}, [], repo=tp.REPO, run_id="abc123", claim_label=bb.CLAIM_LABEL)
+    live = tp._live_runs()
+    assert live == {(tp.REPO, 961)}
+    assert _stale_releases(live) == []
+
+
+def test_a_box_claim_with_no_build_and_no_queued_settle_is_released_by_the_scan(monkeypatch, tmp_path):
+    """Acceptance: claimed by the box, no record running, no pending settle -> the scan's stale-claim pass releases it."""
+    _box_scan_state(monkeypatch, tmp_path)
+    live = tp._live_runs()
+    assert live == set()
+    [act] = _stale_releases(live)
+    assert act["arg"] == "claimed:mac-mini-2012"
+
+
+def test_an_unreadable_box_queue_never_lets_the_dead_claim_rule_guess(monkeypatch, tmp_path):
+    bb = _box_scan_state(monkeypatch, tmp_path)
+    def boom(*a, **k):
+        raise bb.SettleQueueUnreadable("permission denied")
+    monkeypatch.setattr(bb, "active_tickets", boom)
+    live = tp._live_runs()
+    assert live is None
+    assert _stale_releases(live) == []   # 7h idle: only the 48h untouched rule may release now
+
+
+def test_the_scan_retries_queued_box_settles_and_says_what_happened(monkeypatch, tmp_path):
+    bb = _box_scan_state(monkeypatch, tmp_path)
+    import run_ticket
+    calls = []
+    monkeypatch.setattr(run_ticket, "settle", lambda n, o, f, **k: calls.append(n) or dict(o))
+    assert tp._retry_box_settles() == "none pending"
+    bb._queue_settle(961, {"raised": False}, [], repo=tp.REPO, run_id="abc123", claim_label=bb.CLAIM_LABEL)
+    assert tp._retry_box_settles() == "1 settled" and calls == [961]
+    bb._queue_settle(962, {"raised": False}, [], repo=tp.REPO, run_id="abc124", claim_label=bb.CLAIM_LABEL)
+    def refused(*a, **k):
+        raise RuntimeError("gh-gate: cooldown")
+    monkeypatch.setattr(run_ticket, "settle", refused)
+    assert tp._retry_box_settles() == "1 retry failed"
+    import fcntl
+    with open(bb.SETTLE_QUEUE_DIR / bb.SETTLE_LOCK_NAME, "a+") as fh:
+        fcntl.flock(fh, fcntl.LOCK_EX)
+        assert tp._retry_box_settles() == "another scan is retrying them"
+    monkeypatch.setattr(bb, "retry_pending_settles", lambda: 1 / 0)
+    assert tp._retry_box_settles().startswith("skipped")

@@ -1,0 +1,11 @@
+1. `lib/box_build.py`: add `SETTLE_QUEUE_DIR` constant; add `_queue_settle()` (best-effort, never raises); call it from `run()`'s existing settle-exception branch, and add `settle_error` to the `entry` dict before `_append_log(entry)`.
+2. `lib/box_build.py`: add `pending_settles()` (reads/validates queue dir) and `active_tickets()` (union of `running()` + `pending_settles()`, keyed by `(repo, ticket)`).
+3. `lib/box_build.py`: add `retry_pending_settles()` — per-entry `flock`, calls `settle`, removes the file and logs on success, rewrites with the new error/attempt count on failure, skips a locked entry; never raises.
+4. `lib/tests/test_box_build.py`: extend the `isolated` fixture to monkeypatch `SETTLE_QUEUE_DIR` alongside the existing paths; add tests 1-8 above.
+5. `lib/cleanup_sweep.py`: add `BOX_CLAIM_GRACE_HOURS` constant; extend `find_stale_claims()` with an injectable `box_active` parameter and the box-specific branch (grace window, then bypass the normal threshold when not in `box_active()`); thread `box_active` through `sweep_stale_claims()`.
+6. `lib/tests/test_cleanup_sweep.py`: add tests 9-13 above.
+7. `lib/ticket_pipeline.py`: add `_retry_box_settles()` (same try/except shape as `_owner_decisions`/`_parked`), call `box_build.retry_pending_settles()`; wire it into `_scan()`'s `if not dry_run:` side-step block next to "Owner decisions"/"Parked choices".
+8. `lib/device_status.py`: add `_default_box_tickets()` (lazy `import box_build`, maps `running()` records to `{id, label, started_at}`); after building `out` in `device_statuses()`, merge the box device's row with these tickets (append, don't replace, any existing host-job tickets); accept an injectable `box_tickets` param for tests.
+9. `lib/tests/test_device_status.py`: add tests 14-18 above.
+10. Run the full Python suite (`lib/tests/test_box_build.py`, `test_cleanup_sweep.py`, `test_device_status.py`, `test_ticket_pipeline.py`, `test_running_tickets.py`) plus the dashboard JS suite, to confirm no regression per `feedback-full-suites-before-hand-merge`.
+11. Apply the owner's answer to the `retry-cap` decision once given; if B or C, add the escalation path to `retry_pending_settles()` and its tests before merging.
