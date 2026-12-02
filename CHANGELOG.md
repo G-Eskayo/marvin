@@ -1,5 +1,7 @@
 # Changelog
 
+- Finished runs move their worktree off the Mac: backup to GitHub, output to MARVIN-Cold, worktree removed ([#1483](https://github.com/G-Eskayo/marvin/pull/1483))
+
 - PR images 404 on pipeline branches: the '#' in the branch name isn't encoded in the image URL ([#1478](https://github.com/G-Eskayo/marvin/pull/1478))
 
 - Dispatch settings: a partial 'set' wipes every field it doesn't name ([#1477](https://github.com/G-Eskayo/marvin/pull/1477))
