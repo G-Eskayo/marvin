@@ -25,8 +25,24 @@ function miniBanner(source, errors) {
   return { tone: source.state === 'missing' ? 'red' : 'amber', text: source.text }
 }
 
+// Hybrid feed states: fresh from feed, or fell back to direct GitHub. Show the source but no alert for direct fallback.
+function hybridBanner(source, errors) {
+  if (source?.from === 'hybrid-feed' && source?.state === 'fresh' && !errors.length) {
+    const ageMin = source.ageMs ? Math.round(source.ageMs / 60_000) : '?'
+    return { tone: 'info', text: `Using cached Mini feed, ${ageMin} min old.` }
+  }
+  if (source?.from === 'direct' && !errors.length) {
+    return null
+  }
+  return null
+}
+
 export function prFetchBanner({ errors = [], projects = 0, lastGoodAt = null, source = null } = {}, now = Date.now()) {
   if (source?.from === 'mini') return miniBanner(source, errors)
+  if (source?.from === 'hybrid-feed' || source?.from === 'direct') {
+    const hybrid = hybridBanner(source, errors)
+    if (hybrid) return hybrid
+  }
   if (!errors.length) return null
   const causes = [...new Set(errors.map((e) => plainCause(e.message)))].join('; ')
   const all = projects > 0 && errors.length >= projects

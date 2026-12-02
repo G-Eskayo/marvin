@@ -11,6 +11,7 @@ import { copyRoute, COPY_NAMES } from '../webhook-server/copy_route.js'
 const dir = mkdtempSync(join(tmpdir(), 'copy-'))
 const paths = Object.fromEntries(COPY_NAMES.map((n) => [n, join(dir, `${n}.json`)]))
 writeFileSync(paths['health-status'], JSON.stringify({ host: 'mac-mini-1', generated_at: '2026-11-10T12:00:00Z', tolerance_s: 1200, checks: [] }))
+writeFileSync(paths['github-feed'], JSON.stringify({ version: 1, host: 'mac-mini-1', alive_at: Date.now(), repos: { 'G-Eskayo/marvin': { prs: { at: Date.now(), value: [] }, board: { at: Date.now(), value: { issues: [], prs: [], holdComments: {} } } } } }))
 
 function call({ method = 'GET', url, ip = '100.101.1.2', maxBytes } = {}) {
   const res = { status: null, headers: null, body: null, writeHead(s, h) { this.status = s; this.headers = h; return this }, end(b) { this.body = b; return this } }
@@ -69,5 +70,20 @@ describe('GET /copy/<name>', () => {
   it('leaves every other URL to the other routes', () => {
     expect(call({ url: '/approve' }).handled).toBe(false)
     expect(call({ url: '/copycat' }).handled).toBe(false)
+  })
+
+  it('github-feed follows the same rules as other named copies (ADR 0063)', () => {
+    // fresh copy is served
+    const r = call({ url: '/copy/github-feed' })
+    expect(r.status).toBe(200)
+    expect(JSON.parse(r.body)).toMatchObject({ version: 1, host: 'mac-mini-1' })
+
+    // malformed json is 502, never echoed
+    writeFileSync(paths['github-feed'], 'malformed json <script>')
+    expect(call({ url: '/copy/github-feed' }).status).toBe(502)
+
+    // oversized file is 413
+    writeFileSync(paths['github-feed'], JSON.stringify({ version: 1, repos: { x: { y: 'z'.repeat(10000) } } }))
+    expect(call({ url: '/copy/github-feed', maxBytes: 100 }).status).toBe(413)
   })
 })

@@ -173,10 +173,10 @@ import { allowedRoots } from './show.js'
 import { createBoundsStore } from './show_bounds.js'
 import { readFileForView, fileFromBuffer } from './outbox.js'
 import { resolveLocalClone } from './docs_local.js'
-import { resolveServiceDefaults, resolveDeviceId, peerHosts, primaryDeviceId } from './device_identity.js'
+import { resolveServiceDefaults, resolveDeviceId, peerHosts, primaryDeviceId, isPrimaryHost } from './device_identity.js'
 import { createHelpersReader } from './chat_helpers.js'
 import { createChatsReader, createChatSender } from './chat_tabs.js'
-import { isPullOnlyNode, createFeedSource, feedOnlyGh, readNetworkRegistry, assertActsHere as assertPullOnlyActs, canMergeHere, withReadOnlyReason } from './github_feed.js'
+import { isPullOnlyNode, createFeedSource, feedOnlyGh, readNetworkRegistry, assertActsHere as assertPullOnlyActs, canMergeHere, withReadOnlyReason, extractOpenPrs, extractBoard, extractReadAt, FEED_PATH, FeedError } from './github_feed.js'
 import { createAccounts } from './accounts.js'
 import { createAlerts } from './alerts.js'
 import { createLoops } from './loops.js'
@@ -200,6 +200,42 @@ const pullOnly = isPullOnlyNode({ deviceId: resolveDeviceId(), registry: readNet
 const githubFeed = pullOnly ? createFeedSource() : null
 // Every `gh` this process runs, as its stdout.
 const ghOut = pullOnly ? feedOnlyGh : async (args, opts) => (await execFileAsync('gh', args, opts)).stdout
+
+// Hybrid feed: on a Mac that isn't the primary producer, try to read from the peer copy (Mini's feed) with 300s tolerance,
+// then fall back to direct GitHub API calls if the feed is stale or missing. The peer copy is cached for 60s.
+const hybridFeed = !pullOnly && !isPrimaryHost()
+async function tryHybridFeed(repo, op, fallback) {
+  if (!hybridFeed) {
+    const result = await fallback()
+    return { result, source: { from: 'direct', state: 'direct' } }
+  }
+  let feedState = 'direct' // default fallback state
+  try {
+    const stamped = await peerCopies.read('github-feed', FEED_PATH, { defaultToleranceS: 300 })
+    // Track why we're falling back: stale vs unreachable vs missing-repo
+    if (stamped.stale) feedState = 'stale-fallback'
+    else if (stamped.producerUnreachable) feedState = 'unreachable-fallback'
+    else if (!stamped.value?.repos?.[repo]) feedState = 'stale-fallback' // repo missing from otherwise-fresh feed
+
+    if (!stamped.stale && stamped.value?.repos?.[repo]) {
+      const feed = stamped.value
+      const source = { from: 'hybrid-feed', state: 'fresh', ageMs: (stamped.ageS || 0) * 1000, host: stamped.host }
+      try {
+        const result = op(feed)
+        return { result, source }
+      } catch (e) {
+        if (e instanceof FeedError) {
+          throw new Error(`Feed error: ${e.message}`)
+        }
+        throw e
+      }
+    }
+  } catch {
+    // Fall through to the fallback below if feed is unavailable or throws
+  }
+  const result = await fallback()
+  return { result, source: { from: 'direct', state: feedState } }
+}
 
 adoptLoginShellPath()
 adoptSharedGhToken()
@@ -249,16 +285,36 @@ function githubChanged(source) {
 // Every registered project's open PRs (MR Review spans projects; only marvin's can be merged from
 // here -- see mr_repos.js). A failing repo is logged and skipped, never fatal to the list. Each repo's list comes
 // from memory unless that repo changed, so the status dot (every 2 min) and the MR list cost nothing while idle.
-// A full listing also answers a light one. `fresh` (a merge) re-reads every repo.
+// A full listing also answers a light one. `fresh` (a merge) re-reads every repo; when fresh, skip the feed.
 async function fetchOpenPrs(light, fresh = false) {
   if (githubFeed) return fetchOpenPrsFromMini(light)
-  const perRepo = (repo) => {
+  const perRepoSources = new Map()
+  const perRepo = async (repo) => {
+    let result, source
+    // When fresh=true (post-merge re-read), skip the feed and read directly from GitHub to get the latest state.
+    if (hybridFeed && !fresh) {
+      try {
+        const fh = await tryHybridFeed(repo, (feed) => extractOpenPrs(feed, repo, { light }), () => null)
+        if (fh.result) {
+          perRepoSources.set(repo, fh.source)
+          return fh.result
+        }
+      } catch {
+        // Fall through to direct GitHub call below
+      }
+    }
     const full = () => githubState.get('prs', repo, () => ghListOpenPrs(false)(repo), { fresh })
-    if (!light) return full()
-    return githubState.get('prs-light', repo, () => ghListOpenPrs(true)(repo), { fresh })
+    result = light ? githubState.get('prs-light', repo, () => ghListOpenPrs(true)(repo), { fresh }) : full()
+    perRepoSources.set(repo, { from: 'direct', state: 'direct' })
+    return result
   }
   const repos = readRegistry().map((b) => b.repo)
-  const listed = await listOpenPrsAcrossRepos(repos, perRepo, { listedAt: (repo) => githubState.fetchedAt(light ? 'prs-light' : 'prs', repo) })
+  const now = Date.now()
+  const listed = await listOpenPrsAcrossRepos(repos, perRepo, { listedAt: (repo) => {
+    const src = perRepoSources.get(repo)
+    // Feed-served repos: calculate read time from age; direct reads use githubState
+    return src?.from === 'hybrid-feed' && src.ageMs ? (now - src.ageMs) : githubState.fetchedAt(light ? 'prs-light' : 'prs', repo)
+  } })
   const errors = listed.errors
   // A merge running here whose PR is no longer in its repo's open list (and that repo was read fine) was closed or
   // merged elsewhere: ask GitHub about just those (marvin#568).
@@ -276,9 +332,13 @@ async function fetchOpenPrs(light, fresh = false) {
     appendError({ source: 'dashboard:mr:list', message: `could not list PRs for ${e.repo}`, raw: e.message })
   }
   // #422: what the Open list is built from, so it can say "couldn't reach GitHub" instead of looking empty.
-  const stale = githubState.failing(light ? 'prs-light' : 'prs').filter((f) => !errors.some((e) => e.repo === f.repo))
+  // Feed-served repos shouldn't report old failures: if the feed has fresh data, it's not failing.
+  const feedServedRepos = new Set([...perRepoSources.entries()].filter(([, s]) => s.from === 'hybrid-feed').map(([repo]) => repo))
+  const stale = githubState.failing(light ? 'prs-light' : 'prs').filter((f) => !errors.some((e) => e.repo === f.repo) && !feedServedRepos.has(f.repo))
   const all = [...errors.map((e) => ({ repo: e.repo, message: e.message })), ...stale]
-  prFetch = { errors: all, projects: repos.length, lastGoodAt: all.length ? prFetch.lastGoodAt : Date.now() }
+  // Per-repo sources: use the first feed source if any repo came from feed, else all were direct.
+  const sourceFromFeed = [...perRepoSources.values()].find((s) => s.from === 'hybrid-feed')
+  prFetch = { errors: all, projects: repos.length, lastGoodAt: all.length ? prFetch.lastGoodAt : Date.now(), ...(sourceFromFeed && { source: sourceFromFeed, sourcesByRepo: Object.fromEntries(perRepoSources) }) }
   return prs
 }
 let prFetch = { errors: [], projects: 0, lastGoodAt: null }
@@ -329,6 +389,18 @@ async function ghIssueView(issueNumber, repo = MARVIN_REPO) {
 // Raw tickets + PRs per repo, shared by the board view and the relation index: from memory until that repo changes.
 function getBoardData(repo, gh) {
   if (githubFeed) return Promise.resolve().then(() => githubFeed.board(repo))
+  if (hybridFeed) {
+    return githubState.get('board', repo, async () => {
+      try {
+        // Pass a no-op fallback to tryHybridFeed; handle fallback once here, not twice.
+        const { result, source } = await tryHybridFeed(repo, (feed) => extractBoard(feed, repo), async () => { throw new Error('feed-not-available') })
+        return result
+      } catch {
+        // Single fallback: if feed failed or threw, read directly from GitHub.
+        return fetchBoardData(repo, gh)
+      }
+    })
+  }
   return githubState.get('board', repo, () => fetchBoardData(repo, gh))
 }
 

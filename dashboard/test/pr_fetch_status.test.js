@@ -61,3 +61,63 @@ describe('reviewDotStatus', () => {
     expect(result.note).toMatch(/Couldn't read.*nourished/)
   })
 })
+
+describe('hybrid feed banner (marvin#1466)', () => {
+  const now = Date.now()
+
+  it('fresh hybrid-feed source with no errors renders quiet info banner', () => {
+    const result = prFetchBanner({
+      errors: [],
+      projects: 2,
+      source: { from: 'hybrid-feed', state: 'fresh', ageMs: 120_000 }
+    }, now)
+    expect(result).toMatchObject({ tone: 'info' })
+    expect(result.text).toMatch(/cached Mini feed.*2 min/)
+  })
+
+  it('direct fallback source with no errors renders no banner', () => {
+    const result = prFetchBanner({
+      errors: [],
+      projects: 2,
+      source: { from: 'direct', state: 'direct' }
+    }, now)
+    expect(result).toBeNull()
+  })
+
+  it('direct source with errors renders error banner as before', () => {
+    const result = prFetchBanner({
+      errors: [{ repo: 'G-Eskayo/marvin', message: 'HTTP 403: rate limited' }],
+      projects: 1,
+      source: { from: 'direct', state: 'direct' }
+    }, now)
+    expect(result).toMatchObject({ tone: 'red' })
+    expect(result.text).toMatch(/rate limit/)
+  })
+
+  it('hybrid-feed source with errors shows as amber (some repos missing from feed)', () => {
+    const result = prFetchBanner({
+      errors: [{ repo: 'G-Eskayo/other', message: 'some error' }],
+      projects: 2,
+      source: { from: 'hybrid-feed', state: 'fresh' }
+    }, now)
+    expect(result?.tone).toBe('amber')
+  })
+
+  it('mini source (pull-only box) still renders unchanged', () => {
+    const result = prFetchBanner({
+      errors: [],
+      projects: 1,
+      source: { from: 'mini', state: 'fresh', text: 'Read from the Mini, 2 min ago.' }
+    }, now)
+    expect(result).toMatchObject({ tone: 'info', text: 'Read from the Mini, 2 min ago.' })
+  })
+
+  it('no source (plain Mac, old code path) still renders unchanged', () => {
+    const result = prFetchBanner({
+      errors: [],
+      projects: 2
+    }, now)
+    expect(result).toBeNull()
+  })
+})
+

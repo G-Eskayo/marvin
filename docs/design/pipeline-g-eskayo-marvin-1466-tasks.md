@@ -1,0 +1,10 @@
+1. Pick **feed-transport** (Decision above); this plan proceeds assuming A, flag if B is chosen so step 4/6 change.
+2. `dashboard/electron/main/github_feed.js`: extract the pure entry/openPrs/board-extraction logic out of `createFeedSource`'s closure into standalone functions operating on a feed object; make `createFeedSource` a thin wrapper over them (box's behavior byte-for-byte unchanged, test 1 proves it).
+3. `dashboard/webhook-server/copy_route.js`: add `github-feed` → `~/.claude/logs/github-feed.json` to `COPY_NAMES`/`COPY_PATHS` (test 2).
+4. `dashboard/electron/main/index.js`: add `hybridFeed = !pullOnly && !isPrimaryHost()`; build the per-repo feed-or-direct callback (feed entry if fresh and present, else the existing direct `ghListOpenPrs`/`githubState` path) for both `fetchOpenPrs` and `getBoardData`; thread through `peerCopies.read('github-feed', FEED_PATH, { defaultToleranceS: 300 })` once per call, cached by `peer_copy.js`'s existing 60 s window (test 3, 5, 7).
+5. Extend `prFetch`'s status shape with the new source states (fresh-via-feed / stale-fell-back / unreachable-fell-back) so the renderer can tell them apart.
+6. `dashboard/src/lib/pr_fetch_status.js`: add the hybrid banner states alongside the existing `miniBanner` (test 4).
+7. Confirm `WorkshopTab.jsx`/`workshop_feed.js` need no code change — the hybrid source flows through the same `readSources`/saved-state path already (test 6); if a gap turns up, fix there rather than adding a parallel mechanism.
+8. `CONTEXT.md`'s "Stamped copies" section: add `github-feed.json` as the fifth name in the enumerated list, and note the new non-producer/non-pull-only ("hybrid") read role next to the existing pull-only description.
+9. Run the full test suite (dashboard + Python) before marking done, per the merge-gate/hand-merge rule.
+10. Verify live on the laptop with `gh-calls.jsonl`: Mini feed fresh → 0 direct PR/board calls from this process; stop the Mini (or force staleness) → exactly the expected per-repo direct fallback, labelled in the UI.

@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest'
 import { mkdtempSync, writeFileSync, utimesSync, rmSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
-import { isPullOnlyNode, readFeed, feedAge, feedStatus, createFeedSource, feedOnlyGh, FeedError, STALE_MS } from '../electron/main/github_feed.js'
+import { isPullOnlyNode, readFeed, feedAge, feedStatus, createFeedSource, feedOnlyGh, FeedError, STALE_MS, extractOpenPrs, extractBoard, extractReadAt, extractFeedEntry } from '../electron/main/github_feed.js'
 import { plainCause, prFetchBanner } from '../src/lib/pr_fetch_status.js'
 
 const MIN = 60_000
@@ -214,5 +214,70 @@ describe('box cards say why there is no Approve', () => {
     const { readFileSync } = await import('fs')
     const src = readFileSync(new URL('../electron/main/index.js', import.meta.url), 'utf-8')
     expect(src).toMatch(/if \(!fixturePrs && !pullOnly\) listOpenPrs\(\)\.then\(\(prs\) => stackRetarget\.check\(prs\)\)/)
+  })
+})
+
+describe('pure feed extraction functions (refactored from createFeedSource)', () => {
+  const now = 1_800_000_000_000
+  const feed = goodFeed(now)
+
+  it('extractFeedEntry returns the full entry with at and value', () => {
+    const entry = extractFeedEntry(feed, REPO, 'prs')
+    expect(entry.at).toBe(now - 30 * MIN)
+    expect(Array.isArray(entry.value)).toBe(true)
+    expect(entry.value).toHaveLength(2)
+  })
+
+  it('extractOpenPrs returns the full or light PR list from a feed object', () => {
+    const full = extractOpenPrs(feed, REPO)
+    expect(full).toHaveLength(2)
+    expect(full[0].number).toBe(1)
+
+    const light = extractOpenPrs(feed, REPO, { light: true })
+    expect(light).toHaveLength(2)
+    expect(light[0]).toEqual({ number: 1, title: 'PR 1', url: `https://github.com/${REPO}/pull/1` })
+    expect(light[0].body).toBeUndefined()
+  })
+
+  it('extractBoard returns the board with issues, prs, and holdComments', () => {
+    const board = extractBoard(feed, REPO)
+    expect(board.issues).toEqual([{ number: 5 }])
+    expect(board.prs).toEqual([])
+    expect(board.holdComments).toEqual({})
+  })
+
+  it('extractReadAt returns the read timestamp for a repo/kind', () => {
+    const at = extractReadAt(feed, REPO, 'prs')
+    expect(at).toBe(now - 30 * MIN)
+
+    const boardAt = extractReadAt(feed, REPO, 'board')
+    expect(boardAt).toBe(now - 30 * MIN)
+
+    const unknown = extractReadAt(feed, REPO, 'unknown')
+    expect(unknown).toBeNull()
+  })
+
+  it('missing repo throws FeedError naming it', () => {
+    expect(() => extractOpenPrs(feed, 'G-Eskayo/other')).toThrow(FeedError)
+    expect(() => extractOpenPrs(feed, 'G-Eskayo/other')).toThrow(/G-Eskayo\/other isn't in the Mini's GitHub feed/)
+  })
+
+  it('wrong-shaped PR list throws FeedError', () => {
+    const bad = goodFeed(now)
+    bad.repos[REPO].prs.value = { oops: 1 }
+    expect(() => extractOpenPrs(bad, REPO)).toThrow(FeedError)
+    expect(() => extractOpenPrs(bad, REPO)).toThrow(/PR list in the Mini's feed is unreadable/)
+  })
+
+  it('wrong-shaped board throws FeedError', () => {
+    const bad = goodFeed(now)
+    bad.repos[REPO].board.value = { prs: [] }
+    expect(() => extractBoard(bad, REPO)).toThrow(FeedError)
+    expect(() => extractBoard(bad, REPO)).toThrow(/board in the Mini's feed is unreadable/)
+  })
+
+  it('malformed feed structure (missing repos) throws FeedError', () => {
+    expect(() => extractOpenPrs({ version: 1 }, REPO)).toThrow(FeedError)
+    expect(() => extractOpenPrs({ version: 1, repos: null }, REPO)).toThrow(FeedError)
   })
 })

@@ -103,6 +103,34 @@ export function feedStatus(got, now = Date.now()) {
 
 const LIGHT = ['number', 'title', 'url']
 
+// Pure feed extraction: get a feed entry. Throws FeedError if repo/kind is missing or malformed.
+export function extractFeedEntry(feed, repo, kind) {
+  if (!isObj(feed) || !isObj(feed.repos)) throw new FeedError('Feed structure is invalid.')
+  const e = feed.repos[repo]?.[kind]
+  if (!isObj(e) || e.value == null) throw new FeedError(`${repo} isn't in the Mini's GitHub feed yet.`)
+  return e
+}
+
+// Pure feed extraction: get open PRs from a feed object.
+export function extractOpenPrs(feed, repo, { light = false } = {}) {
+  const e = extractFeedEntry(feed, repo, 'prs')
+  if (!Array.isArray(e.value)) throw new FeedError(`${repo}'s PR list in the Mini's feed is unreadable.`)
+  return light ? e.value.map((p) => Object.fromEntries(LIGHT.map((f) => [f, p?.[f]]))) : e.value
+}
+
+// Pure feed extraction: get board from a feed object.
+export function extractBoard(feed, repo) {
+  const v = extractFeedEntry(feed, repo, 'board').value
+  if (!isObj(v) || !Array.isArray(v.issues) || !Array.isArray(v.prs)) throw new FeedError(`${repo}'s board in the Mini's feed is unreadable.`)
+  return { issues: v.issues, prs: v.prs, holdComments: isObj(v.holdComments) ? v.holdComments : {} }
+}
+
+// Pure feed extraction: get readAt time from a feed object.
+export function extractReadAt(feed, repo, kind = 'prs') {
+  const at = feed?.repos?.[repo]?.[kind]?.at
+  return Number.isFinite(at) ? at : null
+}
+
 // The box's answers. Reads the copy at most once per change of its mtime (O(size of the feed) per change, O(1) else).
 export function createFeedSource({ path = FEED_PATH, now = Date.now, read, mtime } = {}) {
   const opts = { ...(read && { read }), ...(mtime && { mtime }) }
@@ -124,9 +152,7 @@ export function createFeedSource({ path = FEED_PATH, now = Date.now, read, mtime
   const entry = (repo, kind) => {
     const got = current()
     if (!got.feed) throw new FeedError(feedStatus(got, now()).text)
-    const e = got.feed.repos[repo]?.[kind]
-    if (!isObj(e) || e.value == null) throw new FeedError(`${repo} isn't in the Mini's GitHub feed yet.`)
-    return e
+    return extractFeedEntry(got.feed, repo, kind)
   }
   return {
     // `gh pr list --json ...` as the Mini read it; the light form is the same list cut to number, title, url.

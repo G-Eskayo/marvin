@@ -84,4 +84,24 @@ describe('peer copies', () => {
     const c = await peers.read('ticket-agent-proposals', join(dir, 'none.json'), { defaultToleranceS: 7200 })
     expect(c).toMatchObject({ from: 'producer', host: 'mac-mini-1' })
   })
+
+  it('github-feed follows the same hostile-reply rules as other copies (marvin#1466)', async () => {
+    writeFileSync(local, JSON.stringify(stamp('2026-10-29T12:00:00Z', 'macbook-pro-1')))
+
+    // github-feed is added to COPY_NAMES and uses the same read() path
+    const { peers: peers1 } = make({ fetchCopy: () => null })
+    const c1 = await peers1.read('github-feed', local, { defaultToleranceS: 300 })
+    expect(c1.from).toBe('local')
+    expect(c1.stale).toBe(true)
+
+    // malformed reply (array instead of object)
+    const { peers: peers2 } = make({ fetchCopy: () => [1, 2, 3] })
+    const c2 = await peers2.read('github-feed', local, { defaultToleranceS: 300 })
+    expect(c2.from).toBe('local')
+
+    // malformed reply (no generated_at)
+    const { peers: peers3 } = make({ fetchCopy: () => ({ host: 'mini', repos: {} }) })
+    const c3 = await peers3.read('github-feed', local, { defaultToleranceS: 300 })
+    expect(c3.from).toBe('local')
+  })
 })

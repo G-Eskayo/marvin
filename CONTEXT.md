@@ -2083,7 +2083,7 @@ runs no merge or test of its own and its memory is normal).
 - **Stamp**: the flat envelope every per-Mac file carries on its own JSON object, copied from the github feed:
   `host` (registry id), `hardware_uuid` (survives a rename), `generated_at`, `alive_at` (the producer saying "still
   current"), `tolerance_s`. Flat, so a reader that predates it keeps working on the other Mac mid-rollout. On
-  `health-status.json`, `ticket-agent-proposals.json`, `dispatch-state.json` and `boards/registry.json`.
+  `health-status.json`, `ticket-agent-proposals.json`, `dispatch-state.json`, `boards/registry.json`, and `github-feed.json`.
 - **Copy**: what `lib/stamped.py` / `dashboard/electron/main/stamped.js` return: the value plus host, age (this Mac's
   clock, from the newer of generated_at/alive_at, never negative) and **stale** (age past `tolerance_s`; exactly at it
   is not). No stamp is **legacy** (dated by its own generated_at or mtime); no file is **missing**. Every reader goes
@@ -2091,6 +2091,9 @@ runs no merge or test of its own and its memory is normal).
 - **Producer**: the Mac that made a copy. A non-producing Mac shows the producer's live copy, labelled "<Mac>, as of
   N min ago" (Gil's decision); a stale copy is never shown as current. The board registry is derived on read: a repo
   whose profile is `archived` is left out by `list_boards()`, so a Mac that doesn't scan agrees with the one that does.
+- **Hybrid feed** (github-feed.json only): on a non-primary Mac, the dashboard reads the Mini's cached feed (via peer copy,
+  300s tolerance) for open PRs and boards, falling back to direct GitHub calls if the feed is stale or missing. Pull-only
+  nodes always use the feed; primary nodes always use direct GitHub calls.
 
 ## Loops (ADR 0083, marvin#1123, 2026-11-04)
 

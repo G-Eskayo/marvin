@@ -101,3 +101,29 @@ describe('canMergeFromDashboard with opted-in projects', () => {
     expect(out.map((p) => p.canMerge)).toEqual([true, false])
   })
 })
+
+describe('listOpenPrsAcrossRepos with hybrid feed (marvin#1466)', () => {
+  it('hybrid per-repo callback (feed-or-direct) composes with the existing list mechanism', async () => {
+    // Simulates a per-repo callback that falls back from feed to direct
+    const perRepoHybrid = vi.fn(async (repo) => {
+      if (repo === MARVIN_REPO) return [{ number: 1, title: 'feed-sourced', url: 'u1', body: '' }]
+      return [{ number: 2, title: 'direct-fallback', url: 'u2', body: '' }]
+    })
+
+    const { prs, errors } = await listOpenPrsAcrossRepos(['G-Eskayo/other'], perRepoHybrid)
+    expect(prs.map((p) => [p.repo, p.number])).toEqual([[MARVIN_REPO, 1], ['G-Eskayo/other', 2]])
+    expect(errors).toEqual([])
+  })
+
+  it('one repo outage still never hides another repo (feed fresh for one, stale for another)', async () => {
+    const perRepoHybrid = async (repo) => {
+      if (repo === 'o/stale') throw new Error('feed stale, direct-gh also failed: HTTP 429')
+      return [{ number: 1, title: 't', url: 'u', body: '' }]
+    }
+
+    const { prs, errors } = await listOpenPrsAcrossRepos(['o/stale', 'o/good'], perRepoHybrid)
+    expect(prs.map((p) => p.repo)).toEqual([MARVIN_REPO, 'o/good'])
+    expect(errors).toEqual([{ repo: 'o/stale', message: 'feed stale, direct-gh also failed: HTTP 429' }])
+  })
+})
+
