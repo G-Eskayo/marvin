@@ -97,17 +97,13 @@ class TestRunColonyGate:
         def mock_load_correlated_from_chroma():
             return []
 
-        # Mock the marvin_launcher.launch to return content
-        def mock_launch(*args, **kwargs):
-            class Result:
-                exit_code = 0
-                text = "# New research digest\n\nThis should not overwrite existing content."
-                stderr = ""
-            return Result()
+        # Mock the _run_synthesis to return content
+        def mock_synthesis(prompt):
+            return "# New research digest\n\nThis should not overwrite existing content.", "claude", False, False
 
         monkeypatch.setattr("research_digest.load_today_cache", mock_load_today_cache)
         monkeypatch.setattr("research_digest.load_correlated_from_chroma", mock_load_correlated_from_chroma)
-        monkeypatch.setattr("research_digest.marvin_launcher.launch", mock_launch)
+        monkeypatch.setattr("research_digest._run_synthesis", mock_synthesis)
 
         # Run generate
         result = research_digest.generate()
@@ -184,7 +180,7 @@ class TestResearchDigestErrorHandling:
         assert "no items fetched" in notify_calls[0][1]
 
     def test_claude_exception_notifies_and_returns_none(self, tmp_path, monkeypatch):
-        """When claude call raises exception, notify and return None."""
+        """When synthesis call raises exception, notify and return None."""
         import research_digest
 
         cache_dir = tmp_path / "research-feed"
@@ -197,10 +193,10 @@ class TestResearchDigestErrorHandling:
                            lambda: [{"title": "item1", "url": "http://example.com", "source": "test"}])
         monkeypatch.setattr("research_digest.load_correlated_from_chroma", lambda: [])
 
-        # Mock marvin_launcher to raise exception
-        def mock_launch(*args, **kwargs):
+        # Mock _run_synthesis to raise exception
+        def mock_synthesis(*args, **kwargs):
             raise RuntimeError("Connection timeout")
-        monkeypatch.setattr("research_digest.marvin_launcher.launch", mock_launch)
+        monkeypatch.setattr("research_digest._run_synthesis", mock_synthesis)
 
         # Track notify calls
         notify_calls = []
@@ -213,12 +209,13 @@ class TestResearchDigestErrorHandling:
         assert result is None
         assert len(notify_calls) == 1
         assert notify_calls[0][0] == "MARVIN research-colony failed"
-        assert "claude call failed" in notify_calls[0][1]
+        assert "synthesis call failed" in notify_calls[0][1]
         assert "Connection timeout" in notify_calls[0][1]
 
     def test_claude_bad_exit_code_notifies_and_returns_none(self, tmp_path, monkeypatch):
-        """When claude call returns bad exit code, notify and return None."""
+        """When Claude synthesis returns bad exit code, notify and return None."""
         import research_digest
+        import marvin_launcher
 
         cache_dir = tmp_path / "research-feed"
         digest_dir = tmp_path / "research-digest"
@@ -230,13 +227,10 @@ class TestResearchDigestErrorHandling:
                            lambda: [{"title": "item1", "url": "http://example.com", "source": "test"}])
         monkeypatch.setattr("research_digest.load_correlated_from_chroma", lambda: [])
 
-        # Mock marvin_launcher to return bad exit code
+        # Mock marvin_launcher.launch to return bad exit code (which _run_synthesis_claude will convert to RuntimeError)
         def mock_launch(*args, **kwargs):
-            class Result:
-                exit_code = 1
-                text = ""
-                stderr = "Model error occurred"
-            return Result()
+            return marvin_launcher.LaunchResult(text="", cost_usd=0.0, exit_code=1,
+                                               stderr="Model returned an error")
         monkeypatch.setattr("research_digest.marvin_launcher.launch", mock_launch)
 
         # Track notify calls
@@ -250,7 +244,8 @@ class TestResearchDigestErrorHandling:
         assert result is None
         assert len(notify_calls) == 1
         assert notify_calls[0][0] == "MARVIN research-colony failed"
-        assert "claude call failed" in notify_calls[0][1]
+        assert "synthesis call failed" in notify_calls[0][1]
+        assert "Model returned an error" in notify_calls[0][1]
 
     def test_claude_empty_text_notifies_and_returns_none(self, tmp_path, monkeypatch):
         """When claude call returns empty text, notify and return None."""
@@ -378,14 +373,10 @@ class TestCorrelatedParameter:
             {"title": "provided_item2", "url": "http://provided2.com", "source": "provided"}
         ]
 
-        # Mock marvin_launcher to return success
-        def mock_launch(*args, **kwargs):
-            class Result:
-                exit_code = 0
-                text = "# Test digest\n\nTest content."
-                stderr = ""
-            return Result()
-        monkeypatch.setattr("research_digest.marvin_launcher.launch", mock_launch)
+        # Mock _run_synthesis to return success
+        def mock_synthesis(prompt):
+            return "# Test digest\n\nTest content.", "claude", False, False
+        monkeypatch.setattr("research_digest._run_synthesis", mock_synthesis)
 
         # Call generate with provided correlated
         result = research_digest.generate(correlated=provided_correlated)
@@ -415,14 +406,10 @@ class TestCorrelatedParameter:
             return [{"title": "chroma_item", "url": "http://chroma.com", "source": "chroma"}]
         monkeypatch.setattr("research_digest.load_correlated_from_chroma", mock_load_correlated)
 
-        # Mock marvin_launcher to return success
-        def mock_launch(*args, **kwargs):
-            class Result:
-                exit_code = 0
-                text = "# Test digest\n\nTest content."
-                stderr = ""
-            return Result()
-        monkeypatch.setattr("research_digest.marvin_launcher.launch", mock_launch)
+        # Mock _run_synthesis to return success
+        def mock_synthesis(prompt):
+            return "# Test digest\n\nTest content.", "claude", False, False
+        monkeypatch.setattr("research_digest._run_synthesis", mock_synthesis)
 
         # Call generate with None (explicit)
         result = research_digest.generate(correlated=None)
@@ -452,14 +439,10 @@ class TestCorrelatedParameter:
             return [{"title": "chroma_item", "url": "http://chroma.com", "source": "chroma"}]
         monkeypatch.setattr("research_digest.load_correlated_from_chroma", mock_load_correlated)
 
-        # Mock marvin_launcher to return success
-        def mock_launch(*args, **kwargs):
-            class Result:
-                exit_code = 0
-                text = "# Test digest\n\nTest content."
-                stderr = ""
-            return Result()
-        monkeypatch.setattr("research_digest.marvin_launcher.launch", mock_launch)
+        # Mock _run_synthesis to return success
+        def mock_synthesis(prompt):
+            return "# Test digest\n\nTest content.", "claude", False, False
+        monkeypatch.setattr("research_digest._run_synthesis", mock_synthesis)
 
         # Call generate with no arguments
         result = research_digest.generate()
@@ -524,14 +507,10 @@ class TestCorrelatedParameter:
             return [{"title": "chroma_item", "url": "http://chroma.com", "source": "chroma"}]
         monkeypatch.setattr("research_digest.load_correlated_from_chroma", mock_load_correlated)
 
-        # Mock marvin_launcher to return success
-        def mock_launch(*args, **kwargs):
-            class Result:
-                exit_code = 0
-                text = "# Test digest\n\nTest content."
-                stderr = ""
-            return Result()
-        monkeypatch.setattr("research_digest.marvin_launcher.launch", mock_launch)
+        # Mock _run_synthesis to return success
+        def mock_synthesis(prompt):
+            return "# Test digest\n\nTest content.", "claude", False, False
+        monkeypatch.setattr("research_digest._run_synthesis", mock_synthesis)
 
         # Call generate with empty list
         result = research_digest.generate(correlated=[])
