@@ -173,10 +173,11 @@ import { allowedRoots } from './show.js'
 import { createBoundsStore } from './show_bounds.js'
 import { readFileForView, fileFromBuffer } from './outbox.js'
 import { resolveLocalClone } from './docs_local.js'
-import { resolveServiceDefaults, resolveDeviceId, peerHosts, primaryDeviceId } from './device_identity.js'
+import { resolveServiceDefaults, resolveDeviceId, peerHosts, primaryDeviceId, isPrimaryHost, primaryHostTailscaleName } from './device_identity.js'
 import { createHelpersReader } from './chat_helpers.js'
 import { createChatsReader, createChatSender } from './chat_tabs.js'
-import { isPullOnlyNode, createFeedSource, feedOnlyGh, readNetworkRegistry, assertActsHere as assertPullOnlyActs, canMergeHere, withReadOnlyReason } from './github_feed.js'
+import { isPullOnlyNode, createFeedSource, createRemoteFeedSource, feedOnlyGh, readNetworkRegistry, assertActsHere as assertPullOnlyActs, canMergeHere, withReadOnlyReason, FALLBACK_STALE_MS } from './github_feed.js'
+import { fetchCopyFrom } from './peer_copy.js'
 import { createAccounts } from './accounts.js'
 import { createAlerts } from './alerts.js'
 import { createLoops } from './loops.js'
@@ -194,10 +195,12 @@ const loopsView = createLoops({ execFile: execFileAsync, renew: (account) => acc
 
 // marvin#954: a pull-only node (mac-mini-2012, ADR 0069) holds no GitHub credential. Its dashboard reads the open PRs
 // and boards from the Mini's feed (github_feed.js) and every other GitHub read or write here is refused in plain words,
-// so nothing on it can end in gh's login prompt. Decided once at startup: the registry changes rarely and a rebuild
-// relaunches the app.
+// so nothing on it can end in gh's login prompt. A non-producer credentialed Mac reads the same feed from the producer
+// over GET /copy/github-feed (copy_route.js), falling back to direct gh when stale. Decided once at startup: the registry
+// changes rarely and a rebuild relaunches the app.
 const pullOnly = isPullOnlyNode({ deviceId: resolveDeviceId(), registry: readNetworkRegistry() })
-const githubFeed = pullOnly ? createFeedSource() : null
+const isGithubProducer = isPrimaryHost()
+const githubFeed = pullOnly ? createFeedSource() : (!isGithubProducer ? createRemoteFeedSource({ host: primaryHostTailscaleName(), fetchCopy: fetchCopyFrom }) : null)
 // Every `gh` this process runs, as its stdout.
 const ghOut = pullOnly ? feedOnlyGh : async (args, opts) => (await execFileAsync('gh', args, opts)).stdout
 
@@ -246,13 +249,51 @@ function githubChanged(source) {
   clearCrossProjectCache()
 }
 
+// Try the feed first (for non-producer), fall back to direct gh. Only called when githubFeed exists
+// and !pullOnly. Logs fallback once per change. Does NOT call refresh() — that is done once per list
+// fetch at the top level to avoid defeating the 60s cacheMs throttle in createRemoteFeedSource.
+async function preferFeed(repo, kind, light, directFetch) {
+  try {
+    const status = await githubFeed.status?.()
+    if (status?.ageMs != null && status.ageMs <= FALLBACK_STALE_MS) {
+      // Feed is fresh: try it
+      if (kind === 'prs') {
+        return await githubFeed.openPrs(repo, { light })
+      }
+      if (kind === 'board') return await githubFeed.board(repo)
+    }
+  } catch (err) {
+    // Feed threw, will fall through to direct gh
+  }
+  // Feed stale or unavailable: fall back to direct gh, log once per change
+  const fallbackKey = `${repo}:${kind}`
+  if (lastFeedNote !== fallbackKey) {
+    lastFeedNote = fallbackKey
+    console.log(`[mr] Feed stale for ${repo}/${kind}, falling back to gh`)
+  }
+  return directFetch()
+}
+
 // Every registered project's open PRs (MR Review spans projects; only marvin's can be merged from
 // here -- see mr_repos.js). A failing repo is logged and skipped, never fatal to the list. Each repo's list comes
 // from memory unless that repo changed, so the status dot (every 2 min) and the MR list cost nothing while idle.
 // A full listing also answers a light one. `fresh` (a merge) re-reads every repo.
 async function fetchOpenPrs(light, fresh = false) {
-  if (githubFeed) return fetchOpenPrsFromMini(light)
+  if (pullOnly) return fetchOpenPrsFromMini(light)
   const perRepo = (repo) => {
+    // On fresh (after a merge), always bypass the feed and go directly to GitHub to avoid serving stale data
+    if (fresh && githubFeed && !pullOnly) {
+      const direct = () => light ? ghListOpenPrs(true)(repo) : ghListOpenPrs(false)(repo)
+      if (!light) return githubState.get('prs', repo, direct, { fresh })
+      return githubState.get('prs-light', repo, direct, { fresh })
+    }
+    if (githubFeed && !pullOnly) {
+      // Non-producer: use githubState caching with feed source, direct gh fallback
+      const feedFetch = () => preferFeed(repo, 'prs', light, () => light ? ghListOpenPrs(true)(repo) : ghListOpenPrs(false)(repo))
+      if (!light) return githubState.get('prs', repo, feedFetch, { fresh })
+      return githubState.get('prs-light', repo, feedFetch, { fresh })
+    }
+    // Producer: use normal githubState caching
     const full = () => githubState.get('prs', repo, () => ghListOpenPrs(false)(repo), { fresh })
     if (!light) return full()
     return githubState.get('prs-light', repo, () => ghListOpenPrs(true)(repo), { fresh })
@@ -328,7 +369,8 @@ async function ghIssueView(issueNumber, repo = MARVIN_REPO) {
 
 // Raw tickets + PRs per repo, shared by the board view and the relation index: from memory until that repo changes.
 function getBoardData(repo, gh) {
-  if (githubFeed) return Promise.resolve().then(() => githubFeed.board(repo))
+  if (pullOnly) return Promise.resolve().then(() => githubFeed.board(repo))
+  if (githubFeed && !pullOnly) return githubState.get('board', repo, () => preferFeed(repo, 'board', false, () => fetchBoardData(repo, gh)))
   return githubState.get('board', repo, () => fetchBoardData(repo, gh))
 }
 

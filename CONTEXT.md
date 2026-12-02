@@ -2091,6 +2091,9 @@ runs no merge or test of its own and its memory is normal).
 - **Producer**: the Mac that made a copy. A non-producing Mac shows the producer's live copy, labelled "<Mac>, as of
   N min ago" (Gil's decision); a stale copy is never shown as current. The board registry is derived on read: a repo
   whose profile is `archived` is left out by `list_boards()`, so a Mac that doesn't scan agrees with the one that does.
+- **GitHub feed copy**: `github-feed.json` is now also served over `GET /copy/github-feed` (copy_route.js) and read by
+  any non-producer, credentialed Mac (`createRemoteFeedSource`, github_feed.js) with direct `gh` as its fallback when
+  the feed is stale (older than 5 min); the pull-only box still reads its local copy (10 min stale threshold).
 
 ## Loops (ADR 0083, marvin#1123, 2026-11-04)
 

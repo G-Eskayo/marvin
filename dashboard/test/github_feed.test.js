@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest'
 import { mkdtempSync, writeFileSync, utimesSync, rmSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
-import { isPullOnlyNode, readFeed, feedAge, feedStatus, createFeedSource, feedOnlyGh, FeedError, STALE_MS } from '../electron/main/github_feed.js'
+import { isPullOnlyNode, readFeed, feedAge, feedStatus, createFeedSource, createRemoteFeedSource, feedOnlyGh, FeedError, STALE_MS, FALLBACK_STALE_MS } from '../electron/main/github_feed.js'
 import { plainCause, prFetchBanner } from '../src/lib/pr_fetch_status.js'
 
 const MIN = 60_000
@@ -214,5 +214,122 @@ describe('box cards say why there is no Approve', () => {
     const { readFileSync } = await import('fs')
     const src = readFileSync(new URL('../electron/main/index.js', import.meta.url), 'utf-8')
     expect(src).toMatch(/if \(!fixturePrs && !pullOnly\) listOpenPrs\(\)\.then\(\(prs\) => stackRetarget\.check\(prs\)\)/)
+  })
+})
+
+describe('createRemoteFeedSource: non-producer Mac reads from the producer with 60s cache throttle', () => {
+  const baseNow = 1_800_000_000_000
+  it('caches the fetched data for cacheMs (default 60s), and expires after the threshold', async () => {
+    let fetches = 0
+    let currentTime = baseNow
+    const fetchCopy = async () => { fetches += 1; return goodFeed(baseNow) }
+    const now = () => currentTime
+    const src = createRemoteFeedSource({ host: 'producer', fetchCopy, now, cacheMs: 100 })
+    // First fetch
+    await expect(src.openPrs(REPO)).resolves.toHaveLength(2)
+    expect(fetches).toBe(1)
+    // Within 100ms, cached
+    await expect(src.openPrs(REPO)).resolves.toHaveLength(2)
+    expect(fetches).toBe(1)
+    // After advancing time beyond cacheMs, fetches again on the same instance
+    currentTime += 150
+    await expect(src.openPrs(REPO)).resolves.toHaveLength(2)
+    expect(fetches).toBe(2)
+  })
+  it('refresh() clears the cache immediately so the next read fetches fresh', async () => {
+    let fetches = 0
+    const fetchCopy = async () => { fetches += 1; return goodFeed(baseNow) }
+    let time = baseNow
+    const getNow = () => time
+    const src = createRemoteFeedSource({ host: 'producer', fetchCopy, now: getNow, cacheMs: 60_000 })
+    // First fetch
+    await src.openPrs(REPO)
+    expect(fetches).toBe(1)
+    // Still within throttle window
+    await src.openPrs(REPO)
+    expect(fetches).toBe(1)
+    // After refresh(), next read fetches fresh even within throttle window
+    if (src.refresh) await src.refresh()
+    await src.openPrs(REPO)
+    expect(fetches).toBe(2)
+  })
+  it('multiple repos in the same list fetch should reuse the same cached remote feed', async () => {
+    let fetches = 0
+    const fetchCopy = async () => { fetches += 1; return goodFeed(baseNow) }
+    let time = baseNow
+    const getNow = () => time
+    const src = createRemoteFeedSource({ host: 'producer', fetchCopy, now: getNow, cacheMs: 60_000 })
+    // Simulate a list fetch: multiple repos call openPrs() in quick succession
+    await src.openPrs(REPO)
+    expect(fetches).toBe(1)
+    await src.openPrs(REPO) // Same repo, cached
+    expect(fetches).toBe(1)
+    await src.board(REPO) // Different kind, same repo, cached
+    expect(fetches).toBe(1)
+  })
+  it('remote feed source has the same interface as createFeedSource: { refresh, openPrs, board, readAt, status }', async () => {
+    const fetchCopy = async () => goodFeed(baseNow)
+    const src = createRemoteFeedSource({ host: 'producer', fetchCopy, now: () => baseNow })
+    expect(typeof src.refresh).toBe('function')
+    expect(typeof src.openPrs).toBe('function')
+    expect(typeof src.board).toBe('function')
+    expect(typeof src.readAt).toBe('function')
+    expect(typeof src.status).toBe('function')
+    expect(Array.isArray(await src.openPrs(REPO))).toBe(true)
+    expect(typeof (await src.board(REPO))).toBe('object')
+    expect(typeof (await src.status())).toBe('object')
+  })
+  it('concurrent callers on a cold cache share the same in-flight fetch (not 2×N GETs)', async () => {
+    let fetches = 0
+    let fetchCanStart = false
+    const fetchCopy = async () => {
+      fetches += 1
+      // Wait until all concurrent calls have queued up before actually fetching
+      while (!fetchCanStart) await new Promise(r => setTimeout(r, 10))
+      return goodFeed(baseNow)
+    }
+    const src = createRemoteFeedSource({ host: 'producer', fetchCopy, now: () => baseNow, cacheMs: 60_000 })
+
+    // Start concurrent requests on a cold cache; they should all queue on the same pending promise
+    const p1 = src.openPrs(REPO)
+    const p2 = src.openPrs(REPO)
+    const p3 = src.board(REPO)
+    // Give a tick to ensure they've all queued
+    await new Promise(r => setImmediate(r))
+    // Should have only 1 fetch attempt so far
+    expect(fetches).toBe(1)
+
+    // Allow the fetch to complete
+    fetchCanStart = true
+    await Promise.all([p1, p2, p3])
+    // Still only 1 fetch total
+    expect(fetches).toBe(1)
+  })
+})
+
+describe('index.js non-producer path: uses githubState.get() for caching and backoff', () => {
+  it('the non-producer path wraps feed calls in githubState.get() for PR lists', async () => {
+    const { readFileSync } = await import('fs')
+    const src = readFileSync(new URL('../electron/main/index.js', import.meta.url), 'utf-8')
+    // fetchOpenPrs should use githubState.get() for non-producer case
+    expect(src).toMatch(/if \(githubFeed && !pullOnly\) \{\s+\/\/ Non-producer: use githubState caching with feed source/)
+    expect(src).toMatch(/const feedFetch = \(\) => preferFeed/)
+    expect(src).toMatch(/return githubState\.get\('prs'/);
+  })
+  it('getBoardData wraps feed calls in githubState.get() for board data', async () => {
+    const { readFileSync } = await import('fs')
+    const src = readFileSync(new URL('../electron/main/index.js', import.meta.url), 'utf-8')
+    // getBoardData should use githubState.get() for non-producer case
+    expect(src).toMatch(/if \(githubFeed && !pullOnly\) return githubState\.get\('board', repo, \(\) => preferFeed/)
+  })
+  it('fetchOpenPrs bypasses feed for fresh=true to fetch directly from GitHub', async () => {
+    const { readFileSync } = await import('fs')
+    const src = readFileSync(new URL('../electron/main/index.js', import.meta.url), 'utf-8')
+    // On fresh, should bypass preferFeed and call ghListOpenPrs directly
+    expect(src).toMatch(/if \(fresh && githubFeed && !pullOnly\) \{/)
+    expect(src).toMatch(/const direct = \(\) => light \? ghListOpenPrs\(true\)/)
+    // Should NOT use preferFeed in the fresh branch
+    const freshSection = src.match(/if \(fresh && githubFeed && !pullOnly\) \{[\s\S]*?\n    \}/)[0]
+    expect(freshSection).not.toMatch(/preferFeed/)
   })
 })
