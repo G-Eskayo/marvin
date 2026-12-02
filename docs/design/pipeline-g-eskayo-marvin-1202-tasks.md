@@ -1,0 +1,8 @@
+1. `dashboard/src/lib/workshop_search.js` (new): `normalizeQuery`, number-query parsing (`bareNumber`/`prefix#number`), `matchesWorkshopItem(item, query)`, `searchWorkshop(query, items)`.
+2. `dashboard/test/workshop_search.test.js` (new): tests 1–8 above.
+3. `dashboard/src/lib/workshop_feed.js`: add `LAST_LOOKED_KEY`, `readLastLooked(storage)`, `writeLastLooked(storage, yoursKeys, now)`, and pure `newSinceLastLook(sections, lastLooked)`.
+4. Extend `dashboard/test/workshop_now.test.jsx` with tests 9–15 above (including the new `newSinceLastLook`/last-looked pure-function cases).
+5. `dashboard/src/components/WorkshopTab.jsx` (`WorkshopNow`): add the search `<input>` (with label/clear button), an `initialQuery` test-seam prop, the `/`/⌘F global-focus `useEffect` (scoped to this component's mount), the "every section's matches, no cut, hide when empty" render branch, and the New-group render block (above `Stuck`) wired to `newSinceLastLook`/`readLastLooked`/`writeLastLooked`.
+6. Build the dashboard, run `scripts/capture_screenshot.mjs` at the default viewport and at a `<900px` width with a query active, show both via `marvin-show`.
+7. Run the full dashboard test suite (`npm test` in `dashboard/`) — not just the new file — before opening the PR, per "Full suites before a hand-merge."
+8. Open the PR against `G-Eskayo/marvin`, naming ticket #1202, with the two screenshots pinned and no new Decisions section (all three were already answered by the owner on 2026-11-09).

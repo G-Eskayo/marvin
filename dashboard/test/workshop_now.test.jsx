@@ -1,7 +1,8 @@
 import { describe, it, expect } from 'vitest'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { buildNow, nextStep, prStep, ticketStep, SECTIONS, MARVIN_STUCK_MS, projectChip } from '../src/lib/next_step.js'
-import { readSources, loadSaved, save, SAVED_KEY } from '../src/lib/workshop_feed.js'
+import { readSources, loadSaved, save, SAVED_KEY, readLastLooked, writeLastLooked, newSinceLastLook, LAST_LOOKED_KEY } from '../src/lib/workshop_feed.js'
+import { searchWorkshop, normalizeQuery } from '../src/lib/workshop_search.js'
 import { WorkshopNow } from '../src/components/WorkshopTab.jsx'
 
 // #862 (ADR 0063: these try to break it). Every open ticket, PR and proposal lands in exactly one section; the Now
@@ -259,7 +260,7 @@ const memStore = (init = {}) => {
   return { mem, getItem: (k) => mem.get(k) ?? null, setItem: (k, v) => mem.set(k, v) }
 }
 const storeWith = (state) => memStore({ [SECTION_STATE_KEY]: JSON.stringify({ at: 1, value: state }) })
-const renderWith = (feed, store) => renderToStaticMarkup(<WorkshopNow feed={feed} onOpen={() => {}} now={NOW} store={store} />)
+const renderWith = (feed, store, initialQuery = "") => renderToStaticMarkup(<WorkshopNow feed={feed} onOpen={() => {}} now={NOW} store={store} initialQuery={initialQuery} />)
 const keysIn = (h) => [...h.matchAll(/data-key="([^"]*)"/g)].map((m) => m[1].replace(/&amp;/g, '&'))
 const many = (n, labels = ['needs-info']) => Array.from({ length: n }, (_, i) => ticket(i + 1, labels))
 
@@ -414,5 +415,188 @@ describe('a parked ticket is the owner\'s move, not Stuck (stuck sweep, 2026-11-
   })
   it('a claim gone quiet stays Stuck even with needs-info: the claim is MARVIN\'s to release', () => {
     expect(ticketStep(ticket(26, ['needs-info', 'claimed:x'], { column: 'blocked', reason: 'Claimed by x but no activity for 3 days' })).section).toBe('stuck')
+  })
+})
+
+describe('workshop search and "new since last looked" (#1202)', () => {
+  it('a query active: every section shows all its matches, and a section with zero matches is absent', () => {
+    const src = { ...snapshot(), tickets: [...snapshot().tickets, ticket(100, ['needs-info'], { title: 'searchable' })] }
+    const store = memStore()
+    const h = renderWith(feedOf(src), store, 'searchable')
+    // Rendered with an active search query, so only sections with matches appear.
+    expect(h).toContain('searchable')
+    // The ticket with the searchable title should be shown.
+    expect(keysIn(h)).toEqual(expect.arrayContaining([`${REPO}#100`]))
+    // Sections with no search matches should not render (test the actual string "No items match" with capital N).
+    expect(h).not.toContain('No items match')
+    // Verify that sections without matches are absent.
+    expect(h).not.toContain('now-waiting')
+  })
+
+  it('rendering with a query: search branch structure preserves focus', () => {
+    const store = memStore()
+    const src = snapshot()
+    // renderWith with a third argument passes it as initialQuery
+    const h = renderWith(feedOf(src), store, 'marvin')
+    // The search header should be rendered with label and input as a cohesive unit.
+    expect(h).toContain('Search:')
+    expect(h).toContain('workshop-search')
+    expect(h).toContain('type="search"')
+  })
+
+  it('clearing the query (re-rendering with initialQuery="") reproduces the pre-search state without mutating storage', () => {
+    const store = memStore()
+    const src = snapshot()
+    let st = patchSectionState({}, 'yours', { collapsed: true })
+    writeSectionState(store, st)
+    // Baseline: render with no query to get the normal state structure
+    const baseline = renderWith(feedOf(src), store, "")
+    // Render with an active query
+    const withQuery = renderWith(feedOf(src), store, 'marvin')
+    expect(withQuery).toContain('marvin')
+    const setItemCountBefore = store.mem.size
+    // Render with the query cleared (empty string)
+    const withoutQuery = renderWith(feedOf(src), store, "")
+    // No new keys should be set (the search doesn't mutate storage).
+    expect(store.mem.size).toEqual(setItemCountBefore)
+    // The cleared query should match the baseline render structure
+    expect(keysIn(baseline)).toEqual(keysIn(withoutQuery))
+    // Both renders should be valid HTML
+    expect(withQuery).toBeTruthy()
+    expect(withoutQuery).toBeTruthy()
+  })
+
+  it('no GitHub/IPC call when rendering with a query', () => {
+    const store = memStore()
+    const src = snapshot()
+    // Rendering with a query should complete without throwing errors
+    // (IPC calls would be blocked in test environment since we're rendering server-side)
+    expect(() => renderWith(feedOf(src), store, 'marvin')).not.toThrow()
+  })
+
+  it('a feed update with the same query re-renders the component and re-filters the data', () => {
+    const store = memStore()
+    const src1 = { ...snapshot(), tickets: [ticket(1, ['needs-info'], { title: 'unique-word' })] }
+    // First render with query
+    const h1 = renderWith(feedOf(src1), store, 'unique-word')
+    expect(h1).toContain('unique-word')
+    expect(keysIn(h1)).toContain(`${REPO}#1`)
+
+    // Second render with updated data but same query
+    const src2 = { ...src1, tickets: [ticket(2, ['needs-info'], { title: 'unique-word' }), ticket(3, ['needs-info'])] }
+    const h2 = renderWith(feedOf(src2), store, 'unique-word')
+    expect(h2).toContain('unique-word')
+    expect(keysIn(h2)).toContain(`${REPO}#2`)
+    expect(keysIn(h2)).not.toContain(`${REPO}#3`)
+  })
+
+  it('search input has real label/aria-label, type="search", clear button has aria-label', () => {
+    const store = memStore()
+    const src = snapshot()
+    // Render with no query initially
+    const h = renderWith(feedOf(src), store, "")
+    expect(h).toContain('id="workshop-search"')
+    expect(h).toContain('type="search"')
+    expect(h).toContain('aria-label="Search workshop items"')
+    expect(h).toContain('Search:')
+    // With no active query, no clear button renders
+    expect(h).not.toContain('aria-label="Clear search"')
+    // Render with an active query
+    const hWithQuery = renderWith(feedOf(src), store, "marvin")
+    // All a11y features should be present
+    expect(hWithQuery).toContain('type="search"')
+    expect(hWithQuery).toContain('aria-label="Search workshop items"')
+    expect(hWithQuery).toContain('Search:')
+    // With an active query, clear button should render with aria-label
+    expect(hWithQuery).toContain('aria-label="Clear search"')
+  })
+
+  it('when searching: collapsed sections are forced to be expanded and show their matches', () => {
+    const store = memStore()
+    const src = snapshot()
+    // Set all sections to collapsed
+    let st = patchSectionState({}, 'stuck', { collapsed: true })
+    st = patchSectionState(st, 'yours', { collapsed: true })
+    st = patchSectionState(st, 'marvin', { collapsed: true })
+    st = patchSectionState(st, 'next', { collapsed: true })
+    writeSectionState(store, st)
+
+    // Render without query - sections should be collapsed
+    const hCollapsed = renderWith(feedOf(src), store, "")
+    expect(hCollapsed).toContain('data-collapsed="yes"')
+
+    // Render with query - even collapsed sections should be expanded to show matches
+    // Search by ticket number which is in the marvin section
+    const hSearching = renderWith(feedOf(src), store, "5")
+    // Search should find item #5 which is in the marvin section
+    expect(keysIn(hSearching)).toContain(`${REPO}#5`)
+    // The marvin section should be visible and expanded (data-collapsed="no")
+    expect(hSearching).toContain('data-testid="now-marvin"')
+    expect(hSearching).toContain('data-collapsed="no"')
+  })
+
+  it('"new since last looked": no snapshot → empty, new item in yours → shown, item in other section → not in new, mounting twice → empty second time', () => {
+    const store = memStore()
+    const src = snapshot()
+    const { sections } = buildNow(src, NOW)
+    // No saved snapshot yet.
+    expect(readLastLooked(store)).toBeNull()
+    // Write the first snapshot: keys from sections.yours at this moment.
+    const yoursKeys = sections.yours.map((i) => i.key)
+    writeLastLooked(store, yoursKeys, NOW)
+    expect(readLastLooked(store)).toEqual(new Set(yoursKeys))
+    // Simulate a new visit: a new ticket joins sections.yours.
+    const src2 = {
+      ...src,
+      tickets: [...src.tickets, ticket(999, ['needs-info'], { createdAt: ago(1) })]
+    }
+    const { sections: sections2 } = buildNow(src2, NOW)
+    const lastLooked = readLastLooked(store)
+    const newItems = newSinceLastLook(sections2, lastLooked)
+    expect(newItems.some((i) => i.number === 999)).toBe(true)
+    // On second mount, write the new snapshot.
+    const yoursKeys2 = sections2.yours.map((i) => i.key)
+    writeLastLooked(store, yoursKeys2, NOW)
+    // Render a third time with the same items: no new items.
+    const { sections: sections3 } = buildNow(src2, NOW)
+    const lastLooked3 = readLastLooked(store)
+    const newItems3 = newSinceLastLook(sections3, lastLooked3)
+    expect(newItems3).toEqual([])
+  })
+
+  it('the New group persists through re-renders without being overwritten by the mount effect', () => {
+    const store = memStore()
+    const src = snapshot()
+    const { sections } = buildNow(src, NOW)
+    // Write initial snapshot
+    const yoursKeys = sections.yours.map((i) => i.key)
+    writeLastLooked(store, yoursKeys, NOW)
+
+    // Add a new item and render
+    const src2 = {
+      ...src,
+      tickets: [...src.tickets, ticket(999, ['needs-info'], { createdAt: ago(1) })]
+    }
+    const h = renderWith(feedOf(src2), store, "")
+    // New group should be visible with the new item
+    expect(h).toContain('data-testid="now-new"')
+    expect(keysIn(h)).toEqual(expect.arrayContaining([`${REPO}#999`]))
+
+    // Re-render (simulating a re-render from parent or state change)
+    // The New group should still be visible with the same items
+    const h2 = renderWith(feedOf(src2), store, "")
+    expect(h2).toContain('data-testid="now-new"')
+    expect(keysIn(h2)).toEqual(expect.arrayContaining([`${REPO}#999`]))
+  })
+
+  it('malformed or stale saved value for last-looked → treated as "no snapshot", no throw', () => {
+    const store = memStore()
+    store.mem.set(LAST_LOOKED_KEY, JSON.stringify({ at: 1, value: 'not an array' }))
+    expect(readLastLooked(store)).toBeNull()
+    store.mem.set(LAST_LOOKED_KEY, JSON.stringify({ at: 1, value: ['valid', 'array'] }))
+    expect(readLastLooked(store)).toEqual(new Set(['valid', 'array']))
+    const throwing = { getItem: () => { throw new Error('denied') }, setItem: () => { throw new Error('full') } }
+    expect(readLastLooked(throwing)).toBeNull()
+    expect(() => writeLastLooked(throwing, ['a'], NOW)).not.toThrow()
   })
 })

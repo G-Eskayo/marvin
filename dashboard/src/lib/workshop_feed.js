@@ -93,3 +93,31 @@ export function shownRows(list, all) {
 export function patchSectionState(state, id, patch) {
   return { ...state, [id]: { collapsed: false, all: false, ...state?.[id], ...patch } }
 }
+
+// "New since you last looked" (#1202): items in the owner's section that weren't there the last time we saved the snapshot.
+export const LAST_LOOKED_KEY = 'workshop.now.lastlooked'
+// Read the saved "last looked" snapshot: a Set of keys from sections.yours the last time we saved. Null if never saved or malformed.
+export function readLastLooked(storage) {
+  const saved = readSaved(storage, LAST_LOOKED_KEY)
+  if (!saved || !Array.isArray(saved.value)) return null
+  return new Set(saved.value)
+}
+// Save the keys from sections.yours right now (a snapshot for the next visit). Called once per mount.
+export function writeLastLooked(storage, yoursKeys, now = Date.now()) {
+  const keyArray = Array.isArray(yoursKeys) ? yoursKeys : yoursKeys instanceof Set ? [...yoursKeys] : []
+  writeSaved(storage, LAST_LOOKED_KEY, keyArray, now)
+}
+// Pure function: items currently in sections.yours that weren't in the last snapshot. Sorted newest-first by `since`.
+// Returns the full "new" section (not filtered by search); calling code applies the same query to this result.
+export function newSinceLastLook(sections, lastLooked) {
+  if (!sections || !sections.yours) return []
+  if (!lastLooked) return [] // First-ever use: empty group until snapshot is saved on mount
+  const isNew = []
+  for (const item of sections.yours) {
+    if (!lastLooked.has(item.key)) {
+      isNew.push(item)
+    }
+  }
+  // Sort newest-first by creation time (inverse of normal ascending sort).
+  return isNew.sort((a, b) => (b.since ?? -Infinity) - (a.since ?? -Infinity))
+}

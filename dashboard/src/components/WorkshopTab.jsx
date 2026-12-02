@@ -2,7 +2,8 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { buildNow, durationText, stripFor } from '../lib/next_step.js'
 import { itemTarget, targetKey } from '../lib/workshop_item.js'
 import WorkshopItem from './WorkshopItem.jsx'
-import { NOW_TOPICS, SHOWN_ROWS, loadSaved, readEvents, patchSectionState, readSectionState, readSources, save, shownRows, writeSectionState } from '../lib/workshop_feed.js'
+import { NOW_TOPICS, SHOWN_ROWS, loadSaved, readEvents, patchSectionState, readSectionState, readSources, save, shownRows, writeSectionState, readLastLooked, writeLastLooked, newSinceLastLook, LAST_LOOKED_KEY } from '../lib/workshop_feed.js'
+import { searchWorkshop, normalizeQuery } from '../lib/workshop_search.js'
 
 // Workshop (ADR 0080, #862): the merge of Activity and MR Review. Only its Now view is built; Projects, Shipped and
 // Proposals point at today's screens until #864. Built to the approved mock-up (marvin-instance
@@ -226,12 +227,65 @@ function Empty({ children }) {
   return <p className="px-4 py-3 text-sm text-neutral-500">{children}</p>
 }
 
+function SearchHeader({ query, onQueryChange, inputRef }) {
+  return (
+    <div className="mb-4 flex items-center gap-2 border-b border-neutral-800 pb-3">
+      <label htmlFor="workshop-search" className="text-xs text-neutral-500">Search:</label>
+      <input
+        id="workshop-search"
+        ref={inputRef}
+        type="search"
+        value={query}
+        onChange={(e) => onQueryChange(e.target.value)}
+        onKeyDown={(e) => e.key === "Escape" && onQueryChange("")}
+        placeholder="e.g., 1198, marvin#1198, needs-info, p1"
+        className="flex-1 rounded border border-neutral-700 bg-neutral-900 px-3 py-1.5 text-sm text-white placeholder-neutral-600 focus:border-neutral-500 focus:outline-none"
+        aria-label="Search workshop items"
+      />
+      {query && (
+        <button
+          onClick={() => onQueryChange("")}
+          aria-label="Clear search"
+          className="text-xs text-neutral-400 hover:text-neutral-200">
+          X
+        </button>
+      )}
+    </div>
+  )
+}
+
 const storageOf = () => {
   try { return globalThis.localStorage } catch { return null }
 }
 
-export function WorkshopNow({ feed, onOpen, now = Date.now(), store = storageOf() }) {
+export function WorkshopNow({ feed, onOpen, now = Date.now(), store = storageOf(), initialQuery = "" }) {
   const [sectionState, setSectionState] = useState(() => readSectionState(store))
+  const [query, setQuery] = useState(initialQuery)
+  const [lastLooked] = useState(() => readLastLooked(store))
+  const inputRef = useRef(null)
+  const written = useRef(false)
+
+  useEffect(() => {
+    if (!feed.now || written.current) return
+    const yoursKeys = feed.now.sections.yours.map((i) => i.key)
+    writeLastLooked(store, yoursKeys)
+    written.current = true
+  }, [feed.now?.sections.yours.length, store])
+
+  useEffect(() => {
+    const handleKeyDown = (e) => {
+      if ((e.key === "/" || (e.metaKey && e.key === "f")) && e.target === document.body) {
+        e.preventDefault()
+        inputRef.current?.focus()
+      }
+      if (e.key === "Escape" && inputRef.current === document.activeElement) {
+        setQuery("")
+      }
+    }
+    document.addEventListener("keydown", handleKeyDown)
+    return () => document.removeEventListener("keydown", handleKeyDown)
+  }, [])
+
   const ui = {
     state: sectionState,
     set: (id, patch) => setSectionState((s) => {
@@ -244,11 +298,73 @@ export function WorkshopNow({ feed, onOpen, now = Date.now(), store = storageOf(
   const stale = feed.failed?.length > 0
   if (!data) {
     return feed.loaded
-      ? <p className="mt-6 text-sm text-red-400">Can’t reach GitHub ({feed.failed.join(', ')}), and nothing is saved from an earlier read yet.</p>
+      ? <p className="mt-6 text-sm text-red-400">Can’t reach GitHub ({feed.failed.join(", ")}), and nothing is saved from an earlier read yet.</p>
       : <p className="mt-6 text-sm text-neutral-500">Loading…</p>
   }
+
+  const normalizedQuery = normalizeQuery(query)
+  if (normalizedQuery) {
+    const filtered = searchWorkshop(normalizedQuery, data.items)
+    const newFiltered = filtered.filter((i) => lastLooked && !lastLooked.has(i.key))
+    const sections = {
+      new: newFiltered,
+      stuck: filtered.filter((i) => i.step.section === "stuck"),
+      yours: filtered.filter((i) => i.step.section === "yours"),
+      marvin: filtered.filter((i) => i.step.section === "marvin"),
+      next: filtered.filter((i) => i.step.section === "next"),
+      waiting: filtered.filter((i) => i.step.section === "waiting")
+    }
+    const asOf = feed.at ? new Date(feed.at).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false }) : null
+    const rows = (list, section) => list.map((item) => <Row key={item.key} item={item} section={section} onOpen={onOpen} now={now} />)
+    // During search, force sections to be expanded by passing a UI object that ignores collapsed state
+    const expandedUi = { state: {}, set: ui.set }
+    return (
+      <div>
+        <SearchHeader query={query} onQueryChange={setQuery} inputRef={inputRef} />
+        {stale && (
+          <p className="mb-4 rounded-md border border-amber-900/60 bg-amber-950/30 px-3 py-2 text-xs text-amber-300" data-testid="as-of">
+            Can’t read {feed.failed.join(", ")} right now: showing the last known list{asOf ? `, as of ${asOf}` : ""}.
+          </p>
+        )}
+        {sections.new.length > 0 && (
+          <Section id="new" ui={expandedUi} title="New" aside={`${sections.new.length}`} testid="now-new">
+            <Box>{rows(sections.new, "yours")}</Box>
+          </Section>
+        )}
+        {sections.stuck.length > 0 && (
+          <Section id="stuck" ui={expandedUi} title="Stuck" aside={`${sections.stuck.length}`} testid="now-stuck">
+            <Box tone="stuck">{rows(sections.stuck, "stuck")}</Box>
+          </Section>
+        )}
+        {sections.yours.length > 0 && (
+          <Section id="yours" ui={expandedUi} title="Your move" aside={`${sections.yours.length}`} testid="now-yours">
+            <Box>{rows(sections.yours, "yours")}</Box>
+          </Section>
+        )}
+        {sections.marvin.length > 0 && (
+          <Section id="marvin" ui={expandedUi} title="MARVIN is on it" aside={`${sections.marvin.length}`} testid="now-marvin">
+            <Box>{rows(sections.marvin, "marvin")}</Box>
+          </Section>
+        )}
+        {sections.next.length > 0 && (
+          <Section id="next" ui={expandedUi} title="Up next" aside={`${sections.next.length}`} testid="now-next">
+            <Box>{rows(sections.next, "next")}</Box>
+          </Section>
+        )}
+        {sections.waiting.length > 0 && (
+          <Section id="waiting" ui={expandedUi} title="Waiting" aside={`${sections.waiting.length}`} testid="now-waiting">
+            <Box>{rows(sections.waiting, "waiting")}</Box>
+          </Section>
+        )}
+        {Object.values(sections).every((s) => s.length === 0) && (
+          <p className="mt-6 text-sm text-neutral-500">No items match "{query}".</p>
+        )}
+      </div>
+    )
+  }
+
   const { stuck, yours, marvin, next, waiting } = data.sections
-  const asOf = feed.at ? new Date(feed.at).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false }) : null
+  const asOf = feed.at ? new Date(feed.at).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false }) : null
   const rows = (list, section) => list.map((item) => <Row key={item.key} item={item} section={section} onOpen={onOpen} now={now} />)
   const long = (list, section) => (
     <>
@@ -258,44 +374,52 @@ export function WorkshopNow({ feed, onOpen, now = Date.now(), store = storageOf(
   )
   const nextOpen = !!sectionState.next?.all
   const waitingOpen = sectionState.waiting ? !sectionState.waiting.collapsed : false
+  const newItems = newSinceLastLook(data.sections, lastLooked)
+  const hasNew = newItems.length > 0
+
   return (
     <div>
+      <SearchHeader query={query} onQueryChange={setQuery} inputRef={inputRef} />
       {stale && (
         <p className="mt-4 rounded-md border border-amber-900/60 bg-amber-950/30 px-3 py-2 text-xs text-amber-300" data-testid="as-of">
-          Can’t read {feed.failed.join(', ')} right now: showing the last known list{asOf ? `, as of ${asOf}` : ''}.
+          Can’t read {feed.failed.join(", ")} right now: showing the last known list{asOf ? `, as of ${asOf}` : ""}.
         </p>
+      )}
+      {hasNew && (
+        <Section id="new" ui={ui} title="New" aside={`${newItems.length} new item${newItems.length === 1 ? "" : "s"}`} testid="now-new">
+          <Box>{rows(newItems, "yours")}</Box>
+        </Section>
       )}
       {stuck.length > 0 && (
         <Section id="stuck" ui={ui} title="Stuck" aside="nobody’s move, or over its limit (I5)" testid="now-stuck">
-          <Box tone="stuck">{long(stuck, 'stuck')}</Box>
+          <Box tone="stuck">{long(stuck, "stuck")}</Box>
         </Section>
       )}
       <Section id="yours" ui={ui} title="Your move" aside={`priority, then oldest wait · ${yours.length}`} testid="now-yours">
-        <Box>{yours.length ? long(yours, 'yours') : <Empty>{stale ? 'Nothing waiting on you in the last known list.' : 'Nothing waiting on you.'}</Empty>}</Box>
+        <Box>{yours.length ? long(yours, "yours") : <Empty>{stale ? "Nothing waiting on you in the last known list." : "Nothing waiting on you."}</Empty>}</Box>
       </Section>
       <Section id="marvin" ui={ui} title="MARVIN is on it" aside={`all ${marvin.length} · everything in motion`} testid="now-marvin">
-        <Box>{marvin.length ? long(marvin, 'marvin') : <Empty>Nothing in motion.</Empty>}</Box>
+        <Box>{marvin.length ? long(marvin, "marvin") : <Empty>Nothing in motion.</Empty>}</Box>
       </Section>
       <Section id="next" ui={ui} title="Up next" aside="the pipeline’s queue" testid="now-next">
         <Box>
           {next.length === 0 && <Empty>Nothing ready.</Empty>}
-          {rows(nextOpen ? next : next.slice(0, 1), 'next')}
+          {rows(nextOpen ? next : next.slice(0, 1), "next")}
           {next.length > 1 && (
-            <button onClick={() => ui.set('next', { all: !nextOpen })} className="w-full px-4 py-3 text-left text-sm text-neutral-400 hover:text-neutral-200">
-              {nextOpen ? '▾ Show fewer' : `▸ ${next.length - 1} more ready`}
+            <button onClick={() => ui.set("next", { all: !nextOpen })} className="w-full px-4 py-3 text-left text-sm text-neutral-400 hover:text-neutral-200">
+              {nextOpen ? "▾ Show fewer" : `▸ ${next.length - 1} more ready`}
             </button>
           )}
         </Box>
       </Section>
       {waiting.length > 0 && (
-        // Held, blocked and untriaged: nobody's move yet, so one closed line (owner, PR #1030).
-        <section className="mt-4" data-testid="now-waiting" data-collapsed={waitingOpen ? 'no' : 'yes'}>
+        <section className="mt-4" data-testid="now-waiting" data-collapsed={waitingOpen ? "no" : "yes"}>
           <Box>
-            <button onClick={() => ui.set('waiting', { collapsed: waitingOpen })} aria-expanded={waitingOpen}
+            <button onClick={() => ui.set("waiting", { collapsed: waitingOpen })} aria-expanded={waitingOpen}
               className="w-full px-4 py-3 text-left text-sm text-neutral-400 hover:text-neutral-200">
-              {waitingOpen ? '▾' : '▸'} {waiting.length} waiting on something else
+              {waitingOpen ? "▾" : "▸"} {waiting.length} waiting on something else
             </button>
-            {waitingOpen && long(waiting, 'waiting')}
+            {waitingOpen && long(waiting, "waiting")}
           </Box>
         </section>
       )}
