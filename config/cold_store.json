@@ -3,7 +3,7 @@
   "host": "mac-mini-2012",
   "root": "marvin-cold",
   "drive": {
-    "_doc": "The cold drive mover (marvin#1437, `marvin-cold drive move-worktrees`). worktree_policy parked (the default, owner decision on #1437) = also idle attempts (3+ days, no open PR): only their git-ignored output moves; code and edits stay. done = only worktrees whose PR merged or closed, clean and pushed (packed, then removed).",
-    "worktree_policy": "parked"
+    "_doc": "The cold drive mover (marvin#1437, `marvin-cold drive move-worktrees`). worktree_policy finished (the default, Gil 2026-12-01, superseding parked) = every worktree whose run has ended: leftover edits backed up to GitHub, ignored output packed onto the drive, worktree removed; Approve and rework fetch from GitHub. parked = also idle attempts (3+ days, no open PR): only their git-ignored output moves; code and edits stay. done = only worktrees whose PR merged or closed, clean and pushed (packed, then removed).",
+    "worktree_policy": "finished"
   }
 }

@@ -247,6 +247,26 @@ def _drop_build_output(worktree_path, profile: dict | None) -> None:
         print(f"[run_ticket] could not drop build output in {worktree_path}: {exc}", file=sys.stderr)
 
 
+def _retire_worktree(worktree_path) -> None:
+    """Gil, 2026-12-01: a finished run's worktree leaves the machine at once instead of waiting for its PR to merge.
+    Leftover edits are backed up to GitHub, ignored output goes onto MARVIN-Cold (restorable with
+    `marvin-cold drive restore`), and the worktree is removed; Approve and rework already fetch from GitHub. Where the
+    drive isn't connected (the laptop, a box VM) nothing moves and the worktree stays. Best effort: never fails the run."""
+    if worktree_path is None:
+        return
+    try:
+        import cleanup_sweep
+        import cold_store
+        out = cleanup_sweep.move_worktrees_to_cold(cold_store.default_drive(), policy="finished",
+                                                   only={str(worktree_path)}, running=lambda: set())
+        for m in out.get("moved", []):
+            print(f"[run_ticket] worktree retired: {m['path']} ({m['bytes'] / 1e9:.2f} GB to the cold drive)", file=sys.stderr)
+        for k in out.get("kept", []):
+            print(f"[run_ticket] worktree kept: {k['path']}: {k['reason']}", file=sys.stderr)
+    except Exception as exc:  # noqa: BLE001
+        print(f"[run_ticket] worktree not retired ({worktree_path}): {exc}", file=sys.stderr)
+
+
 # #881: every outcome that isn't a success feeds the cross-ticket breaker (failure_breaker.py). How an outcome is
 # classified decides whose strike it is and how it's retried, never whether it is counted: 20 timed-out builds in a row
 # on 11 tickets (2026-10-29/30) went uncounted because the timed_out branch skipped it. An exception must be named here
@@ -354,6 +374,7 @@ def build(issue_number: int, repo: str = REPO) -> tuple[dict, list[str]]:
         outcome = {"raised": False, "pr_url": None, "reason": f"Unhandled exception: {exc}"}
 
     _drop_build_output(worktree_path, profile)
+    _retire_worktree(worktree_path)
     return outcome, findings
 
 

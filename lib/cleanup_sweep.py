@@ -230,8 +230,10 @@ def backup_worktree(wt: dict, today: str | None = None,
         return None
     if _git(path, "diff", "--cached", "--quiet").returncode != 0:
         msg = f"WIP backup by the cleanup sweep (#629): leftover edits from {path.name}"
+        # core.hooksPath=/dev/null: --no-verify skips pre-commit only; a post-commit hook (marvin's graphify and
+        # brain-map rebuild) left a process inside the worktree, so the cold mover refused it as in use.
         commit = _git(path, "-c", "user.name=MARVIN cleanup sweep", "-c", "user.email=marvin@localhost",
-                      "commit", "-q", "--no-verify", "-m", msg)
+                      "-c", "core.hooksPath=/dev/null", "commit", "-q", "--no-verify", "-m", msg)
         if commit.returncode != 0:
             return None
     head = _git(path, "rev-parse", "HEAD").stdout.strip()
@@ -585,13 +587,19 @@ def _unpushed(path: Path) -> bool:
 
 def _decide_cold(wt: dict, state: str | None, claimed: bool, running: bool, policy: str,
                  cold_days: float) -> tuple[str | None, str]:
-    """("done" | "parked" | None, reason). done = PR merged or closed, clean, pushed: pack, then remove the worktree.
+    """("done" | "parked" | "finished" | None, reason). done = PR merged or closed, clean, pushed: pack, then remove the
+    worktree. finished (policy "finished") = any worktree whose run has ended: leftovers backed up, output packed,
+    worktree removed.
     parked (policy "parked" only) = an idle attempt with no open PR: pack only its ignored output, leave the code
     and every edit where they are, with a marker."""
     if wt.get("in_use"):
         return None, "a process is working inside it"
     if running:
         return None, "the pipeline is running its ticket"
+    if policy == "finished":
+        # Gil, 2026-12-01: once a run ends, GitHub holds the code (leftover edits are backed up first) and Approve and
+        # rework fetch from GitHub, so the worktree leaves the machine whatever its PR's state or age.
+        return "finished", "its run has finished"
     if claimed:
         return None, "its ticket is claimed (running)"
     if state == "OPEN":
@@ -621,11 +629,18 @@ def move_worktrees_to_cold(
     ledger: Callable[[int], None] | None = None,
     cold_days: float = COLD_DAYS,
     min_move_bytes: int = MIN_MOVE_BYTES,
+    only: set[str] | frozenset | None = None,
+    backup: Callable[[dict], str | None] | None = None,
 ) -> dict:
     """Pack each finished worktree's leftovers onto the cold drive (cold_store.Drive: copy -> verify -> delete).
     The same worktree listing, PR lookup and claim check as sweep_worktrees; a GitHub failure keeps the worktree.
-    Stops at the first drive-level failure (unplugged, full): every later move would fail the same way."""
+    Stops at the first drive-level failure (unplugged, full): every later move would fail the same way.
+    `only` (paths): look at just these worktrees (a run retiring its own). Policy "finished" asks GitHub nothing; a
+    worktree with edits or commits not on GitHub is backed up there first (`backup`, default backup_worktree) and
+    kept if that fails, then its ignored output is packed (any size) and the worktree removed."""
     import cold_store
+    backup = backup or backup_worktree
+    only_resolved = None if only is None else {str(Path(p).resolve()) for p in only}
     list_worktrees = list_worktrees or _default_list_worktrees
     pr_state = pr_state or _default_pr_state
     is_claimed = is_claimed or _default_is_claimed
@@ -638,6 +653,8 @@ def move_worktrees_to_cold(
 
     for wt in list_worktrees():
         path = Path(wt["path"])
+        if only_resolved is not None and str(path.resolve()) not in only_resolved:
+            continue
         if wt.get("broken"):
             keep(wt, "no git record; not touched")
             continue
@@ -648,47 +665,56 @@ def move_worktrees_to_cold(
         if repo is None:
             keep(wt, "not a GitHub clone")
             continue
-        try:
-            state = pr_state(repo, wt["branch"])
-            claimed = number is not None and is_claimed(repo, number)
-        except Exception as exc:  # a GitHub failure must never read as "merged"
-            keep(wt, f"could not check GitHub: {str(exc)[:120]}")
-            continue
+        if policy == "finished":
+            state, claimed = None, False   # the finished policy needs nothing from GitHub
+        else:
+            try:
+                state = pr_state(repo, wt["branch"])
+                claimed = number is not None and is_claimed(repo, number)
+            except Exception as exc:  # a GitHub failure must never read as "merged"
+                keep(wt, f"could not check GitHub: {str(exc)[:120]}")
+                continue
         mode, reason = _decide_cold(wt, state, claimed, (repo, number) in running_now, policy, cold_days)
         if mode is None:
             keep(wt, reason)
             continue
         rels = _ignored_paths(path)
-        if not rels:
+        finished = mode == "finished"
+        if not rels and not finished:
             keep(wt, f"{reason}, but nothing to move (no build output)")
             continue
         item = f"worktree:{repo}#{number}" if number is not None else f"worktree:{repo}:{path.name}"
         size = sum(_tree_bytes(path / r) if (path / r).is_dir() and not (path / r).is_symlink()
                    else os.lstat(path / r).st_size for r in rels)
-        if size < min_move_bytes:
+        if size < min_move_bytes and not finished:
             keep(wt, f"{reason}, but only {size / 1e6:.0f} MB of build output: not worth a move")
             continue
         if dry_run:
             out["would_move"].append({"name": path.name, "path": str(path), "bytes": size, "reason": reason,
                                       "mode": mode})
             continue
-        try:
-            rec = drive.pack(path, rels, item_id=item, kind="worktree", project=repo.split("/")[-1],
-                             ticket=str(number) if number is not None else None,
-                             source_of_truth=f"https://github.com/{repo}/tree/{wt['branch']}",
-                             marker=(mode == "parked"))
-        except cold_store.ColdError as err:
-            keep(wt, str(err))
-            if err.code in (cold_store.UNREACHABLE, cold_store.NO_SPACE):
-                out["stopped"] = str(err)
-                break
+        if finished and (wt.get("dirty") or _unpushed(path)) and backup(wt) is None:
+            keep(wt, f"{reason}, but its leftover edits couldn't be backed up to GitHub, so it stays")
             continue
-        moved = {"name": path.name, "path": str(path), "bytes": rec["size_raw"], "stored": rec["size_stored"],
-                 "reason": reason, "mode": mode, "removed": False}
-        if mode == "done":
+        rec = None
+        if rels:
+            try:
+                rec = drive.pack(path, rels, item_id=item, kind="worktree", project=repo.split("/")[-1],
+                                 ticket=str(number) if number is not None else None,
+                                 source_of_truth=f"https://github.com/{repo}/tree/{wt['branch']}",
+                                 marker=(mode == "parked"))
+            except cold_store.ColdError as err:
+                keep(wt, str(err))
+                if err.code in (cold_store.UNREACHABLE, cold_store.NO_SPACE):
+                    out["stopped"] = str(err)
+                    break
+                continue
+        moved = {"name": path.name, "path": str(path), "bytes": rec["size_raw"] if rec else 0,
+                 "stored": rec["size_stored"] if rec else 0, "reason": reason, "mode": mode, "removed": False}
+        if mode in ("done", "finished"):
             moved["removed"] = bool(remove_worktree(wt))
         out["moved"].append(moved)
-        out["freed_bytes"] += rec["size_raw"]
+        out["freed_bytes"] += moved["bytes"]
     if not dry_run:
         _log_cold_moves(out, log_path or OUTPUT_PATH)
         if out["freed_bytes"]:

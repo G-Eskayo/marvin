@@ -38,7 +38,7 @@ Usage: marvin-cold park PATH [--name NAME]       (again on a parked folder: park
        marvin-cold ensure PATH|NAME [--part SUB] [--optional] [--min-free-gb N]   (prints the local path)
        marvin-cold ensure PATH|NAME [--part SUB] --then-park -- COMMAND [ARGS...]  (fetch, run, park again)
        marvin-cold list            (alias: where) what is parked, sizes, free space on every machine
-       marvin-cold drive move-worktrees [--dry-run] [--policy done|parked] [--keep NAME]
+       marvin-cold drive move-worktrees [--dry-run] [--policy done|parked|finished] [--keep NAME]
        marvin-cold drive scrub | reconcile | list | restore ID
 """
 from __future__ import annotations
@@ -1218,7 +1218,9 @@ def main(argv: list[str] | None = None) -> int:
     dsub = dr.add_subparsers(dest="dcmd", required=True)
     mw = dsub.add_parser("move-worktrees", help="pack finished pipeline worktrees' leftovers onto the drive")
     mw.add_argument("--dry-run", action="store_true", help="list what would move, move nothing")
-    mw.add_argument("--policy", choices=("done", "parked"), help="done: merged/closed PRs only (default from config)")
+    mw.add_argument("--policy", choices=("done", "parked", "finished"),
+                    help="done: merged/closed PRs only; parked: also idle attempts' output; finished: every worktree "
+                         "whose run has ended (leftovers backed up to GitHub first). Default from config")
     mw.add_argument("--keep", action="append", default=[], help="a worktree folder name never to move (repeatable)")
     dsub.add_parser("scrub", help="re-read every archive on the drive and check its checksum")
     dsub.add_parser("reconcile", help="catalog against drive: rebuild, clean temp files, mark missing, list orphans")
@@ -1304,4 +1306,9 @@ def _drive_main(a) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    # Run main() from the imported module, not this __main__ copy: modules it calls (cleanup_sweep) import
+    # cold_store and catch cold_store.ColdError, which a __main__ copy's ColdError never matched, so one busy
+    # worktree aborted the whole move (2026-12-01).
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import cold_store as _module
+    sys.exit(_module.main())
