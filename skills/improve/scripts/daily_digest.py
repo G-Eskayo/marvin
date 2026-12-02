@@ -288,6 +288,12 @@ def call_claude(prompt: str) -> str:
 def main() -> None:
     sys.path.insert(0, str(Path.home() / ".agents" / "lib"))
     import brief_fallback  # noqa: E402
+    import budget_governor  # noqa: E402
+
+    allowed, reason = budget_governor.background_gate("daily-digest")
+    if not allowed:
+        print(f"[daily-digest] {reason} — skipping", flush=True)
+        return
 
     DIGEST_DIR.mkdir(parents=True, exist_ok=True)
 

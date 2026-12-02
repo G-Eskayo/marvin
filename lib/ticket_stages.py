@@ -20,6 +20,7 @@ status is one of: started, passed, failed.
 from __future__ import annotations
 
 import json
+import os
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -74,7 +75,7 @@ def _legacy_file(ticket_number: int, repo: str | None) -> Path | None:
 def record_stage(
     ticket_number: int, stage: str, status: str, detail: str = "",
     machine: str | None = None, cost_usd: float | None = None, title: str | None = None,
-    repo: str | None = None, run_id: str | None = None,
+    repo: str | None = None, run_id: str | None = None, billing: str | None = None,
 ) -> dict:
     if stage not in VALID_STAGES:
         raise ValueError(f"unknown stage: {stage!r} (expected one of {sorted(VALID_STAGES)})")
@@ -105,6 +106,8 @@ def record_stage(
         # another run's claim. Included even when None so it's consistently
         # present in the event dict, but only checked/compared when non-None.
         "run_id": run_id,
+        # Billing mode for cost attribution: "api" or "subscription" (from MARVIN_BILLING env).
+        "billing": billing or os.environ.get("MARVIN_BILLING", "api"),
     }
     path = _stage_file(ticket_number, repo)
     path.parent.mkdir(parents=True, exist_ok=True)

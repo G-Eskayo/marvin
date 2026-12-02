@@ -1007,6 +1007,14 @@ def run_daily_sweep(
     cron_health.py), returns a summary. On a pull-only node (mac-mini-2012, ADR 0069; marvin#911) every step that
     writes GitHub or the synced ~/.claude is skipped and the log says so; the local, lossless ones still run.
     A GitHub failure (no token on this machine) skips the claim step with a log line instead of stopping the sweep."""
+    try:
+        import budget_governor
+        allowed, reason = budget_governor.background_gate("cleanup-sweep")
+        if not allowed:
+            return {"reason": reason, "skipped": True}
+    except Exception:
+        pass  # budget check failure must not stop the sweep
+
     pull_only = _is_pull_only() if pull_only is None else pull_only
     notes: list[str] = [PULL_ONLY_NOTE] if pull_only else []
     stale: list[dict] = []

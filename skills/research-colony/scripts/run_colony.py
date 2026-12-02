@@ -10,6 +10,7 @@ sys.path.insert(0, str(_SCRIPTS))
 
 sys.path.insert(0, str(Path.home() / ".agents" / "lib"))
 import brief_fallback  # noqa: E402
+import budget_governor  # noqa: E402
 
 import source_monitor
 import correlate
@@ -17,6 +18,11 @@ import research_digest
 
 
 def main() -> int:
+    allowed, reason = budget_governor.background_gate("research-colony")
+    if not allowed:
+        print(f"[colony] {reason} — skipping", file=sys.stderr)
+        return 0
+
     # Check if this machine should build (primary always builds; standby only after deadline)
     today = date.today().isoformat()
     digest_path = Path.home() / ".claude" / "research-digest" / f"{today}.md"

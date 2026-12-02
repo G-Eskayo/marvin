@@ -41,8 +41,9 @@ MIN_DISTINCT_TICKETS = 3
 # that ticket's own findings: three of them are three per-ticket outcomes, not one broken environment. 2026-11-30
 # (owner's call): it paused MARVIN 12.3 h on 8 days over 52, every time a false trip, and flapped the alert. Each
 # ticket's own retries and parking still apply. Test-result verdicts (regressed, unchanged, mixed) still count: three
-# tickets' tests going wrong at once can mean main is red.
-NEVER_TRIPS = frozenset({"verdict:code"})
+# tickets' tests going wrong at once can mean main is red. "plan-limit" is handled by its own trip logic, not the
+# 3-ticket breaker (plan limits reset on a known schedule, not a hidden one).
+NEVER_TRIPS = frozenset({"verdict:code", "plan-limit"})
 
 
 def _now() -> datetime:
@@ -59,6 +60,8 @@ def signature(reason: str) -> str:
     m = re.search(r"final verdict: (\w+)", low)
     if m:
         return f"verdict:{m.group(1)}"
+    if re.search(r"hit your \d+(?:-\w+)? limit|weekly limit", low):
+        return "plan-limit"          # API plan window exhausted: pause until reset
     if re.search(r"the [\w-]+ model run failed", low):
         return "model-unavailable"   # usage limit or outage: every ticket fails alike, so three in a row pause dispatch
     if re.search(r"waited [\d.]+s for the test slot", low):
@@ -96,8 +99,9 @@ def record_success(ticket: int, now: datetime | None = None, project: str = MARV
     _append({"t": (now or _now()).isoformat(), "kind": "success", "ticket": ticket, "project": project})
 
 
-def clear(now: datetime | None = None) -> None:
-    _append({"t": (now or _now()).isoformat(), "kind": "clear"})
+def clear(now: datetime | None = None, project: str | None = None) -> None:
+    """Clear the breaker for all projects (None) or one project (project name)."""
+    _append({"t": (now or _now()).isoformat(), "kind": "clear", "project": project})
 
 
 def _read() -> list[dict]:
@@ -125,12 +129,14 @@ def tripped(now: datetime | None = None, project: str | None = None) -> list[dic
     for r in records:
         r.setdefault("project", MARVIN)
     result = []
-    for proj in sorted({r["project"] for r in records}):
+    for proj in sorted({r["project"] for r in records if r["project"] is not None}):
         if project is not None and proj != project:
             continue
         mine = [r for r in records if r["project"] == proj]
-        # a success only proves its own project works; a manual `clear` is a person saying "all clear"
-        resets = [r["_t"] for r in mine if r["kind"] == "success"] + [r["_t"] for r in records if r["kind"] == "clear"]
+        # a success only proves its own project works; a manual `clear` resets all projects (project=None) or one (project=proj)
+        successes = [r["_t"] for r in mine if r["kind"] == "success"]
+        clears = [r["_t"] for r in records if r["kind"] == "clear" and (r.get("project") is None or r.get("project") == proj)]
+        resets = successes + clears
         last_reset = max(resets) if resets else None
         failures = [r for r in mine if r["kind"] == "failure" and r.get("sig") not in NEVER_TRIPS
                     and (last_reset is None or r["_t"] > last_reset)]
@@ -228,11 +234,53 @@ def code_trip(repo_rel: str = CODE_REPO_REL, now: datetime | None = None,
             "first_seen": now.isoformat(), "last_seen": now.isoformat(), "example": fix, "fix": fix}
 
 
+def plan_limit_trip(project: str = MARVIN, now: datetime | None = None, usage: dict | None = None) -> dict | None:
+    """A trip while the plan limit is hit, lasting until the window resets. Live check; never stored.
+
+    usage: a plan_usage.report()['week'] or ['five_hour']['current'] dict with 'binding_limit' and 'resets_at'.
+    None means no plan reading yet, so no trip."""
+    now = now or _now()
+    if usage is None:
+        try:
+            sys.path.insert(0, str(Path(__file__).resolve().parent))
+            import plan_usage
+            report = plan_usage.report()
+            if report["status"] != "ok":
+                return None
+            binding = report.get("binding_limit", "unknown")
+            if binding == "none" or binding == "unknown":
+                return None
+            if binding == "five_hour":
+                usage = report.get("five_hour", {}).get("current", {})
+            else:  # seven_day
+                usage = report.get("week", {})
+        except Exception:
+            return None
+    if not usage or not usage.get("resets_at"):
+        return None
+    try:
+        resets_ts = datetime.fromisoformat(str(usage["resets_at"]).replace("Z", "+00:00"))
+        if resets_ts <= now:
+            return None  # window already reset
+    except (ValueError, TypeError):
+        return None
+    return {"project": project, "signature": "plan-limit", "machine": _machine(), "tickets": [],
+            "first_seen": now.isoformat(), "last_seen": now.isoformat(),
+            "example": f"plan limit hit, resets at {usage.get('resets_at', '?')}",
+            "fix": f"plan window exhausted; pausing {project} until reset"}
+
+
 def main() -> None:
     cmd = sys.argv[1] if len(sys.argv) > 1 else "status"
     if cmd == "clear":
-        clear()
-        print("breaker cleared")
+        project = None
+        if "--project" in sys.argv:
+            idx = sys.argv.index("--project")
+            if idx + 1 < len(sys.argv):
+                project = sys.argv[idx + 1]
+        clear(project=project)
+        msg = "breaker cleared" if project is None else f"breaker cleared for {project}"
+        print(msg)
         return
     trips = tripped()
     stale = code_trip()
