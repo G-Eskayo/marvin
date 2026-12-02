@@ -1,5 +1,7 @@
 # Changelog
 
+- PR images 404 on pipeline branches: the '#' in the branch name isn't encoded in the image URL ([#1478](https://github.com/G-Eskayo/marvin/pull/1478))
+
 - Dispatch settings: a partial 'set' wipes every field it doesn't name ([#1477](https://github.com/G-Eskayo/marvin/pull/1477))
 
 - Parallel dispatch: the laptop's second slot never fills (remote counted as 0, busy flag blocks) ([#1475](https://github.com/G-Eskayo/marvin/pull/1475))
