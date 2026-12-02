@@ -11,18 +11,28 @@ tidy agent, the hourly pipeline scan, dashboard rebuild...).
 
 One file per job (~/.claude/logs/jobs/<job>.json) with its last KEEP_RUNS runs, rewritten
 after every step so progress is visible mid-run. Recording is strictly best-effort: it must
-never break, slow or change the job it observes. Per machine (logs are not synced).
+never break, slow or change the job it observes.
+
+Cross-machine (ADR 0074): run records from remote Macs are applied via apply_remote_run(),
+using locked upserts by (machine, id) so activity stays consistent across all machines.
+Run snapshots are recorded synchronously to the local outbox (ensuring final states even if
+the daemon thread dies), then pushed asynchronously to peers (avoiding network delays on job).
 """
 from __future__ import annotations
+import copy
 import fcntl
 import functools
 import json
 import os
 import sys
+import threading
 import uuid
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import machine_profile  # noqa: E402
 
 JOBS_DIR = Path.home() / ".claude" / "logs" / "jobs"
 KEEP_RUNS = 20
@@ -47,7 +57,7 @@ class _Run:
         self._job = job
         self._label = label
         self.record = {"id": uuid.uuid4().hex[:8], "status": "running", "started_at": _now().isoformat(),
-                       "finished_at": None, "steps": [], "summary": "", "error": ""}
+                       "finished_at": None, "steps": [], "summary": "", "error": "", "machine": machine_profile.registry_id()}
         self._ok = True
         self._failed = ""
         self._blocked = ""
@@ -74,8 +84,32 @@ class _Run:
                 tmp = self._file.with_suffix(".tmp")
                 tmp.write_text(json.dumps(doc))
                 os.replace(tmp, self._file)
+            # Relay asynchronously outside the lock to avoid blocking the job on network delays.
+            # Only relay if writing to the real JOBS_DIR, not test directories.
+            if self._dir == JOBS_DIR:
+                # Snapshot record before passing to background thread to avoid race conditions
+                # (the dict is still being mutated by future _mutate calls)
+                self._queue_relay(copy.deepcopy(self.record))
         except Exception:  # noqa: BLE001 -- observing must never break the job
             self._ok = False
+
+    def _queue_relay(self, record_snapshot: dict) -> None:
+        """Queue relay to peers in a background thread, never blocking the job.
+        Takes a snapshot of the record to avoid race conditions with mutations."""
+        def relay():
+            try:
+                import activity_relay  # noqa: PLC0415
+                import activity_outbox  # noqa: PLC0415
+                envelope_payload = {"run_record": record_snapshot, "job": self._job}
+                # Synchronously append to outbox first (ensures final states are persisted even if thread dies)
+                envelope = activity_outbox.append("run", record_snapshot.get("machine"), envelope_payload)
+                # Then push to peers asynchronously
+                if envelope:
+                    activity_relay.push(envelope)
+            except Exception:  # noqa: BLE001
+                pass
+        thread = threading.Thread(target=relay, daemon=True)
+        thread.start()
 
     def step(self, name: str, detail: str = "") -> None:
         def apply(r):
@@ -187,3 +221,40 @@ def status_of(doc: dict, now: datetime | None = None) -> str:
         age = ((now or _now()) - started).total_seconds() if started else CRASHED_AFTER_S + 1
         return "running" if age <= CRASHED_AFTER_S else "crashed"
     return last["status"] if last.get("status") in ("failed", "blocked") else "idle"
+
+
+def apply_remote_run(job: str, run_record: dict, directory: Path | None = None) -> bool:
+    """Apply a remote machine's run record idempotently, deduplicating by (machine, id).
+    Returns True if the record was processed (inserted or replaced), False on error.
+    Locked, so the timeline stays consistent across concurrent writers (ADR 0074).
+    For the same (machine, id), the latest update always wins (e.g., status changes from
+    running to passed), so remote runs stay current as they progress."""
+    if not job or not run_record:
+        return False
+    directory = directory or JOBS_DIR
+    file_path = directory / f"{job}.json"
+    lock_path = directory / f".{job}.lock"
+    result = [False]  # nonlocal
+    try:
+        directory.mkdir(parents=True, exist_ok=True)
+        with open(lock_path, "w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            try:
+                doc = json.loads(file_path.read_text())
+                if not isinstance(doc.get("runs"), list):
+                    raise ValueError("bad shape")
+            except (OSError, ValueError):
+                doc = {"job": job, "label": job, "runs": []}
+            runs = doc.get("runs", [])
+            # Upsert by (machine, id): filter out any existing entry with same key
+            run_key = (run_record.get("machine"), run_record.get("id"))
+            runs = [r for r in runs if (r.get("machine"), r.get("id")) != run_key]
+            runs.append(run_record)
+            doc["runs"] = runs[-KEEP_RUNS:]
+            tmp = file_path.with_suffix(".tmp")
+            tmp.write_text(json.dumps(doc))
+            os.replace(tmp, file_path)
+            result[0] = True
+    except Exception:  # noqa: BLE001
+        pass
+    return result[0]

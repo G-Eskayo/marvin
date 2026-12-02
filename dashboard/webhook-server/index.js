@@ -232,6 +232,99 @@ const server = createServer(async (req, res) => {
     return
   }
 
+  // Activity relay (ADR 0074): cross-machine sync of ticket stages and job runs.
+  // POST /activity-event: receive an activity envelope from a peer.
+  if (req.method === 'POST' && req.url === '/activity-event') {
+    if (!allowedPeerAddress(req.socket?.remoteAddress)) {
+      res.writeHead(403, { 'Content-Type': 'application/json' }).end('{"ok":false}')
+      return
+    }
+    let envelope = null
+    try { envelope = JSON.parse(await readBody(req, 64 * 1024)) } catch { envelope = null }
+    if (!envelope || typeof envelope !== 'object') {
+      res.writeHead(400, { 'Content-Type': 'application/json' }).end('{"ok":false}')
+      return
+    }
+    // Envelope must have machine field (required, not optional)
+    const claimed_machine = envelope.machine
+    if (!claimed_machine) {
+      res.writeHead(400, { 'Content-Type': 'application/json' }).end(JSON.stringify({ error: 'Missing machine field' }))
+      return
+    }
+    // Validate the claimed machine is registered and macOS (ADR 0069: Linux box holds untrusted code)
+    // Also validate that payload machine matches envelope machine (prevent forgery)
+    const payloadMachine = envelope.payload?.event?.machine || envelope.payload?.run_record?.machine
+    if (payloadMachine && payloadMachine !== claimed_machine) {
+      res.writeHead(403, { 'Content-Type': 'application/json' }).end(JSON.stringify({ error: 'Machine mismatch between envelope and payload' }))
+      return
+    }
+    const registry = readRegistry()
+    const machineEntry = registry.machines && registry.machines.find(m => m.id === claimed_machine)
+    if (!machineEntry || machineEntry.os !== 'macOS') {
+      res.writeHead(403, { 'Content-Type': 'application/json' }).end(JSON.stringify({ error: 'Invalid or non-macOS machine' }))
+      return
+    }
+    res.writeHead(200, { 'Content-Type': 'application/json' }).end('{"ok":true}')
+    // Apply asynchronously in Python, best-effort (never breaks the webhook).
+    const python = path.join(os.homedir(), '.agents', 'venv', 'bin', 'python')
+    const script = path.join(os.homedir(), '.agents', 'lib', 'activity_relay.py')
+    try {
+      const proc = execFile(python, [script, 'apply-remote'], { timeout: 10_000, maxBuffer: 1024 * 1024 },
+        (err) => {
+          if (err && !err.killed) {
+            appendError('activity_relay:apply', `Failed to apply remote activity`, err?.message || String(err))
+          }
+        })
+      // Add error listener to handle early process exit or stream errors
+      proc.stdin.on('error', (err) => {
+        appendError('activity_relay:apply', 'Failed to write to Python process stdin', String(err))
+      })
+      proc.stdout?.on('error', () => {}) // ignore stdout errors
+      proc.stderr?.on('error', () => {}) // ignore stderr errors
+      proc.stdin.write(JSON.stringify(envelope))
+      proc.stdin.end()
+    } catch (e) {
+      appendError('activity_relay:apply', 'Failed to apply remote activity', String(e))
+    }
+    return
+  }
+
+  // GET /activity-events?since=N&machine=X: serve this Mac's activity outbox.
+  if (req.method === 'GET' && req.url.split('?')[0] === '/activity-events') {
+    if (!allowedPeerAddress(req.socket?.remoteAddress)) {
+      res.writeHead(403, { 'Content-Type': 'application/json' }).end('{"ok":false}')
+      return
+    }
+    const params = new URL(req.url, 'http://localhost').searchParams
+    const since = parseInt(params.get('since') || '0')
+    const machine = params.get('machine')
+    // Validate machine is registered and macOS (ADR 0069: Linux box holds untrusted code)
+    if (machine) {
+      const registry = readRegistry()
+      const machineEntry = registry.machines && registry.machines.find(m => m.id === machine)
+      if (!machineEntry || machineEntry.os !== 'macOS') {
+        res.writeHead(403, { 'Content-Type': 'application/json' }).end(JSON.stringify({ error: 'Invalid or non-macOS machine' }))
+        return
+      }
+    }
+    // Read and serve the outbox via Python with bounded response
+    const python = path.join(os.homedir(), '.agents', 'venv', 'bin', 'python')
+    const script = path.join(os.homedir(), '.agents', 'lib', 'activity_outbox.py')
+    const limit = 500  // prevent unbounded responses that exceed maxBuffer
+    try {
+      const output = await promisify(execFile)(python, [script, 'since', '--since', String(since),
+        ...(machine ? ['--machine', machine] : []), '--limit', String(limit)], { timeout: 5_000, maxBuffer: 1024 * 1024 })
+      const lines = output.stdout.trim().split('\n').filter(l => l)
+      const envelopes = lines.map(l => {
+        try { return JSON.parse(l) } catch { return null }
+      }).filter(e => e)
+      res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ envelopes }))
+    } catch (e) {
+      res.writeHead(500, { 'Content-Type': 'application/json' }).end(JSON.stringify({ error: String(e) }))
+    }
+    return
+  }
+
   if (req.method === 'POST' && req.url === '/merge-host-up') {
     let body = null
     try { body = await readJsonBody(req) } catch { /* the trigger is the request itself */ }

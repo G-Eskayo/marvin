@@ -61,6 +61,7 @@ def session_start_chain(upkeep: list[str], report: str) -> str:
 _SESSION_START = session_start_chain([
     f"{PY} {AGENTS}/lib/code_sync.py pull {AGENTS}",
     f"{PY} {AGENTS}/lib/code_sync.py pull {HOME}/.claude",
+    f"{PY} {AGENTS}/lib/activity_relay.py catch-up",
     f"{PY} {AGENTS}/skills/handoff/scripts/check_remote_session.py",
 ], f"{PY} {AGENTS}/lib/session_start_report.py")
 _ALL, _INTERACTIVE = frozenset({"all"}), frozenset({"interactive"})

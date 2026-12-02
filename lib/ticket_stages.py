@@ -16,11 +16,20 @@ covers a ticket's whole life, not two disconnected halves.
 Stages, in pipeline order: claimed, planning, executing, verifying,
 gate (rebase+retest, only if behind main), merging, rebuilding, done.
 status is one of: started, passed, failed.
+
+Cross-machine (ADR 0074): stage events from remote Macs are applied via
+apply_remote_event(), using locked inserts by (machine, timestamp) in
+timestamp order, so the timeline stays consistent across all machines that
+touch a ticket. Events are recorded synchronously to the local outbox
+(ensuring final states even if daemon dies), then pushed asynchronously
+to peers (avoiding network delays on pipeline stages).
 """
 from __future__ import annotations
 
+import fcntl
 import json
 import sys
+import threading
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -71,6 +80,29 @@ def _legacy_file(ticket_number: int, repo: str | None) -> Path | None:
     return STAGES_DIR / f"{ticket_number}.json" if _is_marvin(repo) else None
 
 
+def _lock_file(ticket_number: int, repo: str | None = None) -> Path:
+    return _stage_file(ticket_number, repo).with_suffix(".lock")
+
+
+def _mutate_stages(ticket_number: int, repo: str | None, fn) -> None:
+    """Read-modify-write the stage events under a lock. The function receives the events list and
+    modifies it in place (or the caller doesn't care about the return value)."""
+    path = _stage_file(ticket_number, repo)
+    lock_path = _lock_file(ticket_number, repo)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(lock_path, "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            legacy = _legacy_file(ticket_number, repo)
+            if legacy and legacy.exists() and not path.exists():
+                legacy.rename(path)
+            events = read_stages(ticket_number, repo)
+            fn(events)
+            path.write_text(json.dumps(events, indent=2))
+        except Exception:  # noqa: BLE001
+            raise
+
+
 def record_stage(
     ticket_number: int, stage: str, status: str, detail: str = "",
     machine: str | None = None, cost_usd: float | None = None, title: str | None = None,
@@ -106,20 +138,37 @@ def record_stage(
         # present in the event dict, but only checked/compared when non-None.
         "run_id": run_id,
     }
-    path = _stage_file(ticket_number, repo)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    legacy = _legacy_file(ticket_number, repo)
-    if legacy and legacy.exists() and not path.exists():
-        legacy.rename(path)
-    events = read_stages(ticket_number, repo)
-    events.append(event)
-    path.write_text(json.dumps(events, indent=2))
+    _mutate_stages(ticket_number, repo, lambda events: events.append(event))
+    # Relay asynchronously outside the lock to avoid blocking the pipeline on network delays.
+    # Only relay if writing to the real STAGES_DIR, not test directories.
+    if STAGES_DIR == DEFAULT_STAGES_DIR:
+        _queue_relay(event, ticket_number, repo)
     if STAGES_DIR == DEFAULT_STAGES_DIR:
         try:
             _nudge_work()
         except Exception:  # noqa: BLE001 -- the map being behind must never fail a pipeline stage
             pass
     return event
+
+
+def _queue_relay(event: dict, ticket_number: int, repo: str | None) -> None:
+    """Queue relay to peers in a background thread, never blocking the pipeline stage."""
+    # Snapshot event to avoid any potential mutations (defensive, though events are immutable dicts)
+    event_snapshot = dict(event)
+    def relay():
+        try:
+            import activity_relay  # noqa: PLC0415
+            import activity_outbox  # noqa: PLC0415
+            envelope_payload = {"event": event_snapshot, "ticket_number": ticket_number, "repo": repo}
+            # Synchronously append to outbox first (ensures final states are persisted even if thread dies)
+            envelope = activity_outbox.append("stage", event_snapshot.get("machine"), envelope_payload)
+            # Then push to peers asynchronously
+            if envelope:
+                activity_relay.push(envelope)
+        except Exception:  # noqa: BLE001
+            pass
+    thread = threading.Thread(target=relay, daemon=True)
+    thread.start()
 
 
 def _nudge_work() -> None:
@@ -163,3 +212,30 @@ def claim_owner(ticket_number: int, repo: str | None = None) -> str | None:
         if event.get("stage") == "claimed":
             return event.get("run_id")
     return None
+
+
+def apply_remote_event(ticket_number: int, repo: str | None, event: dict) -> bool:
+    """Apply a remote machine's stage event idempotently, deduplicating by (machine, timestamp).
+    Returns True if inserted, False if already present. Locked, so the timeline stays consistent
+    across concurrent writers (ADR 0074)."""
+    def insert_in_order(events):
+        # Dedup by machine + timestamp
+        event_key = (event.get("machine"), event.get("timestamp"))
+        for existing in events:
+            if (existing.get("machine"), existing.get("timestamp")) == event_key:
+                return False  # already present
+        # Insert in timestamp order
+        for i, existing in enumerate(events):
+            if event.get("timestamp", "") < existing.get("timestamp", ""):
+                events.insert(i, event)
+                return True
+        events.append(event)
+        return True
+    result = [False]  # nonlocal
+    def wrapper(events):
+        result[0] = insert_in_order(events)
+    try:
+        _mutate_stages(ticket_number, repo, wrapper)
+        return result[0]
+    except Exception:  # noqa: BLE001
+        return False

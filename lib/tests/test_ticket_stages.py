@@ -122,7 +122,8 @@ def test_marvin_is_keyed_the_same_with_or_without_the_repo_given(tmp_path, monke
     monkeypatch.setattr(ts, "STAGES_DIR", tmp_path)
     ts.record_stage(9, "claimed", "started", machine="m", repo="G-Eskayo/marvin")
     ts.record_stage(9, "planning", "started", machine="m")
-    assert [p.name for p in tmp_path.iterdir()] == ["g-eskayo__marvin-9.json"]
+    json_files = [p.name for p in tmp_path.glob("*.json")]
+    assert json_files == ["g-eskayo__marvin-9.json"]
     assert len(ts.read_stages(9)) == 2
 
 
@@ -227,3 +228,76 @@ def test_a_map_nudge_that_blows_up_never_fails_the_stage(tmp_path, monkeypatch):
     monkeypatch.setattr(ts, "_nudge_work", boom)
     assert ts.record_stage(42, "planning", "started")["status"] == "started"
     assert len(ts.read_stages(42)) == 1
+
+
+def test_concurrent_writes_both_land(tmp_path, monkeypatch):
+    """Concurrent record_stage calls should both succeed via locking."""
+    import threading
+    monkeypatch.setattr(ts, "STAGES_DIR", tmp_path)
+    results = []
+    def write_stage(stage_name, detail):
+        try:
+            event = ts.record_stage(99, stage_name, "started", detail=detail, machine="mac-1")
+            results.append(event)
+        except Exception as e:
+            results.append(e)
+    t1 = threading.Thread(target=write_stage, args=("planning", "thread-1"))
+    t2 = threading.Thread(target=write_stage, args=("executing", "thread-2"))
+    t1.start()
+    t2.start()
+    t1.join()
+    t2.join()
+    # Both writes should succeed
+    assert len(results) == 2
+    assert all(isinstance(r, dict) for r in results), f"Expected all dicts, got {results}"
+    # Both events should be in the file
+    stages = ts.read_stages(99)
+    assert len(stages) == 2
+    assert {e["stage"] for e in stages} == {"planning", "executing"}
+
+
+def test_apply_remote_event_inserts_in_timestamp_order(tmp_path, monkeypatch):
+    """apply_remote_event should insert events in timestamp order."""
+    monkeypatch.setattr(ts, "STAGES_DIR", tmp_path)
+    # Write a "new" event (later timestamp)
+    new_event = {
+        "stage": "executing",
+        "status": "started",
+        "timestamp": "2026-12-01T12:00:30Z",
+        "machine": "mac-1"
+    }
+    ts.apply_remote_event(42, None, new_event)
+    # Write an "old" event (earlier timestamp)
+    old_event = {
+        "stage": "planning",
+        "status": "passed",
+        "timestamp": "2026-12-01T12:00:10Z",
+        "machine": "mac-2"
+    }
+    ts.apply_remote_event(42, None, old_event)
+    # Read and verify they're in timestamp order
+    stages = ts.read_stages(42)
+    assert len(stages) == 2
+    assert stages[0]["timestamp"] < stages[1]["timestamp"]
+    assert stages[0]["machine"] == "mac-2"
+    assert stages[1]["machine"] == "mac-1"
+
+
+def test_apply_remote_event_deduplicates_by_machine_and_timestamp(tmp_path, monkeypatch):
+    """apply_remote_event should not insert duplicate (machine, timestamp) pairs."""
+    monkeypatch.setattr(ts, "STAGES_DIR", tmp_path)
+    event = {
+        "stage": "planning",
+        "status": "started",
+        "timestamp": "2026-12-01T12:00:10Z",
+        "machine": "mac-1"
+    }
+    # Insert twice
+    result1 = ts.apply_remote_event(42, None, event)
+    result2 = ts.apply_remote_event(42, None, event)
+    # First should succeed, second should fail (already present)
+    assert result1 is True
+    assert result2 is False
+    # Only one event should be in the file
+    stages = ts.read_stages(42)
+    assert len(stages) == 1
