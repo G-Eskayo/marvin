@@ -16,6 +16,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import gh_env  # noqa: E402  (mark_background under __main__, marvin#1463)
 
 
 def ordinal(n: int) -> str:
@@ -153,4 +154,5 @@ def main() -> None:
 
 
 if __name__ == "__main__":
+    gh_env.mark_background()  # this run's gh calls are background for the gate unless the caller chose (marvin#1463)
     main()

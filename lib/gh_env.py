@@ -11,6 +11,14 @@ check GitHub" (31 on the Mac mini, 90 on the MacBook, 2026-10-30) and the disk f
     run(args, check=...)  subprocess.run with that env; a failure raises GhError with a plain reason: no token at all,
                           GitHub refusing the saved token (expired or revoked), or gh's own message.
 
+    mark_background()     tag this process's gh calls as background for the gh gate (bin/gh, priority_of) unless the
+                          caller already chose: MARVIN_GH_PRIORITY=interactive or background is kept, anything else
+                          (unset, empty, junk) becomes background. Children inherit it. Called first under
+                          `if __name__ == "__main__"` in the scan, queue and status scripts, never at import, so a
+                          click path that imports them stays interactive (marvin#1463: on 2026-12-02 the Mini's scan
+                          made 577 "interactive" calls in 10 min and skipped the gate's spacing and 20% reserve).
+    background_env(base)  a copy of `base` (default os.environ) with the same rule applied, for subprocess env=.
+
 The token itself is never logged, printed or put in a reason: anything gh echoes back is redacted.
 """
 from __future__ import annotations
@@ -23,6 +31,25 @@ DEFAULT_TOKEN_FILE = Path.home() / ".claude" / ".gh-token"
 TOKEN_FILE = DEFAULT_TOKEN_FILE   # the seam tests point at a temp file (lib/tests/conftest.py)
 DEFAULT_TIMEOUT_S = 60
 _REFUSED = ("401", "bad credentials", "requires authentication", "authentication failed")
+
+
+PRIORITY_VAR = "MARVIN_GH_PRIORITY"
+_PRIORITIES = ("background", "interactive")
+
+
+def mark_background(environ: dict | None = None) -> str:
+    """Set MARVIN_GH_PRIORITY=background unless an explicit, valid choice is already there; return the value."""
+    e = os.environ if environ is None else environ
+    if e.get(PRIORITY_VAR) not in _PRIORITIES:
+        e[PRIORITY_VAR] = "background"
+    return e[PRIORITY_VAR]
+
+
+def background_env(base: dict | None = None) -> dict:
+    """A copy of `base` (default os.environ) marked background by the same rule; `base` is never changed."""
+    e = dict(os.environ if base is None else base)
+    mark_background(e)
+    return e
 
 
 class GhError(RuntimeError):
