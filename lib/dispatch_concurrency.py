@@ -30,7 +30,7 @@ DEFAULTS = {
     "machine_slots": {"mac-mini-1": 2, "macbook-pro-1": 1},
     # Extra slots that open only while that machine's API credit is ready (#849): the plan's slots come first.
     "credit_slots": {},
-    "guards": {"min_disk_gb": 15, "min_github_budget_pct": 20},
+    "guards": {"min_disk_gb": 15, "min_github_budget_pct": 20, "min_headroom_pct": 25},
     # Ticket builds on mac-mini-2012, each in a disposable VM (lib/box_build.py, marvin #951). Off unless the file turns
     # them on; at most BOX_MAX_SLOTS at once (ADR 0069 amendment 2). memory_mb is the VM's; reserve_mb stays free on the
     # box for its own trial and test work; timeout_s bounds the whole VM run.
@@ -86,7 +86,7 @@ def validate(raw: dict) -> tuple[dict, list[str]]:
             problems.append(f"box_builds.{key} must be a whole number from {lo} to {hi}")
     guards = raw.get("guards")
     if isinstance(guards, dict):
-        for key, hi in (("min_disk_gb", 10_000), ("min_github_budget_pct", 100)):
+        for key, hi in (("min_disk_gb", 10_000), ("min_github_budget_pct", 100), ("min_headroom_pct", 100)):
             if key in guards:
                 v = guards[key]
                 if isinstance(v, (int, float)) and not isinstance(v, bool) and 0 <= v <= hi:
@@ -156,8 +156,28 @@ def _safe(reader, *args):
         return None
 
 
+def headroom_pct(device_id: str) -> float | None:
+    """Available headroom as a percentage, computed from latest machine resources sample.
+    Headroom = 100 - max(cpu_pct, mem_pressure), so a machine at 80% CPU or 80% memory shows 20% headroom.
+    Returns None if samples unavailable or stale."""
+    try:
+        import machine_resources
+        samples = machine_resources.read_samples(device_id=device_id)
+        if not samples or machine_resources.is_stale(samples):
+            return None
+        latest = samples[-1]
+        cpu = latest.get("cpu_pct")
+        mem = latest.get("mem_pressure")
+        if cpu is None and mem is None:
+            return None
+        used = max(cpu or 0, mem or 0)
+        return 100.0 - used
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def can_start_another(machine: str, settings: dict, *, slots_in_use, disk_free_gb, github_budget_pct,
-                      breaker_tripped, missing_tools, credit_ready=None) -> tuple[bool, str | None]:
+                      breaker_tripped, missing_tools, get_headroom_pct=None, credit_ready=None) -> tuple[bool, str | None]:
     # An unreadable credit state means the plan's slots only: never a block, never extra builds on a guess.
     limit = effective_limit(settings, machine, credit_ready=bool(credit_ready and _safe(credit_ready, machine)))
     used = slots_in_use(machine)
@@ -172,6 +192,9 @@ def can_start_another(machine: str, settings: dict, *, slots_in_use, disk_free_g
     pct = _safe(github_budget_pct)
     if pct is not None and pct < g["min_github_budget_pct"]:
         return False, f"GitHub request budget {pct:g}% left, minimum {g['min_github_budget_pct']:g}%"
+    hr = _safe(get_headroom_pct, machine) if get_headroom_pct else None
+    if hr is not None and hr < g["min_headroom_pct"]:
+        return False, f"CPU/memory headroom {hr:g}% on {machine}, minimum {g['min_headroom_pct']:g}%"
     trips = _safe(breaker_tripped) or []
     if trips:
         t = trips[0]

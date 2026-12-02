@@ -160,7 +160,10 @@ def select_machine(explicit_target: str | None = None, need: str | None = None) 
     """Pick a device to run on. Explicit target skips liveness/load checks
     on OTHER machines but still validates the target itself is usable.
     Only devices that accept `need` qualify (untagged work is "general"), named targets included: there is
-    no fallback to a device that doesn't accept it, so quarantine work can never land on a Mac."""
+    no fallback to a device that doesn't accept it, so quarantine work can never land on a Mac.
+    When no explicit target, rank idle candidates by headroom_pct (CPU/memory availability).
+    """
+    import dispatch_concurrency
     need = _normalise_need(need)
     devices = {d: info for d, info in _candidates().items() if accepts(info, need)}
 
@@ -182,20 +185,39 @@ def select_machine(explicit_target: str | None = None, need: str | None = None) 
     # Prefer self first (no SSH round-trip needed), then remotes in registry order.
     self_id = registry_id()
     ordered_ids = [d for d in [self_id] if d in devices] + [d for d in devices if d != self_id]
+
+    # Collect idle machines with their headroom
+    idle_candidates = []
     for device_id in ordered_ids:
         info = devices[device_id]
         if info["is_self"]:
             state = _read_local_dispatch_state()
             if not state.get("busy"):
-                return device_id, info
-            continue
-        if info["tailscale_hostname"] not in online:
-            continue
-        state = _read_remote_dispatch_state(info["tailscale_hostname"])
-        if not state.get("busy"):
-            return device_id, info
+                headroom = dispatch_concurrency.headroom_pct(device_id)
+                idle_candidates.append((device_id, info, headroom))
+        else:
+            if info["tailscale_hostname"] not in online:
+                continue
+            state = _read_remote_dispatch_state(info["tailscale_hostname"])
+            if not state.get("busy"):
+                headroom = dispatch_concurrency.headroom_pct(device_id)
+                idle_candidates.append((device_id, info, headroom))
 
-    return None
+    if not idle_candidates:
+        return None
+
+    # Sort by headroom (highest first), breaking ties toward the Mini
+    # Put self_id first if tied
+    def sort_key(candidate):
+        device_id, info, headroom = candidate
+        # Primary: headroom pct (descending), None values go last
+        # Secondary: prefer self over remote (or use registry order)
+        headroom_val = headroom if headroom is not None else -1
+        is_self = 0 if info["is_self"] else 1  # Prefer self (lower number)
+        return (-headroom_val, is_self, ordered_ids.index(device_id))
+
+    idle_candidates.sort(key=sort_key)
+    return idle_candidates[0][0], idle_candidates[0][1]
 
 
 def machine_load(device_id: str, info: dict) -> tuple[float, int, int] | None:

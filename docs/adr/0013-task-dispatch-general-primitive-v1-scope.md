@@ -75,3 +75,26 @@ shape of decision). Real near-term benefit: a general primitive that composes wi
 built (data sync via `cross_machine_merge.py`, compute sync via `exo`) rather than a narrow patch
 that would need reworking the moment a second real use case (which already exists: the interactive
 "run this somewhere available" case) showed up.
+
+## Amendment (2026-11-30) — Headroom-based machine ranking
+
+**Decision:** Extend `select_machine()` to rank idle candidates by available CPU/memory headroom
+when no explicit target is specified. When multiple machines are idle (dispatch-state not `busy`),
+prefer the one with the most headroom. This replaces the original "prefer self + registry order"
+fallback with a data-driven ranking.
+
+**Why:** The original v1 implementation used registry order as a tiebreaker. This meant a secondary
+machine with minimal CPU/memory headroom could still be selected over an overloaded self, defeating
+the purpose of the headroom guard in `dispatch_concurrency.can_start_another()`. With machine
+resources now sampled every 30 seconds (ticket #873), headroom becomes observable at selection time.
+Ranking by headroom means: "Of the machines not currently busy, start work on the one with the most
+breathing room." This aligns with the north star: work gets done without the owner chasing it, and
+doesn't block when machines are under load.
+
+**When headroom is unreadable or stale:** Fall back to registry order (original v1 behavior). An
+unreadable guard must not stall dispatch.
+
+This amendment validates the objection raised in the original ADR's "Consequences" section: the
+dispatch-state file alone is insufficient to predict success (a machine not `busy` can still be
+memory-constrained). With telemetry now available, the tie-breaking can be smarter without breaking
+the v1 contract (single-target dispatch, fail loud, no retry-elsewhere).

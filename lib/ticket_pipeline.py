@@ -860,7 +860,8 @@ def _select_for_profile(profile: dict, settings: dict | None = None, taken: dict
                 disk_free_gb=lambda m, s=is_self: _free_disk_gb() if s else None,
                 github_budget_pct=_github_budget_pct,
                 breaker_tripped=lambda: [],   # a tripped breaker already removed that project from this scan
-                missing_tools=lambda m: [])
+                missing_tools=lambda m: [],
+                get_headroom_pct=dispatch_concurrency.headroom_pct)
             if not ok:
                 if refusals is not None:
                     refusals.append(why)

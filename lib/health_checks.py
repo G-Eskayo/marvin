@@ -1953,6 +1953,74 @@ def _mirror_health():
     return mirror_health
 
 
+TEMP_YELLOW_C = 80
+TEMP_RED_C = 95
+TOP_CPU_YELLOW_PCT = 85
+CPU_HIGH_YELLOW_PCT = 75
+
+
+def check_machine_health_everywhere(reachability: dict[str, str] | None = None) -> list[dict]:
+    """Machine health metrics (thermal, CPU, etc.) from locally-synced machine-resources JSONL files, no SSH.
+    One card per machine; a machine that's asleep or unreachable skips the check."""
+    import machine_resources
+    results = []
+    me = machine_profile.registry_id()
+    reachability = reachability or {}
+    devices = [(me, "local")] + [(dev, reachability.get(f"machine:{dev}", "yellow"))
+                                  for dev in machine_profile.remote_devices()]
+    for device_id, reach in devices:
+        if reach == "asleep":
+            continue
+        if reach not in ("local", "green"):
+            continue
+        cid = f"health:resources@{device_id}"
+        label = f"Machine health -- {device_id}"
+        try:
+            samples = machine_resources.read_samples(device_id=device_id)
+            if not samples or machine_resources.is_stale(samples):
+                results.append(_result(cid, label, "yellow", "no recent resource samples (expected every 30s)"))
+                continue
+            latest = samples[-1]
+            issues = []
+            # Thermal check
+            temp = latest.get("temp_c")
+            if temp is not None:
+                if temp >= TEMP_RED_C:
+                    issues.append(("red", f"thermal {temp:.0f}°C (critical threshold {TEMP_RED_C})"))
+                elif temp >= TEMP_YELLOW_C:
+                    issues.append(("yellow", f"thermal {temp:.0f}°C (warning threshold {TEMP_YELLOW_C})"))
+            # CPU check
+            cpu = latest.get("cpu_pct")
+            if cpu is not None and cpu >= CPU_HIGH_YELLOW_PCT:
+                issues.append(("yellow", f"CPU {cpu:.0f}% sustained"))
+            # Memory check
+            mem = latest.get("mem_pressure")
+            if mem is not None and mem >= 85:
+                issues.append(("yellow", f"memory pressure {mem:.0f}% high"))
+            # Top CPU users
+            top_cpu = latest.get("top_cpu_users")
+            if top_cpu:
+                processes = top_cpu.split()
+                for proc in processes:
+                    if ":" in proc:
+                        name, pct_str = proc.rsplit(":", 1)
+                        try:
+                            pct = float(pct_str)
+                            if pct >= TOP_CPU_YELLOW_PCT:
+                                issues.append(("yellow", f"single process {name} at {pct:.0f}%"))
+                        except ValueError:
+                            pass
+            if not issues:
+                results.append(_result(cid, label, "green", f"CPU {cpu:.0f}% mem {mem:.0f}% temp {temp:.0f}°C" if all([cpu, mem, temp]) else "healthy"))
+            else:
+                worst = max(issues, key=lambda x: _SEV_RANK[x[0]])[0]
+                detail = "; ".join(f"{s}" for _, s in issues)
+                results.append(_result(cid, label, worst, detail))
+        except Exception as exc:
+            results.append(_result(cid, label, "yellow", f"couldn't read samples: {type(exc).__name__}"))
+    return results
+
+
 def default_checks(reach: dict[str, str] | None = None, reach_results: list[dict] | None = None) -> list[tuple]:
     """Every check the sweep runs, in the order the Health tab shows them. `reach` maps machine:<id> -> severity from
     the reachability check, which runs first; `reach_results` are its rows, listed where they always appeared."""
@@ -1994,6 +2062,7 @@ def default_checks(reach: dict[str, str] | None = None, reach_results: list[dict
         ("repo:sync", "Repo sync", lambda: check_repo_sync_everywhere(reach), CROSS_MACHINE_BUDGET_S),
         ("mirror:sync", "Mirror sync on pull-only nodes", lambda: _mirror_health().check_mirror_sync_everywhere(reach),
          CROSS_MACHINE_BUDGET_S),
+        ("health:resources", "Machine health metrics", lambda: check_machine_health_everywhere(reach), CROSS_MACHINE_BUDGET_S),
         ("machine-state", "Machine state", lambda: check_machine_state_everywhere(reach), CROSS_MACHINE_BUDGET_S),
     ]
 
