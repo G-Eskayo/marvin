@@ -1,5 +1,7 @@
 # Changelog
 
+- Box builds: a settle that hits GitHub's cooldown leaves the ticket claimed forever; dashboard hides VM builds ([#1517](https://github.com/G-Eskayo/marvin/pull/1517))
+
 - Review-blocked builds become a draft PR with the findings, not thrown away ([#1516](https://github.com/G-Eskayo/marvin/pull/1516))
 
 - GitHub calls, part 1: measure calls per caller and give each a budget in the gh gate ([#1507](https://github.com/G-Eskayo/marvin/pull/1507))
