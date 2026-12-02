@@ -10,6 +10,9 @@ Every launchd job declares five things:
     consumer  who reads its output (Watts check: output nobody consumes fails)
 and optionally `review`: why a person should check whether its purpose is met.
 
+Optionally, `reservation`: {"memory_mb": int, "cores": int} overrides auto-discovered resource needs
+(which default to p95 of recorded runs, or safe defaults for jobs with no history).
+
 The sweep never calls a job irrelevant or says to remove it (Gil, 2026-10-26). "Unused" usually means its purpose
 is unmet, not gone. It asks the question; the answer comes from the job's origin (ticket, ADR, plan): either its purpose
 is met elsewhere, or it is falling short and needs work to reach it. Gil decides.

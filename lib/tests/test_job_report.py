@@ -81,3 +81,15 @@ def test_a_bad_job_name_writes_nothing_anywhere(tmp_path, job):
 @pytest.mark.parametrize("argv", [[], ["job"], ["job", "--"], ["a", "b", "--", "/bin/true"]])
 def test_the_cli_refuses_a_malformed_call(argv):
     assert jr.main(argv) == 2
+
+
+def test_resources_are_recorded_in_run_record(tmp_path):
+    """job_report records resource usage in the run record."""
+    rc, run, _, _ = _run(tmp_path, "import time\nprint('working'); time.sleep(0.1)")
+    assert rc == 0 and run["status"] == "passed"
+    assert "resources" in run
+    assert "memory_mb" in run["resources"]
+    assert "cores" in run["resources"]
+    assert "cpu_seconds" in run["resources"]
+    assert "wall_seconds" in run["resources"]
+    assert run["resources"]["wall_seconds"] >= 0.1

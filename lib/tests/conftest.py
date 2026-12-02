@@ -150,7 +150,18 @@ def _isolate_board_registry(tmp_path_factory, monkeypatch):
 def _isolate_job_events(tmp_path_factory, monkeypatch):
     # Instrumented jobs write a run log; tests must never write the real ~/.claude/logs/jobs.
     import job_events
-    monkeypatch.setattr(job_events, "JOBS_DIR", tmp_path_factory.mktemp("jobs"))
+    jobs_dir = tmp_path_factory.mktemp("jobs")
+    monkeypatch.setattr(job_events, "JOBS_DIR", jobs_dir)
+    # job_needs also reads from the same directory
+    import job_needs
+    monkeypatch.setattr(job_needs, "JOBS_DIR", jobs_dir)
+
+
+@pytest.fixture(autouse=True)
+def _isolate_job_reservations(tmp_path_factory, monkeypatch):
+    # Job leases are written under ~/.claude/reservations; tests must never write the real directory.
+    import job_reservations
+    monkeypatch.setenv(job_reservations.DIR_ENV, str(tmp_path_factory.mktemp("reservations")))
 
 
 @pytest.fixture(autouse=True)
@@ -384,3 +395,14 @@ def _no_real_tmutil(monkeypatch):
     # the stand-in answers every call with "no destinations", so the thin always skips. Tests inject run= instead.
     import cleanup_sweep
     monkeypatch.setattr(cleanup_sweep, "_tmutil", lambda *a: (1, "tests: no Time Machine destination\n"))
+
+
+@pytest.fixture(autouse=True)
+def _no_real_free_memory(monkeypatch):
+    # ADR 0084: job_needs and job_reservations read free memory via test_slot.free_memory. Tests must never call the
+    # real vm_stat or /proc/meminfo: they block forever under launchd (iCloud/TCC). Tests that need free memory mock it.
+    import test_slot
+    def raise_on_real_call():
+        raise AssertionError("tests must not read real free memory: inject free_memory via test_slot.free_memory= "
+                           "or patch test_slot.free_memory")
+    monkeypatch.setattr(test_slot, "free_memory", raise_on_real_call)

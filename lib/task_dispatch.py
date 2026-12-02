@@ -303,7 +303,8 @@ def _fall_back(command: str, need: str, reason: str, box: str | None, box_error:
     device_id, info, score = picked
     if info["is_self"]:
         import memory_guard
-        held = memory_guard.guard(label, None, str(Path.home()))
+        import job_reservations
+        held = memory_guard.guard(label, None, str(Path.home()), also=job_reservations.has_room_no_args)
         if not held["ok"]:
             _log_fallback({**base, "to": device_id, "score": score, "outcome": "refused", "detail": held["message"]})
             return DispatchResult(ok=False, device_id=device_id, error=held["message"], fell_back_from=box)
@@ -483,7 +484,8 @@ def dispatch(command: str, target: str | None = None, mode: str = "sync",
     device_id, info = selected
     if info["is_self"]:
         import memory_guard
-        held = memory_guard.guard(label, queue_argv, str(Path.home()))
+        import job_reservations
+        held = memory_guard.guard(label, queue_argv, str(Path.home()), also=job_reservations.has_room_no_args)
         if not held["ok"]:
             return DispatchResult(ok=False, device_id=device_id, error=held["message"], waiting=bool(held["queued"]))
     task_id = str(uuid.uuid4())[:8]

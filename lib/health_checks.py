@@ -1268,6 +1268,9 @@ if [ -f "$LASTCHK" ]; then echo "disk_last_check=$(cat "$LASTCHK")"; fi
 # marvin#845: the kernel's memory pressure level, what the memory guard holds back and what it refused/resumed today
 MG="$HOME/.agents/lib/memory_guard.py"
 if [ -f "$MG" ]; then echo "memory_guard=$("$HOME/.agents/venv/bin/python" "$MG" status 2>/dev/null | /usr/bin/tail -1)"; fi
+# ADR 0084: job resource reservations (memory and core leases for running jobs)
+JR="$HOME/.agents/lib/job_reservations.py"
+if [ -f "$JR" ]; then echo "job_reservations=$("$HOME/.agents/venv/bin/python" "$JR" status 2>/dev/null | /usr/bin/tail -1)"; fi
 '''.replace("__ETIME_AWK__", _ETIME_AWK)
 
 
@@ -1332,11 +1335,21 @@ def parse_machine_state(text: str) -> dict:
             "disk_last_check": _parse_last_check(raw.get("disk_last_check", "")),
             "jobs": [j for j in raw.get("jobs", "").strip().split(",") if j],
             "job_exits": _parse_job_exits(raw.get("job_exits", "")),
-            "memory_guard": _parse_memory_guard(raw.get("memory_guard", ""))}
+            "memory_guard": _parse_memory_guard(raw.get("memory_guard", "")),
+            "job_reservations": _parse_job_reservations(raw.get("job_reservations", ""))}
 
 
 def _parse_memory_guard(text: str) -> dict | None:
     """memory_guard.py status's one JSON line, or None when it is missing or unreadable (then no card)."""
+    try:
+        v = json.loads(text.strip())
+    except (ValueError, TypeError):
+        return None
+    return v if isinstance(v, dict) else None
+
+
+def _parse_job_reservations(text: str) -> dict | None:
+    """job_reservations.py status's one JSON line, or None when it is missing or unreadable (then no card)."""
     try:
         v = json.loads(text.strip())
     except (ValueError, TypeError):
@@ -1452,6 +1465,23 @@ def memory_pressure(mg: dict | None) -> tuple[str, str] | None:
     return sev, detail
 
 
+def reservations_card(jr: dict | None) -> tuple[str, str] | None:
+    """(severity, detail) for the resources:reservations card from job_reservations.py status (ADR 0084), or None."""
+    if not jr:
+        return None
+    total_mem = jr.get("total_memory_bytes", 0)
+    total_cores = jr.get("total_cores", 0)
+    active = jr.get("active_leases", 0)
+    if active == 0:
+        return "green", "no jobs holding resource leases; jobs can start freely"
+    sev = "yellow" if total_mem > 4 * 2**30 or total_cores > 4 else "green"
+    mem_gb = total_mem / 2**30
+    detail = f"{active} job(s) holding {mem_gb:.1f} GB memory + {jr.get('total_cores', 0)} core(s)"
+    if sev == "yellow":
+        detail += " -- monitor for runaway reservations"
+    return sev, detail
+
+
 def evaluate_machine_state(state: dict, now: datetime) -> list[tuple[str, str, str]]:
     """[(check_key, severity, detail)] for one machine. The dashboard app is a native
     build that only rebuilds where a merge happened, so it silently drifts behind the
@@ -1516,6 +1546,9 @@ def evaluate_machine_state(state: dict, now: datetime) -> list[tuple[str, str, s
     memory = memory_pressure(state.get("memory_guard"))
     if memory:
         out.append(("memory:pressure", *memory))
+    reservations = reservations_card(state.get("job_reservations"))
+    if reservations:
+        out.append(("resources:reservations", *reservations))
     if state.get("job_exits"):
         # A running job's status is its previous instance's (a KeepAlive restart shows -15), so only idle jobs count.
         failed = [(label, status) for label, pid, status in state["job_exits"] if pid is None and status != 0]
@@ -1629,7 +1662,7 @@ MACHINE_STATE_LABELS = {
     "dashboard:build": "Dashboard app build", "webhook:build": "Webhook server build", "auth:gh": "GitHub credential",
     "desktoplive:running": "Desktop brain-map background", "jobs:placement": "Scheduled jobs vs. placement",
     "disk:space": "Disk space", "disk:headroom": "Disk headroom forecast", "jobs:exit": "Scheduled jobs' last run",
-    "memory:pressure": "Memory pressure", "disk:activity": "Disk writes by work"}
+    "memory:pressure": "Memory pressure", "disk:activity": "Disk writes by work", "resources:reservations": "Job resource leases"}
 
 
 def check_machine_state_everywhere(reachability: dict[str, str], runner=_run_machine_state) -> list[dict]:

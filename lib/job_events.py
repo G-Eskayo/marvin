@@ -99,6 +99,20 @@ class _Run:
     def summary(self, text: str) -> None:
         self._mutate(lambda r: r.update(summary=text))
 
+    def resources(self, memory_mb: int | float = 0, peak_rss_bytes: int = 0,
+                  cpu_seconds: float = 0.0, wall_seconds: float = 0.0,
+                  cores: int = 0) -> None:
+        """Record resource usage: peak memory (from either MB or bytes), CPU time, wall time, and core count."""
+        mem_mb = memory_mb if memory_mb > 0 else int(peak_rss_bytes / 2**20) if peak_rss_bytes > 0 else 0
+        def apply(r):
+            r["resources"] = {
+                "memory_mb": mem_mb,
+                "cores": cores,
+                "cpu_seconds": cpu_seconds,
+                "wall_seconds": wall_seconds,
+            }
+        self._mutate(apply)
+
     def _finish(self, status: str, error: str = "") -> None:
         self._mutate(lambda r: r.update(status=status, finished_at=_now().isoformat(), error=error))
         if status in ("failed", "crashed"):

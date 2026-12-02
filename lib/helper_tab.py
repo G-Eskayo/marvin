@@ -165,10 +165,11 @@ def memory_ok(group: str, title: str, command: list[str], cwd: str, on_exit: str
     stopped to make room."""
     sys.path.insert(0, str(HERE.parent))
     import memory_guard
+    import job_reservations
     argv = [str(HELPER_TAB_BIN), "--group", group, "--title", title, "--cwd", cwd]
     if on_exit:
         argv += ["--on-exit", on_exit]
-    r = memory_guard.guard(f"{group}: {title}", argv + ["--", *command], cwd)
+    r = memory_guard.guard(f"{group}: {title}", argv + ["--", *command], cwd, also=job_reservations.has_room_no_args)
     if r["ok"]:
         return True
     print(f"helper-tab: {r['message']}", file=sys.stderr)

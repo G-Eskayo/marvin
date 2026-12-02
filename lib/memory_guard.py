@@ -227,12 +227,34 @@ def _merge_message(what: str) -> str:
 
 def guard(what: str, argv: list[str] | None, cwd: str | None, key: str | None = None,
           level_reader: Callable[[], str | None] = read_level, swap_reader: Callable[[], int | None] = read_swap_used,
-          start_watcher: Callable[[], None] | None = None, tell: Callable[[str, str], None] | None = None) -> dict:
+          start_watcher: Callable[[], None] | None = None, tell: Callable[[str, str], None] | None = None,
+          also: Callable[[], dict | None] | None = None) -> dict:
     """Check before heavy work. Normal: go. Warn or critical: refuse, queue `argv` (when given) to run in `cwd` once
     pressure drops, arm the notification wait, tell the owner once per queued item. Returns check()'s dict plus
-    "queued" and "reason" (memory or merge). Work that is not a merge also waits while a merge waits or runs."""
+    "queued" and "reason" (memory or merge). Work that is not a merge also waits while a merge waits or runs.
+
+    Args:
+        also: optional callable that returns {"ok": bool, "message": str} or None for auxiliary checks
+              (e.g., job_reservations.has_room). If it returns ok=False, work is refused as if pressure is high."""
     start_watcher = start_watcher or globals()["start_watcher"]
     tell = tell or _tell
+
+    # Check auxiliary conditions first (e.g., job reservations)
+    if also:
+        also_result = also()
+        if also_result and not also_result.get("ok"):
+            msg = also_result.get("message", "auxiliary check failed")
+            added = _enqueue(what, argv, cwd, key) if argv else False
+            if argv:
+                start_watcher()
+                record("refused", what=what, level="normal", reason="job-reservation", queued=True, new=added)
+                if added:
+                    tell(f"{what} waits: {msg}", msg + " It starts by itself when resources are available.")
+            else:
+                record("refused", what=what, level="normal", reason="job-reservation", queued=False)
+                tell(f"{what} waits: {msg}", msg)
+            return {"ok": False, "level": "normal", "swap_used": None, "message": msg, "queued": bool(argv), "reason": "job-reservation"}
+
     level = level_reader()
     if level not in HIGH and argv and not is_merge(key) and merge_pending():
         added = _enqueue(what, argv, cwd, key)

@@ -1148,8 +1148,9 @@ def _dispatch_one(repo, ticket, ready_total, step, summary, fail, dry_run, setti
             # marvin#845: before the claim, so a ticket that waits for memory stays unclaimed and ready. The queued item is
             # this scan, run again when macOS reports pressure back at normal; nothing running is stopped.
             import memory_guard
+            import job_reservations
             held = memory_guard.guard(f"{where}#{issue_number}", None if dry_run else [sys.executable, str(Path(__file__).resolve())],
-                                      str(Path(__file__).resolve().parents[1]), key="ticket-pipeline")
+                                      str(Path(__file__).resolve().parents[1]), key="ticket-pipeline", also=job_reservations.has_room_no_args)
             if not held["ok"]:
                 # Memory guard rejected this machine, add to tried and retry
                 any_memory_held = True

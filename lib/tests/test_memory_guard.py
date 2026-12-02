@@ -290,6 +290,39 @@ def test_status_reports_level_swap_and_what_waits():
     assert s["level"] == "warn" and s["swap_used"] == 2**30 and s["waiting"] == ["#3"]
 
 
+# ── auxiliary checks (also parameter) ───────────────────────────────────────────────────────────────────────────
+
+def test_guard_with_also_check_that_passes():
+    """when also() returns ok=True, work proceeds normally."""
+    def also_ok():
+        return {"ok": True}
+    r = mg.guard("#100", ["true"], "/tmp", level_reader=_level("normal"),
+                 also=also_ok, start_watcher=_no_watcher)
+    assert r["ok"] is True
+
+
+def test_guard_with_also_check_that_fails():
+    """when also() returns ok=False, work is queued like memory pressure."""
+    def also_fail():
+        return {"ok": False, "message": "auxiliary check failed"}
+    told = []
+    r = mg.guard("#101", ["echo", "hi"], "/tmp", level_reader=_level("normal"),
+                 also=also_fail, start_watcher=_no_watcher, tell=lambda t, m: told.append(m))
+    assert r["ok"] is False and r["queued"] is True and r["reason"] == "job-reservation"
+    assert "auxiliary check failed" in told[0]
+    q = mg.queued()
+    assert [(e["what"], e["argv"]) for e in q] == [("#101", ["echo", "hi"])]
+
+
+def test_guard_with_also_check_none_means_no_check():
+    """when also() returns None, it's ignored."""
+    def also_silent():
+        return None
+    r = mg.guard("#102", ["true"], "/tmp", level_reader=_level("normal"),
+                 also=also_silent, start_watcher=_no_watcher)
+    assert r["ok"] is True
+
+
 def _wait_for(cond, timeout=10.0):
     end = time.monotonic() + timeout
     while time.monotonic() < end:     # test-side wait for a real child process, not part of the guard
