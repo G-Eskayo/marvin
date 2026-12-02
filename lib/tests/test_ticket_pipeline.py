@@ -2299,3 +2299,19 @@ def test_remote_slots_used_is_empty_when_nothing_can_be_read(monkeypatch):
     monkeypatch.setattr(running_tickets, "current", boom)
     monkeypatch.setattr(tp, "_remote_macs", lambda: ["macbook-pro-1"])
     assert tp._remote_slots_used() == {}
+
+
+def test_with_parallel_on_the_dispatch_itself_skips_the_remote_busy_flag(monkeypatch):
+    # #1474 follow-up: the selector skipped the busy flag but dispatch() asked select_machine again without it, so a
+    # laptop already running one ticket refused the second at the last step and the claim was released.
+    got = _parallel(monkeypatch, marvin=[_ticket(5)])
+    tp.main()
+    assert got["dispatches"] and all(kw.get("ignore_busy") is True for _a, kw in got["dispatches"])
+
+
+def test_with_parallel_off_the_dispatch_keeps_the_busy_flag(monkeypatch):
+    got = _parallel(monkeypatch, marvin=[_ticket(5)])
+    monkeypatch.setattr(tp.dispatch_concurrency, "load", lambda path=None: dict(tp.dispatch_concurrency.DEFAULTS))
+    monkeypatch.setattr(tp, "_local_busy", lambda: False)
+    tp.main()
+    assert got["dispatches"] and all(not kw.get("ignore_busy") for _a, kw in got["dispatches"])
