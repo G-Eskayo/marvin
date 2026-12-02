@@ -1431,3 +1431,23 @@ line and re-run only that brief.
 prompt replaced. Five of the six settings pages put Gil's real email and a garbled form of his name on the account
 row. They were redacted before anything was shown or pinned. The base prompt now says to invent every name and
 contact detail, which applies to later runs; this run was generated without that line.
+
+---
+
+## Research spike: Vector store alternatives (issue #51, 2026-12-02)
+
+**Research question:** Should MARVIN continue using ChromaDB for `qa-knowledge`, `paper-knowledge`, and route classifier embeddings, or migrate to a faster/lighter alternative?
+
+**Decisions made:**
+- **Candidates:** All four (Qdrant, LanceDB, sqlite-vec, FAISS) + ChromaDB baseline
+- **Workload:** All three collections (most representative)
+- **Hardware:** Mac mini only (primary automation host)
+- **Scope:** Engine-swap question only (does not decide #44's HNSW vs IVF)
+
+**Methodology:** Benchmark script `bench/vector_store_bench.py` configured to measure query latency (p50/p95), index build time, disk/memory footprint, and recall@k against ChromaDB ground truth. N≥3 repeats per metric. Data exported from live collections using real ChromaDB as source-of-truth.
+
+**Status:** Benchmark infrastructure in place and research doc written (`docs/research/chromadb-vs-alternatives-2026-12-02.md`). Awaiting benchmark execution on Mac mini. Recommendation TBD pending results.
+
+**Evidence placeholder:** Raw JSON results will be saved to `bench/results/vector_store_bench_*.json` after execution.
+
+**Next step:** Run `python bench/vector_store_bench.py --repeat 3` on Mac mini, capture results, fill in the benchmark tables in the research doc, and write the final recommendation. Feeds issue #51 acceptance criteria (open question answered with evidence, findings written up, explicit recommendation given).

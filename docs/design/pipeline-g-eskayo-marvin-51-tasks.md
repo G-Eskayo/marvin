@@ -1,0 +1,9 @@
+1. Export the real workload: pull the current query set + corpus snapshot from `qa-knowledge` / `paper-knowledge` / route-classifier collections per the `workload` decision — no synthetic data.
+2. Stand up each candidate from the `candidates` decision locally, embedded/local-first (matching current architecture), loaded with the same corpus and reusing existing nomic-embed vectors where format-compatible; document re-embed cost where not.
+3. Write a throwaway benchmark script under `bench/` (e.g. `bench/vector_store_bench.py`), reusing the `bench/` N≥3-repeat / JSON-results convention, covering the metrics (query latency p50/p95, index/build time, disk footprint, memory footprint, recall@k vs. current Chroma as ground truth) and the adversarial cases in "Tests first" above.
+4. Run the benchmark on the machine(s) from the `hardware` decision; save raw results as JSON under `bench/results/`.
+5. Write `docs/research/chromadb-vs-alternatives-2026-12-02.md` in the established format (bottom-line first, numbered sources, confidence tiers), citing the benchmark JSON plus any public benchmark/licensing/maintenance-status research needed to fill gaps the local run can't measure (e.g. community adoption, release cadence).
+6. Add the evidence-log entry + recommendation to `bench/RESULTS.md` per the research-behind-decisions convention.
+7. State the explicit recommendation (adopt / stay on ChromaDB / revisit later) and how it feeds #44, respecting the `scope` decision — without deciding #44 itself.
+8. Tick off issue #51's three acceptance-criteria checkboxes against the finished doc; comment on #51 linking the research doc and bench results (not a code diff).
+9. If the recommendation implies a migration, file a separate owner-facing ticket with its own Decisions section — no migration work happens inside this spike.
