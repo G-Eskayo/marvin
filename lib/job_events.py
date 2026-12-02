@@ -24,6 +24,9 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import worker_watch  # noqa: E402
+
 JOBS_DIR = Path.home() / ".claude" / "logs" / "jobs"
 KEEP_RUNS = 20
 CRASHED_AFTER_S = 30 * 60  # a run "in progress" this long with no finish is a crashed run, not a slow one
@@ -177,13 +180,41 @@ def reported(default_name: str, label: str | None = None):
 
 
 def status_of(doc: dict, now: datetime | None = None) -> str:
-    """running | idle | failed | blocked | crashed | never -- what the dashboard shows as the job's state."""
+    """running | amber | crashed | idle | failed | blocked | never -- what the dashboard shows as the job's state.
+    For WezTerm helpers (helper- prefix), uses chat_helper limits (15/45 min).
+    For scheduled jobs, computes usual_run_s from history and uses scheduled_job_limits().
+    Maps "red" to "crashed" for backward compatibility with existing dashboard expectations."""
     runs = doc.get("runs") or []
     if not runs:
         return "never"
     last = runs[-1]
     if last.get("status") == "running":
         started = _parse(last.get("started_at"))
-        age = ((now or _now()) - started).total_seconds() if started else CRASHED_AFTER_S + 1
-        return "running" if age <= CRASHED_AFTER_S else "crashed"
+        if not started:
+            return "crashed"
+        idle_s = int(((now or _now()) - started).total_seconds())
+        # WezTerm helpers (helper- prefix) use chat_helper limits (15/45 min)
+        is_helper = doc.get("job", "").startswith("helper-")
+        if is_helper:
+            amber_s, red_s = worker_watch.KIND_LIMITS["chat_helper"]
+        else:
+            # Compute usual_run_s from completed runs for scheduled jobs
+            completed = [r for r in runs[:-1] if r.get("status") in ("passed", "failed", "blocked")
+                         and r.get("started_at") and r.get("finished_at")]
+            usual_run_s = None
+            if completed:
+                durations = []
+                for r in completed:
+                    start = _parse(r.get("started_at"))
+                    finish = _parse(r.get("finished_at"))
+                    if start and finish:
+                        durations.append(int((finish - start).total_seconds()))
+                if durations:
+                    usual_run_s = int(sum(durations) / len(durations))
+            amber_s, red_s = worker_watch.scheduled_job_limits(usual_run_s)
+        if idle_s >= red_s:
+            return "crashed"  # mapped from "red" for backward compatibility
+        if idle_s >= amber_s:
+            return "amber"
+        return "running"
     return last["status"] if last.get("status") in ("failed", "blocked") else "idle"

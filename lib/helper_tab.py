@@ -118,7 +118,12 @@ def run_helper(group: str, title: str, command: list[str], on_exit: str | None =
         import notify
         notify.notify(f"{group}: {'finished' if rc == 0 else 'failed'}", title)
     if on_exit:
-        subprocess.run(["zsh", "-c", on_exit], env={**os.environ, "HELPER_RC": str(rc)})
+        try:
+            subprocess.run(["zsh", "-c", on_exit], env={**os.environ, "HELPER_RC": str(rc)}, timeout=30)
+        except subprocess.TimeoutExpired:
+            pass  # on-exit timed out; log and continue, never change the helper's exit code
+        except Exception:  # noqa: BLE001 -- on-exit failures don't block the tab
+            pass
     print(f"\n── {tab_title(group, title, state)}: exit {rc} ──")
     return rc
 

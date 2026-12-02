@@ -215,7 +215,12 @@ def test_retention_keeps_only_the_newest_helpers_but_never_a_live_one(tmp_path):
 
 
 def test_a_killed_helper_is_stale_once_its_transcript_goes_quiet(tmp_path):
-    """No stop event ever comes for a helper killed mid-run: it must not read "running" forever."""
+    """No stop event ever comes for a helper killed mid-run: it must not read "running" forever.
+    Uses spawned_agent thresholds (10 min amber, 30 min red) from worker_watch."""
+    import worker_watch
+    amber_s = worker_watch.KIND_LIMITS["spawned_agent"][0]
+    red_s = worker_watch.KIND_LIMITS["spawned_agent"][1]
+
     e = env(tmp_path)
     fire(e, "start", agent_id="a1", agent_type="x")
     d = doc(e, "a1")
@@ -223,10 +228,17 @@ def test_a_killed_helper_is_stale_once_its_transcript_goes_quiet(tmp_path):
     transcript.write_text("{}\n")
     started = T0.timestamp()
     os.utime(transcript, (started + 60, started + 60))
-    assert ch.state_of(d, now=started + 60 + ch.STALE_S - 1) == "running"
-    assert ch.state_of(d, now=started + 60 + ch.STALE_S + 1) == "stale"
-    transcript.unlink()  # no transcript at all: measured from the start
-    assert ch.state_of(d, now=started + ch.STALE_S + 1) == "stale"
+
+    # Before amber threshold: running
+    assert ch.state_of(d, now=started + 60 + amber_s - 1) == "running"
+    # Between amber and red: amber
+    assert ch.state_of(d, now=started + 60 + amber_s + 1) == "amber"
+    # After red threshold: red
+    assert ch.state_of(d, now=started + 60 + red_s + 1) == "red"
+
+    # No transcript: measured from the start
+    transcript.unlink()
+    assert ch.state_of(d, now=started + red_s + 1) == "red"
 
 
 def _run_cli(home, stdin, *args):

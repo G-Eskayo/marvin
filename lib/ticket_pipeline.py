@@ -726,37 +726,26 @@ def _retry_not_before(repo: str, ticket: dict, now: datetime | None = None) -> d
     return nb if nb is not None and nb > now else None
 
 
-def _flag_busy() -> bool:
+def _local_busy() -> bool:
+    """Is a ticket actually being worked on right now? Check via real task records (dispatch_concurrency),
+    not the dispatch-state flag which can go stale. Unreadable means busy (a missed scan is cheap, a double run is not)."""
     try:
-        from task_dispatch import _read_local_dispatch_state
-        return bool(_read_local_dispatch_state().get("busy"))
+        import machine_profile
+        machine = machine_profile.registry_id()
+        return len(dispatch_concurrency.slots_in_use(machine)) > 0
     except Exception:  # noqa: BLE001
         return True
-
-
-def _ticket_process_alive() -> bool:
-    """Is a ticket actually being worked on right now? The dispatch-state flag is one shared boolean that the
-    first of two overlapping runs to finish clears while the other is still going, so it alone can say
-    "idle" mid-ticket. A live run_ticket process cannot lie."""
-    try:
-        return subprocess.run(["pgrep", "-f", "lib/run_ticket.py"], capture_output=True, text=True, timeout=10).returncode == 0
-    except Exception:  # noqa: BLE001 -- cannot tell: assume busy (a missed scan is cheap, a double run is not)
-        return True
-
-
-def _local_busy() -> bool:
-    return _flag_busy() or _ticket_process_alive()
 
 
 def _local_slots_used() -> int:
-    """How many tickets are running on THIS machine: live run_ticket processes (the shared busy flag cannot count, and the
-    first of two overlapping runs to finish clears it). Unreadable means "as many as the flag says", never zero."""
+    """How many tickets are running on THIS machine: from the real task records (dispatch_concurrency).
+    Unreadable means 0 (the per-machine slot check still holds)."""
     try:
-        p = subprocess.run(["pgrep", "-f", "lib/run_ticket.py"], capture_output=True, text=True, timeout=10)
-        n = len([l for l in p.stdout.splitlines() if l.strip()]) if p.returncode == 0 else 0
+        import machine_profile
+        machine = machine_profile.registry_id()
+        return len(dispatch_concurrency.slots_in_use(machine))
     except Exception:  # noqa: BLE001
-        n = 0
-    return max(n, 1 if _flag_busy() else 0)
+        return 0
 
 
 def _free_disk_gb() -> float | None:

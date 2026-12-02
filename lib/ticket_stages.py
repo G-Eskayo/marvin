@@ -119,6 +119,15 @@ def record_stage(
             _nudge_work()
         except Exception:  # noqa: BLE001 -- the map being behind must never fail a pipeline stage
             pass
+    # Touch progress in dispatch_concurrency for health checks (ticket #920): locate the matching task record
+    # by ticket+repo and update its last_progress_at. Failures are swallowed (a stage write must never fail).
+    try:
+        import dispatch_concurrency
+        task_id = dispatch_concurrency.find_task_by_ticket(ticket_number, repo or MARVIN_REPO)
+        if task_id:
+            dispatch_concurrency.touch_progress(task_id)
+    except Exception:  # noqa: BLE001
+        pass
     return event
 
 

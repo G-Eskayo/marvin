@@ -384,6 +384,7 @@ def _build_wrapper_script(command: str, task_id: str, task_label: str, device_id
         "task": task_label,
         "machine": device_id,
         "started_at": started_at,
+        "last_progress_at": started_at,
     }
     if ticket:
         task_record["ticket"] = ticket

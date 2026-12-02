@@ -562,36 +562,45 @@ def test_select_for_profile_parallel_mode_with_exclude(monkeypatch):
     assert result[0] == "macbook-pro-1"
 
 
-# ── "busy" must mean a ticket is actually running, not merely that a flag file says so ─
+# ── "busy" must mean a ticket is actually running, not merely via real task records ─
 
-def test_local_busy_is_true_when_a_ticket_process_is_alive_even_if_the_flag_was_cleared(monkeypatch):
-    # The dispatch-state flag is one shared boolean: the first of two overlapping runs to finish resets it while the
-    # other is still going, so the next scan saw "idle" and started a third (found live 2026-10-05).
+def test_local_busy_is_true_when_a_ticket_is_running_in_real_task_records(monkeypatch):
+    # _local_busy now checks the actual task records (via dispatch_concurrency.slots_in_use),
+    # not a stale flag. This handles the case where the flag was cleared by a first finishing run
+    # while a second run is still going (found live 2026-10-05).
+    # Need to reload to get the real _local_busy, since the fixture stubs it
     import importlib
-    real = importlib.reload(tp)  # undo the suite-wide stub of _local_busy for this test
-    monkeypatch.setattr(real, "_flag_busy", lambda: False)
-    monkeypatch.setattr(real, "_ticket_process_alive", lambda: True)
+    real = importlib.reload(tp)
+    # Simulate one running task
+    running = [{"task_id": "1", "pid": 1, "machine": "mac-mini-1", "started_at": "2026-01-01T00:00:00Z"}]
+    monkeypatch.setattr(real.dispatch_concurrency, "slots_in_use", lambda m: running if m == "mac-mini-1" else [])
+    import machine_profile
+    monkeypatch.setattr(machine_profile, "registry_id", lambda: "mac-mini-1")
     assert real._local_busy() is True
 
 
-def test_local_busy_is_false_when_neither_the_flag_nor_a_process_says_so(monkeypatch):
+def test_local_busy_is_false_when_no_tasks_are_running(monkeypatch):
+    # _local_busy returns False when no task records exist
+    # Need to reload to get the real _local_busy, since the fixture stubs it
     import importlib
     real = importlib.reload(tp)
-    monkeypatch.setattr(real, "_flag_busy", lambda: False)
-    monkeypatch.setattr(real, "_ticket_process_alive", lambda: False)
+    monkeypatch.setattr(real.dispatch_concurrency, "slots_in_use", lambda m: [])
+    import machine_profile
+    monkeypatch.setattr(machine_profile, "registry_id", lambda: "mac-mini-1")
     assert real._local_busy() is False
 
 
-def test_the_process_check_looks_for_run_ticket_and_treats_an_error_as_busy(monkeypatch):
+def test_local_busy_treats_unreadable_records_as_busy(monkeypatch):
+    # If slots_in_use can't be read (raises), _local_busy returns True (assume busy to be safe)
+    # Need to reload to get the real _local_busy, since the fixture stubs it
     import importlib
     real = importlib.reload(tp)
-    seen = []
-    monkeypatch.setattr(real.subprocess, "run", lambda cmd, **kw: seen.append(cmd) or SimpleNamespace(returncode=0, stdout="123\n"))
-    assert real._ticket_process_alive() is True and "run_ticket.py" in " ".join(seen[0])
-    monkeypatch.setattr(real.subprocess, "run", lambda cmd, **kw: SimpleNamespace(returncode=1, stdout=""))
-    assert real._ticket_process_alive() is False
-    monkeypatch.setattr(real.subprocess, "run", lambda cmd, **kw: (_ for _ in ()).throw(OSError("no pgrep")))
-    assert real._ticket_process_alive() is True  # cannot tell -> assume busy
+    def boom(*a, **k):
+        raise RuntimeError("cannot read task records")
+    monkeypatch.setattr(real.dispatch_concurrency, "slots_in_use", boom)
+    import machine_profile
+    monkeypatch.setattr(machine_profile, "registry_id", lambda: "mac-mini-1")
+    assert real._local_busy() is True  # unreadable means assume busy
 
 
 def test_unclaimed_ready_skips_tickets_that_already_have_work(monkeypatch):

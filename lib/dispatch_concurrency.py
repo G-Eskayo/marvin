@@ -6,10 +6,12 @@ now?" with a plain-language reason when not; every reader is injected, so the ru
 network or disk. A guard that cannot be read never blocks (an unreadable budget must not stall dispatch).
 
 Also tracks running tasks via per-task JSON records in TASKS_DIR, reaping dead processes, and maintains a
-dispatch-state summary for the UI (AC 0193).
+dispatch-state summary for the UI (AC 0193). Task records include `last_progress_at` to track idle time and
+stalls (ticket #920: health checks and retry limits).
 """
 from __future__ import annotations
 
+import fcntl
 import json
 import os
 import subprocess
@@ -283,6 +285,70 @@ def others_running(task_id: str, reader=None) -> int:
     return sum(1 for r in records if r.get("task_id") != task_id)
 
 
+def touch_progress(task_id: str, now: datetime | None = None, tasks_dir: Path | None = None) -> None:
+    """Update a task's last_progress_at timestamp (read-modify-write under a lock). Swallowed on any failure."""
+    tasks_dir = tasks_dir or TASKS_DIR
+    path = tasks_dir / f"{task_id}.json"
+    lock_path = tasks_dir / f".{task_id}.lock"
+    try:
+        tasks_dir.mkdir(parents=True, exist_ok=True)
+        with open(lock_path, "w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            try:
+                record = json.loads(path.read_text())
+                if isinstance(record, dict):
+                    record["last_progress_at"] = (now or datetime.now(timezone.utc)).isoformat()
+                    path.write_text(json.dumps(record))
+            except (OSError, ValueError, TypeError):
+                pass
+    except Exception:
+        pass
+
+
+def find_task_by_ticket(ticket: str, repo: str | None = None, tasks_dir: Path | None = None) -> str | None:
+    """Find a task_id in TASKS_DIR that has matching ticket (and repo if provided). Returns the first match or None."""
+    tasks_dir = tasks_dir or TASKS_DIR
+    if not tasks_dir.exists():
+        return None
+    repo_normalized = repo.lower() if repo else None
+    for record_file in tasks_dir.glob("*.json"):
+        try:
+            record = json.loads(record_file.read_text())
+            if record.get("ticket") == ticket:
+                # Match if no repo filter, or repo matches (case-insensitive)
+                record_repo = record.get("repo", "")
+                if repo_normalized is None or record_repo.lower() == repo_normalized:
+                    return record_file.stem  # Return task_id (filename without .json)
+        except (OSError, ValueError):
+            pass
+    return None
+
+
+def dead_records(tasks_dir: Path | None = None, is_alive=None) -> list[dict]:
+    """Return task records for dead processes (not yet reaped). is_alive is injected for testing."""
+    tasks_dir = tasks_dir or TASKS_DIR
+    is_alive_fn = is_alive or _pid_alive
+    records = _read_task_records(tasks_dir)
+    alive, dead = partition_alive(records, is_alive_fn)
+    return dead
+
+
+def is_alive_remote(host: str, pid: int, run=None) -> bool | None:
+    """Check if a process is alive on a remote host via ssh kill -0. Returns None if unreachable."""
+    run = run or subprocess.run
+    try:
+        proc = run(
+            ["ssh", "-o", "ConnectTimeout=5", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=accept-new",
+             host, f"kill -0 {pid} 2>/dev/null && echo alive || echo dead"],
+            capture_output=True, text=True, timeout=10,
+        )
+        if proc.returncode != 0:
+            return None
+        return proc.stdout.strip() == "alive"
+    except Exception:
+        return None
+
+
 def partition_alive(records: list[dict], is_alive) -> tuple[list[dict], list[dict]]:
     """Split records into (alive processes, dead processes). is_alive is an injected liveness checker
     (e.g., _pid_alive or a fake for testing)."""
@@ -386,7 +452,7 @@ def refresh_dispatch_state_summary(tasks_dir: Path | None = None) -> None:
 def _cli(argv: list[str]) -> int:
     """`dispatch_concurrency.py get` prints the settings; `set '<json>'` validates and saves them (the dashboard's
     control), exiting 1 with the reasons on stderr if any field is invalid. `slots-in-use [--machine ID]` prints
-    alive task records as JSON. `refresh-summary` updates dispatch-state.json."""
+    alive task records as JSON. `dead-records` prints dead task records as JSON. `refresh-summary` updates dispatch-state.json."""
     import sys
     if argv[:1] == ["get"]:
         print(json.dumps(load()))
@@ -404,6 +470,9 @@ def _cli(argv: list[str]) -> int:
             machine = argv[2]
         print(json.dumps(slots_in_use(machine)))
         return 0
+    if argv[:1] == ["dead-records"]:
+        print(json.dumps(dead_records()))
+        return 0
     if argv[:1] == ["credit-ready"]:
         print("true" if credit_ready_local() else "false")
         return 0
@@ -416,7 +485,7 @@ def _cli(argv: list[str]) -> int:
     if argv[:1] == ["refresh-summary"]:
         refresh_dispatch_state_summary()
         return 0
-    print("usage: dispatch_concurrency.py get | set '<json>' | slots-in-use [--machine ID] | refresh-summary", file=sys.stderr)
+    print("usage: dispatch_concurrency.py get | set '<json>' | slots-in-use [--machine ID] | dead-records | refresh-summary", file=sys.stderr)
     return 2
 
 

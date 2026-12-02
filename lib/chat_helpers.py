@@ -12,8 +12,8 @@ That folder is already watched, so each write is the dashboard's trigger: nothin
   stop      (SubagentStop)               done (a one-line summary, and the tickets/PRs its report names) or
                                          failed (it ended with no result at all)
 
-A helper killed mid-run sends no stop. It is "stale" once its own transcript has been quiet for STALE_S, measured
-by whoever reads the log (`state_of`, and the same rule in dashboard/electron/main/jobs.js), never "running" forever.
+A helper killed mid-run sends no stop. It is "red" once it's idle past the spawned_agent threshold (10/30 min),
+measured by whoever reads the log (`state_of`, and the same rule in dashboard/electron/main/jobs.js), never "running" forever.
 
 Cost: one ~2 KB file per helper, the newest KEEP kept per Mac (about 60 KB); each hook is one short read-modify-write
 of that one file. Runs inside a person's chat, so: standard library only, a hard ALARM_S cap, no stdout, exit 0 on
@@ -33,6 +33,9 @@ import time
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import worker_watch  # noqa: E402
 
 PREFIX = "helper-"
 KEEP = 30
@@ -189,13 +192,12 @@ def _update(aid: str, payload: dict, fn, *, jobs_dir: Path, sessions_path: Path,
 
 
 def state_of(doc: dict, now: float | None = None) -> str:
-    """running | stale | passed | failed. A running helper whose transcript (or, without one, its start) is older
-    than STALE_S was killed without a stop event."""
+    """running | amber | red | passed | failed. Uses worker_watch.verdict() with spawned_agent limits."""
     run = (doc.get("runs") or [{}])[-1]
     status = run.get("status")
     if status != "running":
         return status or "failed"
-    now = time.time() if now is None else now
+    now_time = time.time() if now is None else now
     beat = 0.0
     try:
         beat = datetime.fromisoformat(run.get("started_at")).timestamp()
@@ -205,7 +207,18 @@ def state_of(doc: dict, now: float | None = None) -> str:
         beat = max(beat, os.stat((doc.get("helper") or {}).get("transcript") or "").st_mtime)
     except (OSError, TypeError, ValueError):
         pass
-    return "running" if now - beat <= STALE_S else "stale"
+    idle_s = int(now_time - beat) if beat else 0
+    # Map to running/amber/red/failed using spawned_agent thresholds (10/30 min, alive=None for no PID)
+    snapshot = worker_watch.WorkerSnapshot(
+        kind="spawned_agent",
+        idle_s=idle_s,
+        alive=None,
+        reachable=True,
+        progress_resets=0,
+        busy_signal=None,
+    )
+    color, _, _ = worker_watch.verdict(snapshot)
+    return color
 
 
 def prune(jobs_dir: Path, keep: int = KEEP, now: float | None = None) -> None:

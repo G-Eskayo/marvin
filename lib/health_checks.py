@@ -29,6 +29,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import code_sync  # noqa: E402
 import cron_health as ch  # noqa: E402
 import machine_profile  # noqa: E402
+import worker_watch  # noqa: E402
 from machine_profile import machine_label  # noqa: E402
 from task_dispatch import TAILSCALE_BIN, TAILSCALE_ENV  # noqa: E402  (absolute path -- launchd's PATH omits the shell's additions)
 
@@ -1953,6 +1954,74 @@ def _mirror_health():
     return mirror_health
 
 
+def check_worker_health(reachability: dict[str, str] | None = None) -> list[dict]:
+    """Dead, amber, or red task records (ticket #920): background tasks that are stuck or stalled.
+    Reads task records from dispatch_concurrency and classifies each using worker_watch."""
+    import dispatch_concurrency
+    import job_events
+    import chat_helpers
+
+    results = []
+
+    try:
+        # Check local task records (pipeline builds, chat helpers, etc.)
+        dead = dispatch_concurrency.dead_records()
+        for rec in dead:
+            task_id = rec.get("task_id", "unknown")
+            started_at = rec.get("started_at")
+            if not started_at:
+                continue
+            try:
+                started = datetime.fromisoformat(started_at)
+            except (TypeError, ValueError):
+                continue
+            idle_s = int((_now() - started).total_seconds())
+            snapshot = worker_watch.WorkerSnapshot(
+                kind="pipeline_builder",
+                idle_s=idle_s,
+                alive=False,
+                reachable=True,
+                progress_resets=0,
+                busy_signal=None,
+            )
+            color, reason, _ = worker_watch.verdict(snapshot)
+            if color == "red":
+                results.append(_result(f"worker:dead:{task_id}", f"Dead task: {task_id}", "red", reason, value=idle_s))
+    except Exception:  # noqa: BLE001
+        pass
+
+    # Check job logs for running jobs and helpers that are amber/red
+    try:
+        jobs_dir = Path.home() / ".claude" / "logs" / "jobs"
+        if jobs_dir.exists():
+            for job_file in jobs_dir.glob("*.json"):
+                if job_file.name.startswith("."):
+                    continue
+                try:
+                    doc = json.loads(job_file.read_text())
+                    # Helper-prefixed files are handled by chat_helpers, not job_events
+                    is_helper = job_file.name.startswith("helper-")
+                    if is_helper:
+                        status = chat_helpers.state_of(doc)
+                        worker_type = "helper"
+                        result_key = f"worker:helper:{job_file.stem}"
+                    else:
+                        status = job_events.status_of(doc, _now())
+                        worker_type = "job"
+                        result_key = f"worker:job:{job_file.stem}"
+                    if status in ("amber", "red"):
+                        name = doc.get("job", job_file.stem)
+                        label = doc.get("label", name)
+                        results.append(_result(result_key, f"{worker_type.capitalize()}: {label}", status,
+                                             f"{label} in {status} state"))
+                except (OSError, ValueError):
+                    pass
+    except Exception:  # noqa: BLE001
+        pass
+
+    return results if results else []
+
+
 def default_checks(reach: dict[str, str] | None = None, reach_results: list[dict] | None = None) -> list[tuple]:
     """Every check the sweep runs, in the order the Health tab shows them. `reach` maps machine:<id> -> severity from
     the reachability check, which runs first; `reach_results` are its rows, listed where they always appeared."""
@@ -1964,6 +2033,7 @@ def default_checks(reach: dict[str, str] | None = None, reach_results: list[dict
         ("dispatch:lock-age", "Local dispatch lock", check_dispatch_lock, CHECK_BUDGET_S),
         ("pipeline:breaker", "Ticket pipeline circuit breaker", lambda: check_pipeline_breaker(reach), CROSS_MACHINE_BUDGET_S),
         ("pipeline:stalled", "Ticket pipeline is starting work", check_pipeline_stalled, CHECK_BUDGET_S),
+        ("worker:health", "Worker health (tasks, jobs, helpers)", lambda: check_worker_health(reach), CHECK_BUDGET_S),
         ("sync:stuck", "Code sync", lambda: check_sync_stuck(reach), CROSS_MACHINE_BUDGET_S),
         ("sync:union-review", "Code sync: merged lines to check", check_union_merge_review, CHECK_BUDGET_S),
         ("dispatch:parallel", "Parallel dispatch keeping up", check_parallel_dispatch, CHECK_BUDGET_S),
