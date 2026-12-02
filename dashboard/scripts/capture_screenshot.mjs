@@ -14,8 +14,9 @@ import { captureViaCdp } from '../src/lib/cdp_capture.js'
 
 const APP_DIR = path.resolve(import.meta.dirname, '..')
 const outputPath = process.argv[2]
+const hoverSelector = process.argv[3]
 if (!outputPath) {
-  console.error('usage: node capture_screenshot.mjs <output-path>')
+  console.error('usage: node capture_screenshot.mjs <output-path> [hover-selector]')
   process.exit(1)
 }
 const electronBin =
@@ -29,7 +30,8 @@ if (!fs.existsSync(path.join(APP_DIR, 'out', 'main', 'index.js'))) {
 fs.mkdirSync(path.dirname(outputPath), { recursive: true })
 const result = await captureViaCdp({
   electronBin, appDir: APP_DIR, env: captureLaunchEnv(process.env), outputPath, chromium, spawn,
-  viewport: { width: 1280, height: 900 }
+  viewport: { width: 1280, height: 900 },
+  hoverSelector: hoverSelector || null
 })
 if (!result.ok) {
   console.error(`screenshot capture failed: ${result.error}`)

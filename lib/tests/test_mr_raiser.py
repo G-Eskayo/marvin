@@ -473,6 +473,44 @@ def test_default_open_pr_marks_dev_evidence_not_available_when_missing(monkeypat
     assert body.count("Not available.") == 2
 
 
+def test_default_open_pr_never_pings_sha_for_blank_or_error_dev_evidence(monkeypatch):
+    """Item 5: Prove 'never pinned' — when dev evidence is N/A or has an error,
+    _head_sha should never be called (hence no image pinning attempt)."""
+    calls = []
+
+    def fake_run(cmd, **kwargs):
+        calls.append(cmd)
+        class R:
+            stdout = "https://github.com/G-Eskayo/marvin/pull/99\n"
+            returncode = 0
+        return R()
+
+    monkeypatch.setattr(mrr.subprocess, "run", fake_run)
+    comparison = {"subsystem": "route-classifier", "verdict": "improved", "metrics": {}}
+
+    # Test with N/A dev evidence
+    mrr._default_open_pr(
+        "G-Eskayo/marvin#1", "pipeline/ticket-1", comparison,
+        dev_evidence={"na": True, "reason": "no UI"},
+    )
+
+    # Verify no gh api call was made to get the commit SHA
+    api_calls = [c for c in calls if c[:2] == ["gh", "api"]]
+    assert len(api_calls) == 0, "Should not call gh api for N/A dev evidence"
+
+    calls.clear()
+
+    # Test with error dev evidence
+    mrr._default_open_pr(
+        "G-Eskayo/marvin#1", "pipeline/ticket-1", comparison,
+        dev_evidence={"na": False, "error": "blank frame: no meaningful content"},
+    )
+
+    # Verify no gh api call was made to get the commit SHA
+    api_calls = [c for c in calls if c[:2] == ["gh", "api"]]
+    assert len(api_calls) == 0, "Should not call gh api for error dev evidence"
+
+
 def test_default_comment_on_ticket_posts_to_correct_issue(monkeypatch):
     calls = []
 

@@ -22,7 +22,8 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
 export async function captureViaCdp({
   electronBin, appDir, env, outputPath, chromium, spawn,
-  findPort = freePort, attachTimeoutMs = 30_000, windowTimeoutMs = 10_000, pollMs = 250, viewport = null
+  findPort = freePort, attachTimeoutMs = 30_000, windowTimeoutMs = 10_000, pollMs = 250, viewport = null,
+  hoverSelector = null, hoverTimeoutMs = 5_000
 }) {
   let proc
   let port
@@ -58,6 +59,7 @@ export async function captureViaCdp({
     }
     await page.waitForLoadState('domcontentloaded')
     if (viewport) await page.setViewportSize(viewport)
+    if (hoverSelector) await page.hover(hoverSelector, { timeout: hoverTimeoutMs })
     await page.screenshot({ path: outputPath })
     return { ok: true, path: outputPath }
   } catch (err) {

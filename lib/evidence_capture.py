@@ -34,6 +34,27 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_slot  # noqa: E402  (stdlib only: the slot's own waiting/took lines, marvin#1113)
 
 
+def _pixel_variance(image_path: Path) -> float | None:
+  """Read a PNG image and return the max variance across RGB channels.
+  Returns None if the file cannot be read or is not a valid image.
+  Computes per-channel variance to avoid false positives on solid dark/light colors."""
+  try:
+    from PIL import Image
+    import numpy as np
+    if not image_path.exists():
+      return None
+    img = Image.open(image_path)
+    img = img.convert("RGB")
+    arr = np.array(img)
+    if arr.size == 0:
+      return None
+    # Reshape to (num_pixels, 3), compute variance per channel, return max
+    reshaped = arr.reshape(-1, 3)
+    return float(reshaped.var(axis=0).max())
+  except (ImportError, OSError, ValueError):
+    return None
+
+
 def parse_test_output(suite: str, output: str) -> dict:
     """Extract pass/fail/total from a test runner's real stdout+stderr.
     Recognizes pytest's summary line ("11 passed in 2.72s",
@@ -247,7 +268,7 @@ def ticket_touches_ui(worktree_path: Path, base_branch: str = "main") -> bool:
     return any(_is_ui_path(f) for f in names)
 
 
-def _default_capture_screenshot(worktree_path: Path) -> str:
+def _default_capture_screenshot(worktree_path: Path, hover_selector: str | None = None, run=subprocess.run) -> str:
     """Real default: builds the dashboard and drives it headlessly via
     dashboard/scripts/capture_screenshot.mjs (launches Electron itself and
     attaches over CDP with playwright-core; marvin#421 -- Playwright's own
@@ -262,11 +283,11 @@ def _default_capture_screenshot(worktree_path: Path) -> str:
 
     import node_modules_seed  # #687: seeded from the cache, so the install writes almost nothing
     node_modules_seed.npm_install(dashboard_dir, ["npm", "install"], capture_output=True).check_returncode()
-    subprocess.run(["npm", "run", "build"], cwd=dashboard_dir, check=True, capture_output=True)
-    subprocess.run(
-        ["node", "scripts/capture_screenshot.mjs", str(output_path)],
-        cwd=dashboard_dir, check=True, capture_output=True,
-    )
+    run(["npm", "run", "build"], cwd=dashboard_dir, check=True, capture_output=True)
+    cmd = ["node", "scripts/capture_screenshot.mjs", str(output_path)]
+    if hover_selector:
+        cmd.append(hover_selector)
+    run(cmd, cwd=dashboard_dir, check=True, capture_output=True)
     return str(relative_output)
 
 
@@ -448,6 +469,7 @@ def capture_dev_evidence(
     worktree_path: Path,
     touches_ui: bool,
     capture_screenshot: Callable[[Path], str] | None = None,
+    hover_selector: str | None = None,
 ) -> dict:
     """For a UI-touching ticket, drive the app headlessly and capture a
     screenshot; for a non-UI ticket, return the explicit N/A case rather
@@ -458,9 +480,20 @@ def capture_dev_evidence(
     if not touches_ui:
         return {"na": True, "reason": "no UI"}
 
-    capture_screenshot = capture_screenshot or _default_capture_screenshot
+    if capture_screenshot is None:
+        capture_screenshot = lambda path: _default_capture_screenshot(path, hover_selector)
     try:
         screenshot_path = capture_screenshot(worktree_path)
+        full_path = worktree_path / screenshot_path
+        variance = _pixel_variance(full_path)
+        if variance is None:
+            # Clean up the file so a corrupted/blank image doesn't ship in the PR
+            full_path.unlink(missing_ok=True)
+            return {"na": False, "error": "screenshot unreadable or missing"}
+        if variance < 20.0:
+            # Clean up rejected frames so they don't ship even though evidence reports an error
+            full_path.unlink(missing_ok=True)
+            return {"na": False, "error": "blank frame: screenshot has no meaningful content"}
     except (subprocess.SubprocessError, OSError, RuntimeError) as e:
         # A broken screenshot driver must not fail the ticket: on 2026-10-07 it failed every UI ticket, tripped the
         # circuit breaker and stalled the pipeline. The PR says the screenshot is missing and why, so review sees it.

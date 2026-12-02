@@ -144,10 +144,18 @@ def test_capture_dev_evidence_does_not_call_capture_screenshot_for_a_non_ui_tick
 
 
 def test_capture_dev_evidence_calls_capture_screenshot_for_a_ui_ticket(tmp_path):
+    from PIL import Image
+    import numpy as np
     captured = {}
 
     def fake_capture(worktree_path):
         captured["worktree_path"] = worktree_path
+        # Create a varied image file so it passes blank frame detection
+        img_array = np.random.randint(0, 256, (100, 100, 3), dtype=np.uint8)
+        img = Image.fromarray(img_array)
+        output_dir = worktree_path / "docs" / "evidence"
+        output_dir.mkdir(parents=True, exist_ok=True)
+        img.save(output_dir / "fake.png")
         return "docs/evidence/fake.png"
 
     result = ec.capture_dev_evidence(tmp_path, touches_ui=True, capture_screenshot=fake_capture)
@@ -157,6 +165,297 @@ def test_capture_dev_evidence_calls_capture_screenshot_for_a_ui_ticket(tmp_path)
         "screenshot_path": "docs/evidence/fake.png",
         "description": "Live screenshot captured from the running app.",
     }
+
+
+# ── blank-frame detection (item 1) ──────────────────────────────────────────
+
+def test_blank_frame_detection_rejects_all_black_image(tmp_path):
+    from PIL import Image
+    img = Image.new("RGB", (100, 100), color=(0, 0, 0))
+    img_path = tmp_path / "docs" / "evidence"
+    img_path.mkdir(parents=True, exist_ok=True)
+    img.save(img_path / "black.png")
+
+    def fake_capture(worktree_path):
+        return "docs/evidence/black.png"
+
+    result = ec.capture_dev_evidence(tmp_path, touches_ui=True, capture_screenshot=fake_capture)
+    assert result["na"] is False
+    assert "blank frame" in result.get("error", "")
+
+
+def test_blank_frame_detection_rejects_all_white_image(tmp_path):
+    from PIL import Image
+    img = Image.new("RGB", (100, 100), color=(255, 255, 255))
+    img_path = tmp_path / "docs" / "evidence"
+    img_path.mkdir(parents=True, exist_ok=True)
+    img.save(img_path / "white.png")
+
+    def fake_capture(worktree_path):
+        return "docs/evidence/white.png"
+
+    result = ec.capture_dev_evidence(tmp_path, touches_ui=True, capture_screenshot=fake_capture)
+    assert result["na"] is False
+    assert "blank frame" in result.get("error", "")
+
+
+def test_blank_frame_detection_rejects_dark_github_frame(tmp_path):
+    """Item 1 fixture: test that solid dark colors like GitHub's #0f1117 are caught as blank.
+    This tests the per-channel variance computation: a solid dark color (15, 17, 23) on all pixels
+    should have variance ≈0 per channel and be rejected, unlike the old all-channels variance
+    which could inflate false negatives."""
+    from PIL import Image
+    import numpy as np
+    img_array = np.full((100, 100, 3), (15, 17, 23), dtype=np.uint8)  # #0f1117, all pixels identical
+    img = Image.fromarray(img_array)
+    img_path = tmp_path / "docs" / "evidence"
+    img_path.mkdir(parents=True, exist_ok=True)
+    img.save(img_path / "dark_github.png")
+
+    def fake_capture(worktree_path):
+        return "docs/evidence/dark_github.png"
+
+    result = ec.capture_dev_evidence(tmp_path, touches_ui=True, capture_screenshot=fake_capture)
+    assert result["na"] is False
+    assert "blank frame" in result.get("error", "")
+
+
+def test_blank_frame_detection_rejects_scanline_texture(tmp_path):
+    """Item 1 fixture: test that blank frames with faint scanlines are caught. The bug report (#0f1117
+    with scanlines) has scanlines alternating between dark colors, producing per-channel variance ~6-8,
+    which should still be rejected as a blank frame. Threshold tuned to 20.0 to catch these."""
+    from PIL import Image
+    import numpy as np
+    # Create scanlines: alternating between #0f1117 (15, 17, 23) and a slightly lighter shade
+    img_array = np.zeros((100, 100, 3), dtype=np.uint8)
+    img_array[::2, :] = (15, 17, 23)  # Even rows: dark
+    img_array[1::2, :] = (20, 22, 28)  # Odd rows: slightly lighter
+    img = Image.fromarray(img_array)
+    img_path = tmp_path / "docs" / "evidence"
+    img_path.mkdir(parents=True, exist_ok=True)
+    img.save(img_path / "scanlines.png")
+
+    def fake_capture(worktree_path):
+        return "docs/evidence/scanlines.png"
+
+    result = ec.capture_dev_evidence(tmp_path, touches_ui=True, capture_screenshot=fake_capture)
+    assert result["na"] is False
+    assert "blank frame" in result.get("error", "")
+
+
+def test_blank_frame_detection_accepts_varied_image(tmp_path):
+    from PIL import Image
+    import numpy as np
+    img_array = np.random.randint(0, 256, (100, 100, 3), dtype=np.uint8)
+    img = Image.fromarray(img_array)
+    img_path = tmp_path / "docs" / "evidence"
+    img_path.mkdir(parents=True, exist_ok=True)
+    img.save(img_path / "varied.png")
+
+    def fake_capture(worktree_path):
+        return "docs/evidence/varied.png"
+
+    result = ec.capture_dev_evidence(tmp_path, touches_ui=True, capture_screenshot=fake_capture)
+    assert result["na"] is False
+    assert result.get("screenshot_path") == "docs/evidence/varied.png"
+
+
+def test_blank_frame_detection_handles_missing_file_gracefully(tmp_path):
+    def fake_capture(worktree_path):
+        return "docs/evidence/nonexistent.png"
+
+    result = ec.capture_dev_evidence(tmp_path, touches_ui=True, capture_screenshot=fake_capture)
+    # Missing files are caught by _pixel_variance returning None and treated as an error
+    assert result["na"] is False
+    assert "unreadable or missing" in result.get("error", "")
+
+
+def test_blank_frame_rejection_deletes_the_file(tmp_path):
+    """Item 2 from code review: when a frame is rejected as blank, the PNG must be deleted
+    so it doesn't ship in the PR despite evidence reporting an error (ADR 0065)."""
+    from PIL import Image
+    img = Image.new("RGB", (100, 100), color=(0, 0, 0))
+    img_path = tmp_path / "docs" / "evidence"
+    img_path.mkdir(parents=True, exist_ok=True)
+    png_file = img_path / "blank_will_be_deleted.png"
+    img.save(png_file)
+    assert png_file.exists(), "Setup: file should exist before capture_dev_evidence"
+
+    def fake_capture(worktree_path):
+        return "docs/evidence/blank_will_be_deleted.png"
+
+    result = ec.capture_dev_evidence(tmp_path, touches_ui=True, capture_screenshot=fake_capture)
+    assert result["na"] is False
+    assert "blank frame" in result.get("error", "")
+    # The key assertion: the file should be deleted, not left behind
+    assert not png_file.exists(), "Blank frame PNG should be deleted before returning error"
+
+
+def test_unreadable_frame_rejection_deletes_the_file(tmp_path):
+    """Item 2 continuation: when a frame is unreadable or missing, any attempt-artifact
+    should also be cleaned up so it doesn't ship."""
+    from PIL import Image
+    img = Image.new("RGB", (100, 100), color=(100, 150, 200))
+    img_path = tmp_path / "docs" / "evidence"
+    img_path.mkdir(parents=True, exist_ok=True)
+    # Create a file that exists but save it in a way that makes it corrupt/unreadable
+    png_file = img_path / "corrupt.png"
+    png_file.write_bytes(b"not a real PNG")
+    assert png_file.exists(), "Setup: corrupt file should exist before capture_dev_evidence"
+
+    def fake_capture(worktree_path):
+        return "docs/evidence/corrupt.png"
+
+    result = ec.capture_dev_evidence(tmp_path, touches_ui=True, capture_screenshot=fake_capture)
+    assert result["na"] is False
+    assert "unreadable or missing" in result.get("error", "")
+    # The key assertion: the corrupt file should be deleted too
+    assert not png_file.exists(), "Corrupt/unreadable PNG should be deleted before returning error"
+
+
+# ── hover-before-shot plumbing (items 7-10) ────────────────────────────────
+
+def test_capture_dev_evidence_accepts_hover_selector_kwarg(tmp_path):
+    """Item 7: capture_dev_evidence accepts optional hover_selector param."""
+    captured = {}
+
+    def fake_capture(worktree_path):
+        captured["worktree_path"] = worktree_path
+        return "docs/evidence/fake.png"
+
+    result = ec.capture_dev_evidence(
+        tmp_path, touches_ui=True, capture_screenshot=fake_capture, hover_selector=None
+    )
+    assert result["na"] is False
+
+
+def test_default_capture_screenshot_accepts_hover_selector_param(tmp_path):
+    """Item 8: _default_capture_screenshot accepts optional hover_selector param and run kwarg."""
+    calls = []
+
+    def fake_run(cmd, **kw):
+        calls.append(cmd)
+        class R:
+            returncode = 0
+        return R()
+
+    # Mock node_modules_seed
+    import sys
+    old_modules = sys.modules.copy()
+    class FakeSeed:
+        @staticmethod
+        def npm_install(*a, **kw):
+            class R:
+                returncode = 0
+                def check_returncode(self):
+                    pass
+            return R()
+    sys.modules['node_modules_seed'] = FakeSeed
+
+    try:
+        # Test without hover_selector
+        ec._default_capture_screenshot(tmp_path, hover_selector=None, run=fake_run)
+        capture_cmd = next((c for c in calls if 'capture_screenshot.mjs' in str(c)), None)
+        assert capture_cmd is not None
+        assert len(capture_cmd) == 3  # node, script, output_path
+
+        calls.clear()
+
+        # Test with hover_selector
+        ec._default_capture_screenshot(tmp_path, hover_selector=".button", run=fake_run)
+        capture_cmd = next((c for c in calls if 'capture_screenshot.mjs' in str(c)), None)
+        assert capture_cmd is not None
+        assert len(capture_cmd) == 4  # node, script, output_path, selector
+        assert capture_cmd[3] == ".button"
+    finally:
+        sys.modules.clear()
+        sys.modules.update(old_modules)
+
+
+def test_capture_dev_evidence_passes_hover_selector_to_default_capture(tmp_path):
+    """Item 9: capture_dev_evidence wires hover_selector through the lambda to _default_capture_screenshot.
+    This directly tests that the lambda in capture_dev_evidence passes hover_selector correctly."""
+    from PIL import Image
+
+    # Track calls to _default_capture_screenshot
+    captured_hover_selector = []
+    original_func = ec._default_capture_screenshot
+
+    def mock_default_capture(worktree_path, hover_selector=None, run=None):
+        captured_hover_selector.append(hover_selector)
+        # Create a varied image so it passes the blank-frame check (variance > 20)
+        img_path = worktree_path / "docs" / "evidence" / "mock.png"
+        img_path.parent.mkdir(parents=True, exist_ok=True)
+        # Random varied colors to have high variance
+        import numpy as np
+        img_array = np.random.randint(0, 256, (100, 100, 3), dtype=np.uint8)
+        img = Image.fromarray(img_array)
+        img.save(img_path)
+        return "docs/evidence/mock.png"
+
+    # Monkey-patch _default_capture_screenshot
+    ec._default_capture_screenshot = mock_default_capture
+
+    try:
+        # Call capture_dev_evidence with hover_selector=".button" and no capture_screenshot override.
+        # This forces it to create and use the lambda that should pass hover_selector through.
+        result = ec.capture_dev_evidence(
+            tmp_path, touches_ui=True, hover_selector=".button",
+            capture_screenshot=None  # Triggers the lambda path
+        )
+
+        # Verify the lambda passed the hover_selector to _default_capture_screenshot
+        assert ".button" in captured_hover_selector, \
+            f"Lambda did not pass hover_selector to _default_capture_screenshot. Calls: {captured_hover_selector}"
+        assert result["na"] is False
+        assert "screenshot_path" in result
+    finally:
+        # Restore original
+        ec._default_capture_screenshot = original_func
+
+
+def test_hover_selector_in_capture_screenshot_mjs_script(tmp_path):
+    """Item 10: capture_screenshot.mjs script receives hover selector as 3rd CLI arg."""
+    from PIL import Image
+    calls = []
+
+    def fake_run(cmd, **kw):
+        calls.append(cmd)
+        # Create a fake screenshot file so _pixel_variance doesn't fail
+        if 'capture_screenshot.mjs' in str(cmd):
+            output_path = cmd[2]
+            img = Image.new("RGB", (100, 100), color=(100, 150, 200))
+            Path(output_path).parent.mkdir(parents=True, exist_ok=True)
+            img.save(output_path)
+        class R:
+            returncode = 0
+            def check_returncode(self):
+                pass
+        return R()
+
+    import sys
+    old_modules = sys.modules.copy()
+    class FakeSeed:
+        @staticmethod
+        def npm_install(*a, **kw):
+            class R:
+                returncode = 0
+                def check_returncode(self):
+                    pass
+            return R()
+    sys.modules['node_modules_seed'] = FakeSeed
+
+    try:
+        # Test that _default_capture_screenshot includes the hover selector in the .mjs command
+        ec._default_capture_screenshot(tmp_path, hover_selector=".button", run=fake_run)
+
+        capture_cmd = next((c for c in calls if 'capture_screenshot.mjs' in str(c)), None)
+        assert capture_cmd is not None, f"No capture_screenshot.mjs call found in {calls}"
+        assert len(capture_cmd) == 4, f"Expected 4 args, got {len(capture_cmd)}: {capture_cmd}"
+        assert capture_cmd[3] == ".button", f"Expected '.button' as 4th arg, got {capture_cmd[3]}"
+    finally:
+        sys.modules.clear()
+        sys.modules.update(old_modules)
 
 
 # ── fd-limit floor for the test subprocess ─────────────────────────────────

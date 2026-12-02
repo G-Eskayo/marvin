@@ -93,6 +93,57 @@ describe('captureViaCdp', () => {
     const r = await captureViaCdp({ ...base, chromium: { connectOverCDP: vi.fn() }, spawn: () => { throw new Error('ENOENT') } })
     expect(r).toEqual({ ok: false, error: 'could not start Electron: ENOENT' })
   })
+
+  it('hovers on the selector before taking the screenshot', async () => {
+    const d = deps()
+    const page = {
+      url: () => 'file:///app/index.html',
+      waitForLoadState: vi.fn(async () => {}),
+      setViewportSize: vi.fn(async () => {}),
+      hover: vi.fn(async () => {}),
+      screenshot: vi.fn(async ({ path }) => { d.shots.push(path) })
+    }
+    d.browser = { contexts: () => [{ pages: () => [{ ...page }] }], close: vi.fn(async () => {}) }
+    d.chromium.connectOverCDP = vi.fn(async () => d.browser)
+
+    const r = await captureViaCdp({ ...base, hoverSelector: '.button', chromium: d.chromium, spawn: d.spawn })
+    expect(r.ok).toBe(true)
+    expect(page.hover).toHaveBeenCalledWith('.button', { timeout: 5000 })
+  })
+
+  it('uses custom hoverTimeoutMs when provided', async () => {
+    const d = deps()
+    const page = {
+      url: () => 'file:///app/index.html',
+      waitForLoadState: vi.fn(async () => {}),
+      setViewportSize: vi.fn(async () => {}),
+      hover: vi.fn(async () => {}),
+      screenshot: vi.fn(async ({ path }) => { d.shots.push(path) })
+    }
+    d.browser = { contexts: () => [{ pages: () => [{ ...page }] }], close: vi.fn(async () => {}) }
+    d.chromium.connectOverCDP = vi.fn(async () => d.browser)
+
+    await captureViaCdp({ ...base, hoverSelector: '.menu', hoverTimeoutMs: 2000, chromium: d.chromium, spawn: d.spawn })
+    expect(page.hover).toHaveBeenCalledWith('.menu', { timeout: 2000 })
+  })
+
+  it('skips screenshot if hover fails (hover error flows to main catch)', async () => {
+    const d = deps()
+    const page = {
+      url: () => 'file:///app/index.html',
+      waitForLoadState: vi.fn(async () => {}),
+      setViewportSize: vi.fn(async () => {}),
+      hover: vi.fn(async () => { throw new Error('element not found') }),
+      screenshot: vi.fn(async ({ path }) => { d.shots.push(path) })
+    }
+    d.browser = { contexts: () => [{ pages: () => [{ ...page }] }], close: vi.fn(async () => {}) }
+    d.chromium.connectOverCDP = vi.fn(async () => d.browser)
+
+    const r = await captureViaCdp({ ...base, hoverSelector: '.missing', chromium: d.chromium, spawn: d.spawn })
+    expect(r).toEqual({ ok: false, error: 'element not found' })
+    expect(page.screenshot).not.toHaveBeenCalled()
+    expect(d.browser.close).toHaveBeenCalled()
+  })
 })
 
 describe('freePort', () => {

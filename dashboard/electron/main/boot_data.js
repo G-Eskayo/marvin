@@ -5,6 +5,7 @@ import { HEALTH_STATUS_PATH } from './health.js'
 import { readStamped } from './stamped.js'
 import { readNetworkRegistry } from './github_feed.js'
 import { resolveDeviceId } from './device_identity.js'
+import { isEvidenceCapture } from './capture_mode.js'
 
 // The boot sequence's data (#431, design in docs/design/celestial-navigation on #428). Every status the boot
 // shows comes from here, built from files that already exist -- nothing is decorative. The verdict banner says
@@ -191,4 +192,11 @@ export function createBootGate() {
     shown = true
     return true
   }
+}
+
+export function shouldShowBoot(gateResult, env) {
+  // Evidence-capture mode (marvin#384): screenshot runs unattended beside the user's real app,
+  // so the boot overlay must not appear on its screen (it would be captured and fail the PR).
+  if (isEvidenceCapture(env)) return false
+  return gateResult === true
 }

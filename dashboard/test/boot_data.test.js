@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest'
 import { mkdtempSync, writeFileSync, rmSync, mkdirSync, utimesSync } from 'fs'
 import { tmpdir } from 'os'
 import path from 'path'
-import { buildBootData, createBootGate, STALE_MINUTES } from '../electron/main/boot_data.js'
+import { buildBootData, createBootGate, shouldShowBoot, STALE_MINUTES } from '../electron/main/boot_data.js'
 
 // The boot's verdict banner says "ALL SYSTEMS NOMINAL" at every launch, so these tests try hard to make it lie:
 // stale snapshots, an `overall: green` that still holds red checks, missing or corrupt files, unknown severities.
@@ -379,5 +379,32 @@ describe('the boot plays once per app launch', () => {
     expect(gate()).toBe(true)
     expect(gate()).toBe(false)
     expect(gate()).toBe(false)
+  })
+})
+
+describe('shouldShowBoot blocks the boot overlay in evidence-capture mode', () => {
+  it('shows boot when gate is true and env is normal', () => {
+    const result = shouldShowBoot(true, {})
+    expect(result).toBe(true)
+  })
+
+  it('hides boot when gate is false', () => {
+    const result = shouldShowBoot(false, {})
+    expect(result).toBe(false)
+  })
+
+  it('hides boot when MARVIN_EVIDENCE_CAPTURE=1 (evidence mode)', () => {
+    const result = shouldShowBoot(true, { MARVIN_EVIDENCE_CAPTURE: '1' })
+    expect(result).toBe(false)
+  })
+
+  it('shows boot when MARVIN_EVIDENCE_CAPTURE is not set', () => {
+    const result = shouldShowBoot(true, { MARVIN_EVIDENCE_CAPTURE: undefined })
+    expect(result).toBe(true)
+  })
+
+  it('shows boot when MARVIN_EVIDENCE_CAPTURE is not "1"', () => {
+    const result = shouldShowBoot(true, { MARVIN_EVIDENCE_CAPTURE: '0' })
+    expect(result).toBe(true)
   })
 })
