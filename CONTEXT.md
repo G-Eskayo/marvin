@@ -2078,6 +2078,15 @@ runs no merge or test of its own and its memory is normal).
 - **Leftovers**: what git ignores in a worktree (build output, node_modules, caches, downloaded models). It's the only
   part of a worktree that goes to the drive: code comes back from GitHub, and uncommitted edits never leave the SSD.
 
+- **Build cache roots** (marvin#1437, storage plan section 3, `lib/build_cache_roots.py`): Five disposable
+  build artifacts (pytest_basetemp, build_tmpdir, npm_cache, xcode_derived_data, pip_cache) can live on SSD (default) or
+  cold drive (when connected, with sufficient free space, and when speed-eligible for cache-kind roots). `pick_root(name)`
+  routes each via connectivity + lock + free-space + write-capability + speed gates; loud stderr on every SSD fallback.
+  `disposable_basetemp_run(run)` picks the root, creates and cleans up the temp folder, and retries on SSD if the drive
+  goes away mid-run. Location catalog records use `form="live-dir"` for these (existence + size, no checksum). `pytest_temp_roots()` includes
+  the drive root when connected, so orphaned basetemps are swept the next night. `cache_env_vars()` returns env vars for
+  npm_config_cache, PIP_CACHE_DIR, UV_CACHE_DIR, HF_HOME, all routed the same way.
+
 ## Stamped copies (marvin#1223, decided with Gil 2026-11-09)
 
 - **Stamp**: the flat envelope every per-Mac file carries on its own JSON object, copied from the github feed:

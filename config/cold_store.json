@@ -3,7 +3,7 @@
   "host": "mac-mini-2012",
   "root": "marvin-cold",
   "drive": {
-    "_doc": "The cold drive mover (marvin#1437, `marvin-cold drive move-worktrees`). worktree_policy parked (the default, owner decision on #1437) = also idle attempts (3+ days, no open PR): only their git-ignored output moves; code and edits stay. done = only worktrees whose PR merged or closed, clean and pushed (packed, then removed).",
+    "_doc": "The cold drive mover (marvin#1437, `marvin-cold drive move-worktrees`). worktree_policy parked (the default, owner decision on #1437) = also idle attempts (3+ days, no open PR): only their git-ignored output moves; code and edits stay. done = only worktrees whose PR merged or closed, clean and pushed (packed, then removed). build_cache_routes: routes 5 build artifacts (pytest_basetemp, build_tmpdir, npm_cache, xcode_derived_data, pip_cache) to SSD (default) or cold drive when eligible.",
     "worktree_policy": "parked"
   }
 }

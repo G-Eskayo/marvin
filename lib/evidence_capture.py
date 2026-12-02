@@ -317,10 +317,25 @@ def _run_checked(run, cmd, cwd=None, **kw):
 
 def _with_build_folder(prefix: str, capture):
     """Runs capture(derived_data_dir) and always removes the folder: each Xcode build is about 1 GB, and left in $TMPDIR
-    they filled the Mini's disk until the merge gate's disk check refused (2026-10-27)."""
+    they filled the Mini's disk until the merge gate's disk check refused (2026-10-27).
+    Routes to build cache roots (SSD or cold drive) via build_cache_roots.pick_root()."""
     import shutil
-    import tempfile
-    derived = Path(tempfile.mkdtemp(prefix=prefix))
+    import uuid
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import build_cache_roots  # noqa: E402
+
+    # Map prefix to the appropriate root
+    if "derived" in prefix.lower():
+        root_name = "xcode_derived_data"
+    else:
+        root_name = "build_tmpdir"
+
+    root_info = build_cache_roots.pick_root(root_name)
+    root_dir = root_info['path']
+    # Ensure uniqueness per build: concurrent builds must not share or clobber the same folder
+    hex_suffix = uuid.uuid4().hex[:8]
+    derived = root_dir / f"{prefix}{hex_suffix}"
+    derived.mkdir(parents=True, exist_ok=True)
     try:
         return capture(derived)
     finally:

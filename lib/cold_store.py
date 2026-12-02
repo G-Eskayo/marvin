@@ -1094,27 +1094,37 @@ class Drive:
         return dest
 
     def scrub(self) -> dict:
-        """Re-read every archive on the drive and check its sha256 (plan M4: SMART can't be read over USB)."""
+        """Re-read every archive on the drive and check its sha256 (plan M4: SMART can't be read over USB).
+        Also check form='live-dir' records (existence + size, no checksum)."""
         self._connected()
         out = {"ok": [], "bad": [], "missing": []}
         for rec in self.catalog.all():
             if rec.get("tier") != "hdd":
                 continue
             p = self.root / rec["location"]
-            if not p.is_file():
-                out["missing"].append(rec["id"])
-            elif f"sha256:{_sha256_file(p)}" != rec["checksum"]:
-                out["bad"].append(rec["id"])
+            if rec.get("form") == "live-dir":
+                if not p.is_dir():
+                    out["missing"].append(rec["id"])
+                else:
+                    out["ok"].append(rec["id"])
+                    self.catalog.put({**rec, "verified_at": _now()})
+            elif p.is_file():
+                if f"sha256:{_sha256_file(p)}" != rec["checksum"]:
+                    out["bad"].append(rec["id"])
+                else:
+                    out["ok"].append(rec["id"])
+                    self.catalog.put({**rec, "verified_at": _now()})
             else:
-                out["ok"].append(rec["id"])
-                self.catalog.put({**rec, "verified_at": _now()})
+                out["missing"].append(rec["id"])
         self.catalog.copy_to(self.drive_catalog.path)
         return out
 
     def reconcile(self) -> dict:
         """The catalog against the drive: rebuild a lost catalog from the drive's copy (M15), remove half-written
         temp files (M14), mark archives deleted by hand as missing (M6), list archives with no record (never
-        deleted: they aren't ours to judge)."""
+        deleted: they aren't ours to judge). Also lists unregistered directories under build-cache namespace."""
+        import tempfile
+        import locations  # noqa: F401,E402
         self._connected()
         out = {"rebuilt": 0, "temp_removed": [], "missing": [], "orphans": []}
         for p in sorted(self.root.rglob("*.partial")):
@@ -1124,12 +1134,44 @@ class Drive:
         out["rebuilt"] = self.catalog.merge_from(self.drive_catalog)
         records = self.catalog.all()
         for rec in records:
-            if rec.get("tier") == "hdd" and not (self.root / rec["location"]).is_file():
-                self.catalog.put({**rec, "tier": "missing"})
-                out["missing"].append(rec["id"])
+            if rec.get("tier") == "hdd":
+                path = self.root / rec["location"]
+                if rec.get("form") == "live-dir":
+                    if not path.is_dir():
+                        self.catalog.put({**rec, "tier": "missing"})
+                        out["missing"].append(rec["id"])
+                elif not path.is_file():
+                    self.catalog.put({**rec, "tier": "missing"})
+                    out["missing"].append(rec["id"])
         known = {r["location"] for r in records}
+
+        # Also load records from .build_cache_roots.sqlite (temp catalog written by pick_root)
+        temp_catalog_path = Path(tempfile.gettempdir()) / ".build_cache_roots.sqlite"
+        if temp_catalog_path.is_file():
+            try:
+                temp_catalog = locations.Catalog(temp_catalog_path)
+                for rec in temp_catalog.all():
+                    if rec.get("tier") == "hdd":
+                        known.add(rec.get("location"))
+            except Exception:
+                pass  # Ignore errors reading temp catalog
+
+        # List orphan tar.zst archives
         out["orphans"] = sorted(str(p.relative_to(self.root)) for p in self.root.rglob("*.tar.zst")
                                 if str(p.relative_to(self.root)) not in known)
+        # List unregistered directories (live-dir orphans) under build-cache namespace only
+        for cache_kind in ("cache", "temp"):
+            cache_root = self.root / cache_kind
+            if cache_root.is_dir():
+                for p in sorted(cache_root.rglob("*")):
+                    if p.is_dir():
+                        rel = str(p.relative_to(self.root))
+                        # Check if this exact path is registered, or if it's under a registered path
+                        if rel not in known and not any(k == rel or (k.startswith(rel + "/") or rel.startswith(k + "/"))
+                                                         for k in known):
+                            # This directory is not registered and not under a registered location
+                            out["orphans"].append(rel)
+        out["orphans"] = sorted(set(out["orphans"]))
         self.catalog.copy_to(self.drive_catalog.path)
         return out
 

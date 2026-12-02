@@ -260,10 +260,14 @@ def trim_aerial_videos(folder: Path | None = None) -> int:
 
 def pytest_temp_roots() -> list[Path]:
     """The temp folders pytest-of-<user> can live in on this Mac: $TMPDIR (what pytest uses), macOS's per-user temp
-    folder (launchd jobs may run with a different $TMPDIR), and /tmp. TMP_ROOTS overrides (tests)."""
+    folder (launchd jobs may run with a different $TMPDIR), /tmp, and the cold drive root when connected.
+    TMP_ROOTS overrides (tests)."""
     if TMP_ROOTS is not None:
         return list(TMP_ROOTS)
     import tempfile
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import cold_store as cold_store_module  # noqa: E402
+
     cands = [Path(tempfile.gettempdir())]
     try:
         darwin = os.confstr("CS_DARWIN_USER_TEMP_DIR")
@@ -272,6 +276,15 @@ def pytest_temp_roots() -> list[Path]:
     except (ValueError, OSError, AttributeError):
         pass
     cands.append(Path("/tmp"))
+
+    # Add cold drive root if connected (basetemps can now live there via build_cache_roots)
+    try:
+        drive_root = cold_store_module.drive_root()
+        if drive_root:
+            cands.append(drive_root)
+    except Exception:
+        pass  # If drive_root() fails, just skip the drive
+
     out: list[Path] = []
     for c in cands:
         try:
@@ -285,9 +298,8 @@ def pytest_temp_roots() -> list[Path]:
 
 @contextlib.contextmanager
 def disposable_basetemp():
-    """A context manager that yields pytest CLI args [\"--basetemp\", path] for a fresh, non-colliding basetemp,
-    and unconditionally removes the path on exit. The path is created under the real pytest-of-<user> owner dir,
-    creating that dir if needed."""
+    """Context manager that yields pytest CLI args [\"--basetemp\", path] for a fresh, non-colliding basetemp,
+    and unconditionally removes the path on exit. For new code, use build_cache_roots.disposable_basetemp_run() instead."""
     owner_dir = None
     path = None
     try:
