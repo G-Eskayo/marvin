@@ -232,6 +232,26 @@ describe('a PR names its ticket as Closes or Part of, in any repo (marvin#1004)'
     expect((await make().openTickets()).failed).toEqual([])
   })
 
+  it('openTickets carries each ticket\'s open questions and open blockers, so Your move holds only real asks (Gil, 2026-12-02)', async () => {
+    const asks = '## Decisions\n\n<!-- marvin:decisions -->\n### a: First?\n- [ ] yes\n- [ ] no\n\n### b: Second?\n- [x] yes\n- [ ] no\n'
+    const s = make({ getBoardData: async () => ({ issues: [
+      issue(1, { body: asks, labels: [{ name: 'needs-info' }] }),
+      issue(2, { body: 'Blocked by #1\nBlocked by #99', labels: [{ name: 'needs-info' }] }), // #99 isn't open: not a blocker
+      issue(3, { body: '<!-- marvin:decisions -->\n', labels: [{ name: 'needs-info' }] }),     // marker, no questions
+      issue(4, { body: null }),
+      issue(5, { body: '<!-- marvin:decisions -->\n### x: broken\n- [x] only one option' })
+    ], prs: [] }) })
+    const t = Object.fromEntries((await s.openTickets()).tickets.map((x) => [x.number, x]))
+    expect(t[1].decisions).toEqual({ pending: ['a'], answered: false })
+    expect(t[2].decisions).toBeNull()
+    expect(t[2].blockedBy).toEqual([1])
+    expect(t[3].decisions).toEqual({ pending: [], answered: false }) // a marker with no questions is not answered
+    expect(t[4]).toMatchObject({ decisions: null, blockedBy: [] })
+    expect(t[5].decisions).toEqual({ pending: [], answered: false }) // malformed: never "answered"
+    const done = make({ getBoardData: async () => ({ issues: [issue(6, { body: '<!-- marvin:decisions -->\n### a: Pick?\n- [x] yes\n- [ ] no\n' })], prs: [] }) })
+    expect((await done.openTickets()).tickets[0].decisions).toEqual({ pending: [], answered: true })
+  })
+
   it('the relation index has a part-of edge that is not a closes edge', async () => {
     const s = make({ getBoardData: async () => ({ issues: [issue(2)], prs: [pr(7, 'Part of #2')] }) })
     expect((await s.forPr('G-Eskayo/marvin', 7)).tickets).toEqual([expect.objectContaining({ number: 2, relation: 'part of' })])

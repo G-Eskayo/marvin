@@ -1,6 +1,20 @@
 import { buildRelationIndex } from './relations.js'
 import { buildBoard } from './board.js'
 import { rankNeedsYou } from './needs_you.js'
+import { summarizeDecisions } from '../../webhook-server/decisions.js'
+
+// { pending: [question ids], answered } for a Decisions section, else null. A body that won't parse counts as no question.
+function openAsks(body) {
+  try {
+    const d = summarizeDecisions(body || '')
+    if (!d) return null
+    // answered: a well-formed section with questions and none left open (a malformed one is never answered)
+    const ok = !d.problems?.length && d.questions?.length > 0
+    return { pending: ok ? d.pending : [], answered: ok && d.pending.length === 0 }
+  } catch {
+    return null
+  }
+}
 
 const RECHECK_MS = 5 * 60_000
 // The relations by which an open PR names its ticket (relations.js OUT_WORD): it closes it, or is a step towards it.
@@ -41,7 +55,7 @@ export function createRelationsService({ getRepos, getBoardData, getDocs, getPro
         for (const c of board.columns) {
           for (const card of [...c.cards, ...(c.archive || [])]) {
             columns.set(`${repo}#${card.number}`, c.id)
-            cards.set(`${repo}#${card.number}`, { repo, number: card.number, title: card.title, column: c.id, reason: card.reason, owner: card.owner, prs: card.prs })
+            cards.set(`${repo}#${card.number}`, { repo, number: card.number, title: card.title, column: c.id, reason: card.reason, owner: card.owner, prs: card.prs, blockedBy: card.blockedBy || [] })
           }
         }
       } catch {
@@ -158,7 +172,11 @@ export function createRelationsService({ getRepos, getBoardData, getDocs, getPro
             column: card?.column || null, reason: card?.reason || null,
             prs: (card?.prs || []).map((p) => p.number),
             // Only these carry the ticket in the Workshop; a "Part of" PR leaves it visible on its own (marvin#1203).
-            closes: (card?.prs || []).filter((p) => p.relation === 'closes').map((p) => p.number)
+            closes: (card?.prs || []).filter((p) => p.relation === 'closes').map((p) => p.number),
+            // Your move holds only real asks (2026-12-02): the open questions in its Decisions section and the open
+            // tickets it waits on (board.js already drops closed blockers). next_step.js reads both.
+            decisions: openAsks(t.body),
+            blockedBy: card?.blockedBy || []
           }
         })
       return { at: b.at, tickets, projects: getProjects(), failed: b.failed || [] }

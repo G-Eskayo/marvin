@@ -13,6 +13,9 @@ import sys
 import time
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import gh_env  # noqa: E402
+
 
 def request_scan(
     lock_path: Path | None = None,
@@ -65,6 +68,7 @@ def _spawn_worker(lock_path: Path, debounce_s: float) -> None:
         stderr=subprocess.DEVNULL,
         stdin=subprocess.DEVNULL,
         start_new_session=True,
+        env=gh_env.background_env(),  # the scan's gh calls are background (marvin#1463)
     )
 
 
@@ -87,6 +91,7 @@ def _spawn_scan() -> None:
         stderr=subprocess.DEVNULL,
         stdin=subprocess.DEVNULL,
         start_new_session=True,
+        env=gh_env.background_env(),  # the scan's gh calls are background (marvin#1463)
     )
 
 

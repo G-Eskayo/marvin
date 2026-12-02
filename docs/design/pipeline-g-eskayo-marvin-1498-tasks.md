@@ -1,0 +1,10 @@
+1. Add `config/gh_budget.json` with seed per-caller shares derived from the PRD's measured per-minute rates (rounded up with headroom) plus a `default_share_per_minute` for unlisted callers.
+2. Add `lib/gh_budget.py`: `DEFAULTS`, `validate()`, `load()` (fail-open, `dispatch_concurrency.py`-style), `share_for(caller, config)` (normalizes via `github_usage.display_name`), and the pure `record(state, caller, now, config) -> (new_state, warning_or_None)` with per-minute bucketing and once-per-(caller, minute) dedup.
+3. Write `lib/tests/test_gh_budget.py` (tests 1–10 above) against step 2, before wiring it into the gate.
+4. Wire `gh_budget.record` into `bin/gh`'s existing end-of-`main()` `with _State() as st:` block (new `st["caller_budget"]` key, distinct from the existing `st["budget"]` GraphQL-allowance cache), emitting the warning via `_say()` and folding it into the one `_log(...)` row already written for that call — guarded by `try: import gh_budget / except ImportError: pass`, matching the other plug-ins.
+5. Extend `lib/tests/test_gh_gate.py` with tests 11–13.
+6. Add `summarize_recent(calls, now, minutes)` and `recent_report(minutes, now, db, device, local_calls)` to `lib/github_usage.py`, reusing `display_name`/`group_of`, `read_jsonl`, `_last_ts`, `hs.tail_since`, and the `gh_calls` view, querying across every `device` (deliberately not filtered to one, unlike `report()`).
+7. Extend `github_usage.py`'s `main(argv)` with a `recent [--minutes N] [--json]` subcommand (default: human-readable text; `--json` for machines), leaving the existing no-arg JSON behavior untouched.
+8. Add `bin/marvin-gh-calls` as a thin wrapper exec'ing `github_usage.py recent "$@"`.
+9. Write/extend `lib/tests/test_github_usage.py` with tests 14–23, including the 2,750-call fixture built from the PRD's own numbers.
+10. Run the full Python suite (per the "full suites before a hand-merge" rule) and confirm the `<5 ms` timing test and the concurrency test are stable, not flaky, before opening the PR.

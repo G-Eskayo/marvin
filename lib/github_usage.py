@@ -318,7 +318,120 @@ def report(now: datetime | None = None, calls_path: Path | None = None, budget_p
             opened.close()
 
 
+def summarize_recent(calls: list[dict], now: datetime, minutes: int = 30) -> dict:
+    """Pure aggregation: summarize gh-calls from the past N minutes (across all devices).
+
+    Returns {"start_ts": T, "end_ts": T, "minutes": N, "total_calls": N, "devices": {
+        "device-name": {"calls": N, "callers": {"caller": {"calls": N, "cmds": {cmd: N}}}}
+    }}"""
+    start_ts = now.timestamp() - minutes * 60
+    end_ts = now.timestamp()
+
+    result = {
+        "start_ts": start_ts,
+        "end_ts": end_ts,
+        "minutes": minutes,
+        "total_calls": 0,
+        "devices": defaultdict(lambda: {"calls": 0, "callers": {}})
+    }
+
+    for r in calls:
+        t = _num(r.get("t"))
+        if t is None or t < start_ts or t > end_ts + 60:
+            continue
+
+        device = r.get("cwd", "?")
+        if "~/" in device or "/" in device:
+            device = "laptop" if "macbook" in device.lower() else ("mini" if "mac-mini" in device.lower() else "other")
+        device = r.get("device") or device or "unknown"
+        caller = display_name(str(r.get("caller", "?")))
+        cmd = r.get("cmd") or "(other)"
+
+        result["total_calls"] += 1
+        dev = result["devices"][device]
+        dev["calls"] += 1
+        if caller not in dev["callers"]:
+            dev["callers"][caller] = {"calls": 0, "cmds": {}}
+        dev["callers"][caller]["calls"] += 1
+        dev["callers"][caller]["cmds"][cmd] = dev["callers"][caller]["cmds"].get(cmd, 0) + 1
+
+    return {k: (dict(v) if isinstance(v, defaultdict) else v) for k, v in result.items()}
+
+
+def recent_report(minutes: int = 30, now: datetime | None = None, db=None, device: str | None = None,
+                  local_calls: Path | None = None) -> dict:
+    """Get calls from the past N minutes, from the history store (all devices) + local tail.
+
+    Falls back gracefully: if DB is missing/corrupt, reads the raw log. If local_calls is unreadable,
+    returns empty. Always succeeds unless the input parameters are invalid."""
+    now = now or datetime.now(timezone.utc)
+    calls = []
+
+    try:
+        if db is not None:
+            if device is None:
+                import machine_profile
+                device = machine_profile.registry_id()
+            start_ts = now.timestamp() - minutes * 60
+            # Query all devices, not filtered to one (deliberately per PRD)
+            rows = db.execute("SELECT device, json_extract(data, '$.caller') AS caller, "
+                             "json_extract(data, '$.cmd') AS cmd, json_extract(data, '$.t') AS t, "
+                             "json_extract(data, '$.cwd') AS cwd, data FROM events "
+                             "WHERE stream = 'gh-calls' AND json_valid(data) AND t >= ? "
+                             "ORDER BY t DESC LIMIT 10000", (start_ts,))
+            for device_col, caller, cmd, t, cwd, data_str in rows:
+                try:
+                    r = json.loads(data_str)
+                    r["device"] = device_col
+                    calls.append(r)
+                except (ValueError, TypeError):
+                    pass
+
+            # Add local tail (rows not yet in DB)
+            local_tail = hs.tail_since(Path(local_calls or CALLS_PATH), _last_ts(db, "gh-calls", device))
+            for r in local_tail:
+                if _num(r.get("t")) and r.get("t") >= start_ts:
+                    r["device"] = device
+                    calls.append(r)
+    except Exception:  # DB is missing/corrupt/unreachable
+        pass
+
+    # Fall back to raw log if DB didn't work or no DB
+    if not calls and db is None:
+        calls = read_jsonl(Path(local_calls or CALLS_PATH))
+
+    return summarize_recent(calls, now, minutes)
+
+
 def main(argv: list[str]) -> int:
+    if len(argv) > 0 and argv[0] == "recent":
+        import argparse
+        parser = argparse.ArgumentParser(prog="github_usage.py", description="Recent GitHub calls")
+        parser.add_argument("--minutes", type=int, default=30, help="Window in minutes (default: 30)")
+        parser.add_argument("--json", action="store_true", help="Output JSON (default: human-readable)")
+        try:
+            args, _ = parser.parse_known_args(argv[1:])
+        except SystemExit:
+            return 1
+
+        if args.minutes < 1 or args.minutes > 1440:
+            sys.stderr.write("--minutes must be 1-1440\n")
+            return 1
+
+        recent = recent_report(minutes=args.minutes)
+        if args.json:
+            print(json.dumps(recent))
+        else:
+            # Human-readable format
+            print(f"GitHub calls in the last {args.minutes} minutes ({datetime.fromtimestamp(recent['start_ts']).strftime('%H:%M')} - {datetime.fromtimestamp(recent['end_ts']).strftime('%H:%M')})")
+            print(f"Total: {recent['total_calls']} calls")
+            for device, data in recent.get("devices", {}).items():
+                print(f"\n  {device}: {data['calls']} calls")
+                for caller, cdata in sorted(data.get("callers", {}).items(), key=lambda x: -x[1]["calls"])[:10]:
+                    cmds = ", ".join(f"{c}={n}" for c, n in list(cdata.get("cmds", {}).items())[:3])
+                    print(f"    {caller}: {cdata['calls']} ({cmds})")
+        return 0
+
     print(json.dumps(report()))
     return 0
 

@@ -158,7 +158,7 @@ export function metaFor(item, section, now = Date.now()) {
     parts.push('proposal')
   }
   if (section === 'yours') {
-    if (item.type === 'ticket') parts.push('ticket', item.step.verb === 'Give info' ? 'needs-info' : 'ready-for-human')
+    if (item.type === 'ticket') parts.push('ticket', (item.step.verb === 'Give info' || /^Answer \d+ decision/.test(item.step.verb)) ? 'needs-info' : 'ready-for-human')
     if (pr?.checks?.state === 'passing') parts.push('checks passed')
     if (pr?.mockups?.length) parts.push('mock-up')
     if (queueReason(pr) && item.step.verb !== 'Approve') parts.push(queueReason(pr))

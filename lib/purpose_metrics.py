@@ -42,6 +42,7 @@ from pathlib import Path
 from typing import Callable
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import gh_env  # noqa: E402  (mark_background under __main__, marvin#1463)
 
 LABEL = "purpose-metric"
 MISSED_LABEL = "missed-purpose"
@@ -1013,6 +1014,7 @@ def health_findings(missed: list[dict]) -> list[dict]:
 
 
 if __name__ == "__main__":
+    gh_env.mark_background()  # this run's gh calls are background for the gate unless the caller chose (marvin#1463)
     args = sys.argv[1:]
     days = float(args[args.index("--days") + 1]) if "--days" in args[:-1] else None
     if args[:1] == ["measure"] and len(args) >= 2:

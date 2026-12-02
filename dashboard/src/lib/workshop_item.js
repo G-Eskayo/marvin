@@ -112,7 +112,8 @@ export function currentStage({ step, pr, closedPrState = null, ticketState = nul
     return 'review'
   }
   if (!step) return ticketState === 'CLOSED' ? 'shipped' : 'ticket'
-  if (verb === 'Give info') return 'answer'
+  // 'Give info' is the pre-2026-12-02 verb, still in a saved copy until the next refresh.
+  if (verb === 'Give info' || /^Answer \d+ decision/.test(verb)) return 'answer'
   if (verb === 'Checks running') return 'review'
   if (verb === 'Shipping') return 'merge'
   if (BUILD_VERBS.has(verb)) return 'build'

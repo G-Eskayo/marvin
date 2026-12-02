@@ -22,7 +22,9 @@ const decisions = (pending = ['workers', 'idle', 'third']) => ({
 const pr = (number, extra = {}) => ({ number, title: `PR ${number}`, url: `https://github.com/${REPO}/pull/${number}`, repo: REPO, key: `${REPO}#${number}`,
   createdAt: ago(60), headRefOid: 'f'.repeat(40), checks: { state: 'passing', failing: [], pending: [] }, decisions: { present: false, pending: [], problems: [] },
   ticketRef: null, mergeQueue: null, images: [], canMerge: true, ...extra })
-const ticket = (number, labels = [], extra = {}) => ({ repo: REPO, number, title: `Ticket ${number}`, labels, createdAt: ago(300), updatedAt: ago(5), column: 'backlog', reason: '', prs: [], ...extra })
+// A needs-info fixture asks the owner one question: since 2026-12-02 only such tickets are his move (next_step.js).
+const ticket = (number, labels = [], extra = {}) => ({ repo: REPO, number, title: `Ticket ${number}`, labels, createdAt: ago(300), updatedAt: ago(5), column: 'backlog', reason: '', prs: [],
+  ...(labels.includes('needs-info') ? { decisions: { pending: ['a'] } } : {}), ...extra })
 const feedOf = (value, extra = {}) => ({ value: { prs: [], tickets: [], projects: [{ id: 'app', repo: REPO }], running: [], queue: [], proposals: [], machines: { 'mac-mini-1': 'Mac mini' }, ...value }, events: new Map(), at: NOW, failed: [], loaded: true, reload: () => {}, ...extra })
 
 beforeEach(() => {
@@ -59,7 +61,7 @@ describe('resolveItem: the break-it list', () => {
     const r = resolveItem({ repo: REPO, ticket: 7 }, feedOf({ tickets: [ticket(7, ['needs-info'])] }).value, NOW)
     expect(r.pr).toBeNull()
     expect(r.prs).toEqual([])
-    expect(r.step.verb).toBe('Give info')
+    expect(r.step.verb).toBe('Answer 1 decision')
     expect(barWho(r.step).label).toBe('Your move')
   })
   it('a PR with no ticket: the PR leads, no ticket number, no ticket guessed', () => {
@@ -231,7 +233,7 @@ describe('WorkshopItem: the old controls, moved, with their rules', () => {
       events: [{ stage: 'claimed', status: 'passed', timestamp: ago(30), machine: 'mac-mini-1' }]
     })
     expect(approveButtons(h)).toBe(0)
-    expect(h).toContain('Give info')
+    expect(h).toContain('Answer 1 decision')
     expect(h).toContain('data-testid="item-decisions"')
     expect(h).toContain('Pick one')
     expect(h).toContain('Reply')
