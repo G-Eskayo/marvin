@@ -1,0 +1,19 @@
+{
+  "shares_per_minute": {
+    "ticket-pipeline": 10,
+    "ticket_pipeline": 10,
+    "ticket_queue": 8,
+    "rework_status": 3,
+    "dashboard": 10,
+    "MARVIN dashboard app": 10,
+    "dashboard-webhook": 6,
+    "health": 2,
+    "tests": 3,
+    "pytest": 3,
+    "code-sync": 2,
+    "code_sync": 2,
+    "merge": 1,
+    "cleanup": 1
+  },
+  "default_share_per_minute": 2
+}
