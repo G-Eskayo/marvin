@@ -1,0 +1,7 @@
+1. Write `bench/vectorstore_bench.py` test suite first (cases 1–10 above), against a temp-directory fixture — no real data, no network, following `bench/compare_route_classifiers.py`'s held-out-fixture style.
+2. Build the harness: load N real documents from the existing `qa-knowledge`/`research-feed` collections (read-only), embed once via the existing `nomic-embed-text`/Ollama path, index into ChromaDB (control) and each in-scope embedded candidate (per Decision `scope`), run identical queries, score latency/recall/footprint — output a summary table + JSON, matching `retrieval_eval.py`'s `render()`/`run()` shape.
+3. Make the harness degrade gracefully per candidate (missing package, unreachable backend) so one candidate's failure doesn't block the others' results.
+4. Run the benchmark against real local data at the scale(s) fixed by Decision `test-scale`; capture raw output under `bench/` (JSON + rendered table), not scratch files.
+5. Desk-research pass (cited: official docs/benchmarks, dated, tiered H/M/L per the house convention in `docs/research/knowledge-graphs-2026-10-26.md`) for any stores placed out of live-benchmark scope by Decision `scope`, covering: resource footprint, persistence/concurrency model, HNSW/IVF/IVF-PQ support.
+6. Write up findings per Decision `writeup`: the comparison table, cited evidence for desk-researched stores, and an explicit recommendation on whether to migrate off ChromaDB — feeding #44's HNSW-vs-IVF decision as evidence, without deciding it.
+7. `marvin-show` the rendered benchmark table and writeup doc to Gil.
