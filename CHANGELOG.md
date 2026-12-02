@@ -1,5 +1,7 @@
 # Changelog
 
+- Main is red at fd7aa56: fix forward ([#1496](https://github.com/G-Eskayo/marvin/pull/1496))
+
 - Finished runs move their worktree off the Mac: backup to GitHub, output to MARVIN-Cold, worktree removed ([#1483](https://github.com/G-Eskayo/marvin/pull/1483))
 
 - PR images 404 on pipeline branches: the '#' in the branch name isn't encoded in the image URL ([#1478](https://github.com/G-Eskayo/marvin/pull/1478))
