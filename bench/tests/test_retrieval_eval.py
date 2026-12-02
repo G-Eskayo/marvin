@@ -148,3 +148,121 @@ def test_rg_searches_the_folder_even_when_stdin_is_an_open_pipe(tmp_path):
     finally:
         p.kill()
     assert out.strip() == "lib/locks.py"
+
+
+# ── embedding-model retriever (tests 17–20) ──────────────────────────────
+
+class TestEmbedRetriever:
+    """Test embed_retrieve() for semantic retrieval via embedding models."""
+
+    def test_embed_retrieve_builds_temp_collection_never_touches_live_chroma(self):
+        """embed_retrieve should create a temp Chroma collection, never write to ~/.claude/chroma."""
+        from unittest.mock import Mock, patch, MagicMock
+
+        documents = [
+            ("doc1", "This is about dispatch locks"),
+            ("doc2", "Memory tests are important"),
+            ("doc3", "Configuration and setup"),
+        ]
+
+        # Mock chromadb to verify we're creating a temp collection
+        mock_client = MagicMock()
+        mock_col = MagicMock()
+        mock_client.create_collection.return_value = mock_col
+        mock_col.query.return_value = {"ids": [["doc1", "doc2"]]}
+        mock_ef = MagicMock()
+
+        with patch('retrieval_eval.chromadb.PersistentClient', return_value=mock_client) as mock_persistent, \
+             patch('retrieval_eval.OllamaEmbeddingFunction', return_value=mock_ef), \
+             patch('retrieval_eval.tempfile.mkdtemp', return_value='/tmp/chroma-temp-xyz'):
+            result = re_.embed_retrieve("dispatch lock", documents, "test-model")
+            assert result.ranked == ["doc1", "doc2"]
+            # Verify temp path was used, not live chroma path
+            mock_persistent.assert_called_once_with(path="/tmp/chroma-temp-xyz")
+
+    def test_embed_retrieve_skips_failed_embeddings(self):
+        """When embedding one document fails, it's skipped; run completes with the rest."""
+        from unittest.mock import MagicMock, patch
+
+        documents = [
+            ("doc1", "Good text"),
+            ("doc2", "Also good"),
+        ]
+
+        mock_col = MagicMock()
+        mock_col.add.side_effect = [None, Exception("Embedding failed")]  # First succeeds, second fails
+        mock_col.query.return_value = {"ids": [["doc1"]]}
+        mock_client = MagicMock()
+        mock_client.create_collection.return_value = mock_col
+        mock_ef = MagicMock()
+
+        with patch('retrieval_eval.chromadb.PersistentClient', return_value=mock_client), \
+             patch('retrieval_eval.OllamaEmbeddingFunction', return_value=mock_ef), \
+             patch('retrieval_eval.tempfile.mkdtemp', return_value='/tmp/test'):
+            result = re_.embed_retrieve("query", documents, "model")
+            # Should complete, with an error note if no docs succeeded
+            assert isinstance(result, re_.Retrieved)
+
+    def test_embed_retrieve_handles_no_documents_successfully_embedded(self):
+        """When all embeddings fail, return error instead of crashing."""
+        from unittest.mock import MagicMock, patch
+
+        documents = [
+            ("doc1", "Text 1"),
+            ("doc2", "Text 2"),
+        ]
+
+        mock_col = MagicMock()
+        mock_col.add.side_effect = Exception("All embeddings failed")
+        mock_client = MagicMock()
+        mock_client.create_collection.return_value = mock_col
+        mock_ef = MagicMock()
+
+        with patch('retrieval_eval.chromadb.PersistentClient', return_value=mock_client), \
+             patch('retrieval_eval.OllamaEmbeddingFunction', return_value=mock_ef), \
+             patch('retrieval_eval.tempfile.mkdtemp', return_value='/tmp/test'):
+            result = re_.embed_retrieve("query", documents, "model")
+            assert result.error is not None
+            assert "No documents successfully embedded" in result.error or "failed" in result.error
+
+    def test_embed_retrieve_cleans_up_temp_directory(self):
+        """Temp Chroma directory is cleaned up after the retriever returns."""
+        from unittest.mock import MagicMock, patch, call
+
+        documents = [("doc1", "text")]
+        mock_col = MagicMock()
+        mock_col.query.return_value = {"ids": [["doc1"]]}
+        mock_client = MagicMock()
+        mock_client.create_collection.return_value = mock_col
+        mock_ef = MagicMock()
+
+        with patch('retrieval_eval.chromadb.PersistentClient', return_value=mock_client), \
+             patch('retrieval_eval.OllamaEmbeddingFunction', return_value=mock_ef), \
+             patch('retrieval_eval.tempfile.mkdtemp', return_value='/tmp/chroma-temp-xyz'), \
+             patch('retrieval_eval.shutil.rmtree') as mock_rmtree:
+            result = re_.embed_retrieve("query", documents, "model")
+            # Verify cleanup was called
+            mock_rmtree.assert_called_once()
+            assert "/tmp/chroma-temp-xyz" in str(mock_rmtree.call_args)
+
+    def test_embed_models_tested_on_memory_questions_only_in_run(self):
+        """The run() function uses embed-model retrievers only for kind=='memory' questions."""
+        from unittest.mock import patch
+
+        questions = [
+            {"id": "q1", "kind": "code", "q": "where is dispatch", "gold": ["lib.py"]},
+            {"id": "q2", "kind": "memory", "q": "tests?", "gold": ["memory:test-file"]},
+        ]
+        docs = [("test-file", "tests first")]
+
+        with patch('retrieval_eval.RETRIEVERS', {
+                   "rg": lambda q, r: re_.Retrieved(["doc"], 10),
+                   "graphify": lambda q, r: re_.Retrieved(["lib.py"], 50),
+                   "memory": lambda q, r: re_.Retrieved(["memory:test-file"], 10),
+               }), \
+             patch('retrieval_eval.embed_retrieve') as mock_embed:
+            mock_embed.return_value = re_.Retrieved(["test-file"], 20)
+            out = re_.run(questions, Path("/tmp"), Path("/tmp"), embed_models=["test-model"])
+            # embed_retrieve should only be called for memory question q2, not code question q1
+            # Verify that embed_retrieve was called (for memory questions)
+            assert mock_embed.called

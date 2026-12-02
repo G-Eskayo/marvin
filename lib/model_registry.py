@@ -11,6 +11,10 @@ from __future__ import annotations
 import fcntl
 import json
 import os
+import shutil
+import subprocess
+import tempfile
+import time
 import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
@@ -348,6 +352,231 @@ def check_consistency(reg: ModelRegistry | None = None) -> dict[str, list[str]]:
             soft_warnings.append(f"Model {model_name!r} has empty reason field")
 
     return {"hard_errors": hard_errors, "soft_warnings": soft_warnings}
+
+
+def _get_free_bytes(home: Path | None = None) -> int | None:
+    """Get free disk space in bytes. Returns None if unreadable."""
+    if home is None:
+        home = HOME
+    try:
+        stat = shutil.disk_usage(home)
+        return stat.free
+    except OSError:
+        return None
+
+
+def loaded_models(base_url: str = "http://localhost:11434") -> list[dict] | None:
+    """Query Ollama's /api/ps endpoint and return list of loaded models with metadata.
+
+    Returns None on any error (connection, timeout, JSON parsing, etc.).
+    Returns [] if the server responds but no models are loaded.
+    Never raises.
+    """
+    try:
+        url = f"{base_url}/api/ps"
+        with urllib.request.urlopen(url, timeout=5) as resp:
+            data = json.loads(resp.read())
+            return data.get("models", [])
+    except Exception:
+        return None
+
+
+def stop_and_delete(model: str, base_url: str = "http://localhost:11434") -> dict:
+    """Stop a loaded model and delete it from Ollama.
+
+    Returns a dict with 'success' (bool), 'deleted' (bool), and 'message' (str).
+    If the model is loaded, unloads it via /api/generate with keep_alive: 0, then /api/delete.
+    If not loaded, skips unload and deletes directly.
+    If Ollama is unreachable, reports 'couldn't verify' and success=False.
+    """
+    # First, check if the model is loaded
+    loaded = loaded_models(base_url)
+    if loaded is None:
+        return {
+            "success": False,
+            "deleted": False,
+            "message": f"Ollama unreachable; couldn't verify if '{model}' was loaded"
+        }
+
+    is_loaded = any(m.get("name") == model for m in loaded)
+
+    # If loaded, unload it first via /api/generate with keep_alive: 0
+    if is_loaded:
+        try:
+            payload = json.dumps({"model": model, "keep_alive": 0}).encode()
+            req = urllib.request.Request(
+                f"{base_url}/api/generate",
+                data=payload,
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=30) as resp:
+                resp.read()
+        except Exception as exc:
+            return {
+                "success": False,
+                "deleted": False,
+                "message": f"Failed to unload model '{model}': {exc}"
+            }
+
+        # Verify it's unloaded
+        loaded_after = loaded_models(base_url)
+        if loaded_after is not None and any(m.get("name") == model for m in loaded_after):
+            return {
+                "success": False,
+                "deleted": False,
+                "message": f"Model '{model}' still loaded after unload"
+            }
+
+    # Delete the model
+    try:
+        payload = json.dumps({"name": model}).encode()
+        req = urllib.request.Request(
+            f"{base_url}/api/delete",
+            data=payload,
+            headers={"Content-Type": "application/json"},
+            method="DELETE",
+        )
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            resp.read()
+    except Exception as exc:
+        return {
+            "success": False,
+            "deleted": False,
+            "message": f"Failed to delete model '{model}': {exc}"
+        }
+
+    return {
+        "success": True,
+        "deleted": True,
+        "message": f"Model '{model}' deleted successfully"
+    }
+
+
+def pull_within_floor(model: str, floor_gb: float | None = None,
+                      poll_s: float = 1.0,
+                      base_url: str = "http://localhost:11434") -> dict:
+    """Pull a model from Ollama, ensuring free disk never drops below floor.
+
+    Args:
+        model: Model name to pull (e.g., "qwen2.5:7b")
+        floor_gb: Minimum free disk to maintain (GB). If None, reads from dispatch_concurrency.
+        poll_s: Interval for checking free disk during pull (seconds)
+        base_url: Ollama server URL
+
+    Returns:
+        A dict with 'success' (bool), 'model' (str), 'message' (str):
+        - success=True, message="already present": model already pulled
+        - success=True, message="pull completed": pull succeeded
+        - success=False, message="...": any failure reason
+
+    Floor-checking behavior:
+        - Refuses to start if free disk is already below floor
+        - Monitors free disk every poll_s; aborts if floor is breached
+        - On abort or error, deletes the partial model
+        - If free_bytes is unreadable, blocks the pull (conservatively)
+    """
+    # Determine the floor
+    if floor_gb is None:
+        try:
+            from dispatch_concurrency import load as _dc_load
+            floor_gb = _dc_load().get("guards", {}).get("min_disk_gb", 15)
+        except Exception:
+            floor_gb = 15
+    floor_bytes = floor_gb * 10**9
+
+    # Check if model already pulled
+    already_pulled = pulled_models(base_url)
+    if already_pulled is not None and model_present(already_pulled, model):
+        return {"success": True, "model": model, "message": "already present"}
+
+    # Preflight: check free disk is above floor
+    free_now = _get_free_bytes()
+    if free_now is None:
+        return {
+            "success": False,
+            "model": model,
+            "message": "Couldn't read free disk space; refusing to pull"
+        }
+    if free_now < floor_bytes:
+        return {
+            "success": False,
+            "model": model,
+            "message": f"Free disk {free_now / 10**9:.1f} GB below floor {floor_gb} GB"
+        }
+
+    # Start the pull (streaming)
+    pull_succeeded = False
+    try:
+        payload = json.dumps({"name": model, "stream": True}).encode()
+        req = urllib.request.Request(
+            f"{base_url}/api/pull",
+            data=payload,
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=3600) as resp:
+            # Read the stream line by line, polling free disk
+            last_poll = time.time()
+            while True:
+                try:
+                    line = resp.readline()
+                except KeyboardInterrupt:
+                    raise RuntimeError("Pull interrupted by user")
+                if not line:
+                    break
+
+                # Parse JSON response line
+                try:
+                    line_data = json.loads(line.decode())
+                    # Check for error in this line
+                    if "error" in line_data:
+                        raise RuntimeError(f"Ollama error: {line_data['error']}")
+                except (json.JSONDecodeError, UnicodeDecodeError):
+                    continue
+
+                # Poll free disk periodically
+                now = time.time()
+                if now - last_poll >= poll_s:
+                    last_poll = now
+                    free_now = _get_free_bytes()
+                    if free_now is None:
+                        # Abort: can't verify safety
+                        raise RuntimeError(f"Couldn't read free disk; aborting pull of {model}")
+                    if free_now < floor_bytes:
+                        raise RuntimeError(
+                            f"Free disk {free_now / 10**9:.1f} GB fell below floor {floor_gb} GB"
+                        )
+
+            # Check final status before exiting successfully
+            # The last line should indicate success
+            pull_succeeded = True
+
+    except (RuntimeError, KeyboardInterrupt, Exception) as exc:
+        # Pull failed; delete the partial model (best effort)
+        try:
+            payload = json.dumps({"name": model}).encode()
+            req = urllib.request.Request(
+                f"{base_url}/api/delete",
+                data=payload,
+                headers={"Content-Type": "application/json"},
+                method="DELETE",
+            )
+            with urllib.request.urlopen(req, timeout=30) as resp:
+                resp.read()
+        except Exception:
+            pass  # Cleanup best effort
+
+        return {
+            "success": False,
+            "model": model,
+            "message": f"Pull aborted: {exc}"
+        }
+
+    if pull_succeeded:
+        return {"success": True, "model": model, "message": "pull completed"}
+    else:
+        return {"success": False, "model": model, "message": "Pull stream ended without success confirmation"}
 
 
 if __name__ == "__main__":

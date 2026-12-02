@@ -37,6 +37,11 @@ sys.path.insert(0, str(ROOT / "lib"))
 from score import parse_stream, score_correctness  # noqa: E402
 from memory_rag import query_memory  # noqa: E402
 import model_registry  # noqa: E402
+import machine_resources  # noqa: E402
+try:
+    import dispatch_concurrency  # noqa: E402
+except ImportError:
+    dispatch_concurrency = None
 
 PROFILES = {
     "clean":  ROOT / "profiles" / "clean",           # base Claude Code (control)
@@ -274,6 +279,9 @@ def run_once_ollama(task: dict, profile: str, ollama_model: str,
     result_text = (data.get("message") or {}).get("content", "")
     prompt_tokens = data.get("prompt_eval_count", 0)
     gen_tokens = data.get("eval_count", 0)
+    eval_duration_ns = data.get("eval_duration")  # nanoseconds, None if not present
+    prompt_eval_duration_ns = data.get("prompt_eval_duration")  # nanoseconds
+    load_duration_ns = data.get("load_duration")  # nanoseconds
 
     return {
         **base,
@@ -284,7 +292,145 @@ def run_once_ollama(task: dict, profile: str, ollama_model: str,
         "context_mode":   context_mode if profile == "marvin" else "none",
         "_prompt_tokens": prompt_tokens,
         "_gen_tokens":    gen_tokens,
+        "_eval_duration_ns": eval_duration_ns,
+        "_prompt_eval_duration_ns": prompt_eval_duration_ns,
+        "_load_duration_ns": load_duration_ns,
     }
+
+
+def ollama_speed_stats(result: dict) -> dict:
+    """Compute throughput and latency metrics from an Ollama run_once_ollama result.
+
+    Returns a dict with:
+    - 'gen_tok_per_s': float or str "unmeasurable"
+    - 'prompt_tok_per_s': float or str "unmeasurable"
+    - 'ttft_ms': float (time-to-first-token in milliseconds) or str "unmeasurable"
+    - 'missing_fields': list of which fields were missing/zero
+
+    Takes into account cold-start (load_duration) vs warm prompt (prompt_eval_duration).
+    TTFT = load_duration + prompt_eval_duration + time for first generation token.
+    """
+    missing = []
+    gen_tok_s = None
+    prompt_tok_s = None
+    ttft_ms = None
+
+    # Generation speed: eval_count / (eval_duration / 1e9)
+    eval_dur_ns = result.get("_eval_duration_ns")
+    gen_tokens = result.get("_gen_tokens", 0)
+    if eval_dur_ns is None:
+        missing.append("eval_duration")
+    elif eval_dur_ns == 0:
+        missing.append("eval_duration_zero")
+    elif gen_tokens == 0:
+        missing.append("gen_tokens_zero")
+    else:
+        gen_tok_s = gen_tokens / (eval_dur_ns / 1e9)
+
+    # Prompt speed: prompt_eval_count / (prompt_eval_duration / 1e9)
+    prompt_dur_ns = result.get("_prompt_eval_duration_ns")
+    prompt_tokens = result.get("_prompt_tokens", 0)
+    if prompt_dur_ns is None:
+        missing.append("prompt_eval_duration")
+    elif prompt_dur_ns == 0:
+        missing.append("prompt_eval_duration_zero")
+    elif prompt_tokens == 0:
+        missing.append("prompt_tokens_zero")
+    else:
+        prompt_tok_s = prompt_tokens / (prompt_dur_ns / 1e9)
+
+    # TTFT: load_duration + prompt_eval_duration + time for first token
+    # On cold start: load_duration + prompt_eval_duration + (eval_duration / gen_tokens)
+    # On warm start (cached prompt): prompt_eval_duration + (eval_duration / gen_tokens)
+    load_dur_ns = result.get("_load_duration_ns")
+    ttft_components = []
+    if load_dur_ns and load_dur_ns > 0:
+        ttft_components.append(load_dur_ns)
+    if prompt_dur_ns and prompt_dur_ns > 0:
+        ttft_components.append(prompt_dur_ns)
+    # Add time for first generation token (1 token at gen_tok_per_s rate)
+    if eval_dur_ns and eval_dur_ns > 0 and gen_tokens > 0:
+        first_token_ns = eval_dur_ns / gen_tokens
+        ttft_components.append(first_token_ns)
+
+    if ttft_components:
+        ttft_ns = sum(ttft_components)
+        ttft_ms = ttft_ns / 1e6
+    else:
+        missing.append("ttft_calculation")
+
+    return {
+        "gen_tok_per_s": gen_tok_s if gen_tok_s is not None else "unmeasurable",
+        "prompt_tok_per_s": prompt_tok_s if prompt_tok_s is not None else "unmeasurable",
+        "ttft_ms": ttft_ms if ttft_ms is not None else "unmeasurable",
+        "missing_fields": missing,
+    }
+
+
+def measurement_row(result: dict, base_url: str = "http://localhost:11434") -> dict:
+    """Augment an Ollama run result with memory usage, machine resources, and concurrent-load tag.
+
+    Calls /api/ps to get model VRAM, machine_resources.sample_now() for swap/CPU,
+    and dispatch_concurrency's running-task records for concurrent-load tagging.
+
+    Returns the result dict with new keys:
+    - 'model_vram_mb': int or None
+    - 'swap_pct': float or None
+    - 'cpu_pct': float or None
+    - 'concurrent_load': bool (True if other tasks running)
+    - 'pass': bool (True if gen_tok/s ≥ 12 and no elevated swap)
+    """
+    # Get model VRAM from /api/ps
+    try:
+        url = f"{base_url}/api/ps"
+        with urllib.request.urlopen(url, timeout=5) as resp:
+            ps_data = json.loads(resp.read())
+            loaded = ps_data.get("models", [])
+            model_name = result.get("model")
+            vram_bytes = None
+            for m in loaded:
+                if m.get("name") == model_name:
+                    vram_bytes = m.get("size_vram")
+                    break
+            result["model_vram_mb"] = round(vram_bytes / 10**6) if vram_bytes else None
+    except Exception:
+        result["model_vram_mb"] = None
+
+    # Get machine resources
+    try:
+        resources = machine_resources.sample_now()
+        result["swap_pct"] = resources.get("swap_pct")
+        result["cpu_pct"] = resources.get("cpu_pct")
+    except Exception:
+        result["swap_pct"] = None
+        result["cpu_pct"] = None
+
+    # Check for concurrent tasks
+    concurrent_load = False
+    try:
+        if dispatch_concurrency:
+            dc = dispatch_concurrency.load()
+            # Check if any other tasks are running in the queue/slots
+            running_tasks = dc.get("running_tasks", [])
+            # If more than just the current task is running, we have concurrent load
+            concurrent_load = len(running_tasks) > 1
+        else:
+            concurrent_load = False
+    except Exception:
+        concurrent_load = False
+    result["concurrent_load"] = concurrent_load
+
+    # Compute pass/fail based on speed and resources
+    speed_stats = ollama_speed_stats(result)
+    gen_tok_s = speed_stats.get("gen_tok_per_s")
+    swap_pct = result.get("swap_pct")
+
+    # Pass if generation is ≥12 tok/s and swap is not elevated (< 50%)
+    passes_speed = isinstance(gen_tok_s, (int, float)) and gen_tok_s >= 12
+    passes_resources = swap_pct is None or swap_pct < 50
+    result["pass"] = passes_speed and passes_resources
+
+    return result
 
 
 def load_task(task_dir: Path) -> dict:

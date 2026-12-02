@@ -1,0 +1,9 @@
+{
+  "id": "task-019-paperdive-classify",
+  "type": "qa",
+  "prompt_file": "prompt.md",
+  "cwd": "tmp",
+  "timeout": 60,
+  "expect": ["empirical"],
+  "note": "Paper-dive classification task: classify LoRA Land (arXiv:2405.09673) as empirical/survey/benchmark/conceptual. Validates classify_model (qwen2.5:14b) against a real, previously-validated paper type."
+}

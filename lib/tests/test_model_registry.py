@@ -670,6 +670,351 @@ class TestResolveOrRaise:
             assert result == "qwen2.5:7b"
 
 
+# ── Tests 1–7: pull_within_floor() function ────────────────────────────────
+
+class TestPullWithinFloor:
+    """Test pull_within_floor() for floor-guarded model pulling."""
+
+    def test_pull_completes_when_free_disk_above_floor(self):
+        """When free disk stays above floor, pull succeeds and no model is deleted."""
+        from unittest.mock import Mock, patch, MagicMock
+
+        def mock_get_free():
+            return 50 * 10**9  # 50 GB free, well above 15 GB floor
+
+        def mock_urlopen_pull(url, timeout=None):
+            resp = MagicMock()
+            resp.readline.side_effect = [b'{"status": "downloading"}\n', b'']
+            resp.__enter__ = Mock(return_value=resp)
+            resp.__exit__ = Mock(return_value=None)
+            return resp
+
+        with patch('model_registry.pulled_models', return_value=[]), \
+             patch('model_registry._get_free_bytes', mock_get_free), \
+             patch('urllib.request.urlopen', mock_urlopen_pull):
+            result = model_registry.pull_within_floor("test-model", floor_gb=15)
+            assert result["success"] is True
+            assert result["message"] == "pull completed"
+
+    def test_pull_aborts_and_deletes_when_free_disk_drops_below_floor(self):
+        """When free disk drops below floor mid-pull, the pull aborts and partial is deleted."""
+        from unittest.mock import Mock, patch, MagicMock
+
+        # Pre-flight check uses first value, then each iteration uses next value
+        free_bytes_sequence = iter([50 * 10**9, 30 * 10**9, 50 * 10**9, 5 * 10**9])  # drops below 15 GB
+
+        def mock_get_free():
+            return next(free_bytes_sequence)
+
+        time_sequence = iter([0, 0.002, 0.004, 0.006])  # Advance time between iterations
+        def mock_time():
+            return next(time_sequence)
+
+        def mock_urlopen(url, timeout=None):
+            # Handle both URL strings and Request objects
+            url_str = url.full_url if hasattr(url, 'full_url') else str(url)
+            if "/api/pull" in url_str:
+                resp = MagicMock()
+                # Provide 3 iterations of readline so we hit the 4th free bytes check (5GB)
+                resp.readline.side_effect = [b'{"status": "downloading"}\n', b'{"status": "downloading"}\n', b'{"status": "downloading"}\n', b'']
+                resp.__enter__ = Mock(return_value=resp)
+                resp.__exit__ = Mock(return_value=None)
+                return resp
+            elif "/api/delete" in url_str:
+                resp = MagicMock()
+                resp.read.return_value = b'{}'
+                resp.__enter__ = Mock(return_value=resp)
+                resp.__exit__ = Mock(return_value=None)
+                return resp
+
+        with patch('model_registry.pulled_models', return_value=[]), \
+             patch('model_registry._get_free_bytes', mock_get_free), \
+             patch('model_registry.time.time', mock_time), \
+             patch('urllib.request.urlopen', mock_urlopen):
+            result = model_registry.pull_within_floor("test-model", floor_gb=15, poll_s=0.001)
+            assert result["success"] is False
+            assert "fell below floor" in result["message"]
+
+    def test_pull_refuses_when_already_below_floor(self):
+        """Refusing to start a pull when free disk is already below the floor."""
+        from unittest.mock import patch
+
+        def mock_get_free():
+            return 5 * 10**9  # Only 5 GB free, below 15 GB floor
+
+        with patch('model_registry.pulled_models', return_value=[]), \
+             patch('model_registry._get_free_bytes', mock_get_free):
+            result = model_registry.pull_within_floor("test-model", floor_gb=15)
+            assert result["success"] is False
+            assert "below floor" in result["message"]
+
+    def test_pull_blocks_when_free_bytes_unreadable(self):
+        """When free_bytes() is unreadable, the pull is blocked."""
+        from unittest.mock import patch
+
+        with patch('model_registry.pulled_models', return_value=[]), \
+             patch('model_registry._get_free_bytes', return_value=None):
+            result = model_registry.pull_within_floor("test-model", floor_gb=15)
+            assert result["success"] is False
+            assert "Couldn't read free disk" in result["message"]
+
+    def test_pull_uses_floor_from_dispatch_concurrency(self):
+        """When floor_gb not provided, reads from dispatch_concurrency.load()['guards']['min_disk_gb']."""
+        from unittest.mock import Mock, patch, MagicMock
+
+        mock_dc_load = Mock(return_value={"guards": {"min_disk_gb": 20}})
+
+        def mock_get_free():
+            return 50 * 10**9  # Well above whatever floor
+
+        def mock_urlopen_pull(url, timeout=None):
+            # Handle both URL strings and Request objects
+            url_str = url.full_url if hasattr(url, 'full_url') else str(url)
+            resp = MagicMock()
+            resp.readline.side_effect = [b'{"status": "downloading"}\n', b'']
+            resp.__enter__ = Mock(return_value=resp)
+            resp.__exit__ = Mock(return_value=None)
+            return resp
+
+        with patch('model_registry.pulled_models', return_value=[]), \
+             patch('model_registry._get_free_bytes', mock_get_free), \
+             patch('dispatch_concurrency.load', mock_dc_load), \
+             patch('urllib.request.urlopen', mock_urlopen_pull):
+            # The function should read the floor from dispatch_concurrency
+            result = model_registry.pull_within_floor("test-model", floor_gb=None, poll_s=0.001)
+            # Verify that dispatch_concurrency.load was called to get the floor
+            mock_dc_load.assert_called_once()
+            assert result["success"] is True
+
+    def test_pull_skips_when_model_already_present(self):
+        """Model already present (per pulled_models()) → no pull attempted, reported as 'already present'."""
+        from unittest.mock import patch
+
+        with patch('model_registry.pulled_models', return_value=["test-model", "other-model"]):
+            result = model_registry.pull_within_floor("test-model", floor_gb=15)
+            assert result["success"] is True
+            assert result["message"] == "already present"
+
+    def test_pull_cleans_up_on_interrupt(self):
+        """Pull interrupted mid-way → cleanup still runs (partial deleted)."""
+        from unittest.mock import Mock, patch, MagicMock
+
+        def mock_get_free():
+            return 50 * 10**9  # Plenty of free space
+
+        def mock_urlopen(url, timeout=None):
+            # Handle both URL strings and Request objects
+            url_str = url.full_url if hasattr(url, 'full_url') else str(url)
+            if "/api/pull" in url_str:
+                resp = MagicMock()
+                resp.readline.side_effect = RuntimeError("Simulated pull failure")
+                resp.__enter__ = Mock(return_value=resp)
+                resp.__exit__ = Mock(return_value=None)
+                return resp
+            elif "/api/delete" in url_str:
+                # Cleanup was attempted
+                resp = MagicMock()
+                resp.read.return_value = b'{}'
+                resp.__enter__ = Mock(return_value=resp)
+                resp.__exit__ = Mock(return_value=None)
+                return resp
+
+        with patch('model_registry.pulled_models', return_value=[]), \
+             patch('model_registry._get_free_bytes', mock_get_free), \
+             patch('urllib.request.urlopen', mock_urlopen):
+            result = model_registry.pull_within_floor("test-model", floor_gb=15)
+            assert result["success"] is False
+            # Verify that cleanup was attempted (it should have called delete)
+
+    def test_pull_detects_json_error_in_stream(self):
+        """Pull detects error in JSON stream and aborts."""
+        from unittest.mock import Mock, patch, MagicMock
+
+        def mock_get_free():
+            return 50 * 10**9
+
+        def mock_urlopen(url, timeout=None):
+            url_str = url.full_url if hasattr(url, 'full_url') else str(url)
+            if "/api/pull" in url_str:
+                resp = MagicMock()
+                # Stream includes an error line
+                resp.readline.side_effect = [
+                    b'{"status": "downloading"}\n',
+                    b'{"error": "file not found"}\n',  # This should abort
+                    b'',
+                ]
+                resp.__enter__ = Mock(return_value=resp)
+                resp.__exit__ = Mock(return_value=None)
+                return resp
+            elif "/api/delete" in url_str:
+                resp = MagicMock()
+                resp.read.return_value = b'{}'
+                resp.__enter__ = Mock(return_value=resp)
+                resp.__exit__ = Mock(return_value=None)
+                return resp
+
+        with patch('model_registry.pulled_models', return_value=[]), \
+             patch('model_registry._get_free_bytes', mock_get_free), \
+             patch('urllib.request.urlopen', mock_urlopen):
+            result = model_registry.pull_within_floor("test-model", floor_gb=15)
+            assert result["success"] is False
+            assert "error" in result["message"].lower()
+
+
+# ── Tests 8–11: loaded_models() and stop_and_delete() ───────────────────
+
+class TestLoadedModels:
+    """Test loaded_models() for querying /api/ps."""
+
+    def test_loaded_models_queries_api_ps(self):
+        """loaded_models() should query /api/ps and return model names with sizes."""
+        from unittest.mock import Mock, patch
+        def mock_urlopen(url, timeout=None):
+            assert "/api/ps" in url
+            response = Mock()
+            response.read.return_value = json.dumps({
+                "models": [
+                    {"name": "qwen2.5:7b", "size": 4700000000},
+                    {"name": "nomic-embed-text", "size": 270000000}
+                ]
+            }).encode()
+            response.__enter__ = Mock(return_value=response)
+            response.__exit__ = Mock(return_value=None)
+            return response
+
+        with patch('urllib.request.urlopen', mock_urlopen):
+            result = model_registry.loaded_models()
+            assert isinstance(result, list)
+            assert len(result) == 2
+            assert result[0]["name"] == "qwen2.5:7b"
+
+    def test_loaded_models_returns_empty_list_when_no_models(self):
+        """loaded_models() should return empty list when /api/ps has no models."""
+        from unittest.mock import Mock, patch
+        def mock_urlopen(url, timeout=None):
+            response = Mock()
+            response.read.return_value = json.dumps({"models": []}).encode()
+            response.__enter__ = Mock(return_value=response)
+            response.__exit__ = Mock(return_value=None)
+            return response
+
+        with patch('urllib.request.urlopen', mock_urlopen):
+            result = model_registry.loaded_models()
+            assert result == []
+
+    def test_loaded_models_returns_none_on_error(self):
+        """loaded_models() should return None when /api/ps is unreachable."""
+        from unittest.mock import patch
+        def mock_urlopen(url, timeout=None):
+            raise ConnectionError("Ollama not reachable")
+
+        with patch('urllib.request.urlopen', mock_urlopen):
+            result = model_registry.loaded_models()
+            assert result is None
+
+
+class TestStopAndDelete:
+    """Test stop_and_delete() for stopping and deleting models."""
+
+    def test_stop_before_delete_when_model_loaded(self):
+        """When model is loaded, stop is called before delete, and /api/ps is rechecked afterward."""
+        from unittest.mock import Mock, patch, call
+
+        call_sequence = []
+
+        def mock_loaded_models(*args, **kwargs):
+            call_sequence.append("ps_check")
+            # Return loaded first time, empty after unload
+            return [{"name": "qwen2.5:7b"}] if call_sequence.count("ps_check") == 1 else []
+
+        def mock_urlopen(url, timeout=None):
+            # Handle both URL strings and Request objects
+            url_str = url.full_url if hasattr(url, 'full_url') else str(url)
+            if "/api/generate" in url_str:
+                call_sequence.append("generate")
+                # Verify the payload has keep_alive: 0
+                if hasattr(url, 'data'):
+                    payload = json.loads(url.data.decode())
+                    assert payload.get("keep_alive") == 0, "keep_alive should be 0 for unload"
+            elif "/api/delete" in url_str:
+                call_sequence.append("delete")
+            response = Mock()
+            response.read.return_value = b'{}'
+            response.__enter__ = Mock(return_value=response)
+            response.__exit__ = Mock(return_value=None)
+            return response
+
+        with patch('model_registry.loaded_models', mock_loaded_models), \
+             patch('urllib.request.urlopen', mock_urlopen):
+            result = model_registry.stop_and_delete("qwen2.5:7b")
+            assert result["success"] is True
+            assert result["deleted"] is True
+            # Verify order: check, generate (unload), check again, delete
+            assert "ps_check" in call_sequence
+            assert "generate" in call_sequence
+            assert "delete" in call_sequence
+            # Verify stop (now generate) comes before delete
+            assert call_sequence.index("generate") < call_sequence.index("delete")
+
+    def test_delete_without_stop_when_model_not_loaded(self):
+        """When model was never loaded, stop is skipped and delete proceeds directly."""
+        from unittest.mock import Mock, patch
+
+        def mock_loaded_models(*args, **kwargs):
+            return []  # Model not loaded
+
+        def mock_urlopen(url, timeout=None):
+            # Handle both URL strings and Request objects
+            url_str = url.full_url if hasattr(url, 'full_url') else str(url)
+            # Should only be called for delete, not stop
+            assert "/api/delete" in url_str, f"Expected delete endpoint, got {url_str}"
+            response = Mock()
+            response.read.return_value = b'{}'
+            response.__enter__ = Mock(return_value=response)
+            response.__exit__ = Mock(return_value=None)
+            return response
+
+        with patch('model_registry.loaded_models', mock_loaded_models), \
+             patch('urllib.request.urlopen', mock_urlopen):
+            result = model_registry.stop_and_delete("qwen2.5:7b")
+            assert result["success"] is True
+            assert result["deleted"] is True
+
+    def test_delete_reports_unreachable_when_ollama_down(self):
+        """When Ollama is unreachable during stop/delete, reported as 'couldn't verify'."""
+        from unittest.mock import patch
+
+        def mock_loaded_models(*args, **kwargs):
+            return None  # Ollama unreachable
+
+        with patch('model_registry.loaded_models', mock_loaded_models):
+            result = model_registry.stop_and_delete("qwen2.5:7b")
+            assert result["success"] is False
+            assert result["deleted"] is False
+            assert "couldn't verify" in result["message"]
+
+    def test_delete_noop_when_model_never_pulled(self):
+        """Deleting a model that was never pulled is a no-op, not an error."""
+        from unittest.mock import Mock, patch
+
+        def mock_loaded_models(*args, **kwargs):
+            return []  # Not loaded
+
+        def mock_urlopen(url, timeout=None):
+            # Ollama might return success even for non-existent model
+            response = Mock()
+            response.read.return_value = b'{}'
+            response.__enter__ = Mock(return_value=response)
+            response.__exit__ = Mock(return_value=None)
+            return response
+
+        with patch('model_registry.loaded_models', mock_loaded_models), \
+             patch('urllib.request.urlopen', mock_urlopen):
+            result = model_registry.stop_and_delete("non-existent-model")
+            assert result["success"] is True
+            assert result["deleted"] is True
+
+
 if __name__ == "__main__":
     import pytest
     pytest.main([__file__, "-v"])

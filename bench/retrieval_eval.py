@@ -25,8 +25,16 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
+
+try:
+    import chromadb
+    from chromadb.utils.embedding_functions import OllamaEmbeddingFunction
+except ImportError:
+    chromadb = None
+    OllamaEmbeddingFunction = None
 
 ENGINE = Path(__file__).resolve().parents[1]
 KINDS = ("code", "decision", "memory", "multihop")
@@ -126,6 +134,68 @@ def memory_retrieve(question: str, memory_dir: Path) -> Retrieved:
     return Retrieved(ranked, len(text) // 4)
 
 
+def embed_retrieve(question: str, documents: list[tuple[str, str]], embed_model: str,
+                   ollama_base: str = "http://localhost:11434") -> Retrieved:
+    """Retrieve documents using Chroma with a custom embedding model (for memory questions).
+
+    Args:
+        question: The query text
+        documents: List of (doc_id, text) tuples to build a temp collection from
+        embed_model: Embedding model name (e.g., "nomic-embed-text", "bge-small-en-v1.5")
+        ollama_base: Ollama server URL
+
+    Returns:
+        Retrieved with ranked document IDs (from the input list) or error info
+    """
+    if not chromadb or not OllamaEmbeddingFunction:
+        return Retrieved([], 0, "chromadb not installed")
+
+    try:
+        # Create a temp collection (never touches the live ~/.claude/chroma)
+        tmpdir = tempfile.mkdtemp(prefix="chroma-temp-")
+        try:
+            ef = OllamaEmbeddingFunction(url=ollama_base, model_name=embed_model)
+            client = chromadb.PersistentClient(path=tmpdir)
+            col = client.create_collection("temp-collection", embedding_function=ef)
+
+            # Batch embed and add documents (more efficient than one-by-one)
+            if not documents:
+                return Retrieved([], 0, "No documents to embed")
+
+            ids = []
+            texts = []
+            doc_map = {}
+            for doc_id, text in documents:
+                ids.append(doc_id)
+                texts.append(text)
+                doc_map[doc_id] = text
+
+            try:
+                col.add(ids=ids, documents=texts)
+                added = len(ids)
+                failed = 0
+            except Exception as e:
+                # If batch add fails, return error (don't try one-by-one)
+                return Retrieved([], 0, f"Failed to embed documents: {e}")
+
+            # Query the collection
+            if added == 0:
+                return Retrieved([], 0, f"No documents successfully embedded (failed: {failed})")
+
+            results = col.query(query_texts=[question], n_results=min(5, added))
+            ranked = results["ids"][0] if results["ids"] else []
+            # Approximate tokens: len(text) // 4
+            tokens = sum(len(doc_map.get(d, "")) for d in ranked) // 4
+
+            return Retrieved(ranked, tokens)
+        finally:
+            # Clean up temp collection
+            shutil.rmtree(tmpdir, ignore_errors=True)
+
+    except Exception as exc:
+        return _failed(exc)
+
+
 RETRIEVERS = {"rg": rg_retrieve, "graphify": graphify_retrieve, "memory": memory_retrieve}
 
 
@@ -162,7 +232,26 @@ def load_questions(path: Path) -> list[dict]:
     return qs
 
 
-def run(questions: list[dict], repo: Path, memory_dir: Path) -> dict:
+def run(questions: list[dict], repo: Path, memory_dir: Path, embed_models: list[str] | None = None) -> dict:
+    """Run retrieval evaluation with optional embedding-model retrievers for memory questions.
+
+    Args:
+        questions: List of question dicts (id, q, kind, gold)
+        repo: Repository root for code retrieval
+        memory_dir: Memory directory
+        embed_models: Optional list of embedding model names to test on memory questions only
+    """
+    # Pre-build document list once for all embedding retrievals (not per-question)
+    memory_docs = []
+    if embed_models:
+        for md in sorted(memory_dir.glob("*.md")):
+            try:
+                text = md.read_text(errors="ignore").strip()
+                if text:
+                    memory_docs.append((md.stem, text))
+            except OSError:
+                continue
+
     rows = []
     for q in questions:
         gold = set(q["gold"])
@@ -174,6 +263,13 @@ def run(questions: list[dict], repo: Path, memory_dir: Path) -> dict:
         got["rg"] = rg
         if memory:
             got["memory"] = RETRIEVERS["memory"](q["q"], memory_dir)
+            # Test each embedding model on this memory question using pre-built doc list
+            if embed_models:
+                for em in embed_models:
+                    r = embed_retrieve(q["q"], memory_docs, em)
+                    # Convert back to memory: prefix
+                    r.ranked = [f"memory:{x}" for x in r.ranked]
+                    got[f"embed-{em}"] = r
         else:
             got["graphify"] = RETRIEVERS["graphify"](q["q"], repo)
             got["hybrid"] = Retrieved(rrf([got["rg"].ranked, got["graphify"].ranked]),
@@ -204,13 +300,16 @@ def _cli(argv: list[str]) -> int:
     ap.add_argument("--questions", required=True, type=Path)
     ap.add_argument("--repo", type=Path, default=Path.home() / ".agents")
     ap.add_argument("--memory-dir", type=Path)
+    ap.add_argument("--embed-model", action="append", default=[],
+                    help="Embedding model to test on memory questions (repeatable, e.g., --embed-model nomic-embed-text --embed-model bge-small-en-v1.5)")
     ap.add_argument("--json", type=Path)
     a = ap.parse_args(argv)
     if a.memory_dir is None:
         sys.path.insert(0, str(ENGINE / "lib"))
         import host_os
         a.memory_dir = host_os.memory_dir()
-    out = run(load_questions(a.questions), a.repo, a.memory_dir)
+    embed_models = a.embed_model if a.embed_model else None
+    out = run(load_questions(a.questions), a.repo, a.memory_dir, embed_models=embed_models)
     if a.json:
         a.json.write_text(json.dumps(out, indent=2))
     print(render(out))

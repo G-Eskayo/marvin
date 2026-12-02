@@ -1,0 +1,9 @@
+{
+  "id": "task-021-paperdive-benchmark",
+  "type": "qa",
+  "prompt_file": "prompt.md",
+  "cwd": "tmp",
+  "timeout": 60,
+  "expect": ["MEASURES", "CONSTRUCT_VALIDITY_EVIDENCE", "SCOPE"],
+  "note": "Paper-dive extraction task (benchmark type): extract from LoRA Learns Less paper using benchmark fields. Validates extract_model (qwen2.5:3b) on a real, previously-validated paper."
+}

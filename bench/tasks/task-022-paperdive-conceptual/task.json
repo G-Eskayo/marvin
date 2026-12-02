@@ -1,0 +1,9 @@
+{
+  "id": "task-022-paperdive-conceptual",
+  "type": "qa",
+  "prompt_file": "prompt.md",
+  "cwd": "tmp",
+  "timeout": 60,
+  "expect": ["STRUCTURAL_CLAIMS", "KEY_DEFINITIONS", "INTERNAL_DEPENDENCIES"],
+  "note": "Paper-dive extraction task (conceptual type): extract from OpenJarvis abstract using conceptual/framework fields. Validates extract_model (qwen2.5:3b) on a real, previously-validated paper."
+}

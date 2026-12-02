@@ -1,0 +1,9 @@
+{
+  "id": "task-020-paperdive-extract",
+  "type": "qa",
+  "prompt_file": "prompt.md",
+  "cwd": "tmp",
+  "timeout": 60,
+  "expect": ["TAXONOMY", "COVERAGE", "CLAIMED_GAPS"],
+  "note": "Paper-dive extraction task (survey type): extract from TinyAgent abstract using Toulmin/survey fields. Validates extract_model (qwen2.5:3b) on a real, previously-validated paper."
+}
