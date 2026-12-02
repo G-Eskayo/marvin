@@ -65,8 +65,10 @@ class ModelRunFailed(RuntimeError):
     ticket: run_ticket releases the claim with a backoff and no strike."""
     def __init__(self, kind: str, exit_code: int, detail: str):
         self.kind, self.exit_code, self.detail = kind, exit_code, (detail or "").strip()
-        self.usage_limit = bool(re.search(r"usage limit|limit reached|rate.?limit|hit your limit|resets? at|overloaded|quota",
-                                          self.detail, re.I))
+        # One classifier with the launcher's (2026-12-02: "hit your 5-hour limit" matched neither copy here, so the
+        # credit never took over); overloaded and quota also go to the credit, as before.
+        from marvin_launcher import _USAGE_LIMIT
+        self.usage_limit = bool(_USAGE_LIMIT.search(self.detail) or re.search(r"overloaded|quota", self.detail, re.I))
         super().__init__(f"the {kind} model run failed (exit {exit_code}"
                          f"{', usage limit' if self.usage_limit else ''}): {self.detail[:200] or 'no output'}")
 
