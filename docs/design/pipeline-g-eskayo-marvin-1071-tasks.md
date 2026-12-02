@@ -1,0 +1,8 @@
+1. Resolve the two Decisions above with Gil (render the actual WezTerm mockup via `marvin-show` first) before merging — implementation can proceed in parallel on everything that doesn't depend on the glyph choice.
+2. Write `lib/tests/test_tab_drawing.py` with the full test list above (all failing/skipped against current code).
+3. In `config/wezterm/helper_tabs_marvin.lua`: replace the two red/green entries in `GROUP_PALETTE` with the Decision's answer; keep the file's existing helper-tab branch unchanged.
+4. In the same file, add the chat-tab branch inside the existing `wezterm.on('format-tab-title', ...)`: a pure `chat_mark(state)` lookup table (glyph + palette key), a pure `chat_text(rec, pane_title, max_width)` formatter (ticket/repo/"chat" fallback, truncate, render `{Background=dark, Foreground=state_colour, Text=...}`), and an impure `chats_by_pane()` reader (`io.open` + `wezterm.json_parse`, TTL-cached via `os.time()`, matching on `pane == tab.active_pane.pane_id and (socket == nil or socket == "")`) — wired so the helper-tab check runs first and returns before any chat lookup happens.
+5. Update the file's header comment to describe the merged responsibility (tab drawing for both helper and chat tabs, marvin#1071) and why it must stay one handler.
+6. Run the new tests against the real `wezterm` binary; fix until green.
+7. Run the full existing `lib/tests/test_helper_tab.py` and `lib/tests/test_wezterm_look.py` suites to confirm no regression to helper-tab rendering or the look loader.
+8. Open the PR with the Decisions section (images attached) and `Closes #1071`.
