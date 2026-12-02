@@ -27,6 +27,8 @@
 
     <key>EnvironmentVariables</key>
     <dict>
+        <key>COLONY_SYNTH_BACKEND</key>
+        <string>ollama</string>
         <key>HOME</key>
         <string>/Users/gileskayo</string>
         <key>PATH</key>
