@@ -309,3 +309,57 @@ def test_on_a_pull_only_node_the_real_gh_is_never_run(tmp_path):
     assert p.returncode == 1
     assert "REAL GH RAN" not in p.stdout and "gh auth login" not in p.stderr
     assert "reads GitHub only through the Mini" in p.stderr
+
+
+# ── GitHub API budget tracking (#1463) ──────────────────────────────────────
+
+def test_caller_bursting_past_share_emits_one_warning_in_the_log_per_minute(tmp_path):
+    """End-to-end: a caller over its share in a minute gets one budget_warning in gh-calls.jsonl, not one per call."""
+    realbin = _fake_gh(tmp_path, stdout="ok")
+    # Make 4 calls rapidly with the same caller (share is 2 by default)
+    for i in range(4):
+        p = _run(tmp_path, realbin, "api", "users/octocat", env_extra={"XPC_SERVICE_NAME": "com.marvin.test-caller"})
+        assert p.returncode == 0
+    log = [json.loads(l) for l in (tmp_path / ".claude" / "logs" / "gh-calls.jsonl").read_text().splitlines()]
+    # All 4 calls should be from the same caller
+    caller_counts = {}
+    for entry in log:
+        c = entry.get("caller", "?")
+        caller_counts[c] = caller_counts.get(c, 0) + 1
+    assert len(caller_counts) == 1, f"expected 1 unique caller, got {caller_counts}"
+    assert list(caller_counts.values())[0] == 4, "expected 4 calls"
+    # Exactly one entry should have a budget_warning (the 3rd call, when count=3 > share=2)
+    warned = [e for e in log if e.get("budget_warning")]
+    assert len(warned) == 1, f"expected 1 warning entry, got {len(warned)}: {warned}"
+    # The warning should not change rc or be in stderr (observability-only)
+    assert all(e.get("rc") == 0 for e in log), "budget warning should not change rc"
+
+
+def test_budget_warning_does_not_block_the_real_gh_call(tmp_path):
+    """A burst caller still gets its answer; the warning rides in the log, not in stderr or rc."""
+    # Verify that budget warnings don't change rc or block the call. Covered by test 11 but explicit here.
+    realbin = _fake_gh(tmp_path, stdout="ok")
+    for i in range(3):
+        p = _run(tmp_path, realbin, "api", "users/octocat", env_extra={"XPC_SERVICE_NAME": "com.marvin.test"})
+        assert p.returncode == 0 and p.stdout.strip() == "ok", "call should succeed even with budget warning"
+
+
+def test_a_gate_with_no_gh_budget_module_still_runs_calls_normally(tmp_path):
+    """If gh_budget.py is unimportable (simulated ImportError), calls still work: fail-open safety net."""
+    realbin = _fake_gh(tmp_path, stdout="ok")
+    # Normal call with working directory (gh_budget exists but we can't import it)
+    # Simulate this by moving lib/gh_budget.py temporarily and restoring it
+    import shutil
+    gb_path = Path(__file__).resolve().parents[1] / "gh_budget.py"
+    gb_backup = gb_path.with_suffix(".bak")
+    if gb_path.exists() and not gb_backup.exists():
+        shutil.move(gb_path, gb_backup)
+    try:
+        p = _run(tmp_path, realbin, "pr", "list")
+        assert p.returncode == 0 and p.stdout.strip() == "ok"
+        # The call should be logged even without budget tracking
+        log = (tmp_path / ".claude" / "logs" / "gh-calls.jsonl").read_text().splitlines()
+        assert len(log) >= 1
+    finally:
+        if gb_backup.exists() and not gb_path.exists():
+            shutil.move(gb_backup, gb_path)

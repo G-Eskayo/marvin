@@ -1,0 +1,3 @@
+#!/bin/bash
+# marvin-gh-calls — recent GitHub API calls on this Mac and the network
+exec ~/.agents/venv/bin/python3 "$(cd "$(dirname "$0")/.." && pwd)/lib/github_usage.py" recent "$@"
