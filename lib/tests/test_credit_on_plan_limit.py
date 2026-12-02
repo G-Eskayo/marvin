@@ -180,3 +180,35 @@ def test_the_key_never_reaches_the_billing_log(launches):
     so._launch("executor", "p", ticket_ref="o/r#9")
     log = launches["home"] / ".claude" / "logs" / "builder-billing.jsonl"
     assert KEY not in log.read_text()
+
+
+# 2026-12-02: the plan said "You've hit your 5-hour limit · resets 5:30pm (America/Denver)" and the credit never took
+# over, because this class only knew "hit your limit". One classifier now (marvin_launcher._USAGE_LIMIT) decides it.
+import pytest as _pytest  # noqa: E402
+from sandbox_orchestration import ModelRunFailed as _MRF  # noqa: E402
+
+
+@_pytest.mark.parametrize("text", [
+    "You've hit your 5-hour limit · resets 5:30pm (America/Denver)",
+    "You've hit your 5-hour limit",
+    "You've hit your session limit · resets 12:10am (America/Denver)",
+    "You've hit your weekly limit",
+    "YOU'VE HIT YOUR 5-HOUR LIMIT",
+    "Claude AI usage limit reached|1760000000",
+    "HTTP 429 rate limit exceeded",
+    "the API is overloaded",
+    "quota exceeded for this key",
+])
+def test_every_plan_limit_wording_counts_as_a_usage_limit(text):
+    assert _MRF("ticket-planner", 1, text).usage_limit
+
+
+@_pytest.mark.parametrize("text", [
+    "SyntaxError: invalid syntax",
+    "pytest: 3 failed",
+    "the time limit of the test was raised",   # 'limit' alone is not a plan limit
+    "hit your head on the desk",
+    "",
+])
+def test_ordinary_failures_are_not_usage_limits(text):
+    assert not _MRF("ticket-planner", 1, text).usage_limit

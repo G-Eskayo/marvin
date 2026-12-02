@@ -113,7 +113,7 @@ class LaunchResult:
     stderr: str = ""
 
 
-_USAGE_LIMIT = re.compile(r"session limit|usage limit|weekly limit|limit reached|rate.?limit|\b429\b|resets \d", re.I)
+_USAGE_LIMIT = re.compile(r"hit your [\w-]+ limit|session limit|usage limit|weekly limit|limit reached|rate.?limit|\b429\b|resets \d", re.I)
 _UNAVAILABLE = re.compile(r"overloaded|\b(?:50[0-4]|52\d)\b|not_found|model\W.{0,40}(?:unavailable|not found)|"
                           r"invalid api key|authentication|credit balance|could not connect|connection (?:error|refused)", re.I)
 
