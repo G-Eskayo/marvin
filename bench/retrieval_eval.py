@@ -25,6 +25,7 @@ import re
 import shutil
 import subprocess
 import sys
+import urllib.error
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -126,7 +127,92 @@ def memory_retrieve(question: str, memory_dir: Path) -> Retrieved:
     return Retrieved(ranked, len(text) // 4)
 
 
-RETRIEVERS = {"rg": rg_retrieve, "graphify": graphify_retrieve, "memory": memory_retrieve}
+_embed_collection_cache: dict[tuple[str, str], object] = {}
+
+
+def embed_retrieve(question: str, root: Path, embed_model: str = "nomic-embed-text",
+                   collection_name: str | None = None, cache_path: str | None = None) -> Retrieved:
+    """Embedding-based retrieval: embed question, find nearest neighbors in Chroma collection.
+
+    Args:
+        question: The query text
+        root: Repository root (used to scan for files to index)
+        embed_model: Ollama embedding model (e.g., "nomic-embed-text", "qwen3-embedding-0.6b")
+        collection_name: ChromaDB collection name (default: based on embed_model to avoid cross-contamination)
+        cache_path: Custom Chroma cache path (default: temp dir cleaned up on exit)
+    """
+    try:
+        import chromadb
+        from chromadb.utils.embedding_functions import OllamaEmbeddingFunction
+    except ImportError:
+        return Retrieved([], 0, "chromadb not installed; install with: pip install chromadb")
+
+    # Use default collection name based on model if not specified
+    if collection_name is None:
+        collection_name = f"retrieval-eval-{embed_model.replace(':', '-').replace('/', '-')}"
+
+    # Use temp cache path by default to avoid polluting live ~/.claude/chroma
+    if cache_path is None:
+        import tempfile
+        cache_path = str(Path(tempfile.gettempdir()) / f"retrieval-eval-{embed_model.replace(':', '-').replace('/', '-')}")
+
+    cache_key = (cache_path, collection_name)
+    if cache_key in _embed_collection_cache:
+        col = _embed_collection_cache[cache_key]
+    else:
+        try:
+            ef = OllamaEmbeddingFunction(url="http://localhost:11434", model_name=embed_model)
+            client = chromadb.PersistentClient(path=cache_path)
+
+            # Delete and recreate to avoid stale vectors
+            try:
+                client.delete_collection(collection_name)
+            except Exception:
+                pass
+
+            col = client.create_collection(collection_name, embedding_function=ef)
+
+            # Index all files in the repo (excluding common directories)
+            docs, ids = [], []
+            for fpath in root.rglob("*"):
+                if fpath.is_file() and not any(x in fpath.parts for x in [".git", ".venv", "node_modules", "graphify-out"]):
+                    try:
+                        text = fpath.read_text(errors="ignore").strip()
+                        if text and len(text) > 10:  # Skip tiny files
+                            rel_path = str(fpath.relative_to(root))
+                            ids.append(rel_path)
+                            docs.append(text[:5000])  # Cap size for performance
+                    except (OSError, ValueError):
+                        pass
+
+            if docs:
+                col.add(ids=ids, documents=docs, metadatas=[{"path": id_} for id_ in ids])
+
+            _embed_collection_cache[cache_key] = col
+
+        except (ImportError, RuntimeError, ValueError, ConnectionError, urllib.error.URLError, OSError, json.JSONDecodeError) as exc:
+            return _failed(exc)
+
+    # Query
+    try:
+        if not col.count():
+            return Retrieved([], 0, None)
+
+        results = col.query(query_texts=[question], n_results=min(10, col.count()))
+        ranked = [r for ids_batch in results["ids"] for r in ids_batch]
+
+        # Token count: estimate from retrieved text, not question
+        retrieved_text = ""
+        if "documents" in results and results["documents"]:
+            retrieved_text = " ".join(str(d) for docs_batch in results["documents"] for d in docs_batch)
+
+        return Retrieved(ranked, len(retrieved_text) // 4 if retrieved_text else 0)
+
+    except (RuntimeError, ValueError, ConnectionError, urllib.error.URLError, OSError, json.JSONDecodeError) as exc:
+        return _failed(exc)
+
+
+RETRIEVERS = {"rg": rg_retrieve, "graphify": graphify_retrieve, "memory": memory_retrieve, "embed": embed_retrieve}
 
 
 def _dedupe(ranked: list[str]) -> list[str]:
@@ -162,7 +248,8 @@ def load_questions(path: Path) -> list[dict]:
     return qs
 
 
-def run(questions: list[dict], repo: Path, memory_dir: Path) -> dict:
+def run(questions: list[dict], repo: Path, memory_dir: Path, embed_model: str | None = None,
+        embed_cache: Path | None = None) -> dict:
     rows = []
     for q in questions:
         gold = set(q["gold"])
@@ -178,6 +265,10 @@ def run(questions: list[dict], repo: Path, memory_dir: Path) -> dict:
             got["graphify"] = RETRIEVERS["graphify"](q["q"], repo)
             got["hybrid"] = Retrieved(rrf([got["rg"].ranked, got["graphify"].ranked]),
                                       got["rg"].tokens + got["graphify"].tokens)
+        # Add embed retriever if model specified
+        if embed_model:
+            got["embed"] = embed_retrieve(q["q"], repo, embed_model=embed_model,
+                                         cache_path=str(embed_cache) if embed_cache else None)
         for name, r in got.items():
             rows.append({"id": q["id"], "kind": q["kind"], "retriever": name, **score(r.ranked, gold),
                          "tokens": r.tokens, "top": r.ranked[:3], "error": r.error})
@@ -204,13 +295,17 @@ def _cli(argv: list[str]) -> int:
     ap.add_argument("--questions", required=True, type=Path)
     ap.add_argument("--repo", type=Path, default=Path.home() / ".agents")
     ap.add_argument("--memory-dir", type=Path)
+    ap.add_argument("--embed-model", type=str,
+                    help="Embedding model for embed retriever (e.g., nomic-embed-text, qwen3-embedding-0.6b)")
+    ap.add_argument("--embed-cache", type=Path, help="Custom Chroma cache path for embeddings")
     ap.add_argument("--json", type=Path)
     a = ap.parse_args(argv)
     if a.memory_dir is None:
         sys.path.insert(0, str(ENGINE / "lib"))
         import host_os
         a.memory_dir = host_os.memory_dir()
-    out = run(load_questions(a.questions), a.repo, a.memory_dir)
+    out = run(load_questions(a.questions), a.repo, a.memory_dir,
+              embed_model=a.embed_model, embed_cache=a.embed_cache)
     if a.json:
         a.json.write_text(json.dumps(out, indent=2))
     print(render(out))

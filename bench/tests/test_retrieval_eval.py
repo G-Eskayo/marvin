@@ -104,6 +104,332 @@ def test_memory_graph_output_is_parsed(tmp_path, monkeypatch):
     assert re_.memory_retrieve("tests", tmp_path).ranked == ["memory:feedback-tests-first", "memory:project-demo"]
 
 
+def test_embed_retriever_handles_empty_corpus(tmp_path, monkeypatch):
+    # Mock chromadb to simulate empty collection
+    class FakeCollection:
+        def count(self):
+            return 0
+        def add(self, **kwargs):
+            pass
+        def query(self, **kwargs):
+            return {"ids": [[]], "documents": [[]]}
+
+    class FakeClient:
+        def __init__(self, path=None):
+            self.path = path
+        def delete_collection(self, name):
+            pass
+        def create_collection(self, name, embedding_function=None):
+            return FakeCollection()
+
+    class FakeOllamaEmbedding:
+        def __init__(self, url, model_name):
+            pass
+
+    # Mock the chromadb module
+    class MockChromadb:
+        PersistentClient = FakeClient
+        class utils:
+            class embedding_functions:
+                OllamaEmbeddingFunction = FakeOllamaEmbedding
+
+    # Patch import to return mock
+    import sys
+    monkeypatch.setitem(sys.modules, 'chromadb', MockChromadb)
+    monkeypatch.setitem(sys.modules, 'chromadb.utils', MockChromadb.utils)
+    monkeypatch.setitem(sys.modules, 'chromadb.utils.embedding_functions', MockChromadb.utils.embedding_functions)
+
+    # Clear the cache to allow re-import
+    if 're_' in sys.modules:
+        monkeypatch.setattr(re_, "_embed_collection_cache", {})
+
+    # Empty corpus should return empty ranked list, not crash
+    got = re_.embed_retrieve("test query", tmp_path, embed_model="test:model")
+    assert got.ranked == [] and got.error is None
+
+
+def test_embed_retriever_integration_uses_unique_collections(tmp_path, monkeypatch):
+    # Verify that different embed models get different collection names
+    class FakeCollection:
+        def __init__(self, name):
+            self.name = name
+        def count(self):
+            return 1
+        def add(self, **kwargs):
+            pass
+        def query(self, **kwargs):
+            return {"ids": [["file1.py"]], "documents": [["some code"]]}
+
+    created_collections = []
+
+    class FakeClient:
+        def __init__(self, path=None):
+            self.path = path
+        def delete_collection(self, name):
+            pass
+        def create_collection(self, name, embedding_function=None):
+            created_collections.append(name)
+            return FakeCollection(name)
+
+    class FakeOllamaEmbedding:
+        def __init__(self, url, model_name):
+            pass
+
+    # Mock the chromadb module
+    class MockChromadb:
+        PersistentClient = FakeClient
+        class utils:
+            class embedding_functions:
+                OllamaEmbeddingFunction = FakeOllamaEmbedding
+
+    import sys
+    monkeypatch.setitem(sys.modules, 'chromadb', MockChromadb)
+    monkeypatch.setitem(sys.modules, 'chromadb.utils', MockChromadb.utils)
+    monkeypatch.setitem(sys.modules, 'chromadb.utils.embedding_functions', MockChromadb.utils.embedding_functions)
+
+    # Clear cache
+    monkeypatch.setattr(re_, "_embed_collection_cache", {})
+
+    # Create a small test file
+    (tmp_path / "test.py").write_text("def hello():\n    pass")
+
+    # Query with two different models
+    got1 = re_.embed_retrieve("test", tmp_path, embed_model="nomic-embed-text", cache_path=str(tmp_path / "cache1"))
+    got2 = re_.embed_retrieve("test", tmp_path, embed_model="qwen3-embedding-0.6b", cache_path=str(tmp_path / "cache2"))
+
+    # Verify they use different collection names
+    assert len(created_collections) == 2
+    assert "nomic-embed-text" in created_collections[0]
+    assert "qwen3-embedding-0.6b" in created_collections[1] or "qwen3" in created_collections[1]
+
+
+def test_embed_retriever_builds_index_once_not_per_query(tmp_path, monkeypatch):
+    # Defect 1: embed_retrieve was rebuilding collection on every query
+    # Fix: Cache collections by (cache_path, collection_name)
+
+    class FakeCollection:
+        def __init__(self, name):
+            self.name = name
+            self.indexed_docs = 0
+
+        def count(self):
+            return self.indexed_docs if self.indexed_docs > 0 else 1
+
+        def add(self, **kwargs):
+            self.indexed_docs = len(kwargs.get("ids", []))
+
+        def query(self, **kwargs):
+            return {"ids": [["file1.py"]], "documents": [["indexed content"]]}
+
+    index_builds = []
+
+    class FakeClient:
+        def __init__(self, path=None):
+            self.path = path
+        def delete_collection(self, name):
+            pass
+        def create_collection(self, name, embedding_function=None):
+            index_builds.append(name)
+            return FakeCollection(name)
+
+    class FakeOllamaEmbedding:
+        def __init__(self, url, model_name):
+            pass
+
+    class MockChromadb:
+        PersistentClient = FakeClient
+        class utils:
+            class embedding_functions:
+                OllamaEmbeddingFunction = FakeOllamaEmbedding
+
+    import sys
+    monkeypatch.setitem(sys.modules, 'chromadb', MockChromadb)
+    monkeypatch.setitem(sys.modules, 'chromadb.utils', MockChromadb.utils)
+    monkeypatch.setitem(sys.modules, 'chromadb.utils.embedding_functions', MockChromadb.utils.embedding_functions)
+    monkeypatch.setattr(re_, "_embed_collection_cache", {})
+
+    # Create test file
+    (tmp_path / "test.py").write_text("def hello():\n    pass")
+
+    cache_path = str(tmp_path / "cache")
+    model = "nomic-embed-text"
+
+    # Query twice with same cache and model
+    got1 = re_.embed_retrieve("first query", tmp_path, embed_model=model, cache_path=cache_path)
+    got2 = re_.embed_retrieve("second query", tmp_path, embed_model=model, cache_path=cache_path)
+
+    # Should only build index once, not twice
+    assert len(index_builds) == 1, f"Built index {len(index_builds)} times, expected 1"
+
+
+def test_embed_retriever_uses_temp_cache_by_default(tmp_path, monkeypatch):
+    # Defect 2: Default cache_path was ~/.claude/chroma (live store), never cleaned
+    # Fix: Use temp dir by default
+
+    class FakeCollection:
+        def count(self):
+            return 0
+        def add(self, **kwargs):
+            pass
+        def query(self, **kwargs):
+            return {"ids": [[]], "documents": [[]]}
+
+    actual_cache_paths = []
+
+    class FakeClient:
+        def __init__(self, path=None):
+            if path is not None:
+                actual_cache_paths.append(path)
+        def delete_collection(self, name):
+            pass
+        def create_collection(self, name, embedding_function=None):
+            return FakeCollection()
+
+    class FakeOllamaEmbedding:
+        def __init__(self, url, model_name):
+            pass
+
+    class MockChromadb:
+        PersistentClient = FakeClient
+        class utils:
+            class embedding_functions:
+                OllamaEmbeddingFunction = FakeOllamaEmbedding
+
+    import sys
+    monkeypatch.setitem(sys.modules, 'chromadb', MockChromadb)
+    monkeypatch.setitem(sys.modules, 'chromadb.utils', MockChromadb.utils)
+    monkeypatch.setitem(sys.modules, 'chromadb.utils.embedding_functions', MockChromadb.utils.embedding_functions)
+    monkeypatch.setattr(re_, "_embed_collection_cache", {})
+
+    # Call without specifying cache_path
+    got = re_.embed_retrieve("test", tmp_path, embed_model="nomic-embed-text")
+
+    # Should use temp dir, not ~/.claude/chroma
+    assert len(actual_cache_paths) > 0
+    cache_used = actual_cache_paths[0]
+    # On macOS, temp is /var/folders/*/T; on Linux, /tmp or similar
+    import tempfile
+    temp_root = tempfile.gettempdir()
+    assert cache_used.startswith(temp_root), f"Expected temp path under {temp_root}, got {cache_used}"
+    assert ".claude/chroma" not in cache_used
+
+
+def test_embed_retriever_counts_retrieved_text_tokens_not_question(tmp_path, monkeypatch):
+    # Defect 5: Token count was len(question)//4, not retrieved text
+    # Fix: Count tokens from retrieved text instead
+
+    class FakeCollection:
+        def count(self):
+            return 1
+        def add(self, **kwargs):
+            pass
+        def query(self, **kwargs):
+            # Return a lot of text to verify token counting
+            big_text = "a" * 4000  # 1000 tokens
+            return {"ids": [["file1.py"]], "documents": [[big_text]]}
+
+    class FakeClient:
+        def __init__(self, path=None):
+            self.path = path
+        def delete_collection(self, name):
+            pass
+        def create_collection(self, name, embedding_function=None):
+            return FakeCollection()
+
+    class FakeOllamaEmbedding:
+        def __init__(self, url, model_name):
+            pass
+
+    class MockChromadb:
+        PersistentClient = FakeClient
+        class utils:
+            class embedding_functions:
+                OllamaEmbeddingFunction = FakeOllamaEmbedding
+
+    import sys
+    monkeypatch.setitem(sys.modules, 'chromadb', MockChromadb)
+    monkeypatch.setitem(sys.modules, 'chromadb.utils', MockChromadb.utils)
+    monkeypatch.setitem(sys.modules, 'chromadb.utils.embedding_functions', MockChromadb.utils.embedding_functions)
+    monkeypatch.setattr(re_, "_embed_collection_cache", {})
+
+    (tmp_path / "test.py").write_text("code")
+
+    # Question is short, but retrieved text is long
+    short_question = "q"  # 1 token (len=1, 1//4=0)
+    got = re_.embed_retrieve(short_question, tmp_path)
+
+    # Token count should come from retrieved text (~1000), not question (0)
+    assert got.tokens > 100, f"Expected many tokens from retrieved text, got {got.tokens}"
+
+
+def test_embed_retriever_handles_connection_errors(tmp_path, monkeypatch):
+    # Defect 6: Only ImportError/RuntimeError/ValueError caught, not connection errors
+    # Fix: Catch ConnectionError, urllib.error.URLError, OSError
+
+    class FakeOllamaEmbedding:
+        def __init__(self, url, model_name):
+            raise ConnectionError("Ollama not running")
+
+    class FakeClient:
+        def __init__(self, path=None):
+            self.path = path
+        def delete_collection(self, name):
+            pass
+        def create_collection(self, name, embedding_function=None):
+            raise ConnectionError("Can't connect to Ollama")
+
+    class MockChromadb:
+        PersistentClient = FakeClient
+        class utils:
+            class embedding_functions:
+                OllamaEmbeddingFunction = FakeOllamaEmbedding
+
+    import sys
+    monkeypatch.setitem(sys.modules, 'chromadb', MockChromadb)
+    monkeypatch.setitem(sys.modules, 'chromadb.utils', MockChromadb.utils)
+    monkeypatch.setitem(sys.modules, 'chromadb.utils.embedding_functions', MockChromadb.utils.embedding_functions)
+    monkeypatch.setattr(re_, "_embed_collection_cache", {})
+
+    # Should not crash, should return error
+    got = re_.embed_retrieve("test", tmp_path, embed_model="test:model")
+    assert got.error is not None, "Should capture connection error"
+    assert got.ranked == []
+
+
+def test_cli_passes_embed_model_and_cache_to_run(tmp_path, monkeypatch):
+    # Defect 4: --embed-model and --embed-cache parsed but not passed to run()
+    # Fix: Pass them through to embed_retrieve calls
+
+    questions_file = tmp_path / "q.json"
+    questions_file.write_text(json.dumps([
+        {"id": "q1", "kind": "code", "q": "test", "gold": ["file.py"]}
+    ]))
+
+    received_args = {}
+
+    def fake_run(questions, repo, memory_dir, embed_model=None, embed_cache=None):
+        received_args["embed_model"] = embed_model
+        received_args["embed_cache"] = embed_cache
+        return {"rows": [], "summary": {}}
+
+    monkeypatch.setattr(re_, "run", fake_run)
+    monkeypatch.setattr(re_, "render", lambda x: "")
+
+    # Call CLI with embed args
+    argv = [
+        "--questions", str(questions_file),
+        "--repo", str(tmp_path),
+        "--embed-model", "nomic-embed-text",
+        "--embed-cache", str(tmp_path / "cache"),
+    ]
+    re_._cli(argv)
+
+    # Verify args were passed through
+    assert received_args["embed_model"] == "nomic-embed-text"
+    # embed_cache might be a Path object or string, so compare as strings
+    assert str(received_args["embed_cache"]) == str(tmp_path / "cache")
+
+
 # ── a whole run ───────────────────────────────────────────────────────────
 
 def test_run_scores_every_question_with_every_applicable_retriever(tmp_path, monkeypatch):
