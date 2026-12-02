@@ -59,6 +59,7 @@ OAUTH_TOKEN = HOME / ".claude" / ".oauth-token"
 API_KEY = HOME / ".claude" / ".anthropic-api-key"
 BILLING_LOG = HOME / ".claude" / "logs" / "builder-billing.jsonl"
 BOX_LOCK = HOME / ".cache" / "marvin" / "box-build.lock"     # on the box
+SETTLE_QUEUE_DIR = HOME / ".claude" / "dispatch" / "box-settle-queue"
 SSH_OPTS = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "ServerAliveInterval=30",
             "-o", "ServerAliveCountMax=4", "-o", "StrictHostKeyChecking=accept-new"]
 
@@ -317,6 +318,26 @@ def _pair(t):
     return outcome, [], kind
 
 
+def _queue_settle(number: int, outcome: dict, findings: list, repo: str, run_id: str, claim_label: str) -> None:
+    """Best-effort queue a settle attempt for retry; never raises. Writes to SETTLE_QUEUE_DIR with retry metadata."""
+    try:
+        SETTLE_QUEUE_DIR.mkdir(parents=True, exist_ok=True)
+        queue_file = SETTLE_QUEUE_DIR / f"{run_id}.json"
+        _write_json(queue_file, {
+            "ticket": number,
+            "repo": repo,
+            "run_id": run_id,
+            "claim_label": claim_label,
+            "outcome": outcome,
+            "findings": findings,
+            "attempts": 1,
+            "first_queued_at": _now().isoformat(),
+            "last_attempted_at": _now().isoformat(),
+        })
+    except OSError:
+        pass
+
+
 class _Stopped(Exception):
     """The Mac-side runner was told to stop (SIGTERM/SIGHUP): settle as the box's failure, never leave the claim."""
 
@@ -431,6 +452,7 @@ def run(ref: str, run_id: str, *, settings: dict | None = None, ssh=ssh_holding_
     try:
         settled = settle(number, outcome, findings, repo=repo, run_id=run_id, claim_label=CLAIM_LABEL)
     except Exception as exc:  # noqa: BLE001
+        _queue_settle(number, outcome, findings, repo, run_id, CLAIM_LABEL)
         settled = {**outcome, "settle_error": str(exc)[:300]}
     if outcome.get("raised"):
         try:
@@ -442,6 +464,8 @@ def run(ref: str, run_id: str, *, settings: dict | None = None, ssh=ssh_holding_
              "wall_s": round(time.monotonic() - started, 1),
              **{k: result.get(k) for k in ("vm_wall_s", "host_peak_used_mb", "host_min_available_mb", "vm_peak_rss_mb",
                                            "swept", "refused") if k in result}}
+    if isinstance(settled, dict) and "settle_error" in settled:
+        entry["settle_error"] = settled["settle_error"]
     _append_log(entry)
     return {**(settled if isinstance(settled, dict) else outcome), "box": entry}
 
@@ -665,6 +689,84 @@ def box_vm(ref: str, sha: str, run_id: str, login: str, *, timeout: float, memor
 
 
 # ── CLI ─────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+def pending_settles(queue_dir: Path | None = None) -> list[dict]:
+    """Settle attempts queued for retry; O(queue entries). Never deletes invalid entries (cleanup is in retry_pending_settles)."""
+    d = queue_dir or SETTLE_QUEUE_DIR
+    out = []
+    for f in sorted(d.glob("*.json")) if d.is_dir() else []:
+        entry = _read_json(f)
+        if isinstance(entry, dict):
+            out.append(entry)
+    return out
+
+
+def active_tickets(records_dir: Path | None = None, queue_dir: Path | None = None, running_func=None) -> dict:
+    """Union of running and queued-for-settle tickets, keyed by (repo, ticket_number)."""
+    d = records_dir or RECORDS_DIR
+    q = queue_dir or SETTLE_QUEUE_DIR
+    running_func = running_func or running
+    out = {}
+    for rec in running_func(d):
+        key = (rec.get("repo"), rec.get("ticket"))
+        out[key] = rec
+    for entry in pending_settles(q):
+        key = (entry.get("repo"), entry.get("ticket"))
+        if key not in out:
+            out[key] = entry
+    return out
+
+
+def retry_pending_settles(settle=None, queue_dir: Path | None = None) -> list[dict]:
+    """Retry queued settle attempts; return success/failure details. Never raises."""
+    import run_ticket
+    settle = settle or run_ticket.settle
+    q = queue_dir or SETTLE_QUEUE_DIR
+    q.mkdir(parents=True, exist_ok=True)
+    results = []
+    for f in sorted(q.glob("*.json")):
+        lock_path = q / f".{f.name}.lock"
+        lock_path.parent.mkdir(parents=True, exist_ok=True)
+        lock_file = open(lock_path, "a+")
+        try:
+            try:
+                fcntl.flock(lock_file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError:
+                results.append({"run_id": f.stem, "result": "locked"})
+                continue
+            # Re-read after lock is taken to avoid race where another process settled and unlinked it
+            if not f.exists():
+                results.append({"run_id": f.stem, "result": "already_settled"})
+                continue
+            entry = _read_json(f)
+            if not isinstance(entry, dict):
+                f.unlink(missing_ok=True)
+                results.append({"run_id": f.stem, "result": "invalid_entry"})
+                continue
+            # Validate required keys before attempting settle
+            required_keys = ("ticket", "repo", "run_id", "claim_label", "outcome")
+            if not all(k in entry for k in required_keys):
+                f.unlink(missing_ok=True)
+                results.append({"run_id": f.stem, "result": "invalid_entry"})
+                continue
+            try:
+                settled = settle(entry["ticket"], entry["outcome"], entry.get("findings", []),
+                               repo=entry["repo"], run_id=entry["run_id"], claim_label=entry["claim_label"])
+                if not isinstance(settled, dict):
+                    raise ValueError(f"settle returned non-dict: {type(settled)}")
+                f.unlink(missing_ok=True)
+                lock_path.unlink(missing_ok=True)
+                results.append({"run_id": entry.get("run_id"), "result": "settled", "raised": settled.get("raised")})
+            except Exception as exc:  # noqa: BLE001
+                entry["attempts"] = entry.get("attempts", 1) + 1
+                entry["last_attempted_at"] = _now().isoformat()
+                entry["last_error"] = str(exc)[:300]
+                _write_json(f, entry)
+                results.append({"run_id": entry.get("run_id"), "result": "retry_failed", "error": str(exc)[:100]})
+        finally:
+            lock_file.close()
+    return results
+
 
 def status() -> dict:
     tail = []

@@ -261,6 +261,17 @@ def _parked() -> str:
         return f"skipped ({str(exc)[:120]})"
 
 
+def _retry_box_settles() -> str:
+    """Retry queued settle attempts from box builds (ADR 0074). Never breaks the scan."""
+    try:
+        import box_build
+        results = box_build.retry_pending_settles()
+        settled = sum(1 for r in results if r.get("result") == "settled")
+        return f"{settled} settled" if settled else "none pending"
+    except Exception as exc:  # noqa: BLE001 -- a failed side step must not stop dispatch
+        return f"skipped ({str(exc)[:120]})"
+
+
 def _requeue_all(repos) -> list[str]:
     return [f"{r.split('/')[-1]}#{n}" for r in repos for n in _requeue_conflicted_prs(r)]
 
@@ -1017,6 +1028,8 @@ def _scan(run, dry_run: bool) -> str | None:
         step("Owner decisions", _owner_decisions())
         step("Parked choices", "choices parked on the owner whose review-by passed (#1222)")
         step("Parked choices", _parked())
+        step("Box settle retry", "retrying queued settle attempts from box builds (ADR 0074)")
+        step("Box settle retry", _retry_box_settles())
 
     # Cross-ticket circuit breaker, per project: the same failure across different tickets of one
     # project means ITS environment is broken, not the tickets -- stop feeding that project more

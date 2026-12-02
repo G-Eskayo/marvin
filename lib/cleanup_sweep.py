@@ -65,6 +65,7 @@ from sandbox_orchestration import WORKTREES_ROOT  # noqa: E402
 OUTPUT_PATH = Path.home() / ".claude" / "logs" / "mr-pipeline-sweep.md"
 LOCK_PATH = Path.home() / ".claude" / "logs" / "cleanup-sweep.lock"
 STALE_THRESHOLD_HOURS = 24
+BOX_CLAIM_GRACE_HOURS = 2
 EMPTY_MIN_AGE_HOURS = 24
 BACKUP_MIN_AGE_HOURS = 48  # leftover edits untouched this long are backed up and removed (#629)
 BACKUP_MAX_FILE_BYTES = 50 * 2**20    # bigger leftovers (a model, a recording) are not committed: they'd grow the
@@ -94,10 +95,12 @@ def _default_list_claimed_open_issues() -> list[dict]:
          "--json", "number,labels,updatedAt"],
     )
     issues = json.loads(result.stdout)
-    return [
-        issue for issue in issues
-        if any(label["name"].startswith("claimed:") for label in issue.get("labels", []))
-    ]
+    out = []
+    for issue in issues:
+        if any(label["name"].startswith("claimed:") for label in issue.get("labels", [])):
+            issue["repo"] = ticket_claim.REPO
+            out.append(issue)
+    return out
 
 
 def _git(path: Path, *args: str) -> subprocess.CompletedProcess:
@@ -442,6 +445,7 @@ def find_stale_claims(
     threshold_hours: float = STALE_THRESHOLD_HOURS,
     list_claimed_open_issues: Callable[[], list[dict]] | None = None,
     now: datetime | None = None,
+    box_active: Callable[[str, int, str], bool] | None = None,
 ) -> list[dict]:
     list_claimed_open_issues = list_claimed_open_issues or _default_list_claimed_open_issues
     now = now or datetime.now(timezone.utc)
@@ -450,13 +454,31 @@ def find_stale_claims(
     for issue in list_claimed_open_issues():
         updated_at = datetime.fromisoformat(issue["updatedAt"].replace("Z", "+00:00"))
         age_hours = (now - updated_at).total_seconds() / 3600
-        if age_hours <= threshold_hours:
-            continue
         for label in issue["labels"]:
             if label["name"].startswith("claimed:"):
+                machine_id = label["name"].removeprefix("claimed:")
+                ticket_number = issue["number"]
+                check_threshold = threshold_hours
+                if machine_id == "mac-mini-2012":
+                    if box_active is None:
+                        # Can't check if active; use grace only to avoid 24h idle wait
+                        check_threshold = BOX_CLAIM_GRACE_HOURS
+                    else:
+                        repo = issue.get("repo")
+                        if repo is None:
+                            # Can't check if active without repo; use grace only
+                            check_threshold = BOX_CLAIM_GRACE_HOURS
+                        elif box_active(repo, ticket_number, machine_id):
+                            # Active build: use threshold + grace to avoid interrupting it
+                            check_threshold = threshold_hours + BOX_CLAIM_GRACE_HOURS
+                        else:
+                            # Idle box claim: use grace window only
+                            check_threshold = BOX_CLAIM_GRACE_HOURS
+                if age_hours <= check_threshold:
+                    continue
                 stale.append({
-                    "issue_number": issue["number"],
-                    "machine_id": label["name"].removeprefix("claimed:"),
+                    "issue_number": ticket_number,
+                    "machine_id": machine_id,
                     "age_hours": age_hours,
                 })
     return stale
@@ -467,9 +489,10 @@ def sweep_stale_claims(
     list_claimed_open_issues: Callable[[], list[dict]] | None = None,
     release: Callable[[int, str], None] | None = None,
     now: datetime | None = None,
+    box_active: Callable[[str, int, str], bool] | None = None,
 ) -> list[dict]:
     release = release or ticket_claim.release
-    stale = find_stale_claims(threshold_hours, list_claimed_open_issues, now)
+    stale = find_stale_claims(threshold_hours, list_claimed_open_issues, now, box_active)
     for entry in stale:
         release(entry["issue_number"], entry["machine_id"])
     return stale
@@ -1001,6 +1024,7 @@ def run_daily_sweep(
     now: datetime | None = None,
     backup: Callable[[dict], str | None] | None = None,
     pull_only: bool | None = None,
+    box_active: Callable[[str, int, str], bool] | None = None,
 ) -> dict:
     """Cron entry point. Runs sweeps (claims, worktrees, disk ledger, disk trim),
     logs what was removed/released/kept for review (same visibility standard as
@@ -1008,11 +1032,16 @@ def run_daily_sweep(
     writes GitHub or the synced ~/.claude is skipped and the log says so; the local, lossless ones still run.
     A GitHub failure (no token on this machine) skips the claim step with a log line instead of stopping the sweep."""
     pull_only = _is_pull_only() if pull_only is None else pull_only
+    if box_active is None:
+        import box_build
+        def _box_active(repo: str, ticket: int, machine: str) -> bool:
+            return (repo, ticket) in box_build.active_tickets()
+        box_active = _box_active
     notes: list[str] = [PULL_ONLY_NOTE] if pull_only else []
     stale: list[dict] = []
     if not pull_only:
         try:
-            stale = sweep_stale_claims(threshold_hours, list_claimed_open_issues, release, now)
+            stale = sweep_stale_claims(threshold_hours, list_claimed_open_issues, release, now, box_active)
         except gh_env.GhError as exc:
             notes.append(f"Stale claims not checked: {str(exc)[:200]}")
     worktrees = sweep_worktrees(list_worktrees, pr_state, is_claimed, remove_worktree, backup, can_push=not pull_only)

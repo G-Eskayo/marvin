@@ -46,7 +46,24 @@ def _row(device_id, device_entry, is_self, state, why=None, slotsUsed=None, slot
 _CANT_CHECK = object()  # online() answered None: Tailscale itself couldn't be asked (marvin#889)
 
 
-def device_statuses(devices: dict, self_id: str, local, online, probe, local_slots=None, remote_slots=None, peer_lookup=None, now=None, grace_hours=0.0) -> list[dict]:
+def _default_box_tickets() -> list[dict]:
+    """Tickets currently running or queued for settle on the box, as slot records."""
+    try:
+        import box_build
+        active = box_build.active_tickets()
+        tickets = []
+        for (repo, number), entry in active.items():
+            tickets.append({
+                "id": f"{repo}#{number}",
+                "label": f"{repo.split('/')[-1]}#{number}",
+                "started_at": entry.get("started") or entry.get("first_queued_at"),
+            })
+        return tickets
+    except Exception:
+        return []
+
+
+def device_statuses(devices: dict, self_id: str, local, online, probe, local_slots=None, remote_slots=None, peer_lookup=None, now=None, grace_hours=0.0, box_tickets=None) -> list[dict]:
     from datetime import datetime, timezone
     local_slots = local_slots or (lambda m: None)
     remote_slots = remote_slots or (lambda h, m: None)
@@ -104,6 +121,16 @@ def device_statuses(devices: dict, self_id: str, local, online, probe, local_slo
             out.append(add_slot_info(_row(device_id, info, False, state), device_id, False))
         else:
             out.append({**_row(device_id, info, False, None), "state": "unreachable", "why": "online in Tailscale but ssh/read failed"})
+
+    if box_tickets is None:
+        try:
+            box_tickets = _default_box_tickets()
+        except Exception:
+            box_tickets = []
+    for row in out:
+        if row.get("id") == "mac-mini-2012" and box_tickets:
+            existing_tickets = row.get("tickets", [])
+            row["tickets"] = existing_tickets + box_tickets
     return out
 
 

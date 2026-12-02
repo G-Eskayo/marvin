@@ -117,6 +117,114 @@ def test_sweep_stale_claims_default_release_is_ticket_claims_release(monkeypatch
     assert calls == [(7, "mac-mini")]
 
 
+def test_idle_box_claim_released_after_grace_window_only():
+    # Idle box claim (not in active_tickets): released after BOX_CLAIM_GRACE_HOURS (2h) only, not 24h
+    stale = cs.find_stale_claims(
+        threshold_hours=24,
+        list_claimed_open_issues=lambda: [_issue(7, ["claimed:mac-mini-2012"], updated_hours_ago=2.5)],
+        now=NOW,
+        box_active=lambda repo, ticket, machine: False,
+    )
+    assert len(stale) == 1  # 2.5h > 2h grace, so it's stale
+
+
+def test_idle_box_claim_kept_during_grace_window():
+    # Idle box claim within grace window (2h) is kept
+    stale = cs.find_stale_claims(
+        threshold_hours=24,
+        list_claimed_open_issues=lambda: [_issue(7, ["claimed:mac-mini-2012"], updated_hours_ago=1.5)],
+        now=NOW,
+        box_active=lambda repo, ticket, machine: False,
+    )
+    assert stale == []  # 1.5h < 2h grace, not stale
+
+
+def test_active_box_claim_uses_threshold_plus_grace():
+    # Active box claim (in active_tickets): uses threshold + grace (24h + 2h = 26h)
+    stale = cs.find_stale_claims(
+        threshold_hours=24,
+        list_claimed_open_issues=lambda: [
+            {"number": 7, "labels": [{"name": "claimed:mac-mini-2012"}],
+             "updatedAt": _iso(25), "repo": "G-Eskayo/marvin"}
+        ],
+        now=NOW,
+        box_active=lambda repo, ticket, machine: True,  # Claim is active (running or pending settle)
+    )
+    assert stale == []  # 25h < 26h threshold, not stale
+
+
+def test_active_box_claim_released_after_threshold_plus_grace():
+    # Active box claim past threshold + grace (26h+) is released
+    stale = cs.find_stale_claims(
+        threshold_hours=24,
+        list_claimed_open_issues=lambda: [
+            {"number": 7, "labels": [{"name": "claimed:mac-mini-2012"}],
+             "updatedAt": _iso(26.5), "repo": "G-Eskayo/marvin"}
+        ],
+        now=NOW,
+        box_active=lambda repo, ticket, machine: True,
+    )
+    assert len(stale) == 1  # 26.5h > 26h, stale
+
+
+def test_box_claim_without_repo_uses_grace_only():
+    # If repo info is unavailable, idle claims get grace only to avoid 24h wait
+    stale = cs.find_stale_claims(
+        threshold_hours=24,
+        list_claimed_open_issues=lambda: [
+            {"number": 7, "labels": [{"name": "claimed:mac-mini-2012"}],
+             "updatedAt": _iso(2.5), "repo": None}
+        ],
+        now=NOW,
+        box_active=lambda repo, ticket, machine: False,
+    )
+    assert len(stale) == 1  # 2.5h > 2h grace, stale
+
+
+def test_non_box_machines_ignore_grace_window():
+    # Non-box claims always use the normal threshold, never grace
+    stale = cs.find_stale_claims(
+        threshold_hours=24,
+        list_claimed_open_issues=lambda: [
+            {"number": 7, "labels": [{"name": "claimed:gils-mac-mini"}],
+             "updatedAt": _iso(3), "repo": "G-Eskayo/marvin"}
+        ],
+        now=NOW,
+        box_active=lambda repo, ticket, machine: True,
+    )
+    assert stale == []  # Non-box: 3h < 24h, not stale
+
+
+def test_no_box_active_checker_treats_idle_claim_as_grace_only():
+    # When box_active is None (not available), treat box claims with grace only (2h)
+    stale = cs.find_stale_claims(
+        threshold_hours=24,
+        list_claimed_open_issues=lambda: [
+            {"number": 7, "labels": [{"name": "claimed:mac-mini-2012"}],
+             "updatedAt": _iso(2.5), "repo": "G-Eskayo/marvin"}
+        ],
+        now=NOW,
+        box_active=None,
+    )
+    # Without box_active checker, use grace window only (2h)
+    assert len(stale) == 1  # 2.5h > 2h grace, stale
+
+
+def test_no_box_active_checker_keeps_claim_within_grace():
+    # When box_active is None, claims within grace window (2h) are kept
+    stale = cs.find_stale_claims(
+        threshold_hours=24,
+        list_claimed_open_issues=lambda: [
+            {"number": 7, "labels": [{"name": "claimed:mac-mini-2012"}],
+             "updatedAt": _iso(1.5), "repo": "G-Eskayo/marvin"}
+        ],
+        now=NOW,
+        box_active=None,
+    )
+    # Without box_active checker, use grace window only (2h)
+    assert stale == []  # 1.5h < 2h grace, not stale
+
+
 # ── worktree decisions (multi-repo, PR-state driven) ────────────────────────
 # Found 2026-10-06: nothing ever removed a resolved ticket's worktree, the sweep
 # was never scheduled, and it only knew G-Eskayo/marvin -- 39 GiB of merged

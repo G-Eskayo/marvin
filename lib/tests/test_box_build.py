@@ -29,7 +29,8 @@ ON = {**dc.DEFAULTS, "box_builds": {**dc.DEFAULTS["box_builds"], "slots": 1}}
 def isolated(tmp_path, monkeypatch):
     for name, rel in (("RECORDS_DIR", "dispatch/box"), ("LANE_PATH", "dispatch/box-lane.json"),
                       ("LOG_PATH", "logs/box-builds.jsonl"), ("RUN_LOGS", "logs/box-builds"),
-                      ("BILLING_LOG", "logs/builder-billing.jsonl"), ("BOX_LOCK", "cache/box-build.lock")):
+                      ("BILLING_LOG", "logs/builder-billing.jsonl"), ("BOX_LOCK", "cache/box-build.lock"),
+                      ("SETTLE_QUEUE_DIR", "dispatch/box-settle-queue")):
         monkeypatch.setattr(bb, name, tmp_path / rel)
     for name, value in (("BOT_TOKEN", BOT), ("OAUTH_TOKEN", OAUTH), ("API_KEY", APIKEY)):
         f = tmp_path / f".{name.lower()}"
@@ -508,3 +509,262 @@ def test_the_vm_ignores_only_the_tests_that_need_the_private_claude_folder():
 
 def test_the_vm_gives_the_model_steps_longer_on_the_slow_box():
     assert f"MARVIN_STEP_TIMEOUT_SCALE={bb.STEP_SCALE}" in bb.vm_command("G-Eskayo/marvin#7", SHA, "abc123def456")
+
+
+# ── settle queue (ADR 0074) ──────────────────────────────────────────────────
+
+def test_queue_settle_creates_a_queue_file(isolated):
+    outcome = {"raised": False, "pr_url": None, "reason": "test failure"}
+    bb._queue_settle(7, outcome, [], "G-Eskayo/marvin", "abc123", "mac-mini-2012")
+    queue_files = list(bb.SETTLE_QUEUE_DIR.glob("*.json"))
+    assert len(queue_files) == 1
+    entry = json.loads(queue_files[0].read_text())
+    assert entry["ticket"] == 7
+    assert entry["repo"] == "G-Eskayo/marvin"
+    assert entry["outcome"] == outcome
+    assert entry["attempts"] == 1
+
+
+def test_pending_settles_reads_and_validates_queue_files(isolated):
+    outcome = {"raised": False, "reason": "test"}
+    bb._queue_settle(7, outcome, ["finding1"], "G-Eskayo/marvin", "abc123", "mac-mini-2012")
+    bb._queue_settle(8, outcome, [], "G-Eskayo/marvin", "def456", "mac-mini-2012")
+    settles = bb.pending_settles()
+    assert len(settles) == 2
+    assert settles[0]["ticket"] == 7
+    assert settles[0]["findings"] == ["finding1"]
+
+
+def test_active_tickets_includes_running_and_queued(isolated):
+    bb.RECORDS_DIR.mkdir(parents=True, exist_ok=True)
+    bb._write_json(bb.RECORDS_DIR / "run1.json", {"pid": 1234, "ticket": 7, "repo": "G-Eskayo/marvin"})
+    outcome = {"raised": False, "reason": "test"}
+    bb._queue_settle(8, outcome, [], "G-Eskayo/marvin", "queue1", "mac-mini-2012")
+    def alive(pid):
+        return pid == 1234
+    def mock_running(d):
+        return bb.running(d, alive=alive)
+    active = bb.active_tickets(bb.RECORDS_DIR, bb.SETTLE_QUEUE_DIR, running_func=mock_running)
+    assert ("G-Eskayo/marvin", 7) in active
+    assert ("G-Eskayo/marvin", 8) in active
+
+
+def test_active_tickets_keys_by_repo_and_ticket_number(isolated):
+    outcome = {"raised": False, "reason": "test"}
+    bb._queue_settle(7, outcome, [], "G-Eskayo/marvin", "queue1", "mac-mini-2012")
+    bb._queue_settle(7, outcome, [], "G-Eskayo/clarity-captions", "queue2", "mac-mini-2012")
+    active = bb.active_tickets()
+    assert len(active) == 2
+    assert ("G-Eskayo/marvin", 7) in active
+    assert ("G-Eskayo/clarity-captions", 7) in active
+
+
+def test_retry_pending_settles_removes_file_on_success(isolated):
+    outcome = {"raised": False, "pr_url": None, "reason": "test"}
+    bb._queue_settle(7, outcome, [], "G-Eskayo/marvin", "queue1", "mac-mini-2012")
+    settled_calls = []
+    def fake_settle(ticket, outcome, findings, **kw):
+        settled_calls.append((ticket, kw.get("run_id")))
+        return {"raised": False}
+    results = bb.retry_pending_settles(settle=fake_settle)
+    assert len(settled_calls) == 1
+    assert settled_calls[0] == (7, "queue1")
+    assert len(results) == 1
+    assert results[0]["result"] == "settled"
+    assert not list(bb.SETTLE_QUEUE_DIR.glob("*.json"))
+
+
+def test_retry_pending_settles_keeps_file_on_failure(isolated):
+    outcome = {"raised": False, "reason": "test"}
+    bb._queue_settle(7, outcome, [], "G-Eskayo/marvin", "queue1", "mac-mini-2012")
+    def fake_settle(ticket, outcome, findings, **kw):
+        raise Exception("settle failed")
+    results = bb.retry_pending_settles(settle=fake_settle)
+    assert len(results) == 1
+    assert results[0]["result"] == "retry_failed"
+    queue_files = list(bb.SETTLE_QUEUE_DIR.glob("*.json"))
+    assert len(queue_files) == 1
+    entry = json.loads(queue_files[0].read_text())
+    assert entry["attempts"] == 2
+
+
+def test_retry_pending_settles_skips_locked_entries(isolated):
+    import fcntl
+    outcome = {"raised": False, "reason": "test"}
+    bb._queue_settle(7, outcome, [], "G-Eskayo/marvin", "queue1", "mac-mini-2012")
+    queue_file = list(bb.SETTLE_QUEUE_DIR.glob("*.json"))[0]
+    lock_path = bb.SETTLE_QUEUE_DIR / f".{queue_file.name}.lock"
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    lock_file = open(lock_path, "a+")
+    try:
+        fcntl.flock(lock_file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        settled_calls = []
+        def fake_settle(ticket, outcome, findings, **kw):
+            settled_calls.append(ticket)
+            return {"raised": False}
+        results = bb.retry_pending_settles(settle=fake_settle)
+        assert len(settled_calls) == 0
+        assert len(results) == 1
+        assert results[0]["result"] == "locked"
+    finally:
+        lock_file.close()
+
+
+def test_retry_pending_settles_handles_already_settled_files(isolated, monkeypatch):
+    # When a settle entry file is already gone (successfully settled by another process),
+    # we should detect this after acquiring the lock and report it.
+    outcome = {"raised": False, "reason": "test"}
+    bb._queue_settle(7, outcome, [], "G-Eskayo/marvin", "race1", "mac-mini-2012")
+    queue_file = list(bb.SETTLE_QUEUE_DIR.glob("*.json"))[0]
+
+    settled_calls = []
+    def fake_settle(ticket, outcome, findings, **kw):
+        settled_calls.append(ticket)
+        # Simulate another process settling and unlinking the file
+        queue_file.unlink(missing_ok=True)
+        return {"raised": False}
+
+    results = bb.retry_pending_settles(settle=fake_settle)
+    # Should report as settled even though file was deleted
+    assert len(results) == 1
+    assert results[0]["result"] == "settled"
+    assert len(settled_calls) == 1
+
+
+def test_retry_pending_settles_cleans_up_lock_files(isolated):
+    outcome = {"raised": False, "reason": "test"}
+    bb._queue_settle(7, outcome, [], "G-Eskayo/marvin", "cleanup1", "mac-mini-2012")
+    settled_calls = []
+    def fake_settle(ticket, outcome, findings, **kw):
+        settled_calls.append(ticket)
+        return {"raised": False}
+
+    results = bb.retry_pending_settles(settle=fake_settle)
+    assert results[0]["result"] == "settled"
+    # Lock file should be cleaned up after success
+    lock_files = list(bb.SETTLE_QUEUE_DIR.glob(".*.lock"))
+    assert len(lock_files) == 0
+
+
+def test_retry_pending_settles_uses_atomic_writes_for_failures(isolated):
+    outcome = {"raised": False, "reason": "test"}
+    bb._queue_settle(7, outcome, [], "G-Eskayo/marvin", "atomic1", "mac-mini-2012")
+    queue_file = list(bb.SETTLE_QUEUE_DIR.glob("*.json"))[0]
+    original_mtime = queue_file.stat().st_mtime
+
+    def fake_settle(ticket, outcome, findings, **kw):
+        raise Exception("settle failed")
+
+    results = bb.retry_pending_settles(settle=fake_settle)
+    queue_files = list(bb.SETTLE_QUEUE_DIR.glob("*.json"))
+    assert len(queue_files) == 1
+    # Verify file is valid JSON (atomic write succeeded)
+    entry = json.loads(queue_files[0].read_text())
+    assert entry["ticket"] == 7
+    # Verify file was updated (new mtime)
+    assert queue_files[0].stat().st_mtime > original_mtime
+    # Verify attempts was incremented
+    assert entry["attempts"] == 2
+
+
+def test_pending_settles_does_not_delete_invalid_entries(isolated):
+    # Defect: pending_settles was deleting invalid JSON, breaking on reader paths
+    q = bb.SETTLE_QUEUE_DIR
+    q.mkdir(parents=True, exist_ok=True)
+    (q / "valid.json").write_text(json.dumps({"ticket": 1, "repo": "X/Y"}))
+    (q / "invalid.json").write_text("{broken json")
+
+    # pending_settles should only return valid entries, never delete
+    results = bb.pending_settles()
+    assert len(results) == 1
+    assert results[0]["ticket"] == 1
+    # Invalid file should still be there for retry_pending_settles to clean up
+    assert (q / "invalid.json").exists()
+
+
+def test_active_tickets_includes_running_and_queued_settles(isolated):
+    # Create a running record (with current PID so it's considered alive)
+    recs = bb.RECORDS_DIR
+    recs.mkdir(parents=True, exist_ok=True)
+    bb._write_json(recs / "run1.json", {
+        "ticket": 1,
+        "repo": "G-Eskayo/marvin",
+        "run_id": "run1",
+        "pid": os.getpid()  # Must be current process to be considered alive
+    })
+
+    # Create a queued settle
+    q = bb.SETTLE_QUEUE_DIR
+    q.mkdir(parents=True, exist_ok=True)
+    bb._write_json(q / "settle1.json", {
+        "ticket": 2,
+        "repo": "G-Eskayo/clarity"
+    })
+
+    active = bb.active_tickets()
+    assert ("G-Eskayo/marvin", 1) in active
+    assert ("G-Eskayo/clarity", 2) in active
+    assert len(active) == 2
+
+
+def test_queue_settle_uses_atomic_write(isolated):
+    # Verify _queue_settle uses atomic _write_json (temp file + rename)
+    bb._queue_settle(99, {"raised": False}, [], "X/Y", "qtest", "mac")
+
+    queue_file = list(bb.SETTLE_QUEUE_DIR.glob("*.json"))[0]
+    entry = json.loads(queue_file.read_text())
+    assert entry["ticket"] == 99
+    assert entry["repo"] == "X/Y"
+    # Verify no temp files left behind (atomic rename succeeded)
+    temp_files = list(bb.SETTLE_QUEUE_DIR.glob(".*.tmp"))
+    assert len(temp_files) == 0
+
+
+def test_retry_pending_settles_rejects_missing_required_keys(isolated):
+    # Defect: missing keys threw KeyError, was treated as settle failure, never cleaned up
+    q = bb.SETTLE_QUEUE_DIR
+    q.mkdir(parents=True, exist_ok=True)
+
+    # Entry missing 'repo' key
+    bb._write_json(q / "missing_repo.json", {
+        "ticket": 7,
+        "run_id": "test1",
+        "claim_label": "mac-mini-2012",
+        "outcome": {"raised": False},
+        "first_queued_at": "2026-01-01T00:00:00+00:00",
+    })
+
+    settled_calls = []
+    def fake_settle(ticket, outcome, findings, **kw):
+        settled_calls.append(ticket)
+        return {"raised": False}
+
+    results = bb.retry_pending_settles(settle=fake_settle)
+    # Should report as invalid_entry, not retry_failed
+    assert len(results) == 1
+    assert results[0]["result"] == "invalid_entry"
+    # settle should not have been called
+    assert len(settled_calls) == 0
+    # File should be cleaned up
+    assert not (q / "missing_repo.json").exists()
+
+
+def test_retry_pending_settles_handles_non_dict_settle_result(isolated):
+    # Defect: settle returning non-dict was treated as double-settle
+    outcome = {"raised": False, "reason": "test"}
+    bb._queue_settle(7, outcome, [], "G-Eskayo/marvin", "nondict1", "mac-mini-2012")
+
+    settled_calls = []
+    def fake_settle(ticket, outcome, findings, **kw):
+        settled_calls.append(ticket)
+        return None  # Invalid: should return dict
+
+    results = bb.retry_pending_settles(settle=fake_settle)
+    # Should report as retry_failed, not settled
+    assert len(results) == 1
+    assert results[0]["result"] == "retry_failed"
+    # File should be rewritten (not deleted)
+    queue_files = list(bb.SETTLE_QUEUE_DIR.glob("*.json"))
+    assert len(queue_files) == 1
+    # settle should have been called once (then failed)
+    assert len(settled_calls) == 1

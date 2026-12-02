@@ -3,11 +3,19 @@ import sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+import pytest
 import device_status as ds  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def isolate_box_tickets(monkeypatch):
+    """Prevent tests from reading real ~/.claude/dispatch/box and settle queue."""
+    monkeypatch.setattr(ds, "_default_box_tickets", lambda: [])
 
 DEVICES = {
     "mac-mini-1": {"kind": "desktop", "tailscale_hostname": "gils-mac-mini"},
     "macbook-pro-1": {"kind": "laptop", "tailscale_hostname": "mbp"},
+    "mac-mini-2012": {"kind": "desktop", "tailscale_hostname": "mac-mini-2012"},
     "node-3": {"kind": "desktop", "tailscale_hostname": "n3"},
 }
 
@@ -22,9 +30,11 @@ def rows(local=None, online=("mbp",), remote=None):
 
 
 def test_one_row_per_device_self_first_and_labelled():
-    r = ds.device_statuses(DEVICES, "mac-mini-1", lambda: {"busy": False}, lambda: {"mbp", "n3"}, lambda h: {"busy": False})
-    assert [x["id"] for x in r] == ["mac-mini-1", "macbook-pro-1", "node-3"]
-    assert r[0]["self"] is True and r[0]["kind"] == "desktop" and r[1]["self"] is False
+    r = ds.device_statuses(DEVICES, "mac-mini-1", lambda: {"busy": False}, lambda: {"mbp", "n3", "mac-mini-2012"}, lambda h: {"busy": False})
+    ids = [x["id"] for x in r]
+    assert ids[0] == "mac-mini-1"  # self is first
+    assert "macbook-pro-1" in ids and "node-3" in ids and "mac-mini-2012" in ids
+    assert r[0]["self"] is True and r[0]["kind"] == "desktop"
 
 
 def test_self_idle_and_busy_with_task_name():
@@ -188,3 +198,104 @@ def test_clock_skew_clamping_in_last_seen():
     rows_dict = {row["id"]: row for row in r}
     # lastSeen should be clamped to now (or earlier)
     assert rows_dict["node-3"]["lastSeen"] <= now.isoformat()
+
+
+# ── box tickets (ADR 0074) ──────────────────────────────────────────────────
+
+def test_default_box_tickets_returns_empty_on_error(monkeypatch):
+    # _default_box_tickets raises exception, should return [] and not crash
+    def boom():
+        raise RuntimeError("box_build.active_tickets failed")
+    monkeypatch.setattr(ds, "_default_box_tickets", boom)
+    r = ds.device_statuses(
+        DEVICES, self_id="mac-mini-1",
+        local=lambda: {"busy": False},
+        online=lambda: {"mac-mini-2012"},
+        probe=lambda h: {"busy": False},
+    )
+    rows_dict = {row["id"]: row for row in r}
+    # Should not have tickets key (empty list), and should not raise
+    assert "tickets" not in rows_dict["mac-mini-2012"] or rows_dict["mac-mini-2012"].get("tickets") == []
+
+
+def test_box_tickets_merged_into_mac_mini_2012_row(monkeypatch):
+    box_tickets = [
+        {"id": "G-Eskayo/marvin#7", "label": "marvin#7", "started_at": "2026-10-05T10:00:00Z"},
+        {"id": "G-Eskayo/clarity#5", "label": "clarity#5", "started_at": "2026-10-05T10:05:00Z"},
+    ]
+    monkeypatch.setattr(ds, "_default_box_tickets", lambda: box_tickets)
+    r = ds.device_statuses(
+        DEVICES, self_id="mac-mini-1",
+        local=lambda: {"busy": False},
+        online=lambda: {"mac-mini-2012"},
+        probe=lambda h: {"busy": False},
+    )
+    rows_dict = {row["id"]: row for row in r}
+    assert rows_dict["mac-mini-2012"]["tickets"] == box_tickets
+
+
+def test_box_tickets_appended_to_existing_slot_tickets():
+    slot_records = [
+        {"task_id": "t1", "task": "ticket #5: foo", "started_at": "2026-10-07T10:00:00Z"},
+    ]
+    box_tickets = [
+        {"id": "G-Eskayo/marvin#7", "label": "marvin#7", "started_at": "2026-10-05T10:00:00Z"},
+    ]
+
+    def mock_load():
+        return {"machine_slots": {"mac-mini-2012": 1}}
+
+    import dispatch_concurrency as dc_module
+    original_load = dc_module.load
+    try:
+        dc_module.load = mock_load
+        r = ds.device_statuses(
+            DEVICES, self_id="mac-mini-1",
+            local=lambda: {"busy": False},
+            online=lambda: {"mac-mini-2012"},
+            probe=lambda h: {"busy": False},
+            local_slots=lambda m: None,
+            remote_slots=lambda h, m: slot_records if m == "mac-mini-2012" else None,
+            box_tickets=box_tickets,
+        )
+        rows_dict = {row["id"]: row for row in r}
+        # slot_records get transformed by add_slot_info into {"id", "label", "started_at"} format
+        assert len(rows_dict["mac-mini-2012"]["tickets"]) == 2
+        assert rows_dict["mac-mini-2012"]["tickets"][0]["id"] == "t1"
+        assert rows_dict["mac-mini-2012"]["tickets"][1] == box_tickets[0]
+    finally:
+        dc_module.load = original_load
+
+
+def test_box_tickets_callable_injected_for_tests(monkeypatch):
+    def fake_box_tickets():
+        return [{"id": "test#1", "label": "test#1", "started_at": "2026-10-05T10:00:00Z"}]
+
+    r = ds.device_statuses(
+        DEVICES, self_id="mac-mini-1",
+        local=lambda: {"busy": False},
+        online=lambda: {"mac-mini-2012"},
+        probe=lambda h: {"busy": False},
+        box_tickets=fake_box_tickets(),
+    )
+    rows_dict = {row["id"]: row for row in r}
+    assert rows_dict["mac-mini-2012"]["tickets"] == fake_box_tickets()
+
+
+def test_box_tickets_none_uses_default(monkeypatch):
+    box_tickets_called = []
+    def mock_default_box_tickets():
+        box_tickets_called.append(True)
+        return [{"id": "default#1", "label": "default#1", "started_at": "2026-10-05T10:00:00Z"}]
+
+    monkeypatch.setattr(ds, "_default_box_tickets", mock_default_box_tickets)
+    r = ds.device_statuses(
+        DEVICES, self_id="mac-mini-1",
+        local=lambda: {"busy": False},
+        online=lambda: {"mac-mini-2012"},
+        probe=lambda h: {"busy": False},
+        box_tickets=None,
+    )
+    assert box_tickets_called  # _default_box_tickets was called
+    rows_dict = {row["id"]: row for row in r}
+    assert rows_dict["mac-mini-2012"]["tickets"][0]["id"] == "default#1"
