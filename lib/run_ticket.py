@@ -22,7 +22,7 @@ import machine_profile  # noqa: E402
 import project_profile as pp  # noqa: E402
 from build_type_measure import PairedMeasure, _suite_label, suite_timeout, test_command_for  # noqa: E402
 from evidence_capture import capture_dev_evidence, capture_test_results, ticket_touches_ui, TestTimedOut  # noqa: E402
-from mr_raiser import raise_mr  # noqa: E402
+from mr_raiser import raise_mr, review_blocked_findings  # noqa: E402
 from sandbox_orchestration import execute_ticket, _default_executor, TaskListTooVague, ModelRunFailed  # noqa: E402
 from cleanup_sweep import drop_build_output  # noqa: E402
 from ticket_pipeline import _label_for_device, _release  # noqa: E402
@@ -328,7 +328,7 @@ def build(issue_number: int, repo: str = REPO) -> tuple[dict, list[str]]:
             findings = list((result.get("final_comparison") or {}).get("fix_these") or [])
             test_results = None
             dev_evidence = None
-            if result["passing"]:
+            if result["passing"] or review_blocked_findings(result):  # a review-blocked build becomes a draft PR
                 if measurer is None:
                     # The verify reading already ran the affected tests; running them again (or the whole suite, as
                     # test_command_for does while the change is uncommitted) is the timeout #1152 removed.
@@ -445,6 +445,11 @@ def settle(issue_number: int, outcome: dict, findings: list[str] | tuple = (), r
         else:
             _release_claim(issue_number, **kw, **lab, run_id=run_id)
             ts.record_stage(issue_number, "done", "failed", outcome["reason"][:300], **kw)
+    elif outcome.get("draft"):
+        # Review-blocked: the work is kept as a draft PR with its findings (Gil, 2026-12-02). Not a strike (the
+        # ticket isn't retried while its PR is open) and not a success for the breaker (it isn't finished). The claim
+        # stays, as for any raised PR.
+        ts.record_stage(issue_number, "done", "failed", f"draft PR raised, review findings open: {outcome['pr_url']}", **kw)
     else:
         ts.record_stage(issue_number, "done", "passed", f"PR raised: {outcome['pr_url']}", **kw)
         failure_breaker.record_success(issue_number, **({"project": repo} if other else {}))  # proves this project's environment works
@@ -460,7 +465,7 @@ BUILD_OUTCOME_PREFIX = "MARVIN_BUILD_OUTCOME "
 def build_only_line(outcome: dict, findings: list[str]) -> str:
     """The one line `--build-only` prints for box_build to read: the outcome's own keys, JSON-safe."""
     keep = {k: outcome.get(k) for k in ("raised", "pr_url", "reason", "env_missing", "timed_out", "model_unavailable",
-                                       "too_vague") if k in outcome}
+                                       "too_vague", "draft") if k in outcome}
     reason = None if keep.get("reason") is None else str(keep["reason"])
     # Head and tail: an exception's cause is at its end (a 900 s prompt in a command line hid it, marvin #951).
     keep["reason"] = reason if reason is None or len(reason) <= 2000 else f"{reason[:600]} [...] {reason[-1390:]}"
