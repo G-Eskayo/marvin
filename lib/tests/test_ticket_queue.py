@@ -115,3 +115,19 @@ def test_all_duplicate_tickets_across_multiple_identical_repos():
     assert len(q) == 2
     assert [r["number"] for r in q] == [7, 3]  # sorted by score descending
     assert [r["position"] for r in q] == [1, 2]
+
+
+def test_fetch_open_uses_gh_etag_cache():
+    """_fetch_open calls gh_etag_cache.cached_issue_list."""
+    from unittest import mock
+    import gh_etag_cache
+
+    mock_issues = [{"number": 1, "title": "Issue 1"}, {"number": 2, "title": "Issue 2"}]
+    with mock.patch.object(gh_etag_cache, 'cached_issue_list', return_value=mock_issues) as mock_cached:
+        result = tq._fetch_open("owner/repo")
+
+        # Verify cached_issue_list was called with correct params
+        mock_cached.assert_called_once_with("owner/repo", state="open", limit=200)
+
+        # Verify the result is what cached_issue_list returned
+        assert result == mock_issues

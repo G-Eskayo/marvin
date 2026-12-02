@@ -890,6 +890,13 @@ unbounded: any chat, either machine, raw `gh`, the GitHub UI). Polling stays onl
   never the ETag alone (marvin#603: GitHub sent a new ETag on every 200 for four hours on 2026-10-22 and every
   repo "changed" every tick, ~150 gh calls a minute). Real GitHub webhooks were rejected: they need a public URL and the
   one static ngrok domain belongs to Marlin. The events feed was rejected: it lags by minutes.
+- **GitHub issue/PR lists** (marvin#1501, 2026-12-02; ETag-cached conditional GET for list body):
+  the pipeline and dashboard both fetch open issue/PR lists frequently (ticket scanner, activity queue, MR
+  review feeds). ETag caching stores the full list body on disk and sends `If-None-Match` on the next fetch;
+  GitHub returns 304 (free) if unchanged, so the full list read costs only a header round-trip. Implemented
+  symmetrically: `lib/gh_etag_cache.py` for ticket_pipeline and ticket_queue, `dashboard/electron/main/gh_etag_cache.js`
+  for the dashboard's list reads and the feed writer. No polling — caches persist across runs and conditional
+  requests are made only when the list is actually read, not on a timer.
 - **GitHub checks** (marvin#555, 2026-10-21; replaces #554's 90 s re-read of the whole PR list): checks
   starting or finishing are not issue updates, so the change-detector never sees them. The **check watch**
   (`createCheckWatcher` in `gh_watch.js`) runs in the dashboard's main process and the mobile backend, which

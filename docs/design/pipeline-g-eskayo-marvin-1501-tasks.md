@@ -1,0 +1,10 @@
+1. `lib/gh_etag_cache.py`: cache dir constant + atomic read/write of `{etag, body, fetched_at}`, keyed by sha1 of the REST path; `conditional_get(path)` primitive (shells `gh api --include <path>` [+ `If-None-Match`] via `gh_env.run`, parses status/etag/body, handles 200/304/failure/corrupt-cache fallback); pagination helper; `_remap_issue()` (field/enum/url remap + PR filtering); public `cached_issue_list(repo, *, state, limit)`.
+2. `lib/tests/test_gh_etag_cache.py` covering tests 1–13 above, plus the fake-gh-on-PATH `--include`-shaped integration test.
+3. Add the matching `conftest.py` autouse isolation fixture for `gh_etag_cache.CACHE_DIR` (same pattern as `_isolate_board_registry`/`_isolate_github_usage`).
+4. Swap `lib/ticket_queue.py::_fetch_open` to call `gh_etag_cache.cached_issue_list(repo, state="open", limit=200)`; add a wiring test.
+5. Swap `lib/ticket_pipeline.py::_open_issues`'s inner call to `gh_etag_cache.cached_issue_list(repo, state="open", limit=1000)`, keeping its existing `LIST_RETRIES`/`_rate_deferred` retry loop around it unchanged; extend its tests.
+6. `dashboard/electron/main/gh_etag_cache.js`: the JS twin — `wrapGhWithEtagCache(gh) -> gh`, same conditional-GET/pagination/remap logic and on-disk format as the Python side, with a safe-field-set guard that passes through anything it can't losslessly remap.
+7. `dashboard/test/gh_etag_cache.test.js`: JS mirror of tests 1–15.
+8. Wire the wrapper at its two injection points: `dashboard/electron/main/index.js` (`ghOut`, non-pull-only branch) and `dashboard/webhook-server/index.js` (the `gh` passed to `createGithubFeedWriter`) — one line each, with a test at each confirming issue-list calls now take the cached path while PR-list calls are untouched (per the Decision's chosen scope).
+9. Add a short new bullet under CONTEXT.md's "Triggers over polling" documenting this generalisation (list-body ETag caching, not just the single-item change probe) and linking this ticket.
+10. Run the full Python suite (`lib/tests`) and the full dashboard suite (`dashboard/test`) before raising the PR, per the repo's full-suites-before-hand-merge rule.

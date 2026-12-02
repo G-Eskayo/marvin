@@ -1,0 +1,54 @@
+## North-star fit
+
+**Reuses:** the conditional-GET pattern already built and proven in `dashboard/webhook-server/gh_watch.js` (`createGithubProbe`/`createCheckProbe`: `If-None-Match` header, 304 = free against GitHub's rate limit, never trust the ETag alone for "changed") and documented as the house pattern in `CONTEXT.md`'s "Triggers over polling" (2026-10-03). This ticket generalises that pattern from "one conditional probe per repo, body discarded except for its identity" to "cache and serve the full list body on a 304." It also reuses: `gh_env.run()` (lib/gh_env.py) for the Python side's gh invocation/token handling; the atomic tmp+rename write already implemented as `atomicWrite` in `github_feed_writer.js` and `_State.__exit__` in `bin/gh`; the JS codebase's existing higher-order-`gh`-wrapping idiom already used by `github_feed_writer.js`'s own `boardGh` (wrap `gh`, special-case some calls, pass the rest straight through); and the Python test suite's per-module path-isolation convention (`conftest.py`'s `_isolate_board_registry`, `_isolate_github_usage`, etc.).
+
+**Simplest sufficient approach:** a single small cache primitive per language (`lib/gh_etag_cache.py`, `dashboard/electron/main/gh_etag_cache.js`) that still calls `gh` for every read (so nothing is silently skipped) but adds `If-None-Match` and serves the cached body on a 304. On the JS side this is installed at the two places a `gh` callable is already constructed (`electron/main/index.js`, `webhook-server/index.js`), as a wrapper — so `boards.js` and `github_feed_writer.js` need **no changes at all**: every current and future `issue list` caller through those two `gh` instances gets caching for free. On the Python side there's no equivalent single choke point (each caller shells `gh` directly), so the two callers get a one-line swap to a shared function instead.
+
+**Where it spends/saves:** spends a bounded amount of new code (one cache module per language, ~2 call-site edits, no change to board/queue/pipeline logic). Saves GitHub rate-limit budget on the three heaviest known callers (#1463's 2026-12-01 measurement: ~420 calls/30 min from ticket_queue+rework_status, ~360 from the dashboard) without touching anything else; a 304 costs nothing against the hourly/GraphQL allowance the whole pipeline shares.
+
+**What it can't safely do (see Decision below):** the dashboard's **PR** lists (`mr_repos.js::prListArgs`, `boards.js::fetchBoardData`'s PR call, `fetchCompletedData`) and `ticket_pipeline.py::_requeue_conflicted_prs`'s PR list all request `mergeable` and/or `statusCheckRollup`/`files` — fields that exist only via GraphQL (porcelain `gh pr list --json`) or per-PR REST subresources, never in the REST list response (`GET /repos/{o}/{r}/pulls`). GraphQL itself has no conditional-request/ETag support (confirmed by the fact that `gh_watch.js` had to build a *separate* REST-only probe just to detect change, rather than adding `If-None-Match` to the GraphQL query it already runs). Forcing a lossless conversion there means either dropping fields consumers rely on today or fanning out to N per-PR calls — exactly the kind of scope creep that sent #1463 back three times as "regressed" before it was split. I'm not guessing on this; it's a Decision below.
+
+**More capable, not more passive:** this is pure infrastructure — it changes nothing about what a person sees or decides; it only removes needless cost from calls the pipeline already makes on its own.
+
+## Tests first
+
+All in `lib/tests/test_gh_etag_cache.py` (Python primitive + the two call-site wirings) and `dashboard/test/gh_etag_cache.test.js` (JS twin + the two injection points), using injected fake `run`/`gh` functions for logic tests and one fake-`gh`-on-PATH test (extending `test_gh_gate.py`'s harness) that emits a *real* `gh api --include` shaped response (status line, `etag:` header, blank line, body; a bare `304 Not Modified` with no body on a matching `If-None-Match`) so the parser is checked against GitHub/`gh`'s actual contract, not an imagined one.
+
+From "How we'll try to break it":
+1. A changed list (different ETag/200) always returns the new body and overwrites the cache — never serves stale content.
+2. A corrupt or missing cache file triggers one plain (non-conditional) read, logs the fallback, and repopulates the cache — never crashes.
+3. Two near-simultaneous conditional reads of the same repo+state never produce a torn/partial cache file (atomic tmp+rename; a reader never sees half-written JSON).
+4. Every conditional read — hit or miss — still invokes `gh` (so `gh-calls.jsonl` keeps showing the call for #1498's before/after measurement); nothing short-circuits to skip the call entirely.
+
+Misuse the section didn't name:
+5. **Bad/malformed:** a non-200/304/304-shaped response (404 repo renamed, 403, 500, truncated JSON) raises a clear error and leaves the existing cache file untouched.
+6. **Empty:** a repo with zero open issues caches and later conditionally-serves `[]` correctly (not mistaken for "missing").
+7. **Huge:** more than one REST page (per_page=100) of issues — pagination fetches every page, each page independently cached and conditionally requested, results concatenated in the original order.
+8. **Dependency failing:** the gate itself defers the call (`bin/gh`'s rc 75 / "rate limit" in stderr) — the primitive propagates the failure rather than quietly serving a stale cache; `ticket_pipeline._open_issues`'s existing `LIST_RETRIES`/`_rate_deferred` retry loop keeps working unchanged around the new call.
+9. **Wrong permissions:** the cache directory/file isn't writable — the fresh body is still returned to the caller; only the cache write fails, logged, never the read.
+10. **Stale state:** an ETag for content that's been deleted/renamed comes back as a hard failure (covered by #5), never misread as a 304.
+11. **A person's mistake / shared state:** ticket_queue and ticket_pipeline both read `G-Eskayo/marvin` open issues with different `--json` field sets; they share one cache entry (full raw body cached once) and each remaps independently — neither narrows what the other needs.
+12. **PR-exclusion:** REST's `/issues` list includes pull requests (marked by a `pull_request` key) — these are filtered out, matching porcelain `gh issue list`'s existing behavior.
+13. **Field/enum fidelity** (one assertion each, the highest-risk part of this change): `state` "open"/"closed" → `OPEN`/`CLOSED`; `state_reason` "not_planned"/"completed"/"reopened"/null → `NOT_PLANNED`/`COMPLETED`/`REOPENED`/null; `html_url` → `url` (**not** REST's own `url`, which is the API endpoint); `created_at`/`updated_at`/`closed_at` → `createdAt`/`updatedAt`/`closedAt`; labels pass through with `.name` intact. These exist today as consumer contracts in `ticket_policy.py`'s own docstring and `dashboard/electron/main/board.js`'s `state`/`stateReason` comparisons — tests assert against those exact consumers, not just the remap function in isolation.
+14. **JS wrapper safety:** an `issue list` call requesting a field outside the safely-mappable set (e.g. `--json number,comments`, used by `boards.js`'s hold-comments read) passes straight through to the real `gh`, uncached, byte-identical to today.
+15. **JS wrapper scope:** `pr list`, `search issues`, `issue view`, etc. are untouched — confirms the wrapper only ever engages for the exact `issue list` shapes it knows how to remap.
+
+## Decisions
+<!-- marvin:decisions -->
+### pr_lists: PR lists (dashboard's `mr_repos.js`/`boards.js`/`fetchCompletedData`, and `ticket_pipeline._requeue_conflicted_prs`) need `mergeable` and/or `statusCheckRollup`/`files`, which don't exist on GitHub's REST PR-list endpoint (only per-PR, or GraphQL-only). How should this ticket handle PR lists?
+- [ ] A: Ship issue-list caching only in this ticket (ticket_queue, ticket_pipeline's issue read, and the dashboard's board issue lists). Open a follow-up ticket for PR lists once a design for the missing fields exists.
+- [ ] B: Also cache the PR list's REST-safe "core" fields now (number, title, url, isDraft, headRefOid, createdAt, labels, body), and source `mergeable`/checks separately per-PR through the existing (already ETag'd) check-watch plus a new per-PR mergeable probe — accepting a small per-open-PR fan-out in exchange for covering the single biggest named caller.
+- [ ] C: Leave every PR list exactly as it is (GraphQL, uncached) for now; this ticket covers issue lists only, permanently, and PR-list cost is addressed separately by reducing *how often* they're read (ticket #1500, webhook-triggered) rather than making each read free.
+
+## Task List
+
+1. `lib/gh_etag_cache.py`: cache dir constant + atomic read/write of `{etag, body, fetched_at}`, keyed by sha1 of the REST path; `conditional_get(path)` primitive (shells `gh api --include <path>` [+ `If-None-Match`] via `gh_env.run`, parses status/etag/body, handles 200/304/failure/corrupt-cache fallback); pagination helper; `_remap_issue()` (field/enum/url remap + PR filtering); public `cached_issue_list(repo, *, state, limit)`.
+2. `lib/tests/test_gh_etag_cache.py` covering tests 1–13 above, plus the fake-gh-on-PATH `--include`-shaped integration test.
+3. Add the matching `conftest.py` autouse isolation fixture for `gh_etag_cache.CACHE_DIR` (same pattern as `_isolate_board_registry`/`_isolate_github_usage`).
+4. Swap `lib/ticket_queue.py::_fetch_open` to call `gh_etag_cache.cached_issue_list(repo, state="open", limit=200)`; add a wiring test.
+5. Swap `lib/ticket_pipeline.py::_open_issues`'s inner call to `gh_etag_cache.cached_issue_list(repo, state="open", limit=1000)`, keeping its existing `LIST_RETRIES`/`_rate_deferred` retry loop around it unchanged; extend its tests.
+6. `dashboard/electron/main/gh_etag_cache.js`: the JS twin — `wrapGhWithEtagCache(gh) -> gh`, same conditional-GET/pagination/remap logic and on-disk format as the Python side, with a safe-field-set guard that passes through anything it can't losslessly remap.
+7. `dashboard/test/gh_etag_cache.test.js`: JS mirror of tests 1–15.
+8. Wire the wrapper at its two injection points: `dashboard/electron/main/index.js` (`ghOut`, non-pull-only branch) and `dashboard/webhook-server/index.js` (the `gh` passed to `createGithubFeedWriter`) — one line each, with a test at each confirming issue-list calls now take the cached path while PR-list calls are untouched (per the Decision's chosen scope).
+9. Add a short new bullet under CONTEXT.md's "Triggers over polling" documenting this generalisation (list-body ETag caching, not just the single-item change probe) and linking this ticket.
+10. Run the full Python suite (`lib/tests`) and the full dashboard suite (`dashboard/test`) before raising the PR, per the repo's full-suites-before-hand-merge rule.

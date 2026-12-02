@@ -60,33 +60,33 @@ def _issue(number, created, labels=(), title="a ticket", body=""):
 
 
 def test_unclaimed_ready_tickets_filters_out_claimed(monkeypatch):
-    import json
+    import gh_etag_cache
     issues = [
         _issue(1, "2026-01-01T00:00:00Z", labels=["ready-for-agent", "claimed:mac-mini"]),
         _issue(2, "2026-01-02T00:00:00Z", labels=["ready-for-agent"]),
     ]
-    monkeypatch.setattr(tp.subprocess, "run", lambda *a, **kw: SimpleNamespace(
-        returncode=0, stdout=json.dumps(issues), stderr=""))
+    monkeypatch.setattr(gh_etag_cache, "cached_issue_list", lambda *a, **kw: issues)
     result = tp._unclaimed_ready_tickets()
     assert [i["number"] for i in result] == [2]
 
 
 def test_unclaimed_ready_tickets_sorted_oldest_first(monkeypatch):
-    import json
+    import gh_etag_cache
     issues = [
         _issue(5, "2026-03-01T00:00:00Z", labels=["ready-for-agent"]),
         _issue(3, "2026-01-01T00:00:00Z", labels=["ready-for-agent"]),
         _issue(4, "2026-02-01T00:00:00Z", labels=["ready-for-agent"]),
     ]
-    monkeypatch.setattr(tp.subprocess, "run", lambda *a, **kw: SimpleNamespace(
-        returncode=0, stdout=json.dumps(issues), stderr=""))
+    monkeypatch.setattr(gh_etag_cache, "cached_issue_list", lambda *a, **kw: issues)
     result = tp._unclaimed_ready_tickets()
     assert [i["number"] for i in result] == [3, 4, 5]
 
 
 def test_unclaimed_ready_tickets_returns_empty_on_gh_failure(monkeypatch):
-    monkeypatch.setattr(tp.subprocess, "run", lambda *a, **kw: SimpleNamespace(
-        returncode=1, stdout="", stderr="not authenticated"))
+    import gh_etag_cache
+    def mock_error(*a, **kw):
+        raise RuntimeError("not authenticated")
+    monkeypatch.setattr(gh_etag_cache, "cached_issue_list", mock_error)
     assert tp._unclaimed_ready_tickets() == []
 
 
@@ -96,10 +96,9 @@ def test_label_for_device():
 
 
 def test_main_dry_run_does_not_claim_or_dispatch(monkeypatch, capsys):
-    import json
+    import gh_etag_cache
     issues = [_issue(20, "2026-01-01T00:00:00Z", labels=["ready-for-agent"])]
-    monkeypatch.setattr(tp.subprocess, "run", lambda *a, **kw: SimpleNamespace(
-        returncode=0, stdout=json.dumps(issues), stderr=""))
+    monkeypatch.setattr(gh_etag_cache, "cached_issue_list", lambda *a, **kw: issues)
     monkeypatch.setattr(tp, "select_machine", lambda target=None, **_: ("mac-mini-1", {"is_self": True}))
     claim_calls = []
     monkeypatch.setattr(tp, "_claim", lambda n, l, **kw: claim_calls.append((n, l)) or True)
@@ -141,6 +140,7 @@ def test_claim_records_the_title_on_the_claimed_stage_event(monkeypatch, tmp_pat
     # Feedback, 2026-10-01: a bare ticket number is opaque -- this is the
     # one place in the flow that has the real GitHub title, so it's the
     # one place that must pass it through to ticket_stages.
+    # Mock subprocess.run for the gh calls that _claim makes
     monkeypatch.setattr(tp.subprocess, "run", lambda *a, **kw: SimpleNamespace(returncode=0, stdout="", stderr=""))
     tp._claim(20, "mac-mini", title="Versioning: VERSION + CHANGELOG.md bump on merge")
     events = ts.read_stages(20)
@@ -263,7 +263,21 @@ def test_onboarding_refresh_failure_does_not_abort_scan(monkeypatch):
 
 def _fake_gh(monkeypatch, issues):
     import json
-    monkeypatch.setattr(tp.subprocess, "run", lambda *a, **kw: SimpleNamespace(returncode=0, stdout=json.dumps(issues), stderr=""))
+    def mock_run(*args, **kwargs):
+        # Check if this is a gh call with --include (for conditional GET)
+        cmd = args[0] if args else []
+        has_include = "--include" in cmd
+
+        if has_include:
+            # Return HTTP response format with headers and blank line
+            body = json.dumps(issues)
+            response = f"HTTP/1.1 200 OK\netag: \"test-etag-123\"\n\n{body}"
+            return SimpleNamespace(returncode=0, stdout=response, stderr="")
+        else:
+            # Regular JSON response without headers
+            return SimpleNamespace(returncode=0, stdout=json.dumps(issues), stderr="")
+
+    monkeypatch.setattr(tp.subprocess, "run", mock_run)
 
 
 def test_a_ticket_with_an_open_blocker_is_not_dispatched(monkeypatch):
@@ -595,12 +609,10 @@ def test_the_process_check_looks_for_run_ticket_and_treats_an_error_as_busy(monk
 
 
 def test_unclaimed_ready_skips_tickets_that_already_have_work(monkeypatch):
-    import json
     issues = [_issue(1, "2026-01-01T00:00:00Z", labels=["ready-for-agent"]),
               _issue(2, "2026-01-02T00:00:00Z", labels=["ready-for-agent"]),
               _issue(3, "2026-01-03T00:00:00Z", labels=["ready-for-agent"])]
-    monkeypatch.setattr(tp.subprocess, "run", lambda *a, **kw: SimpleNamespace(
-        returncode=0, stdout=json.dumps(issues), stderr=""))
+    _fake_gh(monkeypatch, issues)
     monkeypatch.setattr(tp, "_evidence_facts", lambda repo: {
         "prs": [{"number": 9, "body": "Closes #1", "headRefName": "x"}], "branches": [], "rescue": [],
         "commits": [("abc", "Add thing (issue #2)")]})
@@ -608,18 +620,14 @@ def test_unclaimed_ready_skips_tickets_that_already_have_work(monkeypatch):
 
 
 def test_unclaimed_ready_still_dispatches_when_evidence_unreadable(monkeypatch):
-    import json
     issues = [_issue(1, "2026-01-01T00:00:00Z", labels=["ready-for-agent"])]
-    monkeypatch.setattr(tp.subprocess, "run", lambda *a, **kw: SimpleNamespace(
-        returncode=0, stdout=json.dumps(issues), stderr=""))
+    _fake_gh(monkeypatch, issues)
     monkeypatch.setattr(tp, "_evidence_facts", lambda repo: None)
     assert [i["number"] for i in tp._unclaimed_ready_tickets()] == [1]
 
 
 def _stub_issues(monkeypatch, issues):
-    import json
-    monkeypatch.setattr(tp.subprocess, "run", lambda *a, **kw: SimpleNamespace(
-        returncode=0, stdout=json.dumps(issues), stderr=""))
+    monkeypatch.setattr(tp.subprocess, "run", _mock_run_for_issues(issues))
 
 
 PR_FACTS = {"prs": [{"number": 30, "body": "Closes #7", "headRefName": "pipeline/x-7"}],

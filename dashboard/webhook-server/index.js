@@ -30,6 +30,7 @@ import { listHelpers } from './chat_helpers.js'
 import { startChangeWatch, createGithubProbe, startCheckWatch, createCheckProbe } from './gh_watch.js'
 import { createGithubFeedWriter } from './github_feed_writer.js'
 import { gateCooldownUntil } from '../electron/main/github_state.js'
+import { wrapGhWithEtagCache } from '../electron/main/gh_etag_cache.js'
 import { readRegistry } from '../electron/main/boards.js'
 import { execFile } from 'child_process'
 import { promisify } from 'util'
@@ -517,7 +518,7 @@ server.listen(PORT, () => {
   const githubFeed = feedOn
     ? createGithubFeedWriter({
         repos: () => readRegistry().map((b) => b.repo),
-        gh: async (args) => (await promisify(execFile)('gh', args, { maxBuffer: 50 * 1024 * 1024 })).stdout,
+        gh: wrapGhWithEtagCache(async (args) => (await promisify(execFile)('gh', args, { maxBuffer: 50 * 1024 * 1024 })).stdout),
         host: machineId
       })
     : null

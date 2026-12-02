@@ -384,3 +384,10 @@ def _no_real_tmutil(monkeypatch):
     # the stand-in answers every call with "no destinations", so the thin always skips. Tests inject run= instead.
     import cleanup_sweep
     monkeypatch.setattr(cleanup_sweep, "_tmutil", lambda *a: (1, "tests: no Time Machine destination\n"))
+
+
+@pytest.fixture(autouse=True)
+def _isolate_gh_etag_cache(tmp_path_factory, monkeypatch):
+    # gh_etag_cache stores conditional-GET responses on disk; tests must never write the real ~/.claude/gh-etag-cache.
+    import gh_etag_cache
+    monkeypatch.setattr(gh_etag_cache, "CACHE_DIR", tmp_path_factory.mktemp("gh-etag-cache"))

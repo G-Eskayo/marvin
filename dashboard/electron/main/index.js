@@ -40,6 +40,7 @@ import { sendBackForOptions } from './decisions_submit.js'
 import { createLocalFirst, coalesce, createIssueReader, createRepoHeadCheck } from './local_first.js'
 import { createMrActions, denyNeedsConfirm } from './mr_actions.js'
 import { createInstanceHandlers } from './instance.js'
+import { wrapGhWithEtagCache } from './gh_etag_cache.js'
 
 const mergeOps = createMergeOps()
 // marvin#568: every change to a merge op is pushed to the renderer (the card subscribes; it reads once on mount).
@@ -199,7 +200,7 @@ const loopsView = createLoops({ execFile: execFileAsync, renew: (account) => acc
 const pullOnly = isPullOnlyNode({ deviceId: resolveDeviceId(), registry: readNetworkRegistry() })
 const githubFeed = pullOnly ? createFeedSource() : null
 // Every `gh` this process runs, as its stdout.
-const ghOut = pullOnly ? feedOnlyGh : async (args, opts) => (await execFileAsync('gh', args, opts)).stdout
+const ghOut = pullOnly ? feedOnlyGh : wrapGhWithEtagCache(async (args, opts) => (await execFileAsync('gh', args, opts)).stdout)
 
 adoptLoginShellPath()
 adoptSharedGhToken()
