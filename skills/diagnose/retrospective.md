@@ -1,5 +1,10 @@
 # Diagnose — Retrospective
 
+## 2026-12-01 — Mini disk squeeze + pipeline unstick
+**I:** Added a gotcha: on macOS a shrinking free disk can be swap on the VM volume (memory pressure), not files. The Mini's swap went from 0.5 to 17.5 GB, driven by 2 ticket slots plus the Docker VM. The Mini's memory-guard refusals then showed up as laptop failures ("target unavailable").
+**S:** A tagged, time-limited logger (`[DIAG-disk-2026-12-01]`, ends by itself after 12 h) sampled swap, the VM volume and free space together, which separated memory from files. `dispatch_concurrency set` merging keys (#1440) made it safe to set the Mini back to 1 slot.
+**F:** Repos were moved to the cold HDD before swap was checked, and moving marvin-voice broke live worktrees (#26/#27) for about 10 min. Added to memory feedback-check-open-apps-before-moving (`git worktree list` before moving a repo). Left out: Docker disk image to HDD and Downloads to iCloud then HDD (not done yet), the laptop being at 2 slots against Gil's 1-slot rule (point-in-time state; the memory already exists), GitHub burst pauses (fixes #1463/#1466 not merged, evidence gate).
+
 ## 2026-11-30 — Silent pipeline stall 11-23..11-30 + cold drive setup
 **I:** Added a gotcha: a dispatch loop that starts nothing while ready work waits must finish **blocked**, not ok. Three other causes stacked with it: a per-item `KeyError` dropped while the cache trim reported ok, a breaker counting `verdict:code` as a failure (12.3 h of false pauses), and `linux-ok` routing keeping work off the idle box.
 **S:** Breaking the breaker's pause time down by cause turned up both the false cause and the real top one (verify-timeout, 42.8 h). Defining "busy" (something in flight on any machine) apart from "stalled" kept the new alarm from firing on a busy machine.
