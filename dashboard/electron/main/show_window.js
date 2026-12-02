@@ -91,7 +91,9 @@ export function createShowWindows({
   WebContentsView = null, // Electron's; without it a web address is only the link card
   webPartition = SHOW_WEB_PARTITION,
   bounds = null, // show_bounds.js createBoundsStore: the last moved show window's place
-  screenAreas = () => [] // the screens' work areas, so a saved place on an unplugged screen isn't used
+  screenAreas = () => [], // the screens' work areas, so a saved place on an unplugged screen isn't used
+  readChats = () => [], // live chats on this Mac for focusOrigin
+  focusChat = async () => {} // focus a chat by id
 }) {
   const byProject = new Map() // project id -> { win, item, frameId }
   let past = null // project id -> [{ id, label, kind, at, request }], newest first
@@ -211,9 +213,15 @@ export function createShowWindows({
     if (!parsed.ok) return parsed
     const req = parsed.req
     const ctx = context() || {}
+    let origin = null
+    if (req.origin) {
+      const chats = readChats()
+      const chat = chats.find((c) => c.mac === req.origin.mac && c.pane === req.origin.pane)
+      origin = chat ? { ...req.origin, canFocus: true } : req.origin
+    }
     if (req.kind === 'url') {
       const project = projectFor(req, ctx)
-      return { ok: true, item: { kind: 'link', url: req.url, label: req.label || req.url, project } }
+      return { ok: true, item: { kind: 'link', url: req.url, label: req.label || req.url, project, ...(origin ? { origin } : {}) } }
     }
     if (req.kind === 'file') {
       const c = checkPath(req.path, { roots: roots() })
@@ -221,7 +229,7 @@ export function createShowWindows({
       const project = projectFor(req, { ...ctx, real: c.real })
       const label = req.label || path.basename(c.real)
       const kind = viewKind(c.real)
-      return { ok: true, item: { kind, label, path: c.real, size: c.size, project, read: { local: c.real } } }
+      return { ok: true, item: { kind, label, path: c.real, size: c.size, project, read: { local: c.real }, ...(origin ? { origin } : {}) } }
     }
     // A PR file: read at the PR's head commit (or the named branch), from the local clone or GitHub.
     if (!source) return { ok: false, reason: 'PR files can\'t be read on this Mac' }
@@ -235,7 +243,7 @@ export function createShowWindows({
     if (!first.ok) return { ok: false, reason: first.reason || 'not found on the branch' }
     const project = projectFor(req, ctx)
     const label = req.label || `${path.posix.basename(req.path)}${req.number ? ` · PR #${req.number}` : ''}`
-    return { ok: true, item: { kind: viewKind(req.path), label, path: req.path, size: first.body.length, project, pr: { repo: req.repo, number: req.number, ref: target.ref }, read: { target, file: req.path, first } } }
+    return { ok: true, item: { kind: viewKind(req.path), label, path: req.path, size: first.body.length, project, pr: { repo: req.repo, number: req.number, ref: target.ref }, read: { target, file: req.path, first }, ...(origin ? { origin } : {}) } }
   }
 
   function makeWindow(project) {
@@ -431,5 +439,16 @@ export function createShowWindows({
     return f.kind === 'image' ? { ok: true, dataUrl: f.dataUrl } : no(f.reason || 'not an image')
   }
 
-  return { show, select, current, read, image, itemOf, setWebBounds, handle, _byProject: byProject, _frames: frames }
+  async function focusOrigin(webContents) {
+    const item = itemOf(webContents)
+    if (!item?.origin?.canFocus) return { ok: false, reason: 'Origin not available or already closed' }
+    try {
+      await focusChat(item.origin)
+      return { ok: true }
+    } catch (e) {
+      return { ok: false, reason: `Couldn't focus the origin: ${String(e?.message || e)}` }
+    }
+  }
+
+  return { show, select, current, read, image, itemOf, setWebBounds, handle, focusOrigin, _byProject: byProject, _frames: frames }
 }

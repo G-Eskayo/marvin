@@ -409,3 +409,28 @@ def test_the_main_answer_says_it_focused_an_existing_chat(ticket_dir, monkeypatc
     assert ms.main(["open", "--ticket", "1063"]) == 0
     out = json.loads(capsys.readouterr().out)
     assert out["ok"] and out["focused"] is True and out["pane"] == 16
+
+
+# ── find_by_id: marvin show origin jump-back ────────────────────────────
+
+def test_find_by_id_returns_matching_chat():
+    chats = [
+        {"id": "abc123", "pane": 1, "mac": "my-mac"},
+        {"id": "def456", "pane": 2, "mac": "my-mac"},
+    ]
+    found = ms.find_by_id("abc123", chats)
+    assert found == {"id": "abc123", "pane": 1, "mac": "my-mac"}
+
+
+def test_find_by_id_returns_none_for_missing_chat():
+    chats = [{"id": "abc123", "pane": 1}]
+    found = ms.find_by_id("missing", chats)
+    assert found is None
+
+
+def test_find_by_id_uses_live_chats_when_not_provided():
+    import unittest.mock
+    chats = [{"id": "test-id", "pane": 5}]
+    with unittest.mock.patch.object(ms, "_live_chats", return_value=chats):
+        found = ms.find_by_id("test-id")
+        assert found == {"id": "test-id", "pane": 5}

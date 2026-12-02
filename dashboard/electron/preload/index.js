@@ -182,6 +182,7 @@ contextBridge.exposeInMainWorld('api', {
     openLink: (url) => ipcRenderer.invoke('show:openLink', url),
     // A shown web page is drawn by the main process in the area this page reserves for it.
     setWebBounds: (rect) => ipcRenderer.invoke('show:webBounds', rect),
+    focusOrigin: () => ipcRenderer.invoke('show:focusOrigin'),
     onWeb: (callback) => {
       const listener = (_e, state) => callback(state)
       ipcRenderer.on('show:web', listener)

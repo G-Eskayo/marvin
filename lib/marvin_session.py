@@ -236,6 +236,12 @@ def _live_chats() -> list[dict]:
     return [c for c in session_work.list_chats() if c.get("mac") == here]
 
 
+def find_by_id(chat_id: str, chats: list[dict] | None = None) -> dict | None:
+    """The chat with the given opaque id, or None. The id is the hash of (mac, socket, pane)."""
+    chats = chats or _live_chats()
+    return next((c for c in chats if c.get("id") == chat_id), None)
+
+
 def _inside(path, root: Path) -> bool:
     try:
         p, r = Path(str(path)).resolve(), Path(root).resolve()
@@ -300,12 +306,21 @@ def open_session(ticket: int | None, repo: str = "G-Eskayo/marvin", proposal: st
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("command", choices=["open"])
+    parser.add_argument("command", choices=["open", "focus"])
     parser.add_argument("--ticket", type=int)
     parser.add_argument("--repo", default="G-Eskayo/marvin")
     parser.add_argument("--proposal")
+    parser.add_argument("--id", help="chat id to focus (for focus command)")
     args = parser.parse_args(argv)
     try:
+        if args.command == "focus":
+            if not args.id:
+                raise SessionError("focus requires --id <id>")
+            chat = find_by_id(args.id)
+            if not chat:
+                return 2  # not found
+            focus_chat(chat)
+            return 0
         directory, chat = _open(args.ticket, args.repo, args.proposal, None, None)
     except (SessionError, subprocess.TimeoutExpired) as exc:
         print(json.dumps({"ok": False, "error": str(exc)}))

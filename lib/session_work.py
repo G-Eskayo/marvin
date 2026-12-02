@@ -350,6 +350,15 @@ def chat_from_env(payload: dict, env, proc: Proc | None, mac: str, git, version:
             "claude_version": version}   # the Claude Code it started on, so an update can be noticed (#1086)
 
 
+def origin_from_env(env, proc: Proc | None, mac: str) -> dict | None:
+    """The origin (mac + pane) for a marvin show request, None when it isn't from a person's chat in a WezTerm pane.
+    Used to track where show requests came from, to jump back to the origin."""
+    pane = str(env.get("WEZTERM_PANE") or "")
+    if not pane.isdigit() or env.get("MARVIN_HELPER_TAB") == "1" or proc is None or not proc.interactive:
+        return None
+    return {"mac": mac, "pane": int(pane)}
+
+
 def chat_id(key: str) -> str:
     """The opaque id the dashboard holds for a chat (marvin#1067): never its socket or tty."""
     import hashlib

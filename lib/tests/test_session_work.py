@@ -403,3 +403,39 @@ def test_broken_state_plus_reachable_remote_never_blocks(tmp_path, monkeypatch):
     monkeypatch.setattr(sw, "STATE_PATH", p)
 
     assert sw.handle("pre", {"session_id": "B", "tool_input": {"file_path": "/x"}}, now=T) is None
+
+
+# ── origin_from_env: marvin show origin tracking ────────────────────────────
+
+def test_origin_from_env_returns_mac_and_pane_for_interactive_chat():
+    proc = sw.Proc(pid=123, started='2026-11-01 10:00:00', tty='ttys004', interactive=True)
+    env = {'WEZTERM_PANE': '5', 'WEZTERM_UNIX_SOCKET': '/tmp/sock'}
+    origin = sw.origin_from_env(env, proc, 'my-mac')
+    assert origin == {'mac': 'my-mac', 'pane': 5}
+
+
+def test_origin_from_env_returns_none_without_valid_pane():
+    proc = sw.Proc(pid=123, started='2026-11-01 10:00:00', tty='ttys004', interactive=True)
+    env = {'WEZTERM_PANE': 'invalid'}
+    origin = sw.origin_from_env(env, proc, 'my-mac')
+    assert origin is None
+
+
+def test_origin_from_env_returns_none_for_helper_tab():
+    proc = sw.Proc(pid=123, started='2026-11-01 10:00:00', tty='ttys004', interactive=True)
+    env = {'WEZTERM_PANE': '5', 'MARVIN_HELPER_TAB': '1'}
+    origin = sw.origin_from_env(env, proc, 'my-mac')
+    assert origin is None
+
+
+def test_origin_from_env_returns_none_for_one_off():
+    proc = sw.Proc(pid=123, started='2026-11-01 10:00:00', tty='ttys004', interactive=False)
+    env = {'WEZTERM_PANE': '5'}
+    origin = sw.origin_from_env(env, proc, 'my-mac')
+    assert origin is None
+
+
+def test_origin_from_env_returns_none_without_proc():
+    env = {'WEZTERM_PANE': '5'}
+    origin = sw.origin_from_env(env, None, 'my-mac')
+    assert origin is None

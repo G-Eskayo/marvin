@@ -230,9 +230,11 @@ def _same(a: Path, b: Path) -> bool:
 
 def build_request(target: str, *, pr: int | None, repo: str | None, project: str | None, topic: str | None,
                   label: str | None, cwd: str, projects: list[dict], outbox: Path = OUTBOX, today: date | None = None,
-                  home: Path = HOME, branch_exists=None) -> tuple[dict, str]:
+                  home: Path = HOME, branch_exists=None, origin: dict | None = None) -> tuple[dict, str]:
     """The /show body for what was named, and one line saying what happens. Copies a temp file first."""
     extra = {k: v for k, v in (("label", label),) if v}
+    if origin:
+        extra["origin"] = origin
     if pr is not None or (repo and not target.startswith(("http://", "https://", "/"))):
         repo = repo or repo_of_dir(cwd)
         if not repo:
@@ -424,6 +426,10 @@ def remote_args(body: dict, remote_path: str | None) -> list[str]:
         args += ["--label", body["label"]]
     if body.get("outboxName"):
         args += ["--outbox-name", body["outboxName"]]
+    if body.get("origin"):
+        origin = body["origin"]
+        if isinstance(origin, dict) and isinstance(origin.get("mac"), str) and isinstance(origin.get("pane"), int):
+            args += ["--origin-mac", origin["mac"], "--origin-pane", str(origin["pane"])]
     if body["kind"] == "file":
         return args + [remote_path]
     if body["kind"] == "pr":
@@ -496,15 +502,29 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--label", help="the title shown in the window")
     ap.add_argument("--here", action="store_true", help="show it on this Mac, not the one with the most recent input")
     ap.add_argument("--outbox-name", help=argparse.SUPPRESS)  # sent by the other Mac with --here
+    ap.add_argument("--origin-mac", help=argparse.SUPPRESS)  # the origin mac (not for user, only cross-mac relay)
+    ap.add_argument("--origin-pane", type=int, help=argparse.SUPPRESS)  # the origin pane (not for user, only cross-mac relay)
     ap.add_argument("--no-launch", action="store_true", help="don't start the dashboard if it isn't running")
     ap.add_argument("--json", action="store_true", help="print the answer as JSON")
     a = ap.parse_args(argv)
     port_env = os.environ.get("MARVIN_DASHBOARD_REFRESH_PORT", "")
     port = int(port_env) if port_env.isdigit() and 0 < int(port_env) < 65536 else DEFAULT_PORT
     projects = read_catalog()
+    origin = None
+    if not a.here and not os.environ.get("MARVIN_SHOW_HERE") == "1":
+        try:
+            sys.path.insert(0, str(Path(__file__).resolve().parent))
+            import session_work
+            proc = session_work.claude_proc()
+            mac = session_work._mac()
+            origin = session_work.origin_from_env(os.environ, proc, mac)
+        except Exception:  # noqa: BLE001 -- never block a show on this
+            origin = None
+    if a.origin_mac and a.origin_pane is not None:
+        origin = {"mac": a.origin_mac, "pane": a.origin_pane}
     try:
         body, what = build_request(a.target, pr=a.pr, repo=a.repo, project=a.project, topic=a.topic, label=a.label,
-                                   cwd=os.getcwd(), projects=projects)
+                                   cwd=os.getcwd(), projects=projects, origin=origin)
     except Refused as e:
         print(f"marvin show: {e}", file=sys.stderr)
         return 2

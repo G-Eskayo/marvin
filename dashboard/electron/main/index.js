@@ -454,6 +454,7 @@ function registerSessionHandlers() {
   // The Portfolio tab's "Open dev site" button (marvin#377): reuses the dev site's Chrome tab if one is open. The
   // renderer sends no URL; only the dev site can be opened this way.
   ipcMain.handle('portfolio:openDevSite', () => openDevSite())
+  return readChats
 }
 
 function registerInstanceHandlers() {
@@ -1280,8 +1281,20 @@ function registerMrReviewHandlers() {
 
 // `marvin show` (G-Eskayo/marvin#715): a session asks for one item; it opens in that project's own window (show_window.js),
 // reached through the local refresh server's POST /show. lib/marvin_show.py is the CLI.
-function registerShowHandlers() {
+function registerShowHandlers(readChatsParam) {
   const projects = () => readCatalog({ deviceId: deviceId() })?.projects || []
+  const getReadChats = () => readChatsParam?.() || []
+  const focusChat = async (origin) => {
+    return new Promise((resolve, reject) => {
+      const args = ['focus', '--id', `${origin.mac}|${origin.pane}`]
+      const python = AGENTS_PYTHON || '/usr/bin/python3'
+      const lib = join(homedir(), '.agents', 'lib', 'marvin_session.py')
+      execFile(python, [lib, ...args], { timeout: 10_000 }, (err, stdout, stderr) => {
+        if (err && err.code !== 2) return reject(new Error(stderr || String(err)))
+        resolve({})
+      })
+    })
+  }
   const showWindows = createShowWindows({
     BrowserWindow,
     session,
@@ -1317,13 +1330,16 @@ function registerShowHandlers() {
     // was moved to.
     WebContentsView,
     bounds: createBoundsStore(join(app.getPath('userData'), 'show-window-bounds.json')),
-    screenAreas: () => screen.getAllDisplays().map((d) => d.workArea)
+    screenAreas: () => screen.getAllDisplays().map((d) => d.workArea),
+    readChats: getReadChats,
+    focusChat
   })
   ipcMain.handle('show:current', (event) => showWindows.current(event.sender))
   ipcMain.handle('show:read', (event) => showWindows.read(event.sender))
   ipcMain.handle('show:select', (event, id) => showWindows.select(event.sender, String(id || '')))
   ipcMain.handle('show:image', (event, src) => showWindows.image(event.sender, src))
   ipcMain.handle('show:webBounds', (event, rect) => showWindows.setWebBounds(event.sender, rect))
+  ipcMain.handle('show:focusOrigin', (event) => showWindows.focusOrigin(event.sender))
   ipcMain.handle('show:openLink', (_event, url) => openLink(String(url || ''), { openExternal: shell.openExternal }))
   // "Open in Docs": the main window comes forward on the Docs tab at this item (an outbox file as its deliverable, a
   // clone file as its doc, anything else at its project).
@@ -1372,11 +1388,11 @@ app.whenReady().then(() => {
   registerMrReviewHandlers()
   registerDispatchHandlers()
   registerHealthHandlers()
-  registerSessionHandlers()
+  const readChats = registerSessionHandlers()
   registerInstanceHandlers()
   registerDocsHandlers()
   registerActivityHandlers()
-  const showWindows = registerShowHandlers()
+  const showWindows = registerShowHandlers(readChats)
   createWindow()
 
   // Local state: watch where it's stored, so every writer (Python, Node, any chat) is covered.

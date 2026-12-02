@@ -1,0 +1,12 @@
+1. `lib/session_work.py`: add `origin_from_env(env) -> dict | None` (mac + pane; reuses `_mac()` and the pane/helper-tab validity check already written for `chat_from_env`).
+2. `lib/marvin_show.py`: capture origin from env (guarded import, never blocks a show on failure); add hidden `--origin-mac`/`--origin-pane` CLI args; attach `body["origin"]`; forward origin through `remote_args()` for the cross-Mac relay path.
+3. `dashboard/electron/main/show.js`: `parseShowRequest` whitelists and validates an optional `origin: {mac, pane}` (bounded length/type/range), dropping it silently when malformed.
+4. `dashboard/electron/main/show_window.js`: accept `readChats`/`focusChat` deps (safe no-op defaults); `resolve()` returns the parsed `req` too; `show()` matches `req.origin` against `readChats()` and attaches `item.origin` when found; add `focusOrigin(webContents)`.
+5. `dashboard/electron/main/chat_tabs.js`: add `createChatFocuser({ readChats, run })`, mirroring `createChatSender` (id lookup + `canFocus` check, then shells out), minus the main-window restriction.
+6. `lib/marvin_session.py`: add `find_by_id()` and a `focus --id <id>` CLI subcommand that resolves against `_live_chats()` and calls the existing `focus_chat()`.
+7. `dashboard/electron/main/index.js`: have `registerSessionHandlers()` return its `readChats` instance; pass it (and a new `createChatFocuser`-backed `focusChat`) into `registerShowHandlers()`/`createShowWindows()`; add the `show:focusOrigin` IPC handler.
+8. `dashboard/electron/preload/index.js`: expose `show.focusOrigin()`.
+9. `dashboard/src/components/ShowWindow.jsx`: render "from #<ticket>" (or repo, when no ticket) next to the item tag when `item.origin` is present, and a jump-back button when `item.origin.canFocus`, wired to `api.focusOrigin()` with a notice on failure (same pattern as the existing history-strip `select` failure notice).
+10. Minor CSS in `dashboard/src/components/show_window.css` reusing existing `.show-btn`/`.show-tag`-style classes for the new origin badge/button — no new design system needed.
+11. Write all tests listed above, confirming each one fails before its code change and passes after.
+12. Run the full Python and dashboard suites (not just the new files) before calling this done, per the "full suites before a hand-merge" rule, and take screenshots of the show window header (with and without a jump-back) to attach to the PR.
