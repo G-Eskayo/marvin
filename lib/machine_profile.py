@@ -209,6 +209,28 @@ def remote_macs() -> dict:
     return {k: v for k, v in remote_devices().items() if v.get("os", "macos") == "macos"}
 
 
+def is_primary_host() -> bool:
+    """True on the primary automation host (ADR 0032): the registry's first "desktop"-kind device,
+    matched by hardware UUID so a rename or replacement doesn't misidentify this machine."""
+    registry = _load_registry()
+    my_uuid = (load_or_build().get("hardware_uuid") or "").upper()
+    for device_id, info in registry.items():
+        if info and info.get("kind") == "desktop":
+            if my_uuid and (info.get("hardware_uuid") or "").upper() == my_uuid:
+                return True
+            return False
+    return False
+
+
+def primary_tailscale_hostname() -> str | None:
+    """The primary host's Tailscale hostname, or None if not found."""
+    registry = _load_registry()
+    for device_id, info in registry.items():
+        if info and info.get("kind") == "desktop":
+            return info.get("tailscale_hostname")
+    return None
+
+
 if __name__ == "__main__":
     profile = build_profile()
     PROFILE_PATH.parent.mkdir(parents=True, exist_ok=True)

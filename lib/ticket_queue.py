@@ -65,6 +65,12 @@ def running_tickets(processes, fetch) -> list[dict]:
 
 def _fetch_open(repo: str) -> list[dict]:
     import subprocess
+    import github_feed
+    # Try feed first
+    issues = github_feed.open_issues(repo)
+    if issues is not None:
+        return issues
+    # Fall back to direct gh call
     p = subprocess.run(["gh", "issue", "list", "--repo", repo, "--state", "open", "--limit", "200", "--json", "number,title,labels"],
                        capture_output=True, text=True, timeout=30)
     if p.returncode != 0:

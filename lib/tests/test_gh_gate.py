@@ -172,6 +172,67 @@ def test_a_gate_started_by_the_real_gh_passes_through_unlogged(tmp_path):
     assert not (tmp_path / ".claude" / "logs" / "gh-calls.jsonl").exists()
 
 
+# ── per-caller tracking and over_budget annotation ────────────────────────
+
+def test_per_caller_tracking_marks_callers_over_budget(tmp_path):
+    """Calls are tracked per caller in a rolling window, and over_budget is annotated. Different callers tracked separately."""
+    real = _fake_gh(tmp_path)
+    # Make many calls from one caller
+    for i in range(25):
+        p = _run(tmp_path, real, "issue", "list", env_extra={"MARVIN_JOB": "test-caller"})
+        assert p.returncode == 0
+    # Make a few calls from a different caller
+    for i in range(5):
+        p = _run(tmp_path, real, "issue", "list", env_extra={"MARVIN_JOB": "other-caller"})
+        assert p.returncode == 0
+
+    log = [json.loads(l) for l in (tmp_path / ".claude" / "logs" / "gh-calls.jsonl").read_text().splitlines()]
+
+    # Verify per-caller tracking: first caller exceeds budget
+    test_caller_logs = [entry for entry in log if entry["caller"] == "test-caller"]
+    assert len(test_caller_logs) == 25
+    assert test_caller_logs[gg.CALLER_CALL_LIMIT - 1].get("over_budget") is None or test_caller_logs[gg.CALLER_CALL_LIMIT - 1].get("over_budget") is False
+    assert test_caller_logs[gg.CALLER_CALL_LIMIT].get("over_budget") is True
+
+    # Other caller should not be marked over_budget (only 5 calls, well under limit)
+    other_caller_logs = [entry for entry in log if entry["caller"] == "other-caller"]
+    assert len(other_caller_logs) == 5
+    for entry in other_caller_logs:
+        assert entry.get("over_budget") is None or entry.get("over_budget") is False
+
+
+def test_per_caller_tracking_uses_rolling_window(tmp_path):
+    """Old calls outside the rolling window are pruned; different callers tracked separately."""
+    orig_logs = gg._logs
+    try:
+        gg._logs = lambda: tmp_path / ".claude" / "logs"
+        (tmp_path / ".claude" / "logs").mkdir(parents=True, exist_ok=True)
+
+        now = 1_000_000.0
+        # Caller A: old call outside window + new call
+        # First, write old state with a caller whose timestamps are old
+        old_time = now - gg.CALLER_WINDOW_DURATION - 100  # Outside the window
+        state = {"callers": {"caller-a": [old_time]}}  # Very old timestamp
+        (tmp_path / ".claude" / "logs" / "gh-gate.json").write_text(json.dumps(state))
+
+        # Track a new call for caller-a: old timestamp should be pruned
+        is_over = gg._track_caller_calls("caller-a", now)
+        assert is_over is False  # Only the new call in window, well under limit
+
+        # Caller B: different caller should not interfere with caller A's budget
+        for i in range(gg.CALLER_CALL_LIMIT + 5):
+            gg._track_caller_calls("caller-b", now + i * 0.1)
+
+        # Read state: caller-b should be over, caller-a should still be low
+        with gg._State() as st:
+            caller_b_times = st.get("callers", {}).get("caller-b", [])
+            caller_a_times = st.get("callers", {}).get("caller-a", [])
+        assert len(caller_b_times) > gg.CALLER_CALL_LIMIT  # caller-b over budget
+        assert len(caller_a_times) == 1  # caller-a unaffected (old pruned, only new one left)
+    finally:
+        gg._logs = orig_logs
+
+
 # ── UI PRs carry current, working images (marvin #735) ─────────────────────
 
 SHA735 = "a7174e5642d35c6272c1787ae7db24aa2015db34"

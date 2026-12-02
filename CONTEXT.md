@@ -2091,6 +2091,7 @@ runs no merge or test of its own and its memory is normal).
 - **Producer**: the Mac that made a copy. A non-producing Mac shows the producer's live copy, labelled "<Mac>, as of
   N min ago" (Gil's decision); a stale copy is never shown as current. The board registry is derived on read: a repo
   whose profile is `archived` is left out by `list_boards()`, so a Mac that doesn't scan agrees with the one that does.
+- **GitHub feed generalization** (marvin#1223 extension, 2026-12-02): the feed now serves both pull-only nodes (mac-mini-2012, ADR 0069) and any Mac that isn't the primary host (isPrimaryHost). Ticket lists and PR boards are read through the feed whenever this Mac isn't producing it, via local file → peer copy over Tailscale → self-fetch. Only the read gate changes; write/action rules (assertActsHere, canMergeHere) stay pull-only-specific. Per-caller tracking in `bin/gh` flags callers exceeding the rolling-window budget (20 calls/hour), enabling Health to surface repeatedly-over-budget patterns.
 
 ## Loops (ADR 0083, marvin#1123, 2026-11-04)
 

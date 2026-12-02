@@ -57,6 +57,7 @@ import project_catalog  # noqa: E402
 import ticket_evidence  # noqa: E402
 import project_onboard  # noqa: E402
 import dispatch_concurrency  # noqa: E402
+import github_feed  # noqa: E402
 
 VENV_PYTHON = str(Path.home() / ".agents" / "venv" / "bin" / "python")
 RUN_TICKET_SCRIPT = str(Path.home() / ".agents" / "lib" / "run_ticket.py")
@@ -131,7 +132,14 @@ def _rate_deferred(proc) -> bool:
 
 
 def _open_issues(repo: str = REPO) -> list[dict] | None:
-    """Every open ticket in `repo`, in one call (None when GitHub can't be read, with the reason in _UNREADABLE)."""
+    """Every open ticket in `repo`, in one call (None when GitHub can't be read, with the reason in _UNREADABLE).
+    Tries the feed first, falls back to direct gh call with rate-limit awareness."""
+    # Try the feed first
+    feed_issues = github_feed.open_issues(repo)
+    if feed_issues is not None:
+        _UNREADABLE.pop(repo, None)
+        return feed_issues
+    # Feed has no data for this repo: try direct gh call with retry/backoff
     waited = 0
     for attempt in range(LIST_RETRIES + 1):
         proc = subprocess.run(

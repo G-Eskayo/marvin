@@ -11,7 +11,9 @@ at once, then kept retrying into it. This gate (stdlib only, so it starts fast):
              the dashboard are interactive. MARVIN_GH_PRIORITY overrides.
   budget     below 20% of the hourly allowance, background calls wait, so the last of it is kept for people
   spacing    at most 2 background calls at once, and not closer than 0.25 s apart (bursts are what trip the limit)
-  log        ~/.claude/logs/gh-calls.jsonl: who called what, how long, whether it was refused (Health reads it)
+  per-caller per-caller rolling-window tracking (1 hour, 20 calls/window): over_budget annotation in log marks callers
+             repeatedly exceeding their window budget for Health monitoring. ~/.claude/logs/gh-calls.jsonl.
+  log        ~/.claude/logs/gh-calls.jsonl: who called what, how long, whether it was refused, whether over_budget
 
 A deferred background call exits 75 (EX_TEMPFAIL) with a message containing "rate limit", which existing callers
 already treat as "try again next cycle". A person at a terminal is never captured: prompts work as usual.
@@ -38,6 +40,8 @@ BG_SLOTS = 2
 BG_GAP = 0.25
 LOG_MAX_BYTES = 5 * 1024 * 1024
 FALLBACKS = ("/opt/homebrew/bin/gh", "/usr/local/bin/gh")
+CALLER_WINDOW_DURATION = 3600   # rolling window: 1 hour
+CALLER_CALL_LIMIT = 20   # calls per window before flagged as over_budget
 
 
 # ── pure decisions ──────────────────────────────────────────────────────────
@@ -144,6 +148,24 @@ class _State:
         finally:
             fcntl.flock(self.lock, fcntl.LOCK_UN)
         return False
+
+
+def _track_caller_calls(caller: str, now: float) -> bool:
+    """Track calls per caller in a rolling window (1 hour, 20 calls max).
+    Returns True if caller exceeds budget. Stores recent timestamps and prunes old ones."""
+    with _State() as st:
+        if "callers" not in st:
+            st["callers"] = {}
+        caller_times = st["callers"].get(caller, [])
+        # Remove timestamps outside the rolling window
+        caller_times = [t for t in caller_times if now - t < CALLER_WINDOW_DURATION]
+        caller_times.append(now)
+        # Cap list size to prevent unbounded growth: keep at most 100 entries (5x the limit)
+        if len(caller_times) > 100:
+            caller_times = caller_times[-100:]
+        st["callers"][caller] = caller_times
+        is_over = len(caller_times) > CALLER_CALL_LIMIT
+    return is_over
 
 
 def _rate_limit(real: str) -> dict | None:
@@ -440,7 +462,14 @@ def main(argv: list[str]) -> int:
     where = {"cwd": os.getcwd().replace(os.environ.get("HOME", "~"), "~")[-80:]}
     if os.environ.get("PYTEST_CURRENT_TEST"):  # a test reaching real GitHub is a bug: say which one
         where["test"] = os.environ["PYTEST_CURRENT_TEST"][:160]
-    _log({"t": now, "caller": caller, "priority": prio, "cmd": cmd, "rc": rc, "ms": ms, **where, **({"refused": kind, "said": err.strip()[-200:]} if kind else {})})
+    over_budget = _track_caller_calls(caller, now)
+    log_entry = {"t": now, "caller": caller, "priority": prio, "cmd": cmd, "rc": rc, "ms": ms, **where}
+    if kind:
+        log_entry["refused"] = kind
+        log_entry["said"] = err.strip()[-200:]
+    if over_budget:
+        log_entry["over_budget"] = True
+    _log(log_entry)
     return rc
 
 

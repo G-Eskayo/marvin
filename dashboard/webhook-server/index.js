@@ -8,7 +8,7 @@ import { createUnbuiltCache, createFixTicketsCache, createQueueLoader, createBas
 import { pendingCheckHeads } from '../electron/main/mr_repos.js'
 import { snapshotExec } from './pr_snapshot.js'
 import { createMergeTracker, createInflightStore, takeInterruptedMerges, recordMergeDuration, estimateMergeMs, machineLoad, approveResponder, wantsStream, createMergeLatch, alreadyMergingBody } from './merge_progress.js'
-import { resolveDeviceId, peerHosts, isPrimaryHost } from '../electron/main/device_identity.js'
+import { resolveDeviceId, peerHosts, isPrimaryHost, defaultReadHardwareUuid } from '../electron/main/device_identity.js'
 import { sendFeedback, dropEntirely, handleDenyRequest } from './deny.js'
 import { forwardRefreshPing } from './refresh_relay.js'
 import { announceMergeHost, relayMergeHostUp } from './merge_host_announce.js'
@@ -518,7 +518,8 @@ server.listen(PORT, () => {
     ? createGithubFeedWriter({
         repos: () => readRegistry().map((b) => b.repo),
         gh: async (args) => (await promisify(execFile)('gh', args, { maxBuffer: 50 * 1024 * 1024 })).stdout,
-        host: machineId
+        host: machineId,
+        hardwareUuid: defaultReadHardwareUuid()
       })
     : null
   if (githubFeed) {

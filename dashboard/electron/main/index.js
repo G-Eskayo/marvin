@@ -173,7 +173,7 @@ import { allowedRoots } from './show.js'
 import { createBoundsStore } from './show_bounds.js'
 import { readFileForView, fileFromBuffer } from './outbox.js'
 import { resolveLocalClone } from './docs_local.js'
-import { resolveServiceDefaults, resolveDeviceId, peerHosts, primaryDeviceId } from './device_identity.js'
+import { resolveServiceDefaults, resolveDeviceId, peerHosts, primaryDeviceId, isPrimaryHost } from './device_identity.js'
 import { createHelpersReader } from './chat_helpers.js'
 import { createChatsReader, createChatSender } from './chat_tabs.js'
 import { isPullOnlyNode, createFeedSource, feedOnlyGh, readNetworkRegistry, assertActsHere as assertPullOnlyActs, canMergeHere, withReadOnlyReason } from './github_feed.js'
@@ -196,8 +196,12 @@ const loopsView = createLoops({ execFile: execFileAsync, renew: (account) => acc
 // and boards from the Mini's feed (github_feed.js) and every other GitHub read or write here is refused in plain words,
 // so nothing on it can end in gh's login prompt. Decided once at startup: the registry changes rarely and a rebuild
 // relaunches the app.
+// marvin#1223: also use the feed on any Mac that isn't the producer (the primary host), so reads come from the
+// producer's live copy via local file or peer copy. Only the read gate changes; write/action rules stay the same.
 const pullOnly = isPullOnlyNode({ deviceId: resolveDeviceId(), registry: readNetworkRegistry() })
-const githubFeed = pullOnly ? createFeedSource() : null
+const isProducer = isPrimaryHost()
+const shouldUseFeed = pullOnly || !isProducer
+const githubFeed = shouldUseFeed ? createFeedSource() : null
 // Every `gh` this process runs, as its stdout.
 const ghOut = pullOnly ? feedOnlyGh : async (args, opts) => (await execFileAsync('gh', args, opts)).stdout
 

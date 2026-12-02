@@ -11,6 +11,7 @@ import { copyRoute, COPY_NAMES } from '../webhook-server/copy_route.js'
 const dir = mkdtempSync(join(tmpdir(), 'copy-'))
 const paths = Object.fromEntries(COPY_NAMES.map((n) => [n, join(dir, `${n}.json`)]))
 writeFileSync(paths['health-status'], JSON.stringify({ host: 'mac-mini-1', generated_at: '2026-11-10T12:00:00Z', tolerance_s: 1200, checks: [] }))
+writeFileSync(paths['github-feed'], JSON.stringify({ host: 'mac-mini-1', hardware_uuid: 'abc-123', generated_at: Date.now(), alive_at: Date.now(), tolerance_s: 1200, repos: {} }))
 
 function call({ method = 'GET', url, ip = '100.101.1.2', maxBytes } = {}) {
   const res = { status: null, headers: null, body: null, writeHead(s, h) { this.status = s; this.headers = h; return this }, end(b) { this.body = b; return this } }
@@ -25,6 +26,16 @@ describe('GET /copy/<name>', () => {
     expect(r.status).toBe(200)
     expect(r.headers['Content-Type']).toBe('application/json')
     expect(JSON.parse(r.body)).toMatchObject({ host: 'mac-mini-1', tolerance_s: 1200 })
+  })
+
+  it('serves github-feed with its envelope', () => {
+    const r = call({ url: '/copy/github-feed' })
+    expect(r.handled).toBe(true)
+    expect(r.status).toBe(200)
+    const data = JSON.parse(r.body)
+    expect(data).toMatchObject({ host: 'mac-mini-1', hardware_uuid: 'abc-123', tolerance_s: 1200, repos: {} })
+    expect(data.generated_at).toBeDefined()
+    expect(data.alive_at).toBeDefined()
   })
 
   it('serves loopback too (this Mac\'s own dashboard)', () => {

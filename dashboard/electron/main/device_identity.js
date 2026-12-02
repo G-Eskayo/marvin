@@ -9,7 +9,7 @@ import path from 'path'
 // to answer "which device am I".
 export const NETWORK_PATH = path.join(homedir(), '.claude', 'marvin-network.json')
 
-function defaultReadHardwareUuid() {
+export function defaultReadHardwareUuid() {
   try {
     const out = execFileSync('/usr/sbin/ioreg', ['-d2', '-c', 'IOPlatformExpertDevice'], { encoding: 'utf-8' })
     const line = out.split('\n').find((l) => l.includes('IOPlatformUUID'))
