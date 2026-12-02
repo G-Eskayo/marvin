@@ -86,13 +86,27 @@ def _sh(args, cwd=None) -> str:
 def gather(repo: str, clone: str | None, base: str = "origin/main") -> dict | None:
     """Facts for one repo, or None when they can't be read (callers then fall back to dispatching
     as before rather than stalling the whole pipeline on a gh/git hiccup)."""
+    import github_feed
+
     prs_raw = _sh(["gh", "pr", "list", "-R", repo, "--state", "open", "--limit", "200",
                    "--json", "number,body,headRefName"])
     if not prs_raw:
         return None
-    merged_raw = _sh(["gh", "pr", "list", "-R", repo, "--state", "merged", "--limit", "200",
-                      "--json", "number,body,headRefName"])
-    facts: dict = {"prs": json.loads(prs_raw), "merged": json.loads(merged_raw or "[]"),
+
+    # Try merged_prs from the feed first; fallback to direct call
+    merged_prs_list = None
+    try:
+        src = github_feed.create_feed_source()
+        merged_prs_list = src.merged_prs(repo)
+    except github_feed.FeedError:
+        pass  # Feed miss; fall through to direct call
+
+    if merged_prs_list is None:
+        merged_raw = _sh(["gh", "pr", "list", "-R", repo, "--state", "merged", "--limit", "200",
+                          "--json", "number,body,headRefName"])
+        merged_prs_list = json.loads(merged_raw or "[]")
+
+    facts: dict = {"prs": json.loads(prs_raw), "merged": merged_prs_list,
                    "branches": [], "rescue": [], "commits": []}
     if clone:
         subprocess.run(["git", "fetch", "-q", "origin"], cwd=clone, capture_output=True, timeout=TIMEOUT)

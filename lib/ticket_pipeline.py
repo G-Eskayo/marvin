@@ -131,8 +131,24 @@ def _rate_deferred(proc) -> bool:
 
 
 def _open_issues(repo: str = REPO) -> list[dict] | None:
-    """Every open ticket in `repo`, in one call (None when GitHub can't be read, with the reason in _UNREADABLE)."""
+    """Every open ticket in `repo`, in one call (None when GitHub can't be read, with the reason in _UNREADABLE).
+    Tries github_feed first; on miss/stale, falls back to direct gh call and self-heals the feed."""
+    import github_feed
+    import stamped
+
+    # Try the feed first
+    try:
+        src = github_feed.create_feed_source()
+        issues = src.open_issues(repo)  # Gets issues from board data in the feed
+        # Got a fresh copy from the feed
+        _UNREADABLE.pop(repo, None)
+        return issues
+    except github_feed.FeedError:
+        pass  # Feed miss/stale; fall through to direct call
+
+    # Feed miss or stale: try direct call with retry logic
     waited = 0
+    issues = None
     for attempt in range(LIST_RETRIES + 1):
         proc = subprocess.run(
             ["gh", "issue", "list", "--repo", repo, "--state", "open", "--limit", "1000",
@@ -141,7 +157,8 @@ def _open_issues(repo: str = REPO) -> list[dict] | None:
         )
         if proc.returncode == 0:
             _UNREADABLE.pop(repo, None)
-            return json.loads(proc.stdout)
+            issues = json.loads(proc.stdout)
+            break
         if not _rate_deferred(proc) or attempt == LIST_RETRIES:
             break
         pause = min(LIST_WAIT_S * (attempt + 1), LIST_WAIT_CAP_S - waited)
@@ -150,10 +167,44 @@ def _open_issues(repo: str = REPO) -> list[dict] | None:
         print(f"{LOG_PREFIX} {repo}: GitHub paused (rate limit), waiting {pause}s to read its tickets", file=sys.stderr)
         time.sleep(pause)
         waited += pause
-    why = (proc.stderr or "").strip().splitlines()[-1:] or [f"exit {proc.returncode}"]
-    _UNREADABLE[repo] = why[0][:200]
-    print(f"{LOG_PREFIX} gh issue list failed: {proc.stderr[:300]}", file=sys.stderr)
-    return None
+
+    if issues is None:
+        why = (proc.stderr or "").strip().splitlines()[-1:] or [f"exit {proc.returncode}"]
+        _UNREADABLE[repo] = why[0][:200]
+        print(f"{LOG_PREFIX} gh issue list failed: {proc.stderr[:300]}", file=sys.stderr)
+        return None
+
+    # Self-heal: write the result into the feed (atomic temp file + rename), unless we're in a test
+    # (tests mock subprocess.run; writing to the feed file pollutes subsequent tests)
+    import os
+    if not os.environ.get("PYTEST_CURRENT_TEST"):
+        try:
+            import datetime as dt
+            feed_path = github_feed.FEED_PATH
+            got = github_feed.read_feed(feed_path)
+            feed = got.get("feed") or {"version": 1, "repos": {}}
+            if "repos" not in feed or not isinstance(feed["repos"], dict):
+                feed["repos"] = {}
+
+            # Update board.value.issues
+            now_ms = int(dt.datetime.now(dt.timezone.utc).timestamp() * 1000)
+            if repo not in feed["repos"]:
+                feed["repos"][repo] = {}
+
+            if "board" not in feed["repos"][repo]:
+                feed["repos"][repo]["board"] = {}
+            if "value" not in feed["repos"][repo]["board"]:
+                feed["repos"][repo]["board"]["value"] = {"issues": [], "prs": [], "holdComments": {}}
+
+            feed["repos"][repo]["board"]["value"]["issues"] = issues
+            feed["repos"][repo]["board"]["at"] = now_ms
+
+            # Write atomically with stamped.write for consistency
+            stamped.write(feed_path, feed, tolerance_s=600)
+        except Exception:  # noqa: BLE001
+            pass  # Self-heal is nice-to-have, not critical
+
+    return issues
 
 
 def queue_summary(pools: dict, unreadable: dict) -> str:

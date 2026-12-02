@@ -39,8 +39,8 @@ describe('github feed writer (the Mini side of marvin#954)', () => {
     expect(src.openPrs(REPO)).toEqual([pr(1)])
     expect(src.board(REPO).issues).toEqual([{ number: 9, labels: [] }])
     expect(src.board(REPO).prs).toEqual([{ number: 1, title: 'PR 1', url: `https://github.com/${REPO}/pull/1`, isDraft: false, body: 'b', files: [], state: 'OPEN' }])
-    // the board's PR list came from the full list: one pr list call, not two
-    expect(s.g.calls.filter((c) => c.startsWith('pr list'))).toHaveLength(1)
+    // one refresh does two pr list calls: one for open, one for merged
+    expect(s.g.calls.filter((c) => c.startsWith('pr list'))).toHaveLength(2)
   })
 
   it('the file is private (600) and holds only gh output: no token, even one in the environment', async () => {
@@ -70,7 +70,8 @@ describe('github feed writer (the Mini side of marvin#954)', () => {
   it('a burst of change pings costs one running read plus one queued, not one each', async () => {
     const s = setup()
     await Promise.all([s.w.refresh(REPO), s.w.refresh(REPO), s.w.refresh(REPO), s.w.refresh(REPO)])
-    expect(s.g.calls.filter((c) => c.startsWith('pr list'))).toHaveLength(2)
+    // 4 refreshes coalesce into 2 reads: each read does 2 pr list calls (open + merged) = 4 total
+    expect(s.g.calls.filter((c) => c.startsWith('pr list'))).toHaveLength(4)
   })
 
   it('a check change re-reads only the PR list; a queued full read still reads the board', async () => {

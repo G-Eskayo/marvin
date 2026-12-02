@@ -146,6 +146,43 @@ class _State:
         return False
 
 
+def _prune_per_caller_budget(state: dict, now: float, window_s: float = 60) -> dict:
+    """Remove entries older than window_s from per-caller budget tracking."""
+    if "per_caller_budget" not in state:
+        state["per_caller_budget"] = {}
+    budget = state["per_caller_budget"]
+    # Prune old entries
+    cutoff = now - window_s
+    state["per_caller_budget"] = {caller: (at, count) for caller, (at, count) in budget.items() if at > cutoff}
+    return state
+
+
+def _record_per_caller_call(state: dict, caller: str, now: float, window_s: float = 60) -> None:
+    """Record a call from this caller, pruning old entries."""
+    _prune_per_caller_budget(state, now, window_s)
+    if "per_caller_budget" not in state:
+        state["per_caller_budget"] = {}
+
+    budget = state["per_caller_budget"]
+    if caller in budget:
+        at, count = budget[caller]
+        budget[caller] = (now, count + 1)
+    else:
+        budget[caller] = (now, 1)
+
+
+def _check_per_caller_budget(state: dict, caller: str, now: float, window_s: float = 60) -> tuple[int, int]:
+    """Check this caller's share of calls in the window. Returns (this_caller_count, total_count)."""
+    _prune_per_caller_budget(state, now, window_s)
+    if "per_caller_budget" not in state:
+        return (0, 0)
+
+    budget = state["per_caller_budget"]
+    this_caller_count = budget.get(caller, (0, 0))[1]
+    total_count = sum(count for _, count in budget.values())
+    return (this_caller_count, total_count)
+
+
 def _rate_limit(real: str) -> dict | None:
     """GitHub's own numbers. GraphQL (what gh issue/pr use) is read from GraphQL itself: on 2026-10-08 the REST
     /rate_limit endpoint said 4,853 GraphQL points were left while GraphQL refused every call at 0."""
@@ -437,6 +474,17 @@ def main(argv: list[str]) -> int:
             st.update(after_refusal(st, kind, time.time(), reset))
         elif rc == 0:
             st.update(after_success(st))
+        # Track per-caller budget (for marvin#954: measuring call distribution)
+        _record_per_caller_call(st, caller, now)
+        caller_count, total_count = _check_per_caller_budget(st, caller, now)
+        # If this caller exceeds fair share and total is above floor, log budget concern
+        if total_count > 2 and caller_count > total_count / 3:
+            try:
+                p = _logs() / "gh-caller-budget.jsonl"
+                with open(p, "a") as f:
+                    f.write(json.dumps({"t": now, "caller": caller, "count": caller_count, "total": total_count}) + "\n")
+            except OSError:
+                pass
     where = {"cwd": os.getcwd().replace(os.environ.get("HOME", "~"), "~")[-80:]}
     if os.environ.get("PYTEST_CURRENT_TEST"):  # a test reaching real GitHub is a bug: say which one
         where["test"] = os.environ["PYTEST_CURRENT_TEST"][:160]

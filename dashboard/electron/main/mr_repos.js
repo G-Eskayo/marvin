@@ -49,9 +49,9 @@ export function repoFromPrUrl(url) {
 // one, so the status dot (polled every minute; it only counts PRs) gets the light form -- the full form
 // (bodies for the evidence schema, files and branch names for merge order, labels and draft for grouping by project,
 // marvin#848) is for the list itself.
-export function prListArgs(repo, { light = false } = {}) {
+export function prListArgs(repo, { light = false, state = 'open' } = {}) {
   const fields = light ? 'number,title,url' : 'number,title,url,isDraft,body,files,baseRefName,headRefName,headRefOid,mergeable,statusCheckRollup,labels,createdAt'
-  return ['pr', 'list', '--repo', repo, '--state', 'open', '--limit', '200', '--json', fields]
+  return ['pr', 'list', '--repo', repo, '--state', state, '--limit', '200', '--json', fields]
 }
 
 // The commits whose checks are still running, from a repo's cached PR list: what the check watch (gh_watch.js,

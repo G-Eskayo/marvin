@@ -245,6 +245,8 @@ def discover(owner: str, gh=_gh, path: Path | None = None, extra_repos=()) -> li
     `extra_repos` (e.g. every active or recent project in the catalog) get a board too, so a project has
     somewhere for its first ticket to show up. Returns the newly registered repos. Never raises:
     discovery is best-effort."""
+    import stamped
+
     known = {b["repo"] for b in list_boards(path, include_archived=True)}
     added = []
     for repo in extra_repos:
@@ -257,6 +259,15 @@ def discover(owner: str, gh=_gh, path: Path | None = None, extra_repos=()) -> li
         repos = json.loads(gh(["repo", "list", owner, "--limit", "100", "--json", "nameWithOwner,isArchived"]))
     except Exception:  # noqa: BLE001 -- offline / auth: try again next cycle
         return added
+
+    # Load or initialize labels cache
+    labels_cache_path = Path.home() / ".claude" / "logs" / "board-labels-cache.json"
+    try:
+        cached_copy = stamped.read(labels_cache_path, default_tolerance_s=21600)  # 6h tolerance for labels
+        labels_cache = cached_copy.value if cached_copy.value and not cached_copy.stale else {}
+    except Exception:  # noqa: BLE001
+        labels_cache = {}
+
     for r in repos:
         repo = r["nameWithOwner"]
         if r.get("isArchived"):
@@ -267,10 +278,28 @@ def discover(owner: str, gh=_gh, path: Path | None = None, extra_repos=()) -> li
             continue
         if repo in known:
             continue
-        try:
-            names = {l["name"] for l in json.loads(gh(["label", "list", "--repo", repo, "--limit", "200", "--json", "name"]))}
-        except Exception:  # noqa: BLE001
-            continue
+
+        # Check cached labels first; only call gh if cache miss or expired
+        names = None
+        if repo in labels_cache and isinstance(labels_cache[repo], dict):
+            # Cache hit: use the cached label names
+            cached_at = labels_cache[repo].get("at")
+            if cached_at and isinstance(cached_at, (int, float)):
+                import time
+                now_s = time.time()
+                if now_s - cached_at < 21600:  # Still within 6h tolerance
+                    names = set(labels_cache[repo].get("names", []))
+
+        if names is None:
+            try:
+                labels_data = json.loads(gh(["label", "list", "--repo", repo, "--limit", "200", "--json", "name"]))
+                names = {l["name"] for l in labels_data}
+                # Update cache
+                import time
+                labels_cache[repo] = {"at": time.time(), "names": list(names)}
+            except Exception:  # noqa: BLE001
+                continue
+
         has_tickets = PIPELINE_LABEL in names
         if not has_tickets:
             try:  # a repo that tracks work in issues deserves a board even without the pipeline label
@@ -280,6 +309,15 @@ def discover(owner: str, gh=_gh, path: Path | None = None, extra_repos=()) -> li
         if has_tickets:
             ensure_board(repo, path=path)
             added.append(repo)
+
+    # Save updated labels cache (unless we're in a test, to prevent test pollution)
+    import os
+    if not os.environ.get("PYTEST_CURRENT_TEST"):
+        try:
+            stamped.write(labels_cache_path, labels_cache, tolerance_s=21600)
+        except Exception:  # noqa: BLE001
+            pass
+
     try:  # GitHub answered: the registry is current as of now, even if nothing changed (alive_at, marvin#1223)
         p = path or REGISTRY_PATH
         if p.exists():

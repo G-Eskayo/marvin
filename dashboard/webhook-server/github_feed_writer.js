@@ -62,6 +62,9 @@ export function createGithubFeedWriter({
         return gh(args)
       }
       entry.board = { at: now(), value: await fetchBoardData(repo, boardGh) }
+      // Fetch merged PRs (riding the same coalesced refresh, one more `gh pr list` call)
+      const merged = JSON.parse(await gh(['pr', 'list', '--repo', repo, '--state', 'merged', '--limit', '200', '--json', 'number,title,url,isDraft,body,files,baseRefName,headRefName,headRefOid,labels,createdAt']))
+      entry.merged_prs = { at: now(), value: merged }
     }
     feed.repos[repo] = entry
     feed.alive_at = now()

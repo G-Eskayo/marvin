@@ -65,6 +65,17 @@ def running_tickets(processes, fetch) -> list[dict]:
 
 def _fetch_open(repo: str) -> list[dict]:
     import subprocess
+    import github_feed
+
+    # Try the feed first
+    try:
+        src = github_feed.create_feed_source()
+        issues = src.open_issues(repo)
+        return issues
+    except github_feed.FeedError:
+        pass  # Feed miss/stale; fall through to direct call
+
+    # Direct call fallback
     p = subprocess.run(["gh", "issue", "list", "--repo", repo, "--state", "open", "--limit", "200", "--json", "number,title,labels"],
                        capture_output=True, text=True, timeout=30)
     if p.returncode != 0:
