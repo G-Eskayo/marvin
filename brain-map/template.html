@@ -281,6 +281,8 @@
   function isFullscreen() { return !!(document.fullscreenElement || document.webkitFullscreenElement); }
   // ?modal=1 is the copy inside the page's popup: it never asks to expand again.
   var MODAL = /[?&]modal=1\b/.test(location.search);
+  // ?stage=1 — stage view mode: redacts all data-derived node/synapse names for safe demos and recordings
+  var STAGE_VIEW = /[?&]stage=1\b/.test(location.search);
   // Gil, 2026-10-08: the map should pop up in a box on the same page, not leave it. Inside a frame, ask the page
   // (it shows the popup and answers "marvin-map:expand-ack"); a page that doesn't answer gets full screen as before.
   function expandMap() {
@@ -390,6 +392,13 @@
     return work;
   }
   if (LAYOUT_WORK) { tree = prepareWorkTree(workTree, tree); synapses = workSynapses; }
+
+  // ── stage view redaction ─────────────────────────────────────────────
+  function displayName(node) {
+    // In stage view, all data-derived names are redacted; structural labels stay
+    if (!STAGE_VIEW) return node.name || node.id;
+    return "";
+  }
 
   // ── flatten + index ──────────────────────────────────────────────────
   var byId = {}, allNodes = [], branches = [], synapseDegree = {};
@@ -682,7 +691,7 @@
         sessions[sid] = { node: node.id, ts: ts };
       }
     }
-    trayItems.push({ id: node.id, label: (node.name || node.id) + (f ? " · " + f.split("/").pop() : ""), at: now });
+    trayItems.push({ id: node.id, file: f, at: now });
     if (trayItems.length > 5000) trayItems.splice(0, trayItems.length - 5000);
     trayDirty = true;
     return true;
@@ -1250,7 +1259,7 @@
       var b = document.createElement("button");
       b.className = "mono";
       b.setAttribute("data-dismiss", n.id);
-      b.textContent = "\u2715 " + (n.name || n.id) + " \u00b7 failed \u00b7 tap to dismiss";
+      b.textContent = "\u2715 " + displayName(n) + " \u00b7 failed \u00b7 tap to dismiss";
       b.addEventListener("click", function () { dismissWorker(n.id); buildTrayList(clockNow()); });
       trayList.appendChild(b);
     });
@@ -1258,7 +1267,9 @@
       var b = document.createElement("button");
       b.className = "mono";
       b.setAttribute("data-node", it.id);
-      b.textContent = it.label + " \u00b7 " + Math.max(0, Math.round((now - it.at) / 1000)) + "s ago";
+      var node = byId[it.id];
+      var label = displayName(node || { id: it.id }) + (!STAGE_VIEW && it.file ? " \u00b7 " + it.file.split("/").pop() : "");
+      b.textContent = label + " \u00b7 " + Math.max(0, Math.round((now - it.at) / 1000)) + "s ago";
       b.addEventListener("click", function () { focusOn(it.id); });
       trayList.appendChild(b);
     });
@@ -1350,24 +1361,11 @@
     return { sx: mx + nx * bow, sy: my + ny * bow };
   }
 
-  canvas.addEventListener("mousemove", function (ev) {
-    if (dragging) { tooltip.style.display = "none"; return; }
-    var rect = canvas.getBoundingClientRect();
-    var mx = ev.clientX - rect.left, my = ev.clientY - rect.top;
-    var pick = pickAt(mx, my);
-    hovered = pick.node; hoveredSynapse = pick.synapse;
-    canvas.style.cursor = EMBED && !MODAL && !isFullscreen() && !hovered && !hoveredSynapse && selected === null && openNodeId === null ? "zoom-in" : "";
-
+  function updateTooltipContent() {
     if (hovered) {
-      tooltip.style.display = "block";
-      tooltip.style.left = (mx + 16) + "px";
-      tooltip.style.top = (my + 12) + "px";
       var catInfo = CAT[hovered.cat];
       var syns = synapsesOf(hovered.id);
       var expandHint = hovered.expandable ? (hovered.expanded ? "click to collapse its forest" : "click to reveal its forest") : "";
-      // hovered.online is only set on Cross-Machine Network device nodes,
-      // pushed live by DesktopLive's tailscale poll (see setDeviceStatus) —
-      // undefined for every other node, so this is a no-op elsewhere.
       var liveStatus = hovered.online === undefined ? "" : (hovered.online ? "● online" : "○ offline");
       var readinessStatus = hovered.archived ? "archived" : (hovered.ready === false ? ("not ready — missing: " + hovered.readyNote) : "");
       var descText = [hovered.desc, liveStatus, readinessStatus].filter(Boolean).join(" — ");
@@ -1379,28 +1377,44 @@
         (expandHint ? '<div class="edges" style="border-top:none;padding-top:0;margin-top:2px;font-style:italic;"></div>' : "") +
         (openHint ? '<div class="edges" style="border-top:none;padding-top:0;margin-top:2px;font-style:italic;"></div>' : "");
       var parts = tooltip.querySelectorAll(".name, .cat, .desc, .edges");
-      tooltip.querySelector(".name").textContent = hovered.name || hovered.id;
+      tooltip.querySelector(".name").textContent = displayName(hovered);
       tooltip.querySelector(".cat").textContent = mode === "brain" ? catInfo.brain : catInfo.label;
-      if (hovered.plain) tooltip.querySelector(".plain").textContent = hovered.plain;
-      if (descText) tooltip.querySelector(".desc").textContent = descText;
+      if (hovered.plain && !STAGE_VIEW) tooltip.querySelector(".plain").textContent = hovered.plain;
+      if (descText && !STAGE_VIEW) tooltip.querySelector(".desc").textContent = descText;
       var edgeEls = tooltip.querySelectorAll(".edges");
       var idx = 0;
-      if (syns.length) {
+      if (syns.length && !STAGE_VIEW) {
         edgeEls[idx].textContent = syns.length + " synaptic connection" + (syns.length > 1 ? "s" : "") + " — click to trace";
         idx++;
       }
-      if (expandHint) edgeEls[idx].textContent = expandHint;
-      if (openHint) edgeEls[idx].textContent = openHint;
+      if (expandHint && !STAGE_VIEW) edgeEls[idx].textContent = expandHint;
+      if (openHint && !STAGE_VIEW) edgeEls[idx].textContent = openHint;
     } else if (hoveredSynapse) {
+      tooltip.innerHTML = '<div class="name mono"></div><div class="cat"></div><div class="desc"></div>';
+      var synA = byId[hoveredSynapse.a], synB = byId[hoveredSynapse.b];
+      var synAName = displayName(synA || { id: hoveredSynapse.a });
+      var synBName = displayName(synB || { id: hoveredSynapse.b });
+      var aLabel = synAName || (STAGE_VIEW ? "[node]" : hoveredSynapse.a);
+      var bLabel = synBName || (STAGE_VIEW ? "[node]" : hoveredSynapse.b);
+      tooltip.querySelector(".name").textContent = aLabel + " → " + bLabel;
+      tooltip.querySelector(".cat").textContent = synapseKind(hoveredSynapse).title;
+      tooltip.querySelector(".desc").textContent = STAGE_VIEW ? "" : hoveredSynapse.label;
+    }
+  }
+
+  canvas.addEventListener("mousemove", function (ev) {
+    if (dragging) { tooltip.style.display = "none"; return; }
+    var rect = canvas.getBoundingClientRect();
+    var mx = ev.clientX - rect.left, my = ev.clientY - rect.top;
+    var pick = pickAt(mx, my);
+    hovered = pick.node; hoveredSynapse = pick.synapse;
+    canvas.style.cursor = EMBED && !MODAL && !isFullscreen() && !hovered && !hoveredSynapse && selected === null && openNodeId === null ? "zoom-in" : "";
+
+    if (hovered || hoveredSynapse) {
       tooltip.style.display = "block";
       tooltip.style.left = (mx + 16) + "px";
       tooltip.style.top = (my + 12) + "px";
-      tooltip.innerHTML = '<div class="name mono"></div><div class="cat"></div><div class="desc"></div>';
-      // node NAMES, not ids: the public snapshot anonymises machines by name and keeps their ids
-      var synA = byId[hoveredSynapse.a], synB = byId[hoveredSynapse.b];
-      tooltip.querySelector(".name").textContent = ((synA && synA.name) || hoveredSynapse.a) + " → " + ((synB && synB.name) || hoveredSynapse.b);
-      tooltip.querySelector(".cat").textContent = synapseKind(hoveredSynapse).title;
-      tooltip.querySelector(".desc").textContent = hoveredSynapse.label;
+      updateTooltipContent();
     } else {
       tooltip.style.display = "none";
     }
@@ -1421,7 +1435,7 @@
       }
       // Select for synapse tracing
       selected = selected === hovered.id ? null : hovered.id;
-      if (selected) { selNote.classList.add("show"); document.getElementById("sel-name").textContent = selected; }
+      if (selected) { selNote.classList.add("show"); document.getElementById("sel-name").textContent = displayName(byId[selected] || { id: selected }); }
       else selNote.classList.remove("show");
     } else if (!hoveredSynapse) {
       var wasBusy = selected !== null || openNodeId !== null;
@@ -1459,7 +1473,7 @@
       var node = byId[openNodeId];
       if (node) {
         document.getElementById("code-layer-note").classList.add("show");
-        document.getElementById("code-name").textContent = node.name || node.id;
+        document.getElementById("code-name").textContent = displayName(node);
         // Show tests toggle only if code layer has test nodes
         var hasTests = node.code && node.code.tests && node.code.tests.length > 0;
         if (hasTests) {
@@ -1906,7 +1920,7 @@
     drawnLabels = [];
     ctx.textAlign = "center";
     cands.forEach(function (c) {
-      var nd = c.nd, p = c.p, text = nd.name || nd.id;
+      var nd = c.nd, p = c.p, text = displayName(nd);
       var size = Math.max(9, (c.alwaysLabel ? 11.5 : 10) * Math.min(1, c.depthT));
       ctx.font = (c.alwaysLabel || c.pulse > 0.1 ? "600 " : "400 ") + size + "px ui-monospace, 'SF Mono', Menlo, Consolas, monospace";
       var w = ctx.measureText(text).width;
@@ -1951,6 +1965,15 @@
     camera: function () { return { yaw: yaw, pitch: pitch, camDist: camDist }; },
     autoRotate: function () { return autoRotate; },
     setAutoRotate: function (v) { autoRotate = !!v; renderLegend(); },
+    setStageView: function (v) {
+      STAGE_VIEW = !!v;
+      // Refresh all visible text surfaces when stage view toggles
+      if (selected) document.getElementById("sel-name").textContent = displayName(byId[selected] || { id: selected });
+      if (openNodeId) document.getElementById("code-name").textContent = displayName(byId[openNodeId] || { id: openNodeId });
+      buildTrayList(clockNow());
+      if (hovered || hoveredSynapse) updateTooltipContent();
+    },
+    stageView: function () { return STAGE_VIEW; },
     level: function (id) { var t = clockNow(); return Math.max(brightness("n:" + id, t), brightness("c:" + id, t)); },
     region: function (id) { return brightness("r:" + id, clockNow()); },
     parentOf: function (id) { return byId[id] && byId[id].parent ? byId[id].parent.id : null; },

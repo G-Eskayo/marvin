@@ -119,3 +119,23 @@ test('a helper id on an activity line reaches the page, so the wallpaper lights 
   assert.deepStrictEqual(h.activityCalls([JSON.stringify({ skill: 'MARVIN', agent: 'a1', extra: 1 })]).flatMap(runOnPage),
     [['triggerActivity', { skill: 'MARVIN', agent: 'a1' }]])
 })
+
+test('stage view is set via stageViewCall with enabled boolean', () => {
+  assert.strictEqual(h.stageViewCall('{"enabled":true}'), 'if (window.__map && window.__map.setStageView) window.__map.setStageView(true);')
+  assert.strictEqual(h.stageViewCall('{"enabled":false}'), 'if (window.__map && window.__map.setStageView) window.__map.setStageView(false);')
+})
+
+test('stage view call rejects non-boolean enabled field or missing field', () => {
+  assert.strictEqual(h.stageViewCall('{"enabled":1}'), null)
+  assert.strictEqual(h.stageViewCall('{"enabled":"yes"}'), null)
+  assert.strictEqual(h.stageViewCall('{"other":true}'), null)
+  assert.strictEqual(h.stageViewCall('{'), null)
+  assert.strictEqual(h.stageViewCall(''), null)
+})
+
+test('stage view call runs and updates the page state', () => {
+  const got = []
+  const ctx = { window: { __map: { setStageView: (v) => got.push(v) } } }
+  vm.runInNewContext(h.stageViewCall('{"enabled":true}'), ctx)
+  assert.deepStrictEqual(got, [true])
+})

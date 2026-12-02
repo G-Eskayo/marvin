@@ -57,3 +57,12 @@ func treeCall(text: String) -> String? {
     let synStr = String(data: syn, encoding: .utf8) ?? "[]"
     return "if (window.updateTreeData) window.updateTreeData(\(treeStr), \(synStr), \(workStr));"
 }
+
+/// ~/.agents/brain-map/stage-view.json to `setStageView(bool)`, re-serialised so nothing can break out.
+/// nil when the file doesn't parse or has no `enabled` boolean field.
+func stageViewCall(text: String) -> String? {
+    guard let data = text.data(using: .utf8),
+          let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+          let enabled = obj["enabled"] as? NSNumber, CFGetTypeID(enabled) == CFBooleanGetTypeID() else { return nil }
+    return "if (window.__map && window.__map.setStageView) window.__map.setStageView(\(enabled.boolValue ? "true" : "false"));"
+}

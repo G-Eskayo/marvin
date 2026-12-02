@@ -94,4 +94,11 @@ function livenessCalls(status, registry, last) {
   return { calls, last: next }
 }
 
-module.exports = { call, newLines, linesAfter, activityCalls, demoCalls, treeCall, workCall, livenessCalls }
+// ~/.agents/brain-map/stage-view.json -> page's __map.setStageView, or null when it doesn't parse or has no enabled boolean.
+function stageViewCall(text) {
+  const o = parse(text)
+  if (!o || typeof o !== 'object' || typeof o.enabled !== 'boolean') return null
+  return `if (window.__map && window.__map.setStageView) window.__map.setStageView(${o.enabled});`
+}
+
+module.exports = { call, newLines, linesAfter, activityCalls, demoCalls, treeCall, workCall, livenessCalls, stageViewCall }

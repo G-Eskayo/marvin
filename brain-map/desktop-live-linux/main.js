@@ -16,6 +16,7 @@ const TREE = path.join(BRAIN, 'tree-data.json')
 const ACTIVITY = path.join(BRAIN, 'activity.jsonl')
 const DEMO = path.join(BRAIN, 'demo-events.jsonl')
 const WORK = path.join(BRAIN, 'work.json') // the Body and Work layout's workers (#854)
+const STAGE_VIEW = path.join(BRAIN, 'stage-view.json')
 const NETWORK = path.join(os.homedir(), '.claude', 'marvin-network.json')
 const LOG = path.join(os.homedir(), '.claude', 'logs', 'desktoplive.log')
 const STALL_MS = 60_000   // a page that stops drawing this long is reloaded (main.swift's liveness check, #176)
@@ -23,6 +24,7 @@ const STALL_MS = 60_000   // a page that stops drawing this long is reloaded (ma
 const windows = new Map()            // display id -> BrowserWindow
 let lastTreeMtime = 0
 let lastWorkMtime = 0
+let lastStageViewMtime = 0
 let activityLast = null
 let demoCount = 0
 let liveness = {}
@@ -67,7 +69,7 @@ function makeWindow(display) {
   try { setDesktopType(w) } catch (e) { log('xprop-failed', e.message); w.destroy(); throw e }   // never show it on top
   w.loadFile(PAGE, { query: { wallpaper: '1' } })
   w.once('ready-to-show', () => w.showInactive())
-  w.webContents.on('did-finish-load', () => { lastWorkMtime = 0 })   // a fresh page gets the current workers next tick
+  w.webContents.on('did-finish-load', () => { lastWorkMtime = 0; lastStageViewMtime = 0 })   // a fresh page gets the current workers and stage-view next tick
   w.webContents.on('render-process-gone', (_e, d) => { log('page-crash', d.reason); w.loadFile(PAGE, { query: { wallpaper: '1' } }) })
   w.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
   w.webContents.on('will-navigate', (e) => e.preventDefault())
@@ -103,6 +105,16 @@ function checkWork() {
   if (m === lastWorkMtime) return
   lastWorkMtime = m
   const js = h.workCall(read(WORK))
+  if (js) eachPage(js)
+}
+
+// stage-view.json is rewritten when stage view is toggled: push it when it changes.
+function checkStageView() {
+  let m = 0
+  try { m = fs.statSync(STAGE_VIEW).mtimeMs } catch { return }
+  if (m === lastStageViewMtime) return
+  lastStageViewMtime = m
+  const js = h.stageViewCall(read(STAGE_VIEW))
   if (js) eachPage(js)
 }
 
@@ -162,6 +174,7 @@ app.whenReady().then(() => {
   setInterval(checkTree, 30_000)
   setInterval(checkActivity, 2_000)
   setInterval(checkWork, 2_000)
+  setInterval(checkStageView, 2_000)
   setInterval(() => { demoCount = checkFile(DEMO, demoCount, h.demoCalls) }, 1_000)
   setInterval(checkDevices, 18_000)
   setTimeout(checkDevices, 3_000)

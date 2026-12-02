@@ -75,6 +75,7 @@ let activityURL = readAccessDir.appendingPathComponent("activity.jsonl")
 let demoEventsURL = readAccessDir.appendingPathComponent("demo-events.jsonl")
 let treeDataURL = readAccessDir.appendingPathComponent("tree-data.json")
 let workURL = readAccessDir.appendingPathComponent("work.json") // the Body and Work layout's workers (#854)
+let stageViewURL = readAccessDir.appendingPathComponent("stage-view.json")
 // Cross-Machine Network liveness — read directly rather than through a
 // generate.py regeneration cycle, so a disconnect shows up within one poll
 // interval instead of waiting for the next full graph rebuild (see ADR 0020).
@@ -94,6 +95,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate {
     var lastScreenSet = ""
     var lastMTime: Date?
     var lastWorkMTime: Date?
+    var lastStageViewMTime: Date?
     var reloadTimer: Timer?
     var activityTimer: Timer?
     var demoTimer: Timer?
@@ -134,6 +136,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate {
         activityTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
             self?.checkForActivity()
             self?.checkForWork()
+            self?.checkForStageView()
         }
         demoTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
             self?.checkForDemoEvents()
@@ -344,6 +347,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate {
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         eventLog.write("page-loaded", "screen", webView.window?.screen?.localizedName ?? "none")
         lastWorkMTime = nil
+        lastStageViewMTime = nil
     }
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
@@ -391,6 +395,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate {
         guard let m = m, m != lastWorkMTime else { return }
         lastWorkMTime = m
         guard let text = try? String(contentsOf: workURL, encoding: .utf8), let js = workCall(text: text) else { return }
+        for webView in webViews { webView.evaluateJavaScript(js, completionHandler: nil) }
+    }
+
+    func checkForStageView() {
+        let m = (try? FileManager.default.attributesOfItem(atPath: stageViewURL.path))?[.modificationDate] as? Date
+        guard let m = m, m != lastStageViewMTime else { return }
+        lastStageViewMTime = m
+        guard let text = try? String(contentsOf: stageViewURL, encoding: .utf8), let js = stageViewCall(text: text) else { return }
         for webView in webViews { webView.evaluateJavaScript(js, completionHandler: nil) }
     }
 

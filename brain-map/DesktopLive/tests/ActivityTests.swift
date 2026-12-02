@@ -51,5 +51,14 @@ check(tjs.hasPrefix(#"if (window.updateTreeData) window.updateTreeData({"id":"MA
 check(treeCall(text: #"{"tree":{},"synapses":[]}"#)?.hasSuffix(", null);") == true, "no work: null")
 check(treeCall(text: "{") == nil, "unparseable tree data: nil (the host reloads)")
 
+// Stage view tests
+check(stageViewCall(text: #"{"enabled":true}"#)?.contains("true") == true, "stage view enabled true")
+check(stageViewCall(text: #"{"enabled":false}"#)?.contains("false") == true, "stage view enabled false")
+check(stageViewCall(text: #"{"enabled":1}"#) == nil, "numeric 1 is not a boolean")
+check(stageViewCall(text: #"{"enabled":"yes"}"#) == nil, "string is not a boolean")
+check(stageViewCall(text: #"{"other":true}"#) == nil, "no enabled field")
+check(stageViewCall(text: "{") == nil, "unparseable stage view: nil")
+check(stageViewCall(text: #"{"enabled":true}"#)?.hasPrefix("if (window.__map && window.__map.setStageView)") == true, "stage view call structure")
+
 if failures > 0 { print("\(failures) failure(s)"); exit(1) }
 print("ActivityTests: all passed")
