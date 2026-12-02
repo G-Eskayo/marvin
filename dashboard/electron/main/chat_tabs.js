@@ -146,3 +146,25 @@ export function createChatSender({ isMainWindow, readChats, run = execFile } = {
     })
   }
 }
+
+// Focusing a chat (activate its pane and raise WezTerm): only the main dashboard window may ask, only for a chat
+// on this Mac the list says can be focused. The backend lib/session_work.py focus command re-checks everything.
+export function createChatFocuser({ isMainWindow, readChats, run = execFile } = {}) {
+  return async function focusChat(sender, id) {
+    if (!isMainWindow(sender)) return { ok: false, why: 'only the main dashboard window can focus a chat' }
+    if (typeof id !== 'string') return { ok: false, why: 'a focus needs a chat id' }
+    const { macs } = await readChats()
+    const chat = macs.filter((m) => m.here).flatMap((m) => m.chats).find((c) => c.id === id)
+    if (!chat) return { ok: false, why: 'that chat isn\'t open on this Mac' }
+    if (!chat.canFocus) return { ok: false, why: 'that chat can\'t be focused right now' }
+    return new Promise((resolve) => {
+      run(PY, [SESSION_WORK, 'chats', 'focus', id], { timeout: 8000, maxBuffer: MAX_BYTES }, (err, stdout) => {
+        try {
+          resolve(JSON.parse(String(stdout).trim().split('\n').pop()))
+        } catch {
+          resolve({ ok: false, why: String(err?.message || 'the focuser gave no answer').slice(0, 200) })
+        }
+      })
+    })
+  }
+}

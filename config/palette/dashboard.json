@@ -1,0 +1,70 @@
+{
+  "name": "Dashboard UI palette (sessions and state marks)",
+  "levels": {
+    "text": 4.5,
+    "large": 3.0,
+    "ui": 3.0
+  },
+  "pairs": [
+    {
+      "what": "working state mark (sky-400)",
+      "fg": "#38bdf8",
+      "bg": "#171717",
+      "level": "ui"
+    },
+    {
+      "what": "waiting state mark (amber-400)",
+      "fg": "#fbbf24",
+      "bg": "#171717",
+      "level": "ui"
+    },
+    {
+      "what": "your-turn state mark (neutral-300)",
+      "fg": "#d4d4d4",
+      "bg": "#171717",
+      "level": "ui"
+    },
+    {
+      "what": "done state mark (emerald-400)",
+      "fg": "#34d399",
+      "bg": "#171717",
+      "level": "ui"
+    },
+    {
+      "what": "unknown state mark (neutral-500)",
+      "fg": "#737373",
+      "bg": "#171717",
+      "level": "ui"
+    },
+    {
+      "what": "intro text (neutral-400)",
+      "fg": "#a3a3a3",
+      "bg": "#171717",
+      "level": "text"
+    },
+    {
+      "what": "primary text (neutral-100)",
+      "fg": "#f5f5f5",
+      "bg": "#171717",
+      "level": "text"
+    },
+    {
+      "what": "secondary text (neutral-400)",
+      "fg": "#a3a3a3",
+      "bg": "#171717",
+      "level": "text"
+    },
+    {
+      "what": "button text on neutral-700",
+      "fg": "#ffffff",
+      "bg": "#404040",
+      "level": "text"
+    },
+    {
+      "what": "title text (neutral-300)",
+      "fg": "#d4d4d4",
+      "bg": "#171717",
+      "level": "text"
+    }
+  ]
+}

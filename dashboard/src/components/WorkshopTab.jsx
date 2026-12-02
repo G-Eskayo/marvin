@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { buildNow, durationText, stripFor } from '../lib/next_step.js'
 import { itemTarget, targetKey } from '../lib/workshop_item.js'
 import WorkshopItem from './WorkshopItem.jsx'
+import SessionsPanel from './SessionsPanel.jsx'
 import { NOW_TOPICS, SHOWN_ROWS, loadSaved, readEvents, patchSectionState, readSectionState, readSources, save, shownRows, writeSectionState } from '../lib/workshop_feed.js'
 
 // Workshop (ADR 0080, #862): the merge of Activity and MR Review. Only its Now view is built; Projects, Shipped and
@@ -262,9 +263,10 @@ export function WorkshopNow({ feed, onOpen, now = Date.now(), store = storageOf(
     <div>
       {stale && (
         <p className="mt-4 rounded-md border border-amber-900/60 bg-amber-950/30 px-3 py-2 text-xs text-amber-300" data-testid="as-of">
-          Can’t read {feed.failed.join(', ')} right now: showing the last known list{asOf ? `, as of ${asOf}` : ''}.
+          {"Cannot read " + feed.failed.join(", ") + " right now: showing the last known list" + (asOf ? ", as of " + asOf : "") + "."}
         </p>
       )}
+      <SessionsPanel />
       {stuck.length > 0 && (
         <Section id="stuck" ui={ui} title="Stuck" aside="nobody’s move, or over its limit (I5)" testid="now-stuck">
           <Box tone="stuck">{long(stuck, 'stuck')}</Box>

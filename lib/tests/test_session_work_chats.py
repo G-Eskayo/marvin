@@ -382,3 +382,39 @@ def test_the_json_list_says_whether_wezterm_runs_at_all(store, monkeypatch, caps
     monkeypatch.setattr(sw, "wezterm_running", lambda: False)
     assert sw.main(["chats", "--json"]) == 0
     assert json.loads(capsys.readouterr().out) == {"chats": [], "wezterm": False}
+
+
+# ── chats focus ────────────────────────────────────────────────────────────────
+
+def test_chats_focus_unknown_id_returns_error(store, monkeypatch, capsys):
+    monkeypatch.setattr(sw, "list_chats", lambda: [chat()])
+    assert sw.main(["chats", "focus", "unknown_id"]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["ok"] is False and "not found" in out["why"]
+
+
+def test_chats_focus_wezterm_error_is_handled(store, monkeypatch, capsys):
+    def failing_focus(c):
+        raise Exception("WeztermError: pane not found")
+    monkeypatch.setattr(sw, "list_chats", lambda: [chat()])
+    monkeypatch.setattr("marvin_session.focus_chat", failing_focus)
+    assert sw.main(["chats", "focus", chat()["id"]]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["ok"] is False and "WeztermError" in out["why"]
+
+
+def test_chats_focus_happy_path_calls_focus_chat_with_the_right_record(store, monkeypatch, capsys):
+    called = []
+    def mock_focus(c):
+        called.append(c)
+    c = chat()
+    monkeypatch.setattr(sw, "list_chats", lambda: [c])
+    monkeypatch.setattr("marvin_session.focus_chat", mock_focus)
+    assert sw.main(["chats", "focus", c["id"]]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["ok"] is True and called[0]["pane"] == c["pane"]
+
+
+def chat() -> dict:
+    return dict(id="1234567890abcdef", mac="macbook-pro", pane=16, ticket=1060, repo="G-Eskayo/marvin",
+                socket=SOCK, tty="ttys004", state="working", title="✳ chat")

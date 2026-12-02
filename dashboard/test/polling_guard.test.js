@@ -19,6 +19,7 @@ export const ALLOWLIST = {
   'src/components/ActivityBanner.jsx': { interval: [1, 'backstop 60 s over the local health snapshot file; no network'] },
   'src/components/ChatHelpers.jsx': { interval: [1, 'the other Mac has no push channel (its webhook GET /helpers, 30 s, cached 10 s); this Mac is the agents trigger'] },
   'src/components/DeviceColumns.jsx': { interval: [1, 'remote machines have no push channel (ssh status, 15 s, cached 8 s in devices.js)'] },
+  'src/components/SessionsPanel.jsx': { interval: [1, 'backstop 30 s over chat-tabs trigger; LAN-unreachable remote Macs fall back to ETag caching'] },
   'src/components/DispatchStatusBadge.jsx': { interval: [1, TODO_558] },
   'src/components/HealthDashboard.jsx': { interval: [2, 'backstops: agents list behind the agents trigger, view over the local health snapshot (60 s each)'] },
   // #568 replaced the 2 s mergeState loop with the mr:mergeEvent push (one read on mount).

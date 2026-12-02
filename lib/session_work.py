@@ -631,6 +631,21 @@ def main(argv: list[str]) -> int:
             pass
         return 0
     if argv[:1] == ["chats"]:
+        if len(argv) >= 3 and argv[1] == "focus":
+            chat_id = argv[2]
+            chats = list_chats()
+            chat = next((c for c in chats if c.get("id") == chat_id), None)
+            if not chat:
+                print(json.dumps({"ok": False, "why": "chat not found on this Mac"}))
+                return 0
+            try:
+                sys.path.insert(0, str(Path(__file__).resolve().parent))
+                import marvin_session
+                marvin_session.focus_chat(chat)
+                print(json.dumps({"ok": True}))
+            except Exception as e:  # noqa: BLE001
+                print(json.dumps({"ok": False, "why": str(e)[:200]}))
+            return 0
         chats = list_chats()
         if "--json" in argv:   # "wezterm": is any WezTerm GUI running here, so an empty list is never ambiguous
             print(json.dumps({"chats": chats, "wezterm": wezterm_running()}))

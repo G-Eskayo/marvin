@@ -158,3 +158,43 @@ describe('sending into a chat (marvin#1067)', async () => {
     expect((await send(MAIN, { id: ID, text: 'x' })).ok).toBe(false)
   })
 })
+
+describe('focusing a chat (activate pane and raise WezTerm)', async () => {
+  const { createChatFocuser } = await import('../electron/main/chat_tabs.js')
+  const MAIN = { id: 'main' }
+  const SHOW = { id: 'show-window' }
+  const ID = 'a'.repeat(16)
+  const macs = (over = {}) => async () => ({ macs: [
+    { id: 'this-mac', here: true, status: 'ok', chats: [{ id: ID, pane: 16, canFocus: true, ...over }] },
+    { id: 'mini', here: false, status: 'ok', chats: [{ id: 'b'.repeat(16), pane: 3, canFocus: false }] }
+  ] })
+  const fakeRun = (answer, seen) => (cmd, args, opts, cb) => {
+    seen.args = args
+    setTimeout(() => cb(null, answer), 0)
+  }
+
+  it('the main window can focus a chat on this Mac', async () => {
+    const seen = {}
+    const focus = createChatFocuser({ isMainWindow: (s) => s === MAIN, readChats: macs(), run: fakeRun('{"ok": true}', seen) })
+    expect(await focus(MAIN, ID)).toEqual({ ok: true })
+    expect(seen.args[2]).toBe('focus')
+    expect(seen.args[3]).toBe(ID)
+  })
+
+  it('any other window is refused before anything runs', async () => {
+    const focus = createChatFocuser({ isMainWindow: (s) => s === MAIN, readChats: macs(), run: () => { throw new Error('must not run') } })
+    expect((await focus(SHOW, ID)).ok).toBe(false)
+  })
+
+  it('the other Mac, an unknown id and a chat that can\'t be focused are refused', async () => {
+    const focus = createChatFocuser({ isMainWindow: () => true, readChats: macs({ canFocus: false }), run: () => { throw new Error('must not run') } })
+    expect((await focus(MAIN, 'b'.repeat(16))).ok).toBe(false)
+    expect((await focus(MAIN, 'nope')).ok).toBe(false)
+    expect((await focus(MAIN, ID)).ok).toBe(false)
+  })
+
+  it('malformed requests (non-string id) are refused', async () => {
+    const focus = createChatFocuser({ isMainWindow: () => true, readChats: macs(), run: () => { throw new Error('must not run') } })
+    for (const id of [null, undefined, 5, {}]) expect((await focus(MAIN, id)).ok).toBe(false)
+  })
+})
