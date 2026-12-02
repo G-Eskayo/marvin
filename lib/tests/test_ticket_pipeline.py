@@ -54,6 +54,14 @@ def _parallel_dispatch_off_unless_a_test_says_otherwise(monkeypatch):
     monkeypatch.setattr(tp.dispatch_concurrency, "load", lambda path=None: json.loads(json.dumps(tp.dispatch_concurrency.DEFAULTS)))
 
 
+@pytest.fixture(autouse=True)
+def _clear_github_feed_cache():
+    """github_feed._pending is a module-level dict; clear it between tests for isolation."""
+    import github_feed
+    yield
+    github_feed._pending.clear()
+
+
 def _issue(number, created, labels=(), title="a ticket", body=""):
     return {"number": number, "title": title, "createdAt": created, "body": body,
             "labels": [{"name": l} for l in labels]}

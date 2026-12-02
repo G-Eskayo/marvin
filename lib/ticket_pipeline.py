@@ -132,6 +132,14 @@ def _rate_deferred(proc) -> bool:
 
 def _open_issues(repo: str = REPO) -> list[dict] | None:
     """Every open ticket in `repo`, in one call (None when GitHub can't be read, with the reason in _UNREADABLE)."""
+    import github_feed
+    try:
+        issues = github_feed.open_issues(repo)
+        _UNREADABLE.pop(repo, None)
+        return issues
+    except github_feed.FeedError as e:
+        print(f"{LOG_PREFIX} feed unavailable for {repo}: {e}", file=sys.stderr)
+
     waited = 0
     for attempt in range(LIST_RETRIES + 1):
         proc = subprocess.run(

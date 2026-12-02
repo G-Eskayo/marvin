@@ -1,14 +1,20 @@
 import { readFileSync, statSync } from 'fs'
 import { homedir } from 'os'
 import { join } from 'path'
+import { primaryHostTailscaleName, isPrimaryHost, resolveDeviceId } from './device_identity.js'
 
 // marvin#954: mac-mini-2012 holds no secrets (ADR 0069), so its dashboard never calls GitHub. The M4 Mini's webhook
 // server writes what GitHub says (each registered repo's open PRs and board data) to github-feed.json
 // (webhook-server/github_feed_writer.js); the box copies it over the observer key every 2 minutes, beside the Mini's
 // health-status.json (config/mac-mini-2012/marvin-observer-feed.sh), and this module answers from that copy.
 //
+// Three-tier read strategy (marvin#1223):
+// 1. Local: ~/.claude/logs/github-feed.json if fresh
+// 2. Peer: /copy/github-feed on primary host's webhook server over Tailscale (port 7878)
+// 3. Fallback: direct gh call (not in this module; handled by caller)
+//
 // Feed shape (times are ms since the epoch, on the Mini's clock):
-//   { version: 1, host, alive_at, repos: { "owner/name": { prs: { at, value: [...] }, board: { at, value: {...} } } } }
+//   { version: 1, host, hardware_uuid, alive_at, tolerance_s, repos: { "owner/name": { prs: { at, value: [...] }, board: { at, value: {...} } } } }
 // alive_at is the Mini's change watch saying "I looked at GitHub and nothing changed", so a quiet repo with an old
 // `at` is still current; when alive_at stops moving, the Mini isn't answering.
 
@@ -17,6 +23,7 @@ export const FEED_PATH = join(homedir(), '.claude', 'logs', FEED_NAME)
 // Older than this (either the box's copy or the Mini's last look at GitHub) = the Mini isn't answering. The copy runs
 // every 2 min and the Mini's watch every 20 s, so 10 min is several missed rounds, not one slow one.
 export const STALE_MS = 10 * 60_000
+export const FEED_TOLERANCE_MS = 60_000  // 60 seconds, matching Python feed-tolerance decision
 
 // Errors from here say where the data comes from and never use words that read as "sign in again" (pr_fetch_status.js
 // maps /auth|credentials|401/ to "GitHub sign-in expired", which is the message this replaces).
@@ -52,6 +59,35 @@ export function readNetworkRegistry(path = join(homedir(), '.claude', 'marvin-ne
 
 const isObj = (v) => v && typeof v === 'object' && !Array.isArray(v)
 
+// Try reading from the peer (primary host) via /copy/github-feed endpoint. Returns { feed, peerAt, problem } or null on error.
+async function readPeerFeed(primaryHostname) {
+  if (!primaryHostname) return null
+  try {
+    const url = `http://${primaryHostname}:7878/copy/github-feed`
+    const res = await Promise.race([
+      fetch(url, { timeout: 5000 }),
+      new Promise((_, reject) => setTimeout(() => reject(new Error('timeout')), 5000))
+    ])
+    if (!res.ok) return null
+    const text = await res.text()
+    const feed = JSON.parse(text)
+    if (!isObj(feed) || !isObj(feed.repos)) return null
+    return { feed, peerAt: Date.now(), problem: null }
+  } catch {
+    return null
+  }
+}
+
+// Check if a feed entry is stale (older than tolerance). Returns true if stale or missing times.
+function isFeedStale(feed, toleranceMs = FEED_TOLERANCE_MS) {
+  if (!feed) return true
+  const tolerance = feed.tolerance_s ? feed.tolerance_s * 1000 : toleranceMs
+  const now = Date.now()
+  const aliveAt = Number(feed.alive_at) || 0
+  const age = Math.max(0, now - aliveAt)
+  return age > tolerance
+}
+
 // The feed, or why there is none. `copiedAt` is the copy's mtime on this machine's clock. Never throws.
 export function readFeed(path = FEED_PATH, { read = (p) => readFileSync(p, 'utf-8'), mtime = (p) => statSync(p).mtimeMs } = {}) {
   let text
@@ -67,6 +103,10 @@ export function readFeed(path = FEED_PATH, { read = (p) => readFileSync(p, 'utf-
     return { feed: null, copiedAt: null, problem: 'unreadable' }
   }
   if (!isObj(feed) || !isObj(feed.repos)) return { feed: null, copiedAt: null, problem: 'unreadable' }
+
+  // Check if stale using the feed's own tolerance or the default
+  if (isFeedStale(feed)) return { feed: null, copiedAt: null, problem: 'stale' }
+
   let copiedAt = null
   try {
     copiedAt = mtime(path)
@@ -104,11 +144,13 @@ export function feedStatus(got, now = Date.now()) {
 const LIGHT = ['number', 'title', 'url']
 
 // The box's answers. Reads the copy at most once per change of its mtime (O(size of the feed) per change, O(1) else).
-export function createFeedSource({ path = FEED_PATH, now = Date.now, read, mtime } = {}) {
+// Three-tier strategy (marvin#954, marvin#1223): local → peer (via peerFeed param) → (caller falls back to direct gh)
+export function createFeedSource({ path = FEED_PATH, now = Date.now, read, mtime, peerFeed = null } = {}) {
   const opts = { ...(read && { read }), ...(mtime && { mtime }) }
   const stat = mtime || ((p) => statSync(p).mtimeMs)
   let cache = null
   let cacheKey = null
+
   const current = () => {
     let key
     try {
@@ -117,10 +159,19 @@ export function createFeedSource({ path = FEED_PATH, now = Date.now, read, mtime
       key = 'none'
     }
     if (cache && key === cacheKey && key !== 'none') return cache
+
+    // Try local first
     cache = readFeed(path, opts)
     cacheKey = key
+
+    // Fall back to peer copy if provided and local is missing/stale
+    if (!cache.feed && peerFeed) {
+      cache = { feed: peerFeed, copiedAt: null, problem: null }
+    }
+
     return cache
   }
+
   const entry = (repo, kind) => {
     const got = current()
     if (!got.feed) throw new FeedError(feedStatus(got, now()).text)
@@ -128,6 +179,7 @@ export function createFeedSource({ path = FEED_PATH, now = Date.now, read, mtime
     if (!isObj(e) || e.value == null) throw new FeedError(`${repo} isn't in the Mini's GitHub feed yet.`)
     return e
   }
+
   return {
     // `gh pr list --json ...` as the Mini read it; the light form is the same list cut to number, title, url.
     openPrs(repo, { light = false } = {}) {

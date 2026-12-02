@@ -27,7 +27,8 @@ function setup(opts = {}) {
   let t = 1_800_000_000_000
   const g = fakeGh(opts)
   const logs = []
-  const w = createGithubFeedWriter({ path, repos: () => opts.repos || [REPO], gh: g.gh, host: 'mac-mini-1', now: () => t, log: (m) => logs.push(m) })
+  const isoTime = new Date(t).toISOString()
+  const w = createGithubFeedWriter({ path, repos: () => opts.repos || [REPO], gh: g.gh, host: 'mac-mini-1', hardware_uuid: 'test-uuid-123', generated_at: isoTime, now: () => t, log: (m) => logs.push(m) })
   return { dir, path, w, g, logs, tick: (ms) => { t += ms }, now: () => t }
 }
 
@@ -41,6 +42,17 @@ describe('github feed writer (the Mini side of marvin#954)', () => {
     expect(src.board(REPO).prs).toEqual([{ number: 1, title: 'PR 1', url: `https://github.com/${REPO}/pull/1`, isDraft: false, body: 'b', files: [], state: 'OPEN' }])
     // the board's PR list came from the full list: one pr list call, not two
     expect(s.g.calls.filter((c) => c.startsWith('pr list'))).toHaveLength(1)
+  })
+
+  it('the feed includes envelope fields (hardware_uuid, generated_at, tolerance_s)', async () => {
+    const s = setup()
+    await s.w.refresh(REPO)
+    const data = JSON.parse(readFileSync(s.path, 'utf-8'))
+    expect(data).toHaveProperty('hardware_uuid', 'test-uuid-123')
+    expect(data).toHaveProperty('generated_at')
+    expect(data).toHaveProperty('tolerance_s', 60)
+    expect(data).toHaveProperty('host', 'mac-mini-1')
+    expect(data).toHaveProperty('alive_at')
   })
 
   it('the file is private (600) and holds only gh output: no token, even one in the environment', async () => {

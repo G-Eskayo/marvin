@@ -11,6 +11,7 @@ import { copyRoute, COPY_NAMES } from '../webhook-server/copy_route.js'
 const dir = mkdtempSync(join(tmpdir(), 'copy-'))
 const paths = Object.fromEntries(COPY_NAMES.map((n) => [n, join(dir, `${n}.json`)]))
 writeFileSync(paths['health-status'], JSON.stringify({ host: 'mac-mini-1', generated_at: '2026-11-10T12:00:00Z', tolerance_s: 1200, checks: [] }))
+writeFileSync(paths['github-feed'], JSON.stringify({ host: 'mac-mini-1', hardware_uuid: 'abc', generated_at: '2026-11-10T12:00:00Z', tolerance_s: 60, alive_at: '2026-11-10T12:00:00Z', repos: { 'G-Eskayo/marvin': { prs: { at: 1731232800000, value: [] }, board: { at: 1731232800000, value: { issues: [], prs: [] } } } } }))
 
 function call({ method = 'GET', url, ip = '100.101.1.2', maxBytes } = {}) {
   const res = { status: null, headers: null, body: null, writeHead(s, h) { this.status = s; this.headers = h; return this }, end(b) { this.body = b; return this } }
@@ -64,6 +65,17 @@ describe('GET /copy/<name>', () => {
   it('an oversized file is refused (413), not streamed', () => {
     writeFileSync(paths['boards-registry'], JSON.stringify({ boards: [], pad: 'x'.repeat(5000) }))
     expect(call({ url: '/copy/boards-registry', maxBytes: 1000 }).status).toBe(413)
+  })
+
+  it('serves github-feed with the same schema rules as other copies', () => {
+    const r = call({ url: '/copy/github-feed' })
+    expect(r.handled).toBe(true)
+    expect(r.status).toBe(200)
+    const data = JSON.parse(r.body)
+    expect(data).toHaveProperty('host')
+    expect(data).toHaveProperty('hardware_uuid')
+    expect(data).toHaveProperty('tolerance_s')
+    expect(data).toHaveProperty('repos')
   })
 
   it('leaves every other URL to the other routes', () => {

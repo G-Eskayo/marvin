@@ -209,6 +209,20 @@ def remote_macs() -> dict:
     return {k: v for k, v in remote_devices().items() if v.get("os", "macos") == "macos"}
 
 
+def primary_device_id() -> str:
+    """The registry id of the primary automation host ('mac-mini-1'), identified by kind='desktop'."""
+    for device_id, info in _load_registry().items():
+        if info.get("kind") == "desktop":
+            return device_id
+    return ""
+
+
+def is_primary_host() -> bool:
+    """True when this machine is the primary (desktop-kind in the registry)."""
+    my_id = registry_id()
+    return bool(my_id and _load_registry().get(my_id, {}).get("kind") == "desktop")
+
+
 if __name__ == "__main__":
     profile = build_profile()
     PROFILE_PATH.parent.mkdir(parents=True, exist_ok=True)

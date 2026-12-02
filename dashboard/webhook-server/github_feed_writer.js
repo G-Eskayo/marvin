@@ -18,8 +18,8 @@ import { fetchBoardData } from '../electron/main/boards.js'
 const ALIVE_EVERY_MS = 60_000
 const BOARD_PR_FIELDS = ['number', 'title', 'url', 'isDraft', 'body', 'files']
 
-export function emptyFeed(host) {
-  return { version: 1, host: host || null, alive_at: null, repos: {} }
+export function emptyFeed(host, { hardware_uuid = null, generated_at = null, tolerance_s = 60 } = {}) {
+  return { version: 1, host: host || null, hardware_uuid, generated_at, alive_at: null, tolerance_s, repos: {} }
 }
 
 export function createGithubFeedWriter({
@@ -27,6 +27,8 @@ export function createGithubFeedWriter({
   repos,
   gh,
   host = null,
+  hardware_uuid = null,
+  generated_at = null,
   now = Date.now,
   read = (p) => readFileSync(p, 'utf-8'),
   write = atomicWrite,
@@ -35,9 +37,9 @@ export function createGithubFeedWriter({
   let feed = (() => {
     try {
       const f = JSON.parse(read(path))
-      return f && typeof f === 'object' && f.repos && typeof f.repos === 'object' && !Array.isArray(f.repos) ? { ...emptyFeed(host), ...f, host } : emptyFeed(host)
+      return f && typeof f === 'object' && f.repos && typeof f.repos === 'object' && !Array.isArray(f.repos) ? { ...emptyFeed(host, { hardware_uuid, generated_at }), ...f, host } : emptyFeed(host, { hardware_uuid, generated_at })
     } catch {
-      return emptyFeed(host)
+      return emptyFeed(host, { hardware_uuid, generated_at })
     }
   })()
   let lastAliveWrite = 0

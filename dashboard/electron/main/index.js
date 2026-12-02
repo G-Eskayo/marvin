@@ -197,7 +197,7 @@ const loopsView = createLoops({ execFile: execFileAsync, renew: (account) => acc
 // so nothing on it can end in gh's login prompt. Decided once at startup: the registry changes rarely and a rebuild
 // relaunches the app.
 const pullOnly = isPullOnlyNode({ deviceId: resolveDeviceId(), registry: readNetworkRegistry() })
-const githubFeed = pullOnly ? createFeedSource() : null
+const githubFeed = createFeedSource()
 // Every `gh` this process runs, as its stdout.
 const ghOut = pullOnly ? feedOnlyGh : async (args, opts) => (await execFileAsync('gh', args, opts)).stdout
 

@@ -1,0 +1,9 @@
+1. Add flat stamp fields to `github_feed_writer.js`'s `emptyFeed`/`save()`; extend `copy_route.js`'s `COPY_NAMES`/`COPY_PATHS` with `github-feed`; extend its existing parametrized allow-list test.
+2. Add `lib/machine_profile.py::primary_device_id()`/`is_primary_host()`.
+3. Write `lib/github_feed.py`: `read_feed(repo)` (local → peer-via-`peer_care` → one coalesced, logged fallback per Decision `feed-fallback-persist`), `open_issues(repo)`, `open_prs(repo)`, freshness via `stamped.from_data` per Decision `feed-tolerance`.
+4. Wire `lib/ticket_pipeline.py::_open_issues()` and `lib/ticket_queue.py::_fetch_open` through the feed, with the existing direct-call path kept as fallback; verify `rework_status.py` needs no changes.
+5. Wire `boards.js`/`mr_repos.js`/`needs_you.js` and `index.js`'s read gate to try `createFeedSource()` first on every Mac (not only pull-only), falling back to direct `gh` on a miss; add a regression test that the pull-only box's behavior is an unaffected strict superset.
+6. Add the per-caller rolling-window tracking and `over_budget` log field to `bin/gh` per the chosen `caller-budget-rule`; extend `lib/github_usage.py`'s aggregation to surface it as a Health row.
+7. Write all tests listed above (`lib/tests/test_github_feed.py`, `lib/tests/test_gh_gate.py` additions, `dashboard/test/copy_route.test.js`/`github_feed_writer.test.js` additions).
+8. Run the real before/after measurement the ticket's verification step requires: watch `~/.claude/logs/gh-calls.jsonl` on both Macs for 30 minutes, confirm under 500 calls and 0 secondary-limit refusals over a normal working hour.
+9. Update `CONTEXT.md`'s #1223/#954 sections and `bin/gh`'s docstring per Design point 8.

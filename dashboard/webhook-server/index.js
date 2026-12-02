@@ -514,11 +514,23 @@ server.listen(PORT, () => {
   // marvin#954: mac-mini-2012 holds no GitHub credential (ADR 0069); the primary writes what it sees for the box to
   // copy over its read-only observer key (github_feed_writer.js). Driven by this watch, never by a timer of its own.
   const feedOn = process.env.MARVIN_GITHUB_FEED ? process.env.MARVIN_GITHUB_FEED === '1' : isPrimaryHost()
+  function getHardwareUuid() {
+    try {
+      const { execFileSync } = require('child_process')
+      const out = execFileSync('/usr/sbin/ioreg', ['-d2', '-c', 'IOPlatformExpertDevice'], { encoding: 'utf-8' })
+      const line = out.split('\n').find(l => l.includes('IOPlatformUUID'))
+      return line ? line.split('"')[3] : null
+    } catch {
+      return null
+    }
+  }
   const githubFeed = feedOn
     ? createGithubFeedWriter({
         repos: () => readRegistry().map((b) => b.repo),
         gh: async (args) => (await promisify(execFile)('gh', args, { maxBuffer: 50 * 1024 * 1024 })).stdout,
-        host: machineId
+        host: machineId,
+        hardware_uuid: getHardwareUuid(),
+        generated_at: new Date().toISOString()
       })
     : null
   if (githubFeed) {
