@@ -106,3 +106,28 @@ def test_memory_dir_falls_back_to_claude_codes_own_default_when_the_setting_is_m
     claude = _settings(tmp_path, monkeypatch, body)
     home = str(tmp_path / "home")
     assert host_os.memory_dir() == claude / "projects" / home.replace("/", "-") / "memory"
+
+
+def test_low_priority_cmd_uses_taskpolicy_on_macos(monkeypatch):
+    """Case 7: taskpolicy -b prefix when taskpolicy is present."""
+    monkeypatch.setattr(host_os.os, "access", lambda p, m: p == host_os.TASKPOLICY_BIN)
+    result = host_os.low_priority_cmd(["pytest", "-q"])
+    assert result == ["taskpolicy", "-b", "pytest", "-q"]
+
+
+def test_low_priority_cmd_uses_nice_when_taskpolicy_unavailable(monkeypatch):
+    """Case 8: nice -n 10 prefix when only nice is available."""
+    def mock_access(p, m):
+        return p == "/usr/bin/nice"
+    monkeypatch.setattr(host_os.os, "access", mock_access)
+    monkeypatch.setattr(host_os, "_nice_bin", lambda: "/usr/bin/nice")
+    result = host_os.low_priority_cmd(["pytest", "-q"])
+    assert result == ["/usr/bin/nice", "-n", "10", "pytest", "-q"]
+
+
+def test_low_priority_cmd_returns_unchanged_when_no_tools_available(monkeypatch):
+    """Case 9: command unchanged when neither taskpolicy nor nice is available."""
+    monkeypatch.setattr(host_os.os, "access", lambda p, m: False)
+    monkeypatch.setattr(host_os, "_nice_bin", lambda: None)
+    result = host_os.low_priority_cmd(["pytest", "-q"])
+    assert result == ["pytest", "-q"]

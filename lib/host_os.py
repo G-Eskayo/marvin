@@ -50,6 +50,25 @@ def lsof_bin() -> str | None:
     return next((p for p in LSOF_CANDIDATES if os.access(p, os.X_OK)), None) or shutil.which("lsof")
 
 
+TASKPOLICY_BIN = "/usr/bin/taskpolicy"
+NICE_CANDIDATES = ["/usr/bin/nice", "/bin/nice"]
+
+
+def _nice_bin() -> str | None:
+    """Absolute path to nice, or None. Used for lower-priority execution on systems without taskpolicy."""
+    return next((p for p in NICE_CANDIDATES if os.access(p, os.X_OK)), None) or shutil.which("nice")
+
+
+def low_priority_cmd(cmd: list[str]) -> list[str]:
+    """Wrap cmd with taskpolicy (macOS) or nice (macOS/Linux) to lower its priority, or return unchanged if unavailable."""
+    if os.access(TASKPOLICY_BIN, os.X_OK):
+        return ["taskpolicy", "-b"] + cmd
+    nice = _nice_bin()
+    if nice:
+        return [nice, "-n", "10"] + cmd
+    return cmd
+
+
 def memory_dir(home: Path | None = None) -> Path:
     """MARVIN's memory folder on this machine.
 

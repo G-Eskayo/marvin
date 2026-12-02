@@ -365,3 +365,74 @@ def test_dispatch_hands_ignore_busy_to_the_machine_check(monkeypatch):
     assert not td.dispatch("true", target="macbook-pro-1", mode="async", ignore_busy=True).ok
     assert not td.dispatch("true", target="macbook-pro-1", mode="async").ok
     assert seen == [True, False]
+
+
+# ── _run_remote SSH retry on connection timeout (cases 12-15) ────────────────────────────────────────────────────
+
+def test_run_remote_retries_on_returncode_255_connection_failure(monkeypatch):
+    """Case 12: first attempt fails with 255, retry attempt succeeds."""
+    import subprocess as sp
+    import task_dispatch as td
+    calls = []
+
+    def fake_run(cmd, **kw):
+        calls.append(list(cmd))
+        if len(calls) == 1:
+            return sp.CompletedProcess(cmd, 255, "", "ssh: connect to host box.ts port 22: Connection refused")
+        return sp.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setattr(td.subprocess, "run", fake_run)
+    result = td._run_remote("box.ts", "echo test", "sync", 300, "box-id")
+    assert result.ok is True
+    assert len(calls) == 3  # write fails (255), retry write succeeds, then run command
+    assert "ConnectTimeout=20" in calls[1]  # retry has longer timeout
+
+
+def test_run_remote_first_attempt_non_255_error_no_retry(monkeypatch):
+    """Case 13: first attempt fails with non-255 error, no retry."""
+    import subprocess as sp
+    import task_dispatch as td
+    calls = []
+
+    def fake_run(cmd, **kw):
+        calls.append(list(cmd))
+        return sp.CompletedProcess(cmd, 1, "", "permission denied")
+
+    monkeypatch.setattr(td.subprocess, "run", fake_run)
+    result = td._run_remote("box.ts", "echo test", "sync", 300, "box-id")
+    assert result.ok is False
+    assert result.unreachable is False
+    assert len(calls) == 1
+
+
+def test_run_remote_retry_also_fails_still_reports_unreachable_on_255(monkeypatch):
+    """Case 14: both attempts fail with 255, unreachable is true."""
+    import subprocess as sp
+    import task_dispatch as td
+    calls = []
+
+    def fake_run(cmd, **kw):
+        calls.append(list(cmd))
+        return sp.CompletedProcess(cmd, 255, "", "ssh: connect to host box.ts port 22: Connection refused")
+
+    monkeypatch.setattr(td.subprocess, "run", fake_run)
+    result = td._run_remote("box.ts", "echo test", "sync", 300, "box-id")
+    assert result.ok is False
+    assert result.unreachable is True
+    assert len(calls) == 2
+
+
+def test_run_remote_first_attempt_succeeds_no_retry(monkeypatch):
+    """Case 15: first attempt succeeds, no retry needed."""
+    import subprocess as sp
+    import task_dispatch as td
+    calls = []
+
+    def fake_run(cmd, **kw):
+        calls.append(list(cmd))
+        return sp.CompletedProcess(cmd, 0, "output", "")
+
+    monkeypatch.setattr(td.subprocess, "run", fake_run)
+    result = td._run_remote("box.ts", "echo test", "sync", 300, "box-id")
+    assert result.ok is True
+    assert len(calls) == 2  # write succeeds, then run command succeeds

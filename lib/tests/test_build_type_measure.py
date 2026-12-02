@@ -597,3 +597,24 @@ def test_paired_vitest_runs_on_the_untouched_tree_and_after_the_change(marvin_li
     assert [s for s in seen if s[1] == "vitest"] == [(marvin_like, "vitest")] * 2
     assert pm.paired_baseline()["vitest_passed"]["value"] == 10 and current["vitest_passed"]["value"] == 12
     assert pm.paired_baseline()["tests_passed"]["value"] == 12 and current["tests_passed"]["value"] == 14
+
+
+def test_parallel_args_uses_live_concurrency_count(monkeypatch):
+    """Case 2: parallel_args passes concurrent to workers when dispatch_concurrency is available."""
+    import sys
+
+    class FakeDispatchConcurrency:
+        @staticmethod
+        def slots_in_use():
+            return [1, 2]  # 2 concurrent slots
+
+    workers_calls = []
+    def fake_workers(free_bytes=None, cores=None, per_worker=None, reserve=None, concurrent=1):
+        workers_calls.append({"concurrent": concurrent})
+        return 2
+
+    sys.modules["dispatch_concurrency"] = FakeDispatchConcurrency
+    args = btm.parallel_args({}, True, workers=fake_workers)
+    assert args == ["-n", "2"]
+    assert workers_calls[-1]["concurrent"] == 2
+    sys.modules.pop("dispatch_concurrency", None)

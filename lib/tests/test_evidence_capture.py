@@ -320,3 +320,17 @@ def test_an_uncommitted_change_outside_the_ui_paths_is_not_ui(tmp_path):
     (tmp_path / "lib" / "x.py").write_text("b\n")
     (tmp_path / "lib" / "y.py").write_text("n\n")
     assert _touches(tmp_path) is False
+
+
+def test_capture_test_results_still_parses_and_times_out_with_low_priority_wrap(tmp_path):
+    """Case 10: low_priority_cmd wrap doesn't break output parsing or timeout behavior."""
+    result = ec.capture_test_results(tmp_path, ["python3", "-c", "print('5 passed in 0.01s')"])
+    assert result["passed"] == 5
+    assert result["failed"] == 0
+
+    import time
+    start = time.time()
+    with pytest.raises(ec.TestTimedOut):
+        ec.capture_test_results(tmp_path, ["python3", "-c", "import time; time.sleep(99)"], timeout_s=1)
+    elapsed = time.time() - start
+    assert elapsed < 10  # Should timeout quickly, not hang

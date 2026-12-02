@@ -538,8 +538,18 @@ def _run_remote(host: str, script: str, mode: str, timeout: int, device_id: str,
             input=script, capture_output=True, text=True, timeout=10,
         )
         if write_proc.returncode != 0:
-            return DispatchResult(ok=False, device_id=device_id, unreachable=write_proc.returncode == 255,
-                                  error=f"failed to write script to {host}: {write_proc.stderr[:300]}")
+            if write_proc.returncode == 255:
+                retry_opts = ["-o", "ConnectTimeout=20", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=accept-new"]
+                write_proc = subprocess.run(
+                    ["ssh", *retry_opts, host, f"cat > {remote_path} && chmod +x {remote_path}"],
+                    input=script, capture_output=True, text=True, timeout=10,
+                )
+                if write_proc.returncode != 0:
+                    return DispatchResult(ok=False, device_id=device_id, unreachable=write_proc.returncode == 255,
+                                          error=f"failed to write script to {host}: {write_proc.stderr[:300]}")
+            else:
+                return DispatchResult(ok=False, device_id=device_id, unreachable=write_proc.returncode == 255,
+                                      error=f"failed to write script to {host}: {write_proc.stderr[:300]}")
 
         if mode == "async":
             subprocess.run(

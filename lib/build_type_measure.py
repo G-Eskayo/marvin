@@ -93,8 +93,20 @@ def parallel_args(env: dict | None = None, have_xdist: bool | None = None, worke
     n = env.get("MARVIN_TEST_WORKERS", "")
     if not (n.isdigit() and int(n) > 0):
         try:
-            import test_slot
-            n = str((workers or test_slot.workers)())
+            if workers:
+                import inspect
+                sig = inspect.signature(workers)
+                if "concurrent" in sig.parameters:
+                    import dispatch_concurrency
+                    concurrent = max(1, len(dispatch_concurrency.slots_in_use()))
+                    n = str(workers(concurrent=concurrent))
+                else:
+                    n = str(workers())
+            else:
+                import test_slot
+                import dispatch_concurrency
+                concurrent = max(1, len(dispatch_concurrency.slots_in_use()))
+                n = str(test_slot.workers(concurrent=concurrent))
         except Exception:  # noqa: BLE001 - an unreadable count still runs in parallel, never serially by accident
             n = "auto"
     return ["-n", n]

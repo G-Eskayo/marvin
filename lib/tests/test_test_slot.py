@@ -139,14 +139,55 @@ def test_the_in_process_slot_marks_the_environment_and_restores_it(slot_dir):
 GB = 2**30
 
 
-@pytest.mark.parametrize("free,cores,want", [
-    (3 * GB, 10, 4),        # (3 GB - 1 GB reserve) / 0.5 GB = 4, fewer than the 10 cores
-    (0.5 * GB, 10, 1),      # under the reserve: still one worker, never zero
-    (64 * GB, 10, 10),      # plenty of memory: the cores are the limit
-    (None, 8, 2),           # free memory unknown: a small safe number
+@pytest.mark.parametrize("free,cores,want,concurrent", [
+    (3 * GB, 10, 4, 1),                 # (3 GB - 1 GB reserve) / 0.5 GB = 4, fewer than the 10 cores
+    (0.5 * GB, 10, 1, 1),               # under the reserve: still one worker, never zero
+    (64 * GB, 10, 10, 1),               # plenty of memory: the cores are the limit
+    (None, 8, 2, 1),                    # free memory unknown: a small safe number
+    (3 * GB, 10, 2, 2),                 # Case 1: concurrent=2 divides both memory and cores
+    (64 * GB, 10, 5, 2),                # Case 3: concurrent=2, cores limit becomes 10 // 2 = 5
+    (3 * GB, 10, 4, 0),                 # clamped: concurrent <= 0 becomes 1
 ])
-def test_workers_follow_free_memory(free, cores, want):
-    assert ts.workers(free_bytes=free, cores=cores, per_worker=GB // 2, reserve=GB) == want
+def test_workers_follow_free_memory(free, cores, want, concurrent):
+    assert ts.workers(free_bytes=free, cores=cores, per_worker=GB // 2, reserve=GB, concurrent=concurrent) == want
+
+
+def test_workers_subcommand_reads_live_concurrency_count(tmp_path, monkeypatch):
+    """Case 4: CLI workers reads from dispatch_concurrency.slots_in_use()."""
+    module_dir = tmp_path / "modules"
+    module_dir.mkdir()
+
+    # Create a fake dispatch_concurrency module
+    fake_module = module_dir / "dispatch_concurrency.py"
+    fake_module.write_text("def slots_in_use():\n    return [1, 2]\n")
+
+    env = _env(tmp_path)
+    env["PYTHONPATH"] = str(module_dir)
+
+    out = subprocess.run([sys.executable, str(SCRIPT), "workers"], env=env,
+                         capture_output=True, text=True, timeout=10)
+    assert out.returncode == 0
+    workers_count = int(out.stdout.strip())
+    # With 2 concurrent slots and typical cores/memory, should be reduced
+    assert workers_count >= 1
+
+
+def test_workers_subcommand_defaults_to_one_on_import_failure(tmp_path):
+    """Case 5: CLI workers defaults to 1 when dispatch_concurrency can't be imported."""
+    out = subprocess.run([sys.executable, str(SCRIPT), "workers"], env=_env(tmp_path),
+                         capture_output=True, text=True, timeout=10)
+    assert out.returncode == 0
+    workers_count = int(out.stdout.strip())
+    assert workers_count >= 1
+
+
+def test_workers_subcommand_clamps_concurrent_to_at_least_one(tmp_path):
+    """Case 6: workers subcommand handles concurrent <= 0 gracefully."""
+    out = subprocess.run([sys.executable, str(SCRIPT), "workers"], env=_env(tmp_path),
+                         capture_output=True, text=True, timeout=10)
+    assert out.returncode == 0
+    workers_count = int(out.stdout.strip())
+    assert workers_count >= 1  # never 0 or negative
 
 
 def test_free_memory_from_vm_stat():

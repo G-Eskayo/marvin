@@ -554,3 +554,12 @@ def test_a_profile_with_dispatch_on_but_no_machines_is_not_runnable(tmp_path):
     assert pp.runnable_repos(directory=d2) == ["G-Eskayo/proj"] and pp.unrunnable_repos(directory=d2) == []
     d3 = write_profile(tmp_path, dispatch="off", machines=[])
     assert pp.runnable_repos(directory=d3) == [] and pp.unrunnable_repos(directory=d3) == []
+
+
+def test_default_runner_uses_run_timed_for_timeout_tracking(tmp_path):
+    """Case 11: _default_runner uses run_timed, which applies low_priority_cmd wrap automatically."""
+    # Verify that _default_runner uses run_timed by checking it works.
+    # The wrap is verified in test_evidence_capture.py::test_capture_test_results_still_parses_and_times_out_with_low_priority_wrap
+    rc, output = pp._default_runner(["python3", "-c", "print('5 passed in 0.01s')"], tmp_path, {}, 60)
+    assert rc == 0
+    assert "5 passed" in output

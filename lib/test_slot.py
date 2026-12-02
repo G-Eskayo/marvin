@@ -184,10 +184,12 @@ def free_memory() -> int | None:
 
 
 def workers(free_bytes: int | None = -1, cores: int | None = None, per_worker: int | None = None,
-            reserve: int = RESERVE) -> int:
+            reserve: int = RESERVE, concurrent: int = 1) -> int:
     """How many test workers fit: (free - reserve) / per worker, at least 1, at most the cores. Unknown free memory
-    gives a small safe number."""
+    gives a small safe number. When concurrent > 1, divides the available capacity by that factor (e.g. for parallel
+    dispatch)."""
     cores = cores or os.cpu_count() or 1
+    concurrent = max(1, concurrent)
     if per_worker is None:
         try:
             per_worker = int(os.environ.get(WORKER_MB_ENV, "")) * 2**20
@@ -195,8 +197,8 @@ def workers(free_bytes: int | None = -1, cores: int | None = None, per_worker: i
             per_worker = PER_WORKER
     free_bytes = free_memory() if free_bytes == -1 else free_bytes
     if free_bytes is None:
-        return min(UNKNOWN_WORKERS, cores)
-    return max(1, min(cores, int((free_bytes - reserve) // per_worker)))
+        return max(1, min(UNKNOWN_WORKERS // concurrent, cores // concurrent))
+    return max(1, min(cores // concurrent, int((free_bytes - reserve) // per_worker // concurrent)))
 
 
 # ── which runs take the slot ─────────────────────────────────────────────────────────────────────────────────────
@@ -246,7 +248,13 @@ def main(argv: list[str] | None = None) -> int:
             sys.stdin.read()   # until the webhook closes the pipe or dies
         return 0
     if a.cmd == "workers":
-        print(workers())
+        concurrent = 1
+        try:
+            import dispatch_concurrency
+            concurrent = max(1, len(dispatch_concurrency.slots_in_use()))
+        except Exception:
+            pass
+        print(workers(concurrent=concurrent))
         return 0
     print(json.dumps({"holder": holder(), "merge_pending": merge_pending()}))
     return 0
