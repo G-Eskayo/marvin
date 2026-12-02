@@ -3,6 +3,7 @@
 from __future__ import annotations
 from datetime import date
 from pathlib import Path
+import os
 import sys
 import pytest
 
@@ -540,3 +541,347 @@ class TestCorrelatedParameter:
         assert result is not None
         # Verify load_correlated_from_chroma was NOT called (empty list is falsy but provided)
         assert len(chroma_called) == 0
+
+
+class TestBackendEscalation:
+    """Test backend selection and escalation behavior."""
+
+    def test_ollama_succeeds_passes_quality_gate(self, tmp_path, monkeypatch):
+        """Ollama succeeds, passes quality gate → ships as-is; no escalation."""
+        import research_digest
+
+        cache_dir = tmp_path / "research-feed"
+        digest_dir = tmp_path / "research-digest"
+        monkeypatch.setattr("research_digest.CACHE_DIR", cache_dir)
+        monkeypatch.setattr("research_digest.DIGEST_DIR", digest_dir)
+
+        monkeypatch.setattr("research_digest.load_today_cache",
+                           lambda: [{"title": "item1", "url": "http://example.com", "source": "test"}])
+        monkeypatch.setattr("research_digest.load_correlated_from_chroma", lambda: [])
+        monkeypatch.setenv("COLONY_SYNTH_BACKEND", "ollama")
+
+        # Mock Ollama to succeed
+        def mock_synthesize_ollama(prompt):
+            return "# Research Digest\n\nValid content."
+        monkeypatch.setattr("research_digest._synthesize_ollama", mock_synthesize_ollama)
+
+        # Mock verify to return passing (not risky)
+        def mock_verify(text, **kwargs):
+            return {"risky": False, "score": 0.1}
+        monkeypatch.setattr("research_digest.verify", mock_verify)
+
+        def mock_get_tau(loop_name):
+            return 0.5
+        monkeypatch.setattr("research_digest.get_tau", mock_get_tau)
+
+        # Mock pass_or_quarantine to track if called
+        quarantine_calls = []
+        def mock_quarantine(text, **kwargs):
+            quarantine_calls.append(text)
+            return True
+        monkeypatch.setattr("research_digest.quarantine", mock_quarantine)
+
+        result = research_digest.generate()
+
+        # Quarantine was not called (not risky, so no recording needed)
+        assert len(quarantine_calls) == 0
+        # Digest was written
+        assert result is not None
+
+    def test_ollama_scores_risky_claude_escalation_passes(self, tmp_path, monkeypatch):
+        """Ollama scores risky, Claude escalation succeeds and passes → Claude's text ships, no quarantine entry."""
+        import research_digest
+
+        cache_dir = tmp_path / "research-feed"
+        digest_dir = tmp_path / "research-digest"
+        monkeypatch.setattr("research_digest.CACHE_DIR", cache_dir)
+        monkeypatch.setattr("research_digest.DIGEST_DIR", digest_dir)
+
+        monkeypatch.setattr("research_digest.load_today_cache",
+                           lambda: [{"title": "item1", "url": "http://example.com", "source": "test"}])
+        monkeypatch.setattr("research_digest.load_correlated_from_chroma", lambda: [])
+        monkeypatch.setenv("COLONY_SYNTH_BACKEND", "ollama")
+
+        ollama_text = "# Ollama Digest\n\nRisky content."
+        claude_text = "# Claude Digest\n\nSafe content."
+
+        def mock_synthesize_ollama(prompt):
+            return ollama_text
+        monkeypatch.setattr("research_digest._synthesize_ollama", mock_synthesize_ollama)
+
+        def mock_run_claude(prompt):
+            return claude_text
+        monkeypatch.setattr("research_digest._run_claude_synthesis", mock_run_claude)
+
+        # Mock verify: Ollama is risky, Claude is not
+        verify_calls = []
+        def mock_verify(text, **kwargs):
+            verify_calls.append(text)
+            if text == ollama_text:
+                return {"risky": True, "score": 0.7}
+            elif text == claude_text:
+                return {"risky": False, "score": 0.2}
+            return {"risky": False, "score": 0.0}
+        monkeypatch.setattr("research_digest.verify", mock_verify)
+
+        def mock_get_tau(loop_name):
+            return 0.5
+        monkeypatch.setattr("research_digest.get_tau", mock_get_tau)
+
+        quarantine_calls = []
+        def mock_quarantine(text, **kwargs):
+            quarantine_calls.append(text)
+            return True
+        monkeypatch.setattr("research_digest.quarantine", mock_quarantine)
+
+        result = research_digest.generate()
+
+        # Verify was called twice (Ollama text, then Claude text after escalation)
+        assert len(verify_calls) == 2
+        assert verify_calls[0] == ollama_text
+        assert verify_calls[1] == claude_text
+
+        # Quarantine was NOT called (Claude text passed, so no need to record)
+        assert len(quarantine_calls) == 0
+
+        # Digest was written with Claude's text
+        assert result is not None
+        content = result.read_text()
+        assert "Claude Digest" in content
+
+    def test_ollama_scores_risky_claude_also_scores_risky(self, tmp_path, monkeypatch):
+        """Ollama scores risky, Claude escalation also scores risky → one quarantine entry for Claude's text."""
+        import research_digest
+
+        cache_dir = tmp_path / "research-feed"
+        digest_dir = tmp_path / "research-digest"
+        monkeypatch.setattr("research_digest.CACHE_DIR", cache_dir)
+        monkeypatch.setattr("research_digest.DIGEST_DIR", digest_dir)
+
+        monkeypatch.setattr("research_digest.load_today_cache",
+                           lambda: [{"title": "item1", "url": "http://example.com", "source": "test"}])
+        monkeypatch.setattr("research_digest.load_correlated_from_chroma", lambda: [])
+        monkeypatch.setenv("COLONY_SYNTH_BACKEND", "ollama")
+
+        ollama_text = "# Ollama Digest\n\nRisky content."
+        claude_text = "# Claude Digest\n\nAlso risky content."
+
+        def mock_synthesize_ollama(prompt):
+            return ollama_text
+        monkeypatch.setattr("research_digest._synthesize_ollama", mock_synthesize_ollama)
+
+        def mock_run_claude(prompt):
+            return claude_text
+        monkeypatch.setattr("research_digest._run_claude_synthesis", mock_run_claude)
+
+        # Both are risky
+        def mock_verify(text, **kwargs):
+            return {"risky": True, "score": 0.8}
+        monkeypatch.setattr("research_digest.verify", mock_verify)
+
+        def mock_get_tau(loop_name):
+            return 0.5
+        monkeypatch.setattr("research_digest.get_tau", mock_get_tau)
+
+        quarantine_calls = []
+        def mock_quarantine(text, **kwargs):
+            quarantine_calls.append(text)
+            return True
+        monkeypatch.setattr("research_digest.quarantine", mock_quarantine)
+
+        result = research_digest.generate()
+
+        # Exactly one quarantine call for Claude's text
+        assert len(quarantine_calls) == 1
+        assert claude_text in quarantine_calls[0]
+        # Ollama's text was never recorded (superseded by Claude)
+
+    def test_ollama_fails_outright_escalates_to_claude(self, tmp_path, monkeypatch):
+        """Ollama fails (empty text), escalates to Claude which succeeds → Claude's digest ships, no quarantine."""
+        import research_digest
+
+        cache_dir = tmp_path / "research-feed"
+        digest_dir = tmp_path / "research-digest"
+        monkeypatch.setattr("research_digest.CACHE_DIR", cache_dir)
+        monkeypatch.setattr("research_digest.DIGEST_DIR", digest_dir)
+
+        monkeypatch.setattr("research_digest.load_today_cache",
+                           lambda: [{"title": "item1", "url": "http://example.com", "source": "test"}])
+        monkeypatch.setattr("research_digest.load_correlated_from_chroma", lambda: [])
+        monkeypatch.setenv("COLONY_SYNTH_BACKEND", "ollama")
+
+        claude_text = "# Claude Digest\n\nValid content from escalation."
+
+        # Ollama raises exception
+        def mock_synthesize_ollama(prompt):
+            raise Exception("Ollama daemon not running")
+        monkeypatch.setattr("research_digest._synthesize_ollama", mock_synthesize_ollama)
+
+        # Claude succeeds
+        def mock_run_claude(prompt):
+            return claude_text
+        monkeypatch.setattr("research_digest._run_claude_synthesis", mock_run_claude)
+
+        def mock_verify(text, **kwargs):
+            return {"risky": False, "score": 0.1}
+        monkeypatch.setattr("research_digest.verify", mock_verify)
+
+        def mock_get_tau(loop_name):
+            return 0.5
+        monkeypatch.setattr("research_digest.get_tau", mock_get_tau)
+
+        quarantine_calls = []
+        def mock_quarantine(text, **kwargs):
+            quarantine_calls.append(text)
+            return True
+        monkeypatch.setattr("research_digest.quarantine", mock_quarantine)
+
+        result = research_digest.generate()
+
+        # No quarantine (Claude succeeded)
+        assert len(quarantine_calls) == 0
+        # Digest written with Claude's content
+        assert result is not None
+
+    def test_both_backends_fail_notifies_once_returns_none(self, tmp_path, monkeypatch):
+        """Both Ollama and Claude fail → notify once, return None, no quarantine."""
+        import research_digest
+
+        cache_dir = tmp_path / "research-feed"
+        digest_dir = tmp_path / "research-digest"
+        monkeypatch.setattr("research_digest.CACHE_DIR", cache_dir)
+        monkeypatch.setattr("research_digest.DIGEST_DIR", digest_dir)
+
+        monkeypatch.setattr("research_digest.load_today_cache",
+                           lambda: [{"title": "item1", "url": "http://example.com", "source": "test"}])
+        monkeypatch.setattr("research_digest.load_correlated_from_chroma", lambda: [])
+        monkeypatch.setenv("COLONY_SYNTH_BACKEND", "ollama")
+
+        # Both fail
+        def mock_synthesize_ollama(prompt):
+            raise Exception("Ollama failed")
+        monkeypatch.setattr("research_digest._synthesize_ollama", mock_synthesize_ollama)
+
+        def mock_run_claude(prompt):
+            raise Exception("Claude failed")
+        monkeypatch.setattr("research_digest._run_claude_synthesis", mock_run_claude)
+
+        notify_calls = []
+        def mock_notify(title, msg, **kwargs):
+            notify_calls.append((title, msg))
+        monkeypatch.setattr("research_digest.notify", mock_notify)
+
+        result = research_digest.generate()
+
+        # Notify called exactly once
+        assert len(notify_calls) == 1
+        assert "research-colony failed" in notify_calls[0][0]
+        # Return None
+        assert result is None
+
+    def test_explicit_claude_backend_no_escalation(self, tmp_path, monkeypatch):
+        """Explicit COLONY_SYNTH_BACKEND=claude: no escalation attempted."""
+        import research_digest
+
+        cache_dir = tmp_path / "research-feed"
+        digest_dir = tmp_path / "research-digest"
+        monkeypatch.setattr("research_digest.CACHE_DIR", cache_dir)
+        monkeypatch.setattr("research_digest.DIGEST_DIR", digest_dir)
+        monkeypatch.setenv("COLONY_SYNTH_BACKEND", "claude")
+
+        monkeypatch.setattr("research_digest.load_today_cache",
+                           lambda: [{"title": "item1", "url": "http://example.com", "source": "test"}])
+        monkeypatch.setattr("research_digest.load_correlated_from_chroma", lambda: [])
+
+        # Ollama should not be called
+        ollama_called = []
+        def mock_synthesize_ollama(prompt):
+            ollama_called.append(True)
+            raise Exception("Ollama should not be called")
+        monkeypatch.setattr("research_digest._synthesize_ollama", mock_synthesize_ollama)
+
+        def mock_run_claude(prompt):
+            return "# Claude Digest"
+        monkeypatch.setattr("research_digest._run_claude_synthesis", mock_run_claude)
+
+        def mock_verify(text, **kwargs):
+            return {"risky": True, "score": 0.8}
+        monkeypatch.setattr("research_digest.verify", mock_verify)
+
+        def mock_get_tau(loop_name):
+            return 0.5
+        monkeypatch.setattr("research_digest.get_tau", mock_get_tau)
+
+        quarantine_calls = []
+        def mock_quarantine(text, **kwargs):
+            quarantine_calls.append(text)
+            return True
+        monkeypatch.setattr("research_digest.quarantine", mock_quarantine)
+
+        result = research_digest.generate()
+
+        # Ollama was not called
+        assert len(ollama_called) == 0
+        # Quarantine was called (Claude is risky, no escalation path)
+        assert len(quarantine_calls) == 1
+
+    def test_run_colony_sets_backend_default(self, tmp_path, monkeypatch):
+        """run_colony.main() sets COLONY_SYNTH_BACKEND=ollama before calling generate()."""
+        import run_colony
+
+        # Clear the env var if set
+        monkeypatch.delenv("COLONY_SYNTH_BACKEND", raising=False)
+
+        # Mock should_run to allow the run
+        def mock_should_run(*args, **kwargs):
+            return brief_fallback.Decision(True, "proceed")
+        monkeypatch.setattr("run_colony.brief_fallback.should_run", mock_should_run)
+
+        # Mock steps
+        monkeypatch.setattr("run_colony.source_monitor.main", lambda: 0)
+        monkeypatch.setattr("run_colony.correlate.correlate", lambda: [])
+
+        # Track the env var value at the time generate is called
+        env_at_generate_call = []
+        def mock_generate(correlated=None):
+            env_at_generate_call.append(os.environ.get("COLONY_SYNTH_BACKEND"))
+            fake_path = tmp_path / "digest.md"
+            fake_path.write_text("test")
+            return fake_path
+        monkeypatch.setattr("run_colony.research_digest.generate", mock_generate)
+
+        result = run_colony.main()
+
+        # generate was called with backend set to ollama
+        assert len(env_at_generate_call) == 1
+        assert env_at_generate_call[0] == "ollama"
+
+    def test_run_colony_respects_explicit_backend_override(self, tmp_path, monkeypatch):
+        """If COLONY_SYNTH_BACKEND already set, run_colony.main() does not override it."""
+        import run_colony
+
+        monkeypatch.setenv("COLONY_SYNTH_BACKEND", "claude")
+
+        # Mock should_run to allow the run
+        def mock_should_run(*args, **kwargs):
+            return brief_fallback.Decision(True, "proceed")
+        monkeypatch.setattr("run_colony.brief_fallback.should_run", mock_should_run)
+
+        # Mock steps
+        monkeypatch.setattr("run_colony.source_monitor.main", lambda: 0)
+        monkeypatch.setattr("run_colony.correlate.correlate", lambda: [])
+
+        # Track the env var value at the time generate is called
+        env_at_generate_call = []
+        def mock_generate(correlated=None):
+            env_at_generate_call.append(os.environ.get("COLONY_SYNTH_BACKEND"))
+            fake_path = tmp_path / "digest.md"
+            fake_path.write_text("test")
+            return fake_path
+        monkeypatch.setattr("run_colony.research_digest.generate", mock_generate)
+
+        result = run_colony.main()
+
+        # generate was called with backend still claude (not overridden)
+        assert len(env_at_generate_call) == 1
+        assert env_at_generate_call[0] == "claude"

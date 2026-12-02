@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Orchestrate the research colony: fetch → correlate → digest."""
+import os
 import sys
 from datetime import date
 from pathlib import Path
@@ -33,6 +34,7 @@ def main() -> int:
     correlated = correlate.correlate()
 
     print("[colony] === digest generator ===", file=sys.stderr)
+    os.environ.setdefault("COLONY_SYNTH_BACKEND", "ollama")
     out = research_digest.generate(correlated=correlated)
 
     if out:

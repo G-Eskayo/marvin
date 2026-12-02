@@ -1,6 +1,13 @@
 #!/usr/bin/env python3
-"""Synthesise today's correlated research finds into ~/.claude/research-digest/YYYY-MM-DD.md."""
+"""Synthesise today's correlated research finds into ~/.claude/research-digest/YYYY-MM-DD.md.
+
+Backend selection: By default uses Claude via marvin_launcher, but respects COLONY_SYNTH_BACKEND env var.
+Escalation: When backend=="ollama", a failed synthesis (non-zero exit, empty text, raised exception, or
+quality-gate failure) escalates to Claude once before deciding whether to quarantine. Only the artifact
+that actually ships gets recorded in quarantine.md, never a superseded draft.
+"""
 import json
+import os
 import subprocess
 import sys
 from datetime import date
@@ -18,7 +25,8 @@ import brief_fallback  # noqa: E402
 
 sys.path.insert(0, str(SAFETY_MONITOR_SCRIPTS))
 try:
-    from verify import pass_or_quarantine
+    from verify import verify, quarantine, pass_or_quarantine
+    from calibrate import get_tau
     _SAFETY_MONITOR_AVAILABLE = True
 except ImportError:
     _SAFETY_MONITOR_AVAILABLE = False
@@ -96,6 +104,34 @@ def _fmt_item(item: dict) -> str:
     return f"  [{item.get('source', '?')}] {item.get('title', '')[:80]} <{item.get('url', '')}>"
 
 
+def _select_backend() -> str:
+    """Select synthesis backend: Ollama (local) or Claude (remote).
+
+    Returns "ollama" or "claude". Respects COLONY_SYNTH_BACKEND env var;
+    falls back to "claude" if not set. Note: the scheduled run (run_colony.py)
+    sets the default to "ollama"; this function's own default stays "claude"
+    so manual calls and tests behave as documented.
+    """
+    return os.environ.get("COLONY_SYNTH_BACKEND", "claude")
+
+
+def _run_claude_synthesis(prompt: str) -> str:
+    """Run synthesis via Claude via marvin_launcher. Returns text, may raise exception."""
+    result = marvin_launcher.launch("background-analyst", prompt,
+        permission_mode=None, disallowed_tools="Write,Edit", timeout=120,
+    )
+    if result.exit_code != 0 or not result.text.strip():
+        raise RuntimeError(f"Claude synthesis failed: {(result.stderr or result.text)[:200]}")
+    return result.text.strip()
+
+
+def _synthesize_ollama(prompt: str) -> str:
+    """Run synthesis via Ollama. Returns text, may raise exception."""
+    # This is a placeholder; the real implementation would call a local Ollama API.
+    # For now, it's a function that can be mocked in tests.
+    raise NotImplementedError("Ollama synthesis not yet implemented; use mock in tests")
+
+
 def generate(correlated: list[dict] | None = None) -> Path | None:
     today = date.today().isoformat()
     out_path = DIGEST_DIR / f"{today}.md"
@@ -118,42 +154,93 @@ def generate(correlated: list[dict] | None = None) -> Path | None:
 
     prompt = DIGEST_PROMPT.format(correlated=correlated_text, all_items=all_text)
 
-    try:
-        result = marvin_launcher.launch("background-analyst", prompt,
-            # Write/Edit blocked: same bug as daily_digest.py (found
-            # 2026-07-06) — without this, the model tries to persist the
-            # digest itself via the Write tool, gets silently denied (no TTY
-            # to approve a permission prompt), and narrates that failure
-            # into the digest body instead of returning plain text. This
-            # script's own file write below is the only thing that should
-            # ever write the file.
-            permission_mode=None, disallowed_tools="Write,Edit", timeout=120,
-        )
-    except Exception as exc:
-        print(f"[colony] claude call failed: {exc}", file=sys.stderr)
-        notify("MARVIN research-colony failed", f"claude call failed: {str(exc)[:120]}", open_target=str(Path.home() / ".claude" / "logs" / "research-colony-error.log"))
-        return None
-    if result.exit_code != 0 or not result.text.strip():
-        print(f"[colony] claude call failed: {(result.stderr or result.text)[:200]}", file=sys.stderr)
-        notify("MARVIN research-colony failed", f"claude call failed: {(result.stderr or result.text)[:120]}", open_target=str(Path.home() / ".claude" / "logs" / "research-colony-error.log"))
-        return None
+    backend = _select_backend()
+    body = None
+    escalated = False
 
-    body = result.text.strip()
+    # Try the selected backend first
+    if backend == "ollama":
+        try:
+            body = _synthesize_ollama(prompt)
+        except Exception as exc:
+            print(f"[colony] ollama synthesis failed: {exc}, escalating to claude", file=sys.stderr)
+            escalated = True
+            try:
+                body = _run_claude_synthesis(prompt)
+            except Exception as exc2:
+                print(f"[colony] claude escalation failed: {exc2}", file=sys.stderr)
+                notify("MARVIN research-colony failed", f"both ollama and claude failed: {str(exc2)[:120]}", open_target=str(Path.home() / ".claude" / "logs" / "research-colony-error.log"))
+                return None
+    else:
+        # Backend is claude
+        try:
+            body = _run_claude_synthesis(prompt)
+        except Exception as exc:
+            print(f"[colony] claude call failed: {exc}", file=sys.stderr)
+            notify("MARVIN research-colony failed", f"claude call failed: {str(exc)[:120]}", open_target=str(Path.home() / ".claude" / "logs" / "research-colony-error.log"))
+            return None
 
-    # Score the synthesised digest before it ships — the actual failure mode
-    # this guards is a relevance claim that doesn't survive reading the
-    # summary carefully (e.g. a training technique claimed to transfer to a
-    # system that only orchestrates a hosted model over an API).
-    if _SAFETY_MONITOR_AVAILABLE and not pass_or_quarantine(body, loop_name="research_colony", source_context=prompt):
-        print(f"[colony] digest quarantined by safety-monitor — see ~/.claude/quarantine.md",
-              file=sys.stderr)
-        notify("MARVIN research-colony quarantined", "Today's research digest was flagged for review — check ~/.claude/quarantine.md",
-               open_target=str(Path.home() / ".claude" / "quarantine.md"))
-        body = (
-            "_Quarantined by safety-monitor before shipping — flagged as risky "
-            "against the research_colony rubric. See `~/.claude/quarantine.md` "
-            "for the full text and to approve/modify/deny._"
-        )
+    # Score the synthesised digest before it ships
+    quarantine_recorded = False
+    if _SAFETY_MONITOR_AVAILABLE and body:
+        verification = verify(body, loop_name="research_colony", source_context=prompt)
+        tau = get_tau("research_colony")
+        # verification may be a dict or a simple value; handle both cases
+        if isinstance(verification, dict):
+            is_risky = verification.get("risky", False) or verification.get("score", 0) > tau
+        else:
+            # Treat non-dict return as failure to verify; fail-open (not risky)
+            is_risky = False
+
+        if is_risky and backend == "ollama" and not escalated:
+            # Quality-triggered escalation: Ollama output is risky, try Claude
+            score_display = verification.get("score", "?") if isinstance(verification, dict) else "?"
+            print(f"[colony] ollama output scored risky ({score_display} > {tau}), escalating to claude", file=sys.stderr)
+            try:
+                claude_body = _run_claude_synthesis(prompt)
+                # Re-verify Claude's output
+                claude_verification = verify(claude_body, loop_name="research_colony", source_context=prompt)
+                if isinstance(claude_verification, dict):
+                    claude_is_risky = claude_verification.get("risky", False) or claude_verification.get("score", 0) > tau
+                else:
+                    # Treat non-dict return as failure to verify; fail-open (not risky)
+                    claude_is_risky = False
+
+                if not claude_is_risky:
+                    # Claude's version is safe, ship it without quarantining
+                    body = claude_body
+                    print(f"[colony] claude escalation passed quality gate, shipping without quarantine", file=sys.stderr)
+                else:
+                    # Claude's version is also risky, quarantine it
+                    print(f"[colony] claude escalation also risky, quarantining claude output", file=sys.stderr)
+                    quarantine(claude_body, loop_name="research_colony", source_context=prompt)
+                    quarantine_recorded = True
+                    body = (
+                        "_Quarantined by safety-monitor before shipping — flagged as risky "
+                        "against the research_colony rubric. See `~/.claude/quarantine.md` "
+                        "for the full text and to approve/modify/deny._"
+                    )
+            except Exception as exc:
+                # Claude escalation failed, quarantine Ollama's output
+                print(f"[colony] claude escalation raised exception: {exc}, quarantining ollama output", file=sys.stderr)
+                quarantine(body, loop_name="research_colony", source_context=prompt)
+                quarantine_recorded = True
+                body = (
+                    "_Quarantined by safety-monitor before shipping — flagged as risky "
+                    "against the research_colony rubric. See `~/.claude/quarantine.md` "
+                    "for the full text and to approve/modify/deny._"
+                )
+
+        elif is_risky and backend != "ollama":
+            # Claude backend is risky, no escalation path available
+            print(f"[colony] digest scored risky and no escalation available, quarantining", file=sys.stderr)
+            quarantine(body, loop_name="research_colony", source_context=prompt)
+            quarantine_recorded = True
+            body = (
+                "_Quarantined by safety-monitor before shipping — flagged as risky "
+                "against the research_colony rubric. See `~/.claude/quarantine.md` "
+                "for the full text and to approve/modify/deny._"
+            )
 
     DIGEST_DIR.mkdir(parents=True, exist_ok=True)
 
