@@ -5,6 +5,10 @@ runs one ticket at a time, as before. `can_start_another` answers "may this mach
 now?" with a plain-language reason when not; every reader is injected, so the rules are tested without a
 network or disk. A guard that cannot be read never blocks (an unreadable budget must not stall dispatch).
 
+Partial settings are merged onto the existing config (merge-on-set): passing {"max_total": 5} preserves
+all other fields like `parallel`, `machine_slots`, and `box_builds.slots`. Nested sections are merged per-key
+only when the patch value is itself a dict; None values (at any depth) are skipped, never overwrite.
+
 Also tracks running tasks via per-task JSON records in TASKS_DIR, reaping dead processes, and maintains a
 dispatch-state summary for the UI (AC 0193).
 """
@@ -41,6 +45,27 @@ BOX_MAX_SLOTS = 1
 _BOX_RANGES = {"memory_mb": (1024, 12288), "vcpus": (1, 8), "timeout_s": (600, 4 * 3600), "reserve_mb": (0, 8192)}
 
 
+_NESTED_SECTIONS = ("machine_slots", "credit_slots", "guards", "box_builds")
+
+
+def _merge(base: dict, patch) -> dict:
+    """Merge patch onto base: non-dict patch returns a copy of base; None values (top-level or nested) are skipped.
+    Nested sections in _NESTED_SECTIONS merge per-key only when patch values are themselves dicts, else pass through."""
+    if not isinstance(patch, dict):
+        return json.loads(json.dumps(base))
+    out = json.loads(json.dumps(base))
+    for key, val in patch.items():
+        if val is None:
+            continue
+        if key in _NESTED_SECTIONS and isinstance(out.get(key), dict) and isinstance(val, dict):
+            for nested_key, nested_val in val.items():
+                if nested_val is not None:
+                    out[key][nested_key] = nested_val
+        else:
+            out[key] = val
+    return out
+
+
 def _whole(v) -> bool:
     return isinstance(v, int) and not isinstance(v, bool) and 1 <= v <= MAX_LIMIT
 
@@ -61,14 +86,20 @@ def validate(raw: dict) -> tuple[dict, list[str]]:
                 out[key] = raw[key]
             else:
                 problems.append(f"{key} must be a whole number from 1 to {MAX_LIMIT}")
-    if isinstance(raw.get("machine_slots"), dict):
-        for machine, n in raw["machine_slots"].items():
+    machine_slots = raw.get("machine_slots")
+    if machine_slots is not None and not isinstance(machine_slots, dict):
+        problems.append("machine_slots must be an object")
+    if isinstance(machine_slots, dict):
+        for machine, n in machine_slots.items():
             if _whole(n):
                 out["machine_slots"][machine] = n
             else:
                 problems.append(f"machine_slots.{machine} must be a whole number from 1 to {MAX_LIMIT}")
-    if isinstance(raw.get("credit_slots"), dict):
-        for machine, n in raw["credit_slots"].items():
+    credit_slots = raw.get("credit_slots")
+    if credit_slots is not None and not isinstance(credit_slots, dict):
+        problems.append("credit_slots must be an object")
+    if isinstance(credit_slots, dict):
+        for machine, n in credit_slots.items():
             if isinstance(n, int) and not isinstance(n, bool) and 0 <= n <= MAX_LIMIT:
                 out["credit_slots"][machine] = n
             else:
@@ -85,6 +116,8 @@ def validate(raw: dict) -> tuple[dict, list[str]]:
         else:
             problems.append(f"box_builds.{key} must be a whole number from {lo} to {hi}")
     guards = raw.get("guards")
+    if guards is not None and not isinstance(guards, dict):
+        problems.append("guards must be an object")
     if isinstance(guards, dict):
         for key, hi in (("min_disk_gb", 10_000), ("min_github_budget_pct", 100)):
             if key in guards:
@@ -106,11 +139,17 @@ def load(path: Path | None = None) -> dict:
 
 
 def save(settings: dict, path: Path | None = None) -> dict:
-    """Write validated settings atomically; invalid ones are refused (ValueError) and nothing is written."""
-    clean, problems = validate(settings)
+    """Merge partial settings onto the current config and write atomically; invalid ones are refused (ValueError).
+    Non-dict settings argument is rejected immediately. Missing, unreadable, or invalid existing config is treated
+    as DEFAULTS before merging."""
+    if not isinstance(settings, dict):
+        raise ValueError("settings must be an object")
+    target = Path(path or PATH)
+    base = load(target)
+    merged = _merge(base, settings)
+    clean, problems = validate(merged)
     if problems:
         raise ValueError("; ".join(problems))
-    target = Path(path or PATH)
     target.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=target.parent, suffix=".tmp")
     with os.fdopen(fd, "w") as f:
@@ -384,9 +423,9 @@ def refresh_dispatch_state_summary(tasks_dir: Path | None = None) -> None:
 
 
 def _cli(argv: list[str]) -> int:
-    """`dispatch_concurrency.py get` prints the settings; `set '<json>'` validates and saves them (the dashboard's
-    control), exiting 1 with the reasons on stderr if any field is invalid. `slots-in-use [--machine ID]` prints
-    alive task records as JSON. `refresh-summary` updates dispatch-state.json."""
+    """`dispatch_concurrency.py get` prints the settings; `set '<json>'` merges the partial JSON onto the current config,
+    validates, and saves the result (the dashboard's control), exiting 1 with the reasons on stderr if any field is invalid.
+    `slots-in-use [--machine ID]` prints alive task records as JSON. `refresh-summary` updates dispatch-state.json."""
     import sys
     if argv[:1] == ["get"]:
         print(json.dumps(load()))

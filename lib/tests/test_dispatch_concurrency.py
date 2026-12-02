@@ -55,6 +55,183 @@ def test_save_then_load_round_trips(tmp_path):
     assert dc.load(p)["max_total"] == 3 and dc.load(p)["parallel"] is True
 
 
+# --- merge-on-set ---
+
+def test_merge_non_dict_patch_returns_copy_of_base():
+    """Non-dict patch argument returns a copy of base, unchanged."""
+    base = {"a": 1, "b": {"c": 2}}
+    assert dc._merge(base, None) == base and dc._merge(base, None) is not base
+    assert dc._merge(base, 123) == base and dc._merge(base, "str") == base
+
+
+def test_merge_skips_none_values_at_top_level():
+    """None values in patch don't overwrite base fields."""
+    base = {"parallel": True, "max_total": 5}
+    patch = {"parallel": None, "max_total": 3}
+    result = dc._merge(base, patch)
+    assert result["parallel"] is True and result["max_total"] == 3
+
+
+def test_merge_skips_none_values_in_nested_sections():
+    """None values nested inside sections don't overwrite base fields."""
+    base = {
+        "machine_slots": {"mac-mini-1": 2, "macbook-pro-1": 1},
+        "box_builds": {"slots": 1, "memory_mb": 6144},
+    }
+    patch = {
+        "machine_slots": {"mac-mini-1": None, "macbook-pro-1": 3},
+        "box_builds": {"slots": 0, "memory_mb": None},
+    }
+    result = dc._merge(base, patch)
+    assert result["machine_slots"]["mac-mini-1"] == 2  # None skipped, not overwritten
+    assert result["machine_slots"]["macbook-pro-1"] == 3
+    assert result["box_builds"]["slots"] == 0
+    assert result["box_builds"]["memory_mb"] == 6144  # None skipped
+
+
+def test_merge_nested_sections_merge_per_key_only_when_patch_is_dict():
+    """Nested sections merge per-key when patch value is a dict; otherwise pass through raw."""
+    base = {
+        "machine_slots": {"mac-mini-1": 2, "macbook-pro-1": 1},
+        "credit_slots": {"mac-mini-1": 0},
+    }
+    patch = {
+        "machine_slots": {"mac-mini-1": 3},  # dict: merge per-key
+        "credit_slots": ["not", "a", "dict"],  # not dict: pass through raw
+    }
+    result = dc._merge(base, patch)
+    assert result["machine_slots"] == {"mac-mini-1": 3, "macbook-pro-1": 1}
+    assert result["credit_slots"] == ["not", "a", "dict"]
+
+
+def test_save_rejects_non_dict_settings_immediately():
+    """Calling save() with non-dict settings raises ValueError without reading or writing."""
+    with pytest.raises(ValueError, match="settings must be an object"):
+        dc.save(None)
+    with pytest.raises(ValueError, match="settings must be an object"):
+        dc.save([1, 2])
+    with pytest.raises(ValueError, match="settings must be an object"):
+        dc.save("string")
+
+
+def test_save_merges_onto_current_config_and_preserves_unmentioned_fields(tmp_path):
+    """save() merges patch onto current config: fields not in patch stay as they were."""
+    p = tmp_path / "d.json"
+    dc.save({
+        **ON,
+        "max_total": 5,
+        "box_builds": {"slots": 1},
+        "machine_slots": {"mac-mini-1": 2, "macbook-pro-1": 2},
+    }, p)
+    # Partial update: only max_total and machine_slots.mac-mini-1 changed
+    dc.save({"max_total": 3, "machine_slots": {"mac-mini-1": 1}}, p)
+    result = dc.load(p)
+    assert result["max_total"] == 3
+    assert result["machine_slots"]["mac-mini-1"] == 1
+    assert result["machine_slots"]["macbook-pro-1"] == 2  # unchanged from prior save
+    assert result["parallel"] is True  # unchanged
+
+
+def test_save_starts_from_defaults_when_file_missing(tmp_path):
+    """save() with missing file starts from DEFAULTS, merges patch, then writes."""
+    p = tmp_path / "nope.json"
+    dc.save({"parallel": True, "max_total": 4}, p)
+    result = dc.load(p)
+    assert result["parallel"] is True
+    assert result["max_total"] == 4
+    assert result["machine_slots"] == dc.DEFAULTS["machine_slots"]
+
+
+def test_save_starts_from_defaults_when_file_unreadable(tmp_path):
+    """save() with unreadable file starts from DEFAULTS, merges patch, then writes."""
+    p = tmp_path / "bad.json"
+    p.write_text("{not json}")
+    dc.save({"parallel": True}, p)
+    result = dc.load(p)
+    assert result["parallel"] is True
+
+
+def test_save_validates_merged_result_and_rejects_invalid():
+    """Merged result must pass validation; invalid values are rejected (nothing written)."""
+    with pytest.raises(ValueError, match="max_total"):
+        dc.save({"max_total": 0})
+
+
+def test_validate_rejects_non_dict_machine_slots():
+    """machine_slots present, non-null, non-dict is reported as a problem."""
+    clean, problems = dc.validate({"machine_slots": "not a dict"})
+    assert "machine_slots must be an object" in problems
+
+
+def test_validate_rejects_non_dict_credit_slots_and_guards():
+    """credit_slots and guards present, non-null, non-dict are reported as problems."""
+    clean, problems = dc.validate({
+        "credit_slots": 123,
+        "guards": ["not", "a", "dict"],
+    })
+    assert "credit_slots must be an object" in problems
+    assert "guards must be an object" in problems
+
+
+def test_shipped_config_survives_partial_update_preserving_other_nested_fields(tmp_path):
+    """Regression: the incident was that save({"max_total": 5, "machine_slots": {...}}) lost
+    parallel, box_builds.slots, and other fields. This test uses the real shipped config as
+    fixture input and simulates the exact partial call, verifying all existing nested fields survive."""
+    import json
+    from pathlib import Path
+    real_config = json.loads((Path(__file__).resolve().parents[2] / "config" / "dispatch.json").read_text())
+
+    # Save the real config to a temp file
+    p = tmp_path / "dispatch.json"
+    p.write_text(json.dumps(real_config) + "\n")
+
+    # Simulate the exact partial update that broke it: change max_total and machine_slots only
+    partial = {
+        "max_total": 5,
+        "machine_slots": {
+            "mac-mini-1": 2,
+            "macbook-pro-1": 2,
+        },
+    }
+    result = dc.save(partial, p)
+
+    # Verify critical fields survived the update
+    assert result["parallel"] is True  # from original
+    assert result["max_per_project"] == 4  # from original
+    assert result["max_total"] == 5  # from patch
+    assert result["machine_slots"]["mac-mini-1"] == 2  # from patch
+    assert result["machine_slots"]["macbook-pro-1"] == 2  # from patch
+    assert result["box_builds"]["slots"] == 1  # from original, NOT reset to 0
+    assert result["credit_slots"]["mac-mini-1"] == 0  # from original
+    assert result["guards"]["min_disk_gb"] == 15  # from original
+
+
+def test_save_with_invalid_existing_config_starts_from_defaults_and_merges(tmp_path):
+    """save() with invalid existing config starts from DEFAULTS (not an error), merges patch, validates."""
+    p = tmp_path / "d.json"
+    p.write_text(json.dumps({
+        "parallel": "not a bool",
+        "max_total": -1,
+        "machine_slots": "broken",
+    }))
+    # Merge onto the broken config, starting from defaults because it's invalid
+    dc.save({"parallel": True, "max_total": 3}, p)
+    result = dc.load(p)
+    assert result["parallel"] is True
+    assert result["max_total"] == 3
+    # machine_slots reverted to defaults, not carried from invalid config
+    assert result["machine_slots"] == dc.DEFAULTS["machine_slots"]
+
+
+def test_merge_adds_new_nested_keys_not_in_base():
+    """Merge can add new keys to a nested section not in base."""
+    base = {"machine_slots": {"mac-mini-1": 2}}
+    patch = {"machine_slots": {"new-machine": 1}}
+    result = dc._merge(base, patch)
+    assert result["machine_slots"]["mac-mini-1"] == 2
+    assert result["machine_slots"]["new-machine"] == 1
+
+
 # --- limits ---
 
 def test_off_means_exactly_one_per_machine_whatever_else_says():
