@@ -183,10 +183,27 @@ def free_memory() -> int | None:
         return None
 
 
+def local_ticket_builds() -> int:
+    """How many ticket builds (run_ticket.py processes) are running locally on this machine, so workers() can
+    cap parallel test workers when memory is tight (marvin#1101): a build's fixture-setup pytest workers + its own
+    test suite + other builds compound into peak memory."""
+    try:
+        # Use pgrep to find local run_ticket.py processes (O(1), no SSH): the existing
+        # ticket_pipeline._local_slots_used pattern. Count any process matching 'lib/run_ticket.py'.
+        result = subprocess.run(["pgrep", "-f", "lib/run_ticket.py"], capture_output=True, text=True, timeout=5)
+        # pgrep exits 0 and prints one line per match, 1 when no matches, 2 on error.
+        if result.returncode == 0:
+            return len(result.stdout.strip().split("\n"))
+        return 0
+    except (OSError, subprocess.SubprocessError):
+        return 0
+
+
 def workers(free_bytes: int | None = -1, cores: int | None = None, per_worker: int | None = None,
-            reserve: int = RESERVE) -> int:
+            reserve: int = RESERVE, tickets: int | None = None) -> int:
     """How many test workers fit: (free - reserve) / per worker, at least 1, at most the cores. Unknown free memory
-    gives a small safe number."""
+    gives a small safe number. When `tickets` is passed (how many ticket builds are running locally), capped to distribute
+    cores fairly among builds so each has resources to progress (marvin#1101), but only when there are multiple."""
     cores = cores or os.cpu_count() or 1
     if per_worker is None:
         try:
@@ -195,8 +212,12 @@ def workers(free_bytes: int | None = -1, cores: int | None = None, per_worker: i
             per_worker = PER_WORKER
     free_bytes = free_memory() if free_bytes == -1 else free_bytes
     if free_bytes is None:
-        return min(UNKNOWN_WORKERS, cores)
-    return max(1, min(cores, int((free_bytes - reserve) // per_worker)))
+        base = min(UNKNOWN_WORKERS, cores)
+    else:
+        base = max(1, min(cores, int((free_bytes - reserve) // per_worker)))
+    if tickets is not None and tickets > 1:
+        return max(1, base // tickets)
+    return base
 
 
 # ── which runs take the slot ─────────────────────────────────────────────────────────────────────────────────────

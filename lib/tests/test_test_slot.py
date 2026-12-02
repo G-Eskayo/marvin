@@ -146,7 +146,29 @@ GB = 2**30
     (None, 8, 2),           # free memory unknown: a small safe number
 ])
 def test_workers_follow_free_memory(free, cores, want):
-    assert ts.workers(free_bytes=free, cores=cores, per_worker=GB // 2, reserve=GB) == want
+    assert ts.workers(free_bytes=free, cores=cores, per_worker=GB // 2, reserve=GB, tickets=1) == want
+
+
+def test_workers_capped_by_tickets_when_multiple_builds_are_running(slot_dir):
+    """When multiple ticket builds are running locally, cap workers to distribute cores fairly so each progresses."""
+    # With plenty of memory and cores (base=10), normally we'd get 10 workers; with 3 tickets, cap at 10//3=3.
+    assert ts.workers(free_bytes=64 * GB, cores=10, per_worker=GB // 2, reserve=GB, tickets=3) == 3
+    # With 1 ticket, don't cap (only one build, so it gets all resources): 10 // 1 = 10
+    assert ts.workers(free_bytes=64 * GB, cores=10, per_worker=GB // 2, reserve=GB, tickets=1) == 10
+    # With 2 tickets, cap at 10 // 2 = 5
+    assert ts.workers(free_bytes=64 * GB, cores=10, per_worker=GB // 2, reserve=GB, tickets=2) == 5
+    # With 5 tickets and 10 cores: 10 // 5 = 2 per build
+    assert ts.workers(free_bytes=64 * GB, cores=10, per_worker=GB // 2, reserve=GB, tickets=5) == 2
+    # With 15 tickets and 10 cores: max(1, 10 // 15) = 1 per build, never zero
+    assert ts.workers(free_bytes=64 * GB, cores=10, per_worker=GB // 2, reserve=GB, tickets=15) == 1
+    # tickets=None means no cap
+    assert ts.workers(free_bytes=64 * GB, cores=10, per_worker=GB // 2, reserve=GB, tickets=None) == 10
+
+
+def test_workers_no_tickets_cap_when_zero_or_one(slot_dir):
+    """When tickets=0 or tickets=1, no capping is applied (only one or no builds)."""
+    assert ts.workers(free_bytes=64 * GB, cores=10, per_worker=GB // 2, reserve=GB, tickets=0) == 10
+    assert ts.workers(free_bytes=64 * GB, cores=10, per_worker=GB // 2, reserve=GB, tickets=1) == 10
 
 
 def test_free_memory_from_vm_stat():
@@ -230,6 +252,33 @@ def test_a_whole_suite_pytest_waits_for_the_slot_and_one_file_does_not(slot_dir)
     hold.wait(5)
     out, err = whole.communicate(timeout=60)
     assert whole.returncode in (0, 5), out + said + err   # 5 = nothing selected
+
+
+def test_local_ticket_builds_counts_pgrep_output(monkeypatch):
+    """local_ticket_builds() uses pgrep to count run_ticket.py processes locally (O(1), no SSH)."""
+    def mock_pgrep(args, **kwargs):
+        # Simulate pgrep finding 3 run_ticket.py processes
+        result = subprocess.CompletedProcess(args, 0, "1234\n5678\n9012\n", "")
+        return result
+    monkeypatch.setattr(ts.subprocess, "run", mock_pgrep)
+    assert ts.local_ticket_builds() == 3
+
+
+def test_local_ticket_builds_handles_no_matches(monkeypatch):
+    """When pgrep finds nothing, return 0."""
+    def mock_pgrep(args, **kwargs):
+        result = subprocess.CompletedProcess(args, 1, "", "")
+        return result
+    monkeypatch.setattr(ts.subprocess, "run", mock_pgrep)
+    assert ts.local_ticket_builds() == 0
+
+
+def test_local_ticket_builds_handles_pgrep_error(monkeypatch):
+    """When pgrep fails (OSError, timeout, etc), return 0."""
+    def mock_pgrep(args, **kwargs):
+        raise subprocess.TimeoutExpired("pgrep", 5)
+    monkeypatch.setattr(ts.subprocess, "run", mock_pgrep)
+    assert ts.local_ticket_builds() == 0
 
 
 def test_the_tests_slot_is_not_this_machines_real_one():

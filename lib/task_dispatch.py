@@ -529,17 +529,39 @@ def _run_local(script: str, mode: str, timeout: int, stdin: str | None = None) -
         return DispatchResult(ok=False, device_id=self_id, error=str(exc))
 
 
+def ssh_probe(host: str, cmd: str, input_data: str | None = None, timeout: int = 10) -> subprocess.CompletedProcess | None:
+    """Run ssh command with retry on transient failures. Returns the completed process, or None if all retries exhausted.
+
+    Retries once on timeout, returns immediately on SSH unreachable (exit 255), and no-retries on other errors."""
+    max_attempts = 2
+    for attempt in range(max_attempts):
+        try:
+            proc = subprocess.run(
+                ["ssh", *SSH_OPTS, host, cmd],
+                input=input_data, capture_output=True, text=True, timeout=timeout,
+            )
+            if proc.returncode != 255:  # 255 is SSH unreachable, don't retry
+                return proc
+            if attempt < max_attempts - 1:
+                time.sleep(0.5)  # backoff before retry
+            else:
+                return proc
+        except subprocess.TimeoutExpired:
+            if attempt < max_attempts - 1:
+                time.sleep(0.5)
+                continue
+            return None
+    return None
+
+
 def _run_remote(host: str, script: str, mode: str, timeout: int, device_id: str,
                 remote_os: str = "macos", stdin: str | None = None) -> DispatchResult:
     remote_path = f"/tmp/dispatch-{uuid.uuid4().hex[:8]}.sh"
     try:
-        write_proc = subprocess.run(
-            ["ssh", *SSH_OPTS, host, f"cat > {remote_path} && chmod +x {remote_path}"],
-            input=script, capture_output=True, text=True, timeout=10,
-        )
-        if write_proc.returncode != 0:
-            return DispatchResult(ok=False, device_id=device_id, unreachable=write_proc.returncode == 255,
-                                  error=f"failed to write script to {host}: {write_proc.stderr[:300]}")
+        write_proc = ssh_probe(host, f"cat > {remote_path} && chmod +x {remote_path}", input_data=script, timeout=10)
+        if write_proc is None or write_proc.returncode != 0:
+            return DispatchResult(ok=False, device_id=device_id, unreachable=(write_proc is None or write_proc.returncode == 255),
+                                  error=f"failed to write script to {host}: {(write_proc.stderr[:300] if write_proc else 'timeout')}")
 
         if mode == "async":
             subprocess.run(

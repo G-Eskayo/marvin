@@ -173,7 +173,8 @@ def launch(kind: str, prompt: str, *, cwd: Path | None = None, model: str | None
     if preflight is not None:
         preflight()
     from claude_bin import resolve_claude_bin
-    cmd = [resolve_claude_bin(), "-p", context + prompt]
+    prefix = host_os.low_priority_prefix() if kind in ("ticket-planner", "ticket-executor") else []
+    cmd = prefix + [resolve_claude_bin(), "-p", context + prompt]
     for flag, value in (("--model", model), ("--permission-mode", permission_mode), ("--tools", tools),
                         ("--allowedTools", allowed_tools or None), ("--disallowedTools", disallowed_tools or None)):
         if value is not None:

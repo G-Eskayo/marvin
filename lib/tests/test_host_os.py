@@ -106,3 +106,38 @@ def test_memory_dir_falls_back_to_claude_codes_own_default_when_the_setting_is_m
     claude = _settings(tmp_path, monkeypatch, body)
     home = str(tmp_path / "home")
     assert host_os.memory_dir() == claude / "projects" / home.replace("/", "-") / "memory"
+
+
+def test_low_priority_prefix_on_macos(monkeypatch):
+    monkeypatch.setattr(host_os, "os_name", lambda: "macos")
+    monkeypatch.setattr(host_os.shutil, "which", lambda name: f"/usr/bin/{name}" if name == "nice" else None)
+    assert host_os.low_priority_prefix() == ["nice", "-n", "10"]
+
+
+def test_low_priority_prefix_on_linux(monkeypatch):
+    monkeypatch.setattr(host_os, "os_name", lambda: "linux")
+    monkeypatch.setattr(host_os.shutil, "which", lambda name: f"/usr/bin/{name}" if name in ("nice", "ionice") else None)
+    assert host_os.low_priority_prefix() == ["nice", "-n", "10", "ionice", "-c", "2", "-n", "7"]
+
+
+def test_low_priority_prefix_on_unknown_os(monkeypatch):
+    monkeypatch.setattr(host_os, "os_name", lambda: "unknown")
+    assert host_os.low_priority_prefix() == []
+
+
+def test_low_priority_prefix_on_macos_missing_nice(monkeypatch):
+    monkeypatch.setattr(host_os, "os_name", lambda: "macos")
+    monkeypatch.setattr(host_os.shutil, "which", lambda name: None)
+    assert host_os.low_priority_prefix() == []
+
+
+def test_low_priority_prefix_on_linux_missing_nice(monkeypatch):
+    monkeypatch.setattr(host_os, "os_name", lambda: "linux")
+    monkeypatch.setattr(host_os.shutil, "which", lambda name: "/usr/bin/ionice" if name == "ionice" else None)
+    assert host_os.low_priority_prefix() == []
+
+
+def test_low_priority_prefix_on_linux_missing_ionice(monkeypatch):
+    monkeypatch.setattr(host_os, "os_name", lambda: "linux")
+    monkeypatch.setattr(host_os.shutil, "which", lambda name: "/usr/bin/nice" if name == "nice" else None)
+    assert host_os.low_priority_prefix() == []

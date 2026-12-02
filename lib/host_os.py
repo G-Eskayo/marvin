@@ -50,6 +50,26 @@ def lsof_bin() -> str | None:
     return next((p for p in LSOF_CANDIDATES if os.access(p, os.X_OK)), None) or shutil.which("lsof")
 
 
+def low_priority_prefix() -> list[str]:
+    """Command-line prefix to run a subprocess at low priority, OS-dependent.
+
+    On macOS and Linux, low priority means nice (CPU scheduling) and ionice (I/O scheduling).
+    Returns a list of strings ready to prepend to a command list (e.g., ["nice", "-n", "10", "ionice", "-c2", ...]).
+    On macOS, ionice is not available, so only nice is used. On Linux, both are used.
+    The returned list is empty on unknown OS or when the needed binaries don't exist."""
+    if os_name() == "macos":
+        if shutil.which("nice") is None:
+            return []
+        return ["nice", "-n", "10"]
+    elif os_name() == "linux":
+        nice_bin = shutil.which("nice")
+        ionice_bin = shutil.which("ionice")
+        if nice_bin is None or ionice_bin is None:
+            return []
+        return ["nice", "-n", "10", "ionice", "-c", "2", "-n", "7"]
+    return []
+
+
 def memory_dir(home: Path | None = None) -> Path:
     """MARVIN's memory folder on this machine.
 

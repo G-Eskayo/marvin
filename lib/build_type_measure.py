@@ -25,6 +25,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from evidence_capture import capture_test_results, TestTimedOut  # noqa: E402
+import host_os  # noqa: E402
 
 VENV_PYTHON = str(Path.home() / ".agents" / "venv" / "bin" / "python")
 
@@ -113,8 +114,9 @@ def test_command_for(worktree_path: Path, base_branch: str = "main", parallel: l
     the dashboard case cd's internally via a wrapped shell command."""
     touched = _touched_files(worktree_path, base_branch)
     par = parallel_args() if parallel is None else parallel
+    prefix = host_os.low_priority_prefix()
     if _touches_dashboard(touched):
-        return ["bash", "-c", "cd dashboard && npx vitest run"]
+        return prefix + ["bash", "-c", "cd dashboard && npx vitest run"]
 
     roots = sorted({_scope_root(f) for f in touched if f})
     existing_roots = [r for r in roots if (worktree_path / r).is_dir()]
@@ -122,8 +124,8 @@ def test_command_for(worktree_path: Path, base_branch: str = "main", parallel: l
         # Nothing changed, or nothing maps to a real code directory (e.g.
         # docs/adr/*.md-only) -- no scoped target to run, fall back to
         # the whole suite rather than silently running nothing.
-        return [VENV_PYTHON, "-m", "pytest", "-q", *par]
-    return [VENV_PYTHON, "-m", "pytest", "-q", *par, *existing_roots]
+        return prefix + [VENV_PYTHON, "-m", "pytest", "-q", *par]
+    return prefix + [VENV_PYTHON, "-m", "pytest", "-q", *par, *existing_roots]
 
 
 def _ensure_dashboard_deps(worktree_path: Path) -> None:
@@ -148,9 +150,10 @@ def _measure_commands(worktree_path: Path) -> list[list[str]]:
     (540 passed), current after a change under skills/research = `pytest -q
     skills/research` (0 tests, 'regressed' in 1s); a dashboard ticket compared
     pytest to vitest. Same fixed set both times, whatever the diff."""
-    commands = [[VENV_PYTHON, "-m", "pytest", "-q"]]
+    prefix = host_os.low_priority_prefix()
+    commands = [prefix + [VENV_PYTHON, "-m", "pytest", "-q"]]
     if (worktree_path / "dashboard" / "package.json").is_file():
-        commands.append(["bash", "-c", "cd dashboard && npx vitest run"])
+        commands.append(prefix + ["bash", "-c", "cd dashboard && npx vitest run"])
     return commands
 
 
@@ -378,7 +381,8 @@ class PairedMeasure:
             with os.fdopen(fd, "w") as f:
                 f.write("\n".join(selection) + "\n")
         try:
-            command = [VENV_PYTHON, "-m", "pytest", "-q", *parallel_args()]
+            prefix = host_os.low_priority_prefix()
+            command = prefix + [VENV_PYTHON, "-m", "pytest", "-q", *parallel_args()]
             with cleanup_sweep.disposable_basetemp() as basetemp_args:
                 parsed = capture_test_results(wt, command + basetemp_args, env=self._env(path),
                                               timeout_s=suite_timeout(wt, "pytest"))

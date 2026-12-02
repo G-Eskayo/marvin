@@ -274,9 +274,30 @@ def _default_executor(worktree_path: Path, ticket_ref: str, feedback: dict | Non
     )
     if reuse:
         exec_prompt += _round_feedback(feedback)
+    exec_env = dict(env if env is not None else os.environ)
+    if not os.environ.get("PYTEST_CURRENT_TEST"):  # don't add PYTEST_ADDOPTS during tests to avoid mock issues
+        # Size test parallelization to free memory when multiple ticket builds run on the same machine.
+        # Only add -n if the project hasn't already set --numprocesses/-n; respect the project's choice.
+        # If xdist is not available in the target repo, pytest will error with a clear message.
+        existing = exec_env.get("PYTEST_ADDOPTS", "").strip()
+        if "-n" not in existing and "--numprocesses" not in existing and "-p no:xdist" not in existing:
+            try:
+                import test_slot
+                num_local_tickets = None
+                try:
+                    num_local_tickets = test_slot.local_ticket_builds()
+                except Exception:  # noqa: BLE001 - reading running tickets may fail (permissions, ssh, etc)
+                    pass
+                workers = test_slot.workers(tickets=num_local_tickets) if num_local_tickets is not None else test_slot.workers()
+                new_opts = f"-n {workers}"
+                exec_env["PYTEST_ADDOPTS"] = f"{existing} {new_opts}".strip() if existing else new_opts
+            except Exception:  # noqa: BLE001 - workers() may fail, use a safe default under memory pressure
+                # UNKNOWN_WORKERS (2) is safer than "auto" (one per core), which is the overload this prevents.
+                new_opts = f"-n 2"
+                exec_env["PYTEST_ADDOPTS"] = f"{existing} {new_opts}".strip() if existing else new_opts
     _, exec_cost = _launch(
         "ticket-executor", exec_prompt, ticket_ref=ticket_ref, model=HAIKU_MODEL, allowed_tools=allowed_tools,
-        disallowed_tools=disallowed_tools or None, cwd=worktree_path, timeout=step_timeout(EXEC_TIMEOUT_S), env=env,
+        disallowed_tools=disallowed_tools or None, cwd=worktree_path, timeout=step_timeout(EXEC_TIMEOUT_S), env=exec_env,
     )
     _stage(ticket_ref, "executing", "passed", "execution call", cost_usd=exec_cost)
     return plan

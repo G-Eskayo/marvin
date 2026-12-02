@@ -51,9 +51,9 @@ def _local_ps() -> str:
 
 def _remote_ps(host: str) -> str:
     import task_dispatch as td
-    p = subprocess.run(["ssh", *td.SSH_OPTS, host, "ps -axo command"], capture_output=True, text=True, timeout=15)
-    if p.returncode != 0:
-        raise OSError(p.stderr.strip()[:120] or "ssh failed")
+    p = td.ssh_probe(host, "ps -axo command", timeout=15)
+    if p is None or p.returncode != 0:
+        raise OSError((p.stderr.strip() if p else "ssh timeout")[:120] or "ssh failed")
     return p.stdout
 
 

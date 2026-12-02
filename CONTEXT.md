@@ -2037,11 +2037,11 @@ owner turns on or buys, and may hold several skills.
 _Avoid_: calling a fix to one surface (the dashboard, a session prompt) "fixed" when the same state can be reached
 another way.
 
-## Merges under memory pressure (built 2026-10-30, marvin#940)
+## Merges under memory pressure (built 2026-10-30, marvin#940; updated 2026-11-30 marvin#1101)
 
 - **Test slot**: a machine's one place to run tests (`lib/test_slot.py`). The merge gate, the after-merge full suite
   (main-health) and helpers' whole-suite or parallel runs take it one at a time; one test file never waits. Workers
-  are sized to free memory, not cores.
+  are sized to free memory, not cores, and when ticket builds are running locally, capped at 1 worker per build so each progresses.
 - **Merges first**: a merge is marked on the machine from the Approve to its end. While one is marked or queued for
   memory, other test runs wait for it and new helpers are queued (memory guard); nothing running is stopped.
 - **Waiting for memory**: an approval the merge Mac refused for memory and queued. It is kept (approval ledger outcome

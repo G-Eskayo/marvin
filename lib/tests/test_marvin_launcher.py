@@ -95,8 +95,9 @@ def test_launch_runs_claude_with_the_kind_marker_context_and_leash(memory, tmp_p
                        allowed_tools="Read,Edit", disallowed_tools="Write(~/x/**)", timeout=5,
                        log_path=tmp_path / "launches.jsonl", runner=fake)
     (cmd, kw), = fake.calls
-    assert cmd[1:3] == ["-p", cmd[2]] and cmd[2].endswith("Implement it.")
-    assert "Prefer the robust tool." in cmd[2]
+    p_idx = cmd.index("-p")
+    assert cmd[p_idx:p_idx+2] == ["-p", cmd[p_idx+1]] and cmd[p_idx+1].endswith("Implement it.")
+    assert "Prefer the robust tool." in cmd[p_idx+1]
     assert cmd[cmd.index("--model") + 1] == "haiku"
     assert cmd[cmd.index("--permission-mode") + 1] == "dontAsk"
     assert cmd[cmd.index("--allowedTools") + 1] == "Read,Edit"
@@ -134,6 +135,29 @@ def test_non_json_output_comes_back_as_text(memory, tmp_path):
     result = ml.launch("utility-call", "x", cwd=tmp_path, model="haiku", allowed_tools="", timeout=5,
                        log_path=tmp_path / "l.jsonl", runner=FakeRun(stdout="plain"))
     assert (result.text, result.cost_usd) == ("plain", 0.0)
+
+
+def test_launch_adds_low_priority_prefix_for_ticket_kinds(memory, tmp_path):
+    """Ticket-planner and ticket-executor runs get low-priority prefixes so they don't starve other work."""
+    fake = FakeRun()
+    ml.launch("ticket-executor", "x", cwd=tmp_path, model="haiku", allowed_tools="Read", timeout=5,
+              log_path=tmp_path / "l.jsonl", runner=fake)
+    (cmd, kw), = fake.calls
+    assert len(cmd) > 0 and cmd[0] in ("nice", "claude")  # either has prefix or no prefix available
+    # Check that the prefix is applied when present
+    if ml.host_os.low_priority_prefix():
+        assert cmd[:len(ml.host_os.low_priority_prefix())] == ml.host_os.low_priority_prefix()
+
+
+def test_launch_does_not_add_prefix_for_non_ticket_kinds(memory, tmp_path):
+    """Judge and utility-call runs should not get the low-priority prefix."""
+    fake = FakeRun()
+    ml.launch("judge", "x", cwd=tmp_path, model="haiku", timeout=5,
+              log_path=tmp_path / "l.jsonl", runner=fake)
+    (cmd, kw), = fake.calls
+    # Judge calls should start directly with the claude binary, not with nice/ionice
+    if ml.host_os.low_priority_prefix():
+        assert cmd[0] != "nice" and cmd[0] != "ionice"
 
 
 def test_the_pipeline_planner_and_executor_go_through_the_launcher():
