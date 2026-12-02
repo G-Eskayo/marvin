@@ -196,14 +196,14 @@ def test_shipped_config_survives_partial_update_preserving_other_nested_fields(t
     result = dc.save(partial, p)
 
     # Verify critical fields survived the update
-    assert result["parallel"] is True  # from original
-    assert result["max_per_project"] == 4  # from original
+    assert result["parallel"] == real_config["parallel"]  # from original
+    assert result["max_per_project"] == real_config["max_per_project"]  # from original
     assert result["max_total"] == 5  # from patch
     assert result["machine_slots"]["mac-mini-1"] == 2  # from patch
     assert result["machine_slots"]["macbook-pro-1"] == 2  # from patch
-    assert result["box_builds"]["slots"] == 1  # from original, NOT reset to 0
-    assert result["credit_slots"]["mac-mini-1"] == 0  # from original
-    assert result["guards"]["min_disk_gb"] == 15  # from original
+    assert result["box_builds"]["slots"] == real_config["box_builds"]["slots"]  # from original, NOT reset to 0
+    assert result["credit_slots"]["mac-mini-1"] == real_config["credit_slots"]["mac-mini-1"]  # from original
+    assert result["guards"]["min_disk_gb"] == real_config["guards"]["min_disk_gb"]  # from original
 
 
 def test_save_with_invalid_existing_config_starts_from_defaults_and_merges(tmp_path):
