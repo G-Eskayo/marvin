@@ -34,12 +34,13 @@ from pathlib import Path
 IMAGES_DIR = Path("/var/lib/libvirt/images")
 GOLDEN_DIR = IMAGES_DIR / "golden"
 RUNS_DIR = IMAGES_DIR / "runs"
-NETWORKS = {"marvin-test": "default", "quarantine": "marvin-isolated", "marvin-build": "default"}
+NETWORKS = {"marvin-test": "default", "quarantine": "marvin-isolated", "marvin-build": "default",
+            "nod-trial": "default"}
 # One key per trust class: a compromised quarantine VM learns nothing that opens a test or build VM.
 VM_KEYS = {"marvin-test": Path.home() / ".ssh" / "marvin_vm", "quarantine": Path.home() / ".ssh" / "marvin_quarantine",
-           "marvin-build": Path.home() / ".ssh" / "marvin_vm"}
+           "marvin-build": Path.home() / ".ssh" / "marvin_vm", "nod-trial": Path.home() / ".ssh" / "marvin_vm"}
 # Images root built (golden/) or the box's user built (runs/golden/: golden/ is root's and nothing here may use sudo).
-USER_BUILT = {"marvin-build"}
+USER_BUILT = {"marvin-build", "nod-trial"}
 VIRSH = ["virsh", "-q", "-c", "qemu:///system"]
 RUN_NAME = re.compile(r"^run-(?:%s)-[0-9a-f]{8}$" % "|".join(map(re.escape, NETWORKS)))
 MAX_VCPUS = 8

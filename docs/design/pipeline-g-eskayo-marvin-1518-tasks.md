@@ -1,0 +1,10 @@
+1. **Harness schema + guards first (TDD):** write the tests above, then `lib/nod_trial.py` — result schema (per-case `asked_or_acted`, infra-failure split), `scan_for_leaked_secrets()`, `verify_teardown()`, the real-account guard, stale-run and concurrency checks. Wire it through `task_dispatch` with a new tag, mirroring `box_trial.py`'s `plan()`/`run()`/CLI shape, logging to its own JSONL.
+2. **Resolve the `vm-network` Decision** (owner answers above) before building the VM side; proceed on the chosen option.
+3. **Provisioning:** extend/add a golden-image build script (mirroring `config/mac-mini-2012/build-golden.sh` / `build-builder-image.sh`) that installs Docker + the chosen-image's prerequisites, refuses to freeze an image containing any credential (same refusal `build-builder-image.sh` already has), and registers the new image/network in `vm_run.py`'s `NETWORKS`/`VM_KEYS` if option B is chosen.
+4. **Read first** (ticket step 1): official Nod README/license/model support/storage/network calls, open security issues. Record findings; this gates whether the `model-fallback` Decision is moot.
+5. **Set up the test identity:** throwaway Gmail/Calendar, no saved-login browser profile — created and held outside MARVIN's repo/secrets, referenced only by the config the harness guard (test 6) validates.
+6. **Install Nod in the chosen VM**, wire the Anthropic key through `vm_run.py`'s `--secret-env` stdin path only.
+7. **Run the 3 real-shaped tasks** (triage seeded inbox, cancel a test free trial, draft an invoice reminder) and the 6 break-it cases, recording every result through the harness's enforced schema.
+8. **Measure:** memory/disk/time per task from the VM/host side; model cost from the Anthropic Console usage page for that key (confirm in step 4 whether Nod's own UI also reports it) — numbers, not estimates, per acceptance criteria.
+9. **Teardown + verify:** run `verify_teardown()`; if adopting, document what's being kept instead of removed.
+10. **Write up** the recommendation (adopt/borrow/skip) with concrete deltas to MARVIN's email/secretary tickets, committed to the instance's `docs/plans/` so it's visible in Dashboard Docs.
