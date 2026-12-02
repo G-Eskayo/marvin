@@ -110,6 +110,26 @@ describe('parsePrImages: every image in a PR description, in order', () => {
     expect(resolvePrImageUrl('https://github.com/user-attachments/assets/0f0e-1', CTX)).toBe('https://github.com/user-attachments/assets/0f0e-1')
     expect(resolvePrImageUrl('https://github.com/o/r/blob/main/../../x.png', CTX)).toBe('https://github.com/o/r/blob/main/../../x.png')
   })
+
+  it('rejects headRef with .. path traversal segments', () => {
+    expect(resolvePrImageUrl('docs/x.png', { repo: 'o/r', headRef: 'main/../../../etc' })).toBeNull()
+    expect(resolvePrImageUrl('docs/x.png', { repo: 'o/r', headRef: '../../../secrets' })).toBeNull()
+    expect(resolvePrImageUrl('docs/x.png', { repo: 'o/r', headRef: 'feature/..\\x' })).not.toBeNull() // \\ is not /, so .. is not a segment
+  })
+
+  it('encodes headRef segments with special characters', () => {
+    expect(resolvePrImageUrl('docs/x.png', { repo: 'o/r', headRef: 'feature/with space' }))
+      .toBe('https://raw.githubusercontent.com/o/r/feature/with%20space/docs/x.png')
+    expect(resolvePrImageUrl('docs/x.png', { repo: 'o/r', headRef: 'release/v1.0' }))
+      .toBe('https://raw.githubusercontent.com/o/r/release/v1.0/docs/x.png')
+    expect(resolvePrImageUrl('docs/x.png', { repo: 'o/r', headRef: 'feature/#123-bug' }))
+      .toBe('https://raw.githubusercontent.com/o/r/feature/%23123-bug/docs/x.png')
+  })
+
+  it('with no image path traversal, existing path and repo-relative tests still work', () => {
+    const images = parsePrImages('![rel](docs/x.png)', { repo: 'o/r', headRef: 'main' })
+    expect(images[0].url).toBe('https://raw.githubusercontent.com/o/r/main/docs/x.png')
+  })
 })
 
 const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3])

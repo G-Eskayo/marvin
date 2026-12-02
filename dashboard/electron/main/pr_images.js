@@ -38,7 +38,10 @@ export function resolvePrImageUrl(src, { repo, headRef } = {}) {
   if (!repo || !headRef) return null
   const clean = url.replace(/^\.\//, '').replace(/^\/+/, '')
   if (!clean || clean.split('/').includes('..')) return null
-  return `https://raw.githubusercontent.com/${repo}/${headRef}/${clean}`
+  const refSegments = headRef.split('/')
+  if (refSegments.some((seg) => seg === '..')) return null
+  const encodedRef = refSegments.map((seg) => encodeURIComponent(seg)).join('/')
+  return `https://raw.githubusercontent.com/${repo}/${encodedRef}/${clean}`
 }
 
 // Markdown left on a caption line, reduced to plain words.
