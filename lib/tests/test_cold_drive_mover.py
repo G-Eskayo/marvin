@@ -10,6 +10,7 @@ import io
 import json
 import os
 import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -488,7 +489,110 @@ def test_a_worktree_with_almost_no_build_output_is_not_worth_a_move(tmp_path, re
     assert "not worth a move" in out["kept"][0]["reason"]
 
 
-def test_the_shipped_default_policy_is_parked_per_the_owners_decision():
-    # Gil chose B on #1437 (2026-12-01): idle parked attempts give up their ignored output by default.
+def test_the_shipped_default_policy_is_finished_per_the_owners_decision():
+    # Gil, 2026-12-01 (supersedes B on #1437): once a ticket's run ends its worktree leaves the Mini. GitHub keeps the
+    # code, MARVIN-Cold keeps what only the Mini had; Approve and rework already fetch from GitHub.
     import cold_store
-    assert (cold_store.load_config().get("drive") or {}).get("worktree_policy") == "parked"
+    assert (cold_store.load_config().get("drive") or {}).get("worktree_policy") == "finished"
+
+
+# ---- finished policy: a run that has ended gives its worktree up (Gil, 2026-12-01) ------------------------------
+
+def _no_github(*a, **k):
+    raise AssertionError("the finished policy must not ask GitHub anything")
+
+
+def test_finished_moves_a_worktree_with_an_open_pr_and_asks_github_nothing(tmp_path, repo):
+    p = _make_wt(repo, 920, age_days=0)
+    d = _drive(tmp_path)
+    out, removed, _ = _sweep(repo, d, policy="finished", pr_state=_no_github, is_claimed=_no_github)
+    assert [m["name"] for m in out["moved"]] == [p.name] and removed == [p.name]
+    assert locations.Catalog(d.catalog_path).get("worktree:G-Eskayo/marvin#920")
+
+
+def test_finished_backs_up_leftover_edits_before_removing(tmp_path, repo):
+    p = _make_wt(repo, 921, age_days=0)
+    (p / "feature.py").write_text("edited after the PR, never committed\n")
+    backed = []
+    d = _drive(tmp_path)
+    out, removed, _ = _sweep(repo, d, policy="finished", backup=lambda w: backed.append(Path(w["path"]).name) or "backup/x")
+    assert backed == [p.name] and removed == [p.name]
+
+
+def test_finished_keeps_the_worktree_untouched_when_the_backup_fails(tmp_path, repo):
+    p = _make_wt(repo, 922, push=False)
+    d = _drive(tmp_path)
+    before = _tree(p)
+    out, removed, _ = _sweep(repo, d, policy="finished", backup=lambda w: None)
+    assert out["moved"] == [] and removed == [] and _tree(p) == before
+    assert "backed up" in out["kept"][0]["reason"]
+
+
+def test_finished_does_not_back_up_a_clean_pushed_worktree(tmp_path, repo):
+    _make_wt(repo, 923)
+    d = _drive(tmp_path)
+    out, removed, _ = _sweep(repo, d, policy="finished", backup=lambda w: pytest.fail("nothing to back up"))
+    assert len(removed) == 1
+
+
+@pytest.mark.parametrize("why", ["running", "in_use", "protected", "env"])
+def test_finished_still_never_touches_a_running_busy_protected_or_secret_worktree(tmp_path, repo, why):
+    p = _make_wt(repo, 924)
+    kw = {"policy": "finished", "backup": lambda w: "backup/x"}
+    if why == "running":
+        kw["running"] = lambda: {("G-Eskayo/marvin", 924)}
+    if why == "protected":
+        kw["protected"] = {p.name}
+    if why == "env":
+        (p / ".env").write_text("TOKEN=x")
+    d = _drive(tmp_path, in_use=(lambda q: ["claude 99"]) if why == "in_use" else (lambda q: []))
+    out, removed, _ = _sweep(repo, d, **kw)
+    assert out["moved"] == [] and removed == [] and (p / "build").exists()
+
+
+def test_finished_removes_a_worktree_with_no_build_output_too(tmp_path, repo):
+    p = _make_wt(repo, 925)
+    import shutil
+    shutil.rmtree(p / "build")
+    d = _drive(tmp_path)
+    out, removed, _ = _sweep(repo, d, policy="finished", min_move_bytes=10**9)
+    assert removed == [p.name]
+
+
+def test_only_limits_the_move_to_the_named_worktree(tmp_path, repo):
+    a, b = _make_wt(repo, 926), _make_wt(repo, 927)
+    d = _drive(tmp_path)
+    out, removed, _ = _sweep(repo, d, policy="finished", only={str(b)})
+    assert removed == [b.name] and (a / "build").exists()
+
+
+def test_finished_dry_run_moves_and_removes_nothing(tmp_path, repo):
+    p = _make_wt(repo, 928)
+    d = _drive(tmp_path)
+    before = _tree(p)
+    out, removed, _ = _sweep(repo, d, policy="finished", dry_run=True, backup=lambda w: pytest.fail("dry run"))
+    assert [m["name"] for m in out["would_move"]] == [p.name] and removed == [] and _tree(p) == before
+
+
+def test_cli_accepts_the_finished_policy(capsys):
+    assert cs.main(["drive", "move-worktrees", "--dry-run", "--policy", "finished"]) == cs.UNREACHABLE
+
+
+def test_run_as_a_script_the_cli_and_the_mover_share_one_cold_store(tmp_path):
+    # `python lib/cold_store.py` (what bin/marvin-cold runs) loaded the file twice, as __main__ and as cold_store, so
+    # cleanup_sweep's `except cold_store.ColdError` missed the CLI's ColdError and one busy worktree aborted the whole
+    # move (2026-12-01, worktree 1201). The script now runs main() from the imported module.
+    lib = Path(cs.__file__).resolve().parent
+    r = subprocess.run([sys.executable, "-c", f"""
+import runpy, sys
+sys.path.insert(0, {str(lib)!r})
+import cold_store
+seen = []
+cold_store.main = lambda argv=None: seen.append('module') or 0
+try:
+    runpy.run_path({str(lib / 'cold_store.py')!r}, run_name='__main__')
+except SystemExit:
+    pass
+print(seen)
+"""], capture_output=True, text=True)
+    assert r.stdout.strip() == "['module']", r.stderr

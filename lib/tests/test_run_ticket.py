@@ -1313,3 +1313,26 @@ def test_a_profile_projects_verify_is_untouched_by_the_paired_measure(monkeypatc
     assert not hasattr(pp.Measurer, "paired_baseline")
     monkeypatch.delenv("MARVIN_BASE", raising=False)
     assert "MARVIN_BASE" not in pp.build_env({"verify": []})
+
+
+# ── a finished run's worktree leaves the machine (Gil, 2026-12-01) ────────────
+
+def test_retire_worktree_moves_only_this_runs_worktree_with_the_finished_policy(monkeypatch, tmp_path):
+    import cleanup_sweep, cold_store
+    calls = []
+    monkeypatch.setattr(cold_store, "default_drive", lambda: "DRIVE")
+    monkeypatch.setattr(cleanup_sweep, "move_worktrees_to_cold",
+                        lambda drive, **kw: calls.append((drive, kw)) or {"moved": [], "kept": []})
+    rt._retire_worktree(tmp_path / "wt")
+    (drive, kw), = calls
+    assert drive == "DRIVE" and kw["policy"] == "finished" and kw["only"] == {str(tmp_path / "wt")}
+    assert kw["running"]() == set()   # this run is ending: its own ticket must not hold its worktree back
+
+
+def test_retire_worktree_never_fails_the_run(monkeypatch, tmp_path):
+    import cold_store
+    def boom():
+        raise cold_store.ColdError(cold_store.UNREACHABLE, "drive unplugged")
+    monkeypatch.setattr(cold_store, "default_drive", boom)
+    rt._retire_worktree(tmp_path / "wt")   # no exception
+    rt._retire_worktree(None)

@@ -1114,3 +1114,18 @@ def test_clear_rebuildable_is_not_ok_when_a_trim_fails(log_path, lock_path, monk
 
 def test_clear_rebuildable_is_ok_when_every_trim_ran(log_path, lock_path):
     assert cs.clear_rebuildable()["ok"] is True
+
+
+def test_the_backup_commit_runs_no_git_hooks_at_all(tmp_path):
+    # --no-verify skips pre-commit, not post-commit: marvin's post-commit hook started a background graphify/brain-map
+    # rebuild inside the worktree, and the cold mover then refused it as "in use" (2026-12-01, ten worktrees).
+    origin, clone, wt_path, git = _origin_clone_wt(tmp_path)
+    hooks = clone / ".git" / "hooks"
+    hooks.mkdir(parents=True, exist_ok=True)
+    ran = tmp_path / "post-commit-ran"
+    (hooks / "post-commit").write_text(f"#!/bin/sh\ntouch {ran}\n")
+    (hooks / "post-commit").chmod(0o755)
+    (wt_path / "f").write_text("edited")
+    wt = {"path": wt_path, "branch": "pipeline/g-eskayo/marvin#58", "clone": clone}
+    assert cs.backup_worktree(wt, today="20261201", guard=lambda *a: True)
+    assert not ran.exists()
