@@ -14,7 +14,10 @@ const projects = [{ id: 'app', repo: REPO }]
 
 const pr = (number, extra = {}) => ({ number, title: `PR ${number}`, url: `https://github.com/${REPO}/pull/${number}`, repo: REPO, key: `${REPO}#${number}`,
   createdAt: ago(60), checks: { state: 'passing', failing: [], pending: [] }, decisions: { pending: [], problems: [] }, ticketRef: null, mergeQueue: null, ...extra })
-const ticket = (number, labels = [], extra = {}) => ({ repo: REPO, number, title: `Ticket ${number}`, labels, createdAt: ago(120), updatedAt: ago(5), column: 'backlog', reason: '', prs: [], ...extra })
+// A needs-info fixture stands for a ticket that asks the owner something (one open decision), the only kind that is
+// his move since 2026-12-02. Tests about tickets with no question pass `decisions: null` explicitly.
+const ticket = (number, labels = [], extra = {}) => ({ repo: REPO, number, title: `Ticket ${number}`, labels, createdAt: ago(120), updatedAt: ago(5), column: 'backlog', reason: '', prs: [],
+  ...(labels.includes('needs-info') ? { decisions: { pending: ['q1'] } } : {}), ...extra })
 
 // A mixed snapshot touching every branch of nextStep.
 function snapshot() {
@@ -71,7 +74,7 @@ describe('nextStep (#862, the Now view\'s slice of #860)', () => {
   it('every open ticket, PR and proposal is in exactly one section: none dropped, none twice', () => {
     const s = expectCoverage(snapshot(), NOW)
     const verbs = (sec) => s[sec].map((i) => `${i.key}:${i.step.verb}`)
-    expect(verbs('yours')).toEqual(expect.arrayContaining([`${REPO}#1:Give info`, `${REPO}#2:Your task`, `${REPO}#52:Answer 3 decisions`, `${REPO}#50:Approve`, `${REPO}#57:Approve the look`, 'proposal:p-1:Weigh a proposal']))
+    expect(verbs('yours')).toEqual(expect.arrayContaining([`${REPO}#1:Answer 1 decision`, `${REPO}#2:Your task`, `${REPO}#52:Answer 3 decisions`, `${REPO}#50:Approve`, `${REPO}#57:Approve the look`, 'proposal:p-1:Weigh a proposal']))
     expect(verbs('marvin')).toEqual(expect.arrayContaining([`${REPO}#5:Building`, `${REPO}#53:Checks running`, `${REPO}#54:In the merge queue`, `${REPO}#56:Building your answers`, `${REPO}#51:Sent back`]))
     expect(verbs('stuck')).toEqual(expect.arrayContaining([`${REPO}#6:No movement`, `${REPO}#7:Build failed`, `${REPO}#12:Act on your answers`, `${REPO}#55:Needs a rebuild`]))
     expect(s.next.map((i) => i.key)).toEqual([`${REPO}#3`, `${REPO}#4`, `${OTHER}#99`])
@@ -400,8 +403,8 @@ describe('a parked ticket is the owner\'s move, not Stuck (stuck sweep, 2026-11-
   // The pipeline parks a ticket after repeated failed builds and hands it over: needs-info plus a comment saying
   // what it needs. The board still says "Pipeline failed", so 25 of the Workshop's ~40 Stuck rows were these.
   const failed = { column: 'blocked', reason: 'Pipeline failed at done: parked after 3 consecutive failures' }
-  it('needs-info after a failed build: Give info, in Yours', () => {
-    expect(ticketStep(ticket(20, ['needs-info'], failed))).toMatchObject({ owner: 'owner', verb: 'Give info', section: 'yours' })
+  it('needs-info with a question after a failed build: answer it, in Yours', () => {
+    expect(ticketStep(ticket(20, ['needs-info'], failed))).toMatchObject({ owner: 'owner', verb: 'Answer 1 decision', section: 'yours' })
     expect(ticketStep(ticket(21, ['needs-info', 'ready-for-agent'], failed)).section).toBe('yours')
   })
   it('held (the label the ticket agent and rework status already read as on hold): On hold, in Waiting', () => {
@@ -414,5 +417,57 @@ describe('a parked ticket is the owner\'s move, not Stuck (stuck sweep, 2026-11-
   })
   it('a claim gone quiet stays Stuck even with needs-info: the claim is MARVIN\'s to release', () => {
     expect(ticketStep(ticket(26, ['needs-info', 'claimed:x'], { column: 'blocked', reason: 'Claimed by x but no activity for 3 days' })).section).toBe('stuck')
+  })
+})
+
+describe('Your move holds only real asks (Gil, 2026-12-02: 180 needs-info rows, 20 with a question)', () => {
+  // needs-info used to mean "Give info, your move" whatever the ticket said. On real data only 20 of 180 had a
+  // question Gil could answer; 68 waited on another ticket and 84 stated no need at all. These try to break the rule.
+  const ask = (n) => ({ pending: Array.from({ length: n }, (_, i) => `q${i + 1}`) })
+  it('an unanswered decisions block: the owner answers it, counted', () => {
+    expect(ticketStep(ticket(30, ['needs-info'], { decisions: ask(1) }))).toMatchObject({ owner: 'owner', verb: 'Answer 1 decision', section: 'yours' })
+    expect(ticketStep(ticket(31, ['needs-info'], { decisions: ask(3) })).verb).toBe('Answer 3 decisions')
+  })
+  it('a fully answered block, a marker with no questions, or a malformed block: not the owner\'s move', () => {
+    for (const decisions of [ask(0), { pending: [] }, { pending: 'junk' }, { pending: null }, {}, null, 'junk']) {
+      const s = ticketStep(ticket(32, ['needs-info'], { decisions }))
+      expect(s.owner).not.toBe('owner')
+      expect(s.section).not.toBe('yours')
+    }
+  })
+  it('every question answered but still needs-info: MARVIN acts on the answers (Stuck), never triage or Yours', () => {
+    const s = ticketStep(ticket(47, ['needs-info'], { decisions: { pending: [], answered: true }, updatedAt: ago(90) }))
+    expect(s).toMatchObject({ owner: 'marvin', verb: 'Act on your answers', section: 'stuck' })
+    expect(s.stuckSince).toBe(Date.parse(ago(90)))
+    // a malformed block (problems) is not "answered": it is triage, so nobody acts on a half-parsed answer
+    expect(ticketStep(ticket(48, ['needs-info'], { decisions: { pending: [], answered: false } })).verb).toBe('Triage: state what it needs')
+  })
+  it('no stated need (empty body, no block): MARVIN\'s triage, out of Now', () => {
+    expect(ticketStep(ticket(33, ['needs-info'], { decisions: null }))).toMatchObject({ owner: 'marvin', verb: 'Triage: state what it needs', section: 'waiting' })
+    expect(ticketStep(ticket(34, ['needs-info'], { decisions: null, blockedBy: [] })).verb).toBe('Triage: state what it needs')
+  })
+  it('waiting on an open ticket (board.js blockedBy lists open ones only, so a closed blocker never counts)', () => {
+    expect(ticketStep(ticket(35, ['needs-info'], { decisions: null, blockedBy: [7, 9] }))).toMatchObject({ owner: 'nobody', verb: 'Waiting on #7, #9', section: 'waiting' })
+    // a closed blocker is already dropped by openDependencies, so it arrives as []: triage, not waiting
+    expect(ticketStep(ticket(36, ['needs-info'], { decisions: null, blockedBy: [] })).verb).toBe('Triage: state what it needs')
+    expect(ticketStep(ticket(37, ['needs-info'], { decisions: null, blockedBy: 'junk' })).verb).toBe('Triage: state what it needs')
+  })
+  it('a question AND a blocker: the question still reaches the owner (answering it costs nothing while it waits)', () => {
+    expect(ticketStep(ticket(38, ['needs-info'], { decisions: ask(2), blockedBy: [7] }))).toMatchObject({ owner: 'owner', section: 'yours', verb: 'Answer 2 decisions' })
+    expect(ticketStep(ticket(39, ['needs-info'], { decisions: ask(1), blockedBy: [7], column: 'blocked', reason: 'Blocked by #7, still open' })).section).toBe('yours')
+  })
+  it('a blocked column with no question says what it waits on', () => {
+    expect(ticketStep(ticket(40, [], { column: 'blocked', reason: 'Blocked by #7, still open', blockedBy: [7] }))).toMatchObject({ verb: 'Waiting on #7', section: 'waiting' })
+  })
+  it('parked after failed builds: Yours only with a question, otherwise MARVIN\'s failed build in Stuck', () => {
+    const failed = { column: 'blocked', reason: 'Pipeline failed at done: parked after 3 consecutive failures' }
+    expect(ticketStep(ticket(41, ['needs-info'], { ...failed, decisions: ask(1) }))).toMatchObject({ owner: 'owner', section: 'yours' })
+    expect(ticketStep(ticket(42, ['needs-info'], { ...failed, decisions: null }))).toMatchObject({ owner: 'marvin', verb: 'Build failed', section: 'stuck' })
+  })
+  it('ready-for-human, owner-decisions, held and a quiet claim are unchanged', () => {
+    expect(ticketStep(ticket(43, ['ready-for-human'])).section).toBe('yours')
+    expect(ticketStep(ticket(44, ['owner-decisions', 'needs-info'])).section).toBe('stuck')
+    expect(ticketStep(ticket(45, ['held', 'needs-info'], { decisions: ask(1) })).section).toBe('waiting')
+    expect(ticketStep(ticket(46, ['needs-info', 'claimed:x'], { column: 'blocked', reason: 'Claimed by x but no activity for 3 days' })).section).toBe('stuck')
   })
 })
