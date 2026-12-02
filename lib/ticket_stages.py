@@ -74,7 +74,7 @@ def _legacy_file(ticket_number: int, repo: str | None) -> Path | None:
 def record_stage(
     ticket_number: int, stage: str, status: str, detail: str = "",
     machine: str | None = None, cost_usd: float | None = None, title: str | None = None,
-    repo: str | None = None, run_id: str | None = None,
+    repo: str | None = None, run_id: str | None = None, kind: str | None = None, size: str | None = None,
 ) -> dict:
     if stage not in VALID_STAGES:
         raise ValueError(f"unknown stage: {stage!r} (expected one of {sorted(VALID_STAGES)})")
@@ -105,6 +105,9 @@ def record_stage(
         # another run's claim. Included even when None so it's consistently
         # present in the event dict, but only checked/compared when non-None.
         "run_id": run_id,
+        # Ticket kind and size, recorded at claim time for ETA estimation.
+        "kind": kind,
+        "size": size,
     }
     path = _stage_file(ticket_number, repo)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -163,3 +166,13 @@ def claim_owner(ticket_number: int, repo: str | None = None) -> str | None:
         if event.get("stage") == "claimed":
             return event.get("run_id")
     return None
+
+
+def ticket_meta(events: list[dict]) -> dict:
+    """Extract the first non-null title, kind, and size from a ticket's events."""
+    result = {"title": None, "kind": None, "size": None}
+    for event in events:
+        for key in result:
+            if result[key] is None and key in event and event[key] is not None:
+                result[key] = event[key]
+    return result

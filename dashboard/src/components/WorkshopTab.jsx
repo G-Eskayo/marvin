@@ -2,7 +2,8 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { buildNow, durationText, stripFor } from '../lib/next_step.js'
 import { itemTarget, targetKey } from '../lib/workshop_item.js'
 import WorkshopItem from './WorkshopItem.jsx'
-import { NOW_TOPICS, SHOWN_ROWS, loadSaved, readEvents, patchSectionState, readSectionState, readSources, save, shownRows, writeSectionState } from '../lib/workshop_feed.js'
+import { NOW_TOPICS, SHOWN_ROWS, loadSaved, readEvents, readEta, patchSectionState, readSectionState, readSources, save, shownRows, writeSectionState } from '../lib/workshop_feed.js'
+import { etaText, etaFor } from '../lib/eta_text.js'
 
 // Workshop (ADR 0080, #862): the merge of Activity and MR Review. Only its Now view is built; Projects, Shipped and
 // Proposals point at today's screens until #864. Built to the approved mock-up (marvin-instance
@@ -17,7 +18,7 @@ const storage = () => {
 export function useWorkshopNow() {
   const [state, setState] = useState(() => {
     const saved = loadSaved(storage())
-    return saved ? { value: saved.value, events: saved.events, at: saved.at, failed: [], loaded: false, saved: true } : { value: null, events: new Map(), at: null, failed: [], loaded: false, saved: false }
+    return saved ? { value: saved.value, events: saved.events, eta: {}, at: saved.at, failed: [], loaded: false, saved: true } : { value: null, events: new Map(), eta: {}, at: null, failed: [], loaded: false, saved: false }
   })
   const latest = useRef(state)
   latest.current = state
@@ -31,10 +32,11 @@ export function useWorkshopNow() {
       try {
         const { value, failed } = await readSources(api, latest.current.value || undefined)
         const events = await readEvents(api, value)
+        const eta = await readEta(api, value)
         const now = Date.now()
         const at = failed.length ? latest.current.at : now
         if (!failed.length) save(storage(), value, events, now)
-        setState({ value, events: events.size || !failed.length ? events : latest.current.events, at, failed, loaded: true, saved: latest.current.saved })
+        setState({ value, events: events.size || !failed.length ? events : latest.current.events, eta, at, failed, loaded: true, saved: latest.current.saved })
       } catch {
         setState((s) => ({ ...s, failed: ['everything'], loaded: true }))
       } finally {
@@ -130,7 +132,7 @@ export function clock(ms, now = Date.now()) {
 }
 
 // What follows the chip on the grey line, in the mock-up's order.
-export function metaFor(item, section, now = Date.now()) {
+export function metaFor(item, section, now = Date.now(), etaMap = {}) {
   const parts = []
   const pr = item.pr
   if (section === 'waiting') {
@@ -143,6 +145,8 @@ export function metaFor(item, section, now = Date.now()) {
     parts.push(`#${item.number}`)
     if (item.priority) parts.push(item.priority)
     if (item.step.verb === 'Rework') parts.push('sent back')
+    const eta = etaText(etaFor(item, etaMap, now), section)
+    if (eta) parts.push(eta)
     return parts
   }
   if (section !== 'marvin' && section !== 'stuck' && item.priority) parts.push(item.priority)
@@ -168,6 +172,8 @@ export function metaFor(item, section, now = Date.now()) {
     if (item.worker) parts.push(item.worker)
     const ran = durationText(item.startedAt, now)
     if (ran) parts.push(ran)
+    const eta = etaText(etaFor(item, etaMap, now), section)
+    if (eta) parts.push(eta)
   }
   if (section === 'stuck') {
     if (item.worker) parts.push(`held on ${item.worker}`)
@@ -197,7 +203,7 @@ function rightLabel(item, section, now) {
   return null
 }
 
-function Row({ item, section, onOpen, now }) {
+function Row({ item, section, onOpen, now, etaMap = {} }) {
   const strip = section === 'marvin' ? stripFor(item, now) : []
   return (
     <button onClick={() => onOpen(item)} data-testid="now-row" data-section={section} data-key={item.key}
@@ -208,7 +214,7 @@ function Row({ item, section, onOpen, now }) {
           <span className="block break-words text-sm text-neutral-100 [overflow-wrap:anywhere]">{item.title}</span>
           <span className="mt-0.5 block break-words text-xs text-neutral-500 [overflow-wrap:anywhere]">
             <Chip project={item.project} />
-            {metaFor(item, section, now).join(' · ')}
+            {metaFor(item, section, now, etaMap).join(' · ')}
           </span>
           {strip.length > 0 && (
             <span className="mt-1.5 flex gap-1" aria-label="stages">
@@ -230,7 +236,7 @@ const storageOf = () => {
   try { return globalThis.localStorage } catch { return null }
 }
 
-export function WorkshopNow({ feed, onOpen, now = Date.now(), store = storageOf() }) {
+export function WorkshopNow({ feed, onOpen, now = Date.now(), store = storageOf(), etaMap = {} }) {
   const [sectionState, setSectionState] = useState(() => readSectionState(store))
   const ui = {
     state: sectionState,
@@ -244,12 +250,12 @@ export function WorkshopNow({ feed, onOpen, now = Date.now(), store = storageOf(
   const stale = feed.failed?.length > 0
   if (!data) {
     return feed.loaded
-      ? <p className="mt-6 text-sm text-red-400">Can’t reach GitHub ({feed.failed.join(', ')}), and nothing is saved from an earlier read yet.</p>
+      ? <p className="mt-6 text-sm text-red-400">Can't reach GitHub ({feed.failed.join(', ')}), and nothing is saved from an earlier read yet.</p>
       : <p className="mt-6 text-sm text-neutral-500">Loading…</p>
   }
   const { stuck, yours, marvin, next, waiting } = data.sections
   const asOf = feed.at ? new Date(feed.at).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false }) : null
-  const rows = (list, section) => list.map((item) => <Row key={item.key} item={item} section={section} onOpen={onOpen} now={now} />)
+  const rows = (list, section) => list.map((item) => <Row key={item.key} item={item} section={section} onOpen={onOpen} now={now} etaMap={etaMap} />)
   const long = (list, section) => (
     <>
       {rows(shownRows(list, !!sectionState[section]?.all), section)}
@@ -262,11 +268,11 @@ export function WorkshopNow({ feed, onOpen, now = Date.now(), store = storageOf(
     <div>
       {stale && (
         <p className="mt-4 rounded-md border border-amber-900/60 bg-amber-950/30 px-3 py-2 text-xs text-amber-300" data-testid="as-of">
-          Can’t read {feed.failed.join(', ')} right now: showing the last known list{asOf ? `, as of ${asOf}` : ''}.
+          Can't read {feed.failed.join(', ')} right now: showing the last known list{asOf ? `, as of ${asOf}` : ''}.
         </p>
       )}
       {stuck.length > 0 && (
-        <Section id="stuck" ui={ui} title="Stuck" aside="nobody’s move, or over its limit (I5)" testid="now-stuck">
+        <Section id="stuck" ui={ui} title="Stuck" aside="nobody's move, or over its limit (I5)" testid="now-stuck">
           <Box tone="stuck">{long(stuck, 'stuck')}</Box>
         </Section>
       )}
@@ -276,7 +282,7 @@ export function WorkshopNow({ feed, onOpen, now = Date.now(), store = storageOf(
       <Section id="marvin" ui={ui} title="MARVIN is on it" aside={`all ${marvin.length} · everything in motion`} testid="now-marvin">
         <Box>{marvin.length ? long(marvin, 'marvin') : <Empty>Nothing in motion.</Empty>}</Box>
       </Section>
-      <Section id="next" ui={ui} title="Up next" aside="the pipeline’s queue" testid="now-next">
+      <Section id="next" ui={ui} title="Up next" aside="the pipeline's queue" testid="now-next">
         <Box>
           {next.length === 0 && <Empty>Nothing ready.</Empty>}
           {rows(nextOpen ? next : next.slice(0, 1), 'next')}
@@ -299,7 +305,7 @@ export function WorkshopNow({ feed, onOpen, now = Date.now(), store = storageOf(
           </Box>
         </section>
       )}
-      <p className="mt-3 text-xs text-neutral-500">Machines, helpers’ health and the parallel toggle: Health.</p>
+      <p className="mt-3 text-xs text-neutral-500">Machines, helpers' health and the parallel toggle: Health.</p>
     </div>
   )
 }
@@ -339,7 +345,7 @@ export default function WorkshopTab({ feed, navigate, nav = null }) {
   return (
     <div className="max-w-[1100px] px-4 py-5 lg:px-6" data-testid="workshop">
       <WorkshopControl onPick={pick} />
-      <WorkshopNow feed={feed} onOpen={open} />
+      <WorkshopNow feed={feed} onOpen={open} etaMap={feed?.eta || {}} />
     </div>
   )
 }

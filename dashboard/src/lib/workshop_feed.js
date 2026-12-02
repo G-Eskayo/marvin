@@ -10,7 +10,38 @@ export const NOW_TOPICS = new Set(['activity', 'agents', 'board', 'mr', 'proposa
 // In-motion rows read their ticket's stage events; bounded so a flood of claims can't fan out into hundreds of reads.
 const MAX_TIMELINES = 40
 
-const EMPTY = { prs: [], tickets: [], projects: [], running: [], queue: [], proposals: [], machines: {} }
+const EMPTY = { prs: [], tickets: [], projects: [], running: [], queue: [], proposals: [], machines: {}, eta: {} }
+
+// Fetch ETA estimates for items in the Now view.
+export async function readEta(api, value, now = Date.now()) {
+  const eta = {}
+  if (!api?.eta?.now) return eta
+
+  // Collect unique items needing ETA: running and next-step items from all sections
+  const items = new Set()
+  if (value && value.running) {
+    value.running.forEach((r) => {
+      if (r?.number) items.add(JSON.stringify({ number: r.number, repo: r.repo }))
+    })
+  }
+  if (value && value.queue) {
+    value.queue.forEach((q) => {
+      if (q?.number) items.add(JSON.stringify({ number: q.number, repo: q.repo }))
+    })
+  }
+
+  // Fetch ETA for each unique item
+  for (const itemStr of items) {
+    const item = JSON.parse(itemStr)
+    const key = item.repo ? `${item.repo}#${item.number}` : `#${item.number}`
+    try {
+      eta[key] = await api.eta.now(item)
+    } catch {
+      // fail-soft: missing eta doesn't block the view
+    }
+  }
+  return eta
+}
 
 // One read of every source. Returns { value, failed: [names] }; value keeps `prev` for each failed source.
 export async function readSources(api, prev = EMPTY) {

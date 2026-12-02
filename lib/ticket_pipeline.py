@@ -57,6 +57,7 @@ import project_catalog  # noqa: E402
 import ticket_evidence  # noqa: E402
 import project_onboard  # noqa: E402
 import dispatch_concurrency  # noqa: E402
+import eta  # noqa: E402
 
 VENV_PYTHON = str(Path.home() / ".agents" / "venv" / "bin" / "python")
 RUN_TICKET_SCRIPT = str(Path.home() / ".agents" / "lib" / "run_ticket.py")
@@ -587,7 +588,8 @@ def _ensure_board(repo: str = REPO) -> None:
         print(f"{LOG_PREFIX} board registry: {e}", file=sys.stderr)
 
 
-def _claim(issue_number: int, label: str, title: str = "", repo: str = REPO, run_id: str | None = None) -> bool:
+def _claim(issue_number: int, label: str, title: str = "", repo: str = REPO, run_id: str | None = None,
+            kind: str | None = None, size: str | None = None) -> bool:
     cmd = ["gh", "issue", "edit", str(issue_number), "--repo", repo, "--add-label", f"claimed:{label}"]
     proc = subprocess.run(cmd, capture_output=True, text=True, timeout=15)
     if proc.returncode != 0 and "not found" in (proc.stderr or "").lower():
@@ -606,7 +608,7 @@ def _claim(issue_number: int, label: str, title: str = "", repo: str = REPO, run
     # place in this flow that already has it, so the Activity tab never
     # has to show a bare number (feedback, 2026-10-01).
     ts.record_stage(issue_number, "claimed", "started", f"claimed:{label}", title=title or None, run_id=run_id,
-                    **({"repo": repo} if repo != REPO else {}))
+                    kind=kind, size=size, **({"repo": repo} if repo != REPO else {}))
     _ensure_board(repo)
     return True
 
@@ -1145,7 +1147,9 @@ def _dispatch_one(repo, ticket, ready_total, step, summary, fail, dry_run, setti
 
     run_id = uuid.uuid4().hex[:12]
     step("Claiming ticket", f"{where}#{issue_number} {ticket['title']}")
-    claimed = _claim(issue_number, claim_label, title=ticket["title"], run_id=run_id, **({"repo": repo} if other else {}))
+    kind = eta.classify_kind(ticket)
+    size = eta.classify_size(ticket)
+    claimed = _claim(issue_number, claim_label, title=ticket["title"], run_id=run_id, kind=kind, size=size, **({"repo": repo} if other else {}))
     if not claimed:
         fail(f"could not claim {where}#{issue_number}")
         return "failed"
@@ -1211,7 +1215,9 @@ def _dispatch_to_box(repo, ticket, step, summary, fail, dry_run) -> str:
         return "started"
     run_id = uuid.uuid4().hex[:12]
     step("Claiming ticket", f"{where}#{issue_number} {ticket['title']}")
-    if not _claim(issue_number, box_build.CLAIM_LABEL, title=ticket["title"], run_id=run_id, repo=repo):
+    kind = eta.classify_kind(ticket)
+    size = eta.classify_size(ticket)
+    if not _claim(issue_number, box_build.CLAIM_LABEL, title=ticket["title"], run_id=run_id, kind=kind, size=size, repo=repo):
         fail(f"could not claim {where}#{issue_number}")
         return "failed"
     step("Dispatching", f"to {box_build.BOX} (VM)")

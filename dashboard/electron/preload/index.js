@@ -79,6 +79,9 @@ contextBridge.exposeInMainWorld('api', {
   queue: {
     list: () => ipcRenderer.invoke('queue:list')
   },
+  eta: {
+    now: (item) => ipcRenderer.invoke('eta:now', item)
+  },
   profiles: {
     list: () => ipcRenderer.invoke('profiles:list'),
     goals: () => ipcRenderer.invoke('profiles:goals'),

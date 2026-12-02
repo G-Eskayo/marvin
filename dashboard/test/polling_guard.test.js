@@ -31,6 +31,7 @@ export const ALLOWLIST = {
   'src/lib/cdp_capture.js': { 'timeout-loop': [3, 'bounded wait for a local Electron CDP port/window to appear; no event exists'] },
   // Main process.
   'electron/main/boards.js': { ttl: [2, 'cache bounds: cross-project 30 min safety net cleared by change pings (#318); evidence 5 min'] },
+  'electron/main/eta.js': { ttl: [1, 'read-through cache bound (60 s) on eta.py; no timer of its own, invalidated by queue/activity triggers'] },
   'electron/main/chat_helpers.js': { ttl: [1, 'read-through cache bound (10 s) on the other Mac\'s GET /helpers; no timer'] },
   'electron/main/chat_tabs.js': { ttl: [1, 'read-through cache bound (10 s) on the other Mac\'s GET /chats (marvin#1064); no timer'] },
   'electron/main/devices.js': { ttl: [1, 'read-through cache bound (8 s) on an ssh round-trip; no timer, never triggers a read'] },

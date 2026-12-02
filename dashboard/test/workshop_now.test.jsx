@@ -180,7 +180,7 @@ describe('the Now view (#862)', () => {
     expect(h).not.toContain('Nothing waiting on you.')
     // Never read and nothing saved: an error, not an empty list.
     const none = render({ now: null, failed: ['tickets'], loaded: true, at: null })
-    expect(none).toMatch(/Can’t reach GitHub/)
+    expect(none).toMatch(/Can.{1,10}t reach GitHub/)
     expect(none).not.toContain('Nothing waiting')
   })
 

@@ -27,6 +27,7 @@ import { createPortfolioProxy, portfolioHost } from './portfolio_remote.js'
 import { listTicketActivity, getTicketTimeline } from './activity.js'
 import { getDeviceStatuses } from './devices.js'
 import { getQueue, clearQueueCache } from './queue.js'
+import { getEta, clearEtaCache } from './eta.js'
 import { getConcurrency, setConcurrency, scanNow } from './dispatch_concurrency.js'
 import { createMergeOps, receiveMergeMessage } from './merge_ops.js'
 import { createApprovalLedger } from './approval_ledger.js'
@@ -423,6 +424,8 @@ function registerDispatchHandlers() {
   // The queue and running list span every project and come from GitHub labels: from memory until anything changes,
   // with a 10-minute safety refresh (the Python helper keeps its own 60 s cache, so it is cleared before a real read).
   ipcMain.handle('queue:list', () => githubState.get('queue', null, () => { clearQueueCache(); return getQueue() }, { safetyMs: 10 * 60_000 }))
+  // ETA estimation for items in queue or running: 60s cache per item.
+  ipcMain.handle('eta:now', (_event, item) => { clearEtaCache(); return getEta(item) })
   ipcMain.handle('dispatch:getConcurrency', () => getConcurrency())
   ipcMain.handle('dispatch:setConcurrency', (_event, settings) => setConcurrency(settings))
   ipcMain.handle('dispatch:scanNow', () => scanNow())
