@@ -46,7 +46,29 @@ def _row(device_id, device_entry, is_self, state, why=None, slotsUsed=None, slot
 _CANT_CHECK = object()  # online() answered None: Tailscale itself couldn't be asked (marvin#889)
 
 
-def device_statuses(devices: dict, self_id: str, local, online, probe, local_slots=None, remote_slots=None, peer_lookup=None, now=None, grace_hours=0.0) -> list[dict]:
+BOX_ID = "mac-mini-2012"   # box_build.BOX; not imported at load so this module stays light
+
+
+def _default_box_tickets() -> list[dict]:
+    """The box's VM builds this Mac has in flight, plus settles still queued for retry (#1486), as ticket rows
+    ({id, label, started_at}) beside the box's host jobs. Unreadable records show nothing rather than an error."""
+    try:
+        import box_build
+        active = box_build.active_tickets()
+    except Exception:  # noqa: BLE001
+        return []
+    out = []
+    for (repo, number), rec in active.items():
+        if not isinstance(repo, str):
+            continue
+        pending = bool(rec.get("pending_settle"))
+        out.append({"id": f"box:{repo}#{number}",
+                    "label": f"{repo.split('/')[-1]}#{number}" + (" (settle pending)" if pending else " (VM build)"),
+                    "started_at": rec.get("first_queued_at") if pending else rec.get("started")})
+    return sorted(out, key=lambda t: str(t["started_at"] or ""))
+
+
+def device_statuses(devices: dict, self_id: str, local, online, probe, local_slots=None, remote_slots=None, peer_lookup=None, now=None, grace_hours=0.0, box_tickets=None) -> list[dict]:
     from datetime import datetime, timezone
     local_slots = local_slots or (lambda m: None)
     remote_slots = remote_slots or (lambda h, m: None)
@@ -104,6 +126,13 @@ def device_statuses(devices: dict, self_id: str, local, online, probe, local_slo
             out.append(add_slot_info(_row(device_id, info, False, state), device_id, False))
         else:
             out.append({**_row(device_id, info, False, None), "state": "unreachable", "why": "online in Tailscale but ssh/read failed"})
+
+    if box_tickets is None:
+        box_tickets = _default_box_tickets()
+    if box_tickets:
+        for row in out:
+            if row.get("id") == BOX_ID:
+                row["tickets"] = list(row.get("tickets") or []) + list(box_tickets)
     return out
 
 

@@ -59,6 +59,7 @@ OAUTH_TOKEN = HOME / ".claude" / ".oauth-token"
 API_KEY = HOME / ".claude" / ".anthropic-api-key"
 BILLING_LOG = HOME / ".claude" / "logs" / "builder-billing.jsonl"
 BOX_LOCK = HOME / ".cache" / "marvin" / "box-build.lock"     # on the box
+SETTLE_QUEUE_DIR = HOME / ".claude" / "dispatch" / "box-settle-queue"
 SSH_OPTS = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "ServerAliveInterval=30",
             "-o", "ServerAliveCountMax=4", "-o", "StrictHostKeyChecking=accept-new"]
 
@@ -431,7 +432,10 @@ def run(ref: str, run_id: str, *, settings: dict | None = None, ssh=ssh_holding_
     try:
         settled = settle(number, outcome, findings, repo=repo, run_id=run_id, claim_label=CLAIM_LABEL)
     except Exception as exc:  # noqa: BLE001
-        settled = {**outcome, "settle_error": str(exc)[:300]}
+        error = scrub(str(exc), secrets)[:300]
+        queued = _queue_settle(number, _scrub_outcome(outcome, secrets), findings, repo=repo, run_id=run_id,
+                               claim_label=CLAIM_LABEL, error=error)
+        settled = {**outcome, "settle_error": error, "settle_queued": queued}
     if outcome.get("raised"):
         try:
             (label_pr or _label_pr)(outcome["pr_url"], result)
@@ -442,6 +446,9 @@ def run(ref: str, run_id: str, *, settings: dict | None = None, ssh=ssh_holding_
              "wall_s": round(time.monotonic() - started, 1),
              **{k: result.get(k) for k in ("vm_wall_s", "host_peak_used_mb", "host_min_available_mb", "vm_peak_rss_mb",
                                            "swept", "refused") if k in result}}
+    if isinstance(settled, dict) and "settle_error" in settled:
+        entry["settle_error"] = settled["settle_error"]
+        entry["settle_queued"] = settled.get("settle_queued", False)
     _append_log(entry)
     return {**(settled if isinstance(settled, dict) else outcome), "box": entry}
 
@@ -662,6 +669,168 @@ def box_vm(ref: str, sha: str, run_id: str, login: str, *, timeout: float, memor
         return result
     finally:
         lock.close()
+
+
+# ── settle retry queue (#1486) ──────────────────────────────────────────────────────────────────────────────────
+# A settle GitHub refused (the gh gate's cooldown, an outage) is queued here and retried by the next scan, so the
+# ticket never stays claimed with nobody coming back for it. One file per run, named by its run id: the run id is the
+# entry's identity, so removing a settled entry can never remove a newer outcome queued for the same ticket.
+# Files are written by atomic rename, so readers need no lock. Only the retry pass locks (SETTLE_LOCK, held across
+# every settle() call), so two overlapping scans can't both settle one entry.
+
+SETTLE_LOCK_NAME = ".retry.lock"
+_SETTLE_REQUIRED = ("ticket", "repo", "run_id", "claim_label", "outcome")
+
+
+class SettleQueueUnreadable(OSError):
+    """The queue could not be listed: "couldn't look", which a caller releasing claims must not read as empty."""
+
+
+def _scrub_outcome(outcome: dict, secrets) -> dict:
+    return {k: scrub(v, secrets) if isinstance(v, str) else v for k, v in outcome.items()}
+
+
+def _queue_settle(number: int, outcome: dict, findings, *, repo: str, run_id: str, claim_label: str,
+                  error: str = "", queue_dir: Path | None = None) -> bool:
+    """Queue a refused settle for the next scan. True when queued; never raises (a failed queue leaves the claim to
+    the scan's dead-claim rule, since nothing is running or pending for it)."""
+    q = queue_dir or SETTLE_QUEUE_DIR
+    name = run_id if _RUN_ID.match(run_id or "") else os.urandom(6).hex()
+    now = _now().isoformat()
+    try:
+        _write_json(q / f"{name}.json", {
+            "ticket": int(number), "repo": repo, "run_id": name, "claim_label": claim_label, "outcome": outcome,
+            "findings": list(findings or []), "attempts": 1, "first_queued_at": now, "last_attempted_at": now,
+            "last_error": error})
+        return True
+    except (OSError, TypeError, ValueError) as exc:
+        print(f"[box-build] could not queue the settle of {repo}#{number}: {exc}", file=sys.stderr)
+        return False
+
+
+def _valid_settle(entry) -> bool:
+    return (isinstance(entry, dict) and all(k in entry for k in _SETTLE_REQUIRED)
+            and isinstance(entry["repo"], str) and isinstance(entry["ticket"], int)
+            and not isinstance(entry["ticket"], bool) and isinstance(entry["outcome"], dict)
+            and isinstance(entry["run_id"], str) and bool(_RUN_ID.match(entry["run_id"])))
+
+
+def _queue_files(q: Path) -> list[Path]:
+    """The queue's entry files. Raises SettleQueueUnreadable when the directory exists but can't be listed."""
+    try:
+        names = os.listdir(q)
+    except FileNotFoundError:
+        return []
+    except OSError as exc:
+        raise SettleQueueUnreadable(f"settle queue {q} unreadable: {exc}") from exc
+    return [q / n for n in sorted(names) if n.endswith(".json") and not n.startswith(".")]
+
+
+def _read_entry(f: Path):
+    """(entry, bad): entry is None when the file vanished (settled meanwhile) or is not a valid entry; bad is True
+    only for a file that exists but can never be settled (bad JSON, missing fields)."""
+    try:
+        text = f.read_text()
+    except FileNotFoundError:
+        return None, False
+    except OSError as exc:
+        raise SettleQueueUnreadable(f"settle entry {f} unreadable: {exc}") from exc
+    try:
+        entry = json.loads(text)
+    except ValueError:
+        return None, True
+    return (entry, False) if _valid_settle(entry) else (None, True)
+
+
+def pending_settles(queue_dir: Path | None = None) -> list[dict]:
+    """Valid queued settles, oldest first. Lockless (entries are replaced atomically), so it never reads a contended
+    queue as empty. Raises SettleQueueUnreadable when the queue can't be read. O(entries)."""
+    out = []
+    for f in _queue_files(queue_dir or SETTLE_QUEUE_DIR):
+        entry, _bad = _read_entry(f)
+        if entry is not None:
+            out.append(entry)
+    return sorted(out, key=lambda e: (str(e.get("first_queued_at", "")), e["run_id"]))
+
+
+def active_tickets(records_dir: Path | None = None, queue_dir: Path | None = None, running_func=None) -> dict:
+    """{(repo, ticket): record} of box builds in flight plus settles still queued; a live build wins over a queued
+    settle for the same ticket. Raises SettleQueueUnreadable when the queue can't be read."""
+    out = {(e["repo"], e["ticket"]): {**e, "pending_settle": True} for e in pending_settles(queue_dir)}
+    for rec in (running_func or running)(records_dir or RECORDS_DIR):
+        out[(rec.get("repo"), rec.get("ticket"))] = rec
+    return out
+
+
+def retry_pending_settles(settle=None, queue_dir: Path | None = None) -> list[dict]:
+    """Retry every queued settle once; one result dict per entry looked at. Never raises.
+
+    The whole pass holds SETTLE_LOCK (non-blocking): a second, overlapping pass gets [{"result": "locked"}] and
+    settles nothing, so an entry is settled once. Inside the pass, the newest entry per (repo, ticket) is settled and
+    older ones are dropped as superseded; every removal is by the entry's own file, so an outcome queued while the
+    pass runs is left for the next one."""
+    q = queue_dir or SETTLE_QUEUE_DIR
+    try:
+        if not q.exists():
+            return []
+        fh = open(q / SETTLE_LOCK_NAME, "a+")
+    except OSError as exc:
+        return [{"result": "unreadable", "error": str(exc)[:200]}]
+    with fh:
+        try:
+            fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            return [{"result": "locked"}]
+        try:
+            return _retry_locked(q, settle)
+        except Exception as exc:  # noqa: BLE001 -- a side step of the scan: report, never raise
+            return [{"result": "unreadable", "error": str(exc)[:200]}]
+
+
+def _retry_locked(q: Path, settle) -> list[dict]:
+    results: list[dict] = []
+    groups: dict[tuple, list[tuple[Path, dict]]] = {}
+    for f in _queue_files(q):
+        entry, bad = _read_entry(f)
+        if bad:
+            f.unlink(missing_ok=True)
+            _append_log({"settle_retry": "invalid_entry", "file": f.name})
+            results.append({"run_id": f.stem, "result": "invalid_entry"})
+        elif entry is not None:
+            groups.setdefault((entry["repo"], entry["ticket"]), []).append((f, entry))
+    if not groups:
+        return results
+    if settle is None:
+        import run_ticket
+        settle = run_ticket.settle
+    for (repo, ticket), items in sorted(groups.items()):
+        items.sort(key=lambda fe: (str(fe[1].get("first_queued_at", "")), fe[1]["run_id"]))
+        *older, (f, entry) = items
+        for old_f, old in older:
+            old_f.unlink(missing_ok=True)
+            _append_log({"ticket": f"{repo}#{ticket}", "run_id": old["run_id"], "settle_retry": "superseded",
+                         "by": entry["run_id"]})
+            results.append({"run_id": old["run_id"], "result": "superseded", "by": entry["run_id"]})
+        try:
+            settled = settle(ticket, entry["outcome"], entry.get("findings", []), repo=repo,
+                             run_id=entry["run_id"], claim_label=entry["claim_label"])
+            if not isinstance(settled, dict):
+                raise TypeError(f"settle returned {type(settled).__name__}, not a dict")
+        except Exception as exc:  # noqa: BLE001 -- still refused: keep it queued for the next scan
+            err = str(exc)[:300]
+            entry = {**entry, "attempts": int(entry.get("attempts", 1)) + 1, "last_attempted_at": _now().isoformat(),
+                     "last_error": err}
+            try:
+                _write_json(f, entry)
+            except OSError:
+                pass
+            results.append({"run_id": entry["run_id"], "result": "retry_failed", "error": err[:120]})
+            continue
+        f.unlink(missing_ok=True)
+        _append_log({"ticket": f"{repo}#{ticket}", "run_id": entry["run_id"], "settle_retry": "settled",
+                     "attempts": int(entry.get("attempts", 1)) + 1, "raised": bool(settled.get("raised"))})
+        results.append({"run_id": entry["run_id"], "result": "settled", "raised": settled.get("raised")})
+    return results
 
 
 # ── CLI ─────────────────────────────────────────────────────────────────────────────────────────────────────────
