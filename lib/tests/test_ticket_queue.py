@@ -115,3 +115,43 @@ def test_all_duplicate_tickets_across_multiple_identical_repos():
     assert len(q) == 2
     assert [r["number"] for r in q] == [7, 3]  # sorted by score descending
     assert [r["position"] for r in q] == [1, 2]
+
+
+# --- _fetch_open delegation to cache-aware ticket_pipeline._open_issues ---
+
+def test_fetch_open_delegates_to_ticket_pipeline_open_issues(monkeypatch):
+    """_fetch_open should delegate to ticket_pipeline._open_issues to use the cache."""
+    import ticket_pipeline as tp
+    import json
+
+    fetched_issues = [{"number": 1, "title": "x"}, {"number": 2, "title": "y"}]
+    monkeypatch.setattr(tp, "_open_issues", lambda repo: fetched_issues)
+
+    result = tq._fetch_open("o/a")
+    assert result == fetched_issues
+
+
+def test_fetch_open_propagates_none_from_cache_miss(monkeypatch):
+    """When _open_issues returns None (GitHub unreadable), _fetch_open raises."""
+    import ticket_pipeline as tp
+
+    monkeypatch.setattr(tp, "_open_issues", lambda repo: None)
+
+    try:
+        tq._fetch_open("o/unavailable")
+        assert False, "should have raised"
+    except RuntimeError as e:
+        assert "unavailable" in str(e).lower() or "none" in str(e).lower()
+
+
+def test_fetch_open_limited_to_200_issues_respects_caching(monkeypatch):
+    """Cache may serve up to 1000 from _open_issues, running_tickets only uses first 200."""
+    import ticket_pipeline as tp
+
+    # _open_issues can return up to 1000
+    big_list = [{"number": i, "title": f"t{i}"} for i in range(1, 1001)]
+    monkeypatch.setattr(tp, "_open_issues", lambda repo: big_list)
+
+    result = tq._fetch_open("o/a")
+    # _fetch_open should get all 1000 (or whatever _open_issues returns)
+    assert len(result) == 1000

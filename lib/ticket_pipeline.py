@@ -67,6 +67,21 @@ LOG_PREFIX = "[ticket-pipeline]"
 SCAN_LOCK_PATH = Path.home() / ".claude" / "dispatch" / "scan.lock"
 SCAN_LOCK_TIMEOUT_S = 120
 
+OPEN_ISSUES_TOLERANCE_S = 60  # Cache valid for 60 seconds before re-fetching
+
+
+def _open_issues_cache_path(repo: str) -> Path:
+    """Path to the cached issues file for a repo."""
+    cache_dir = Path.home() / ".claude" / "dispatch" / "open-issues-cache"
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    repo_slug = repo.replace("/", "-").lower()
+    return cache_dir / f"{repo_slug}.json"
+
+
+def _open_issues_lock_path(repo: str) -> Path:
+    """Per-repo lock path for cache writes."""
+    return _open_issues_cache_path(repo).with_suffix(".lock")
+
 
 @contextmanager
 def _scan_lock(path: Path | None = None, timeout_s: float | None = None):
@@ -130,8 +145,8 @@ def _rate_deferred(proc) -> bool:
     return proc.returncode == GH_DEFERRED_RC or "rate limit" in (proc.stderr or "").lower()
 
 
-def _open_issues(repo: str = REPO) -> list[dict] | None:
-    """Every open ticket in `repo`, in one call (None when GitHub can't be read, with the reason in _UNREADABLE)."""
+def _fetch_open_issues_from_github(repo: str) -> list[dict] | None:
+    """Fetch open issues directly from GitHub. Returns None when GitHub can't be read, with the reason in _UNREADABLE."""
     waited = 0
     for attempt in range(LIST_RETRIES + 1):
         proc = subprocess.run(
@@ -154,6 +169,106 @@ def _open_issues(repo: str = REPO) -> list[dict] | None:
     _UNREADABLE[repo] = why[0][:200]
     print(f"{LOG_PREFIX} gh issue list failed: {proc.stderr[:300]}", file=sys.stderr)
     return None
+
+
+def _read_cached_issues(repo: str) -> list[dict] | None:
+    """Read cached issues if still fresh (within OPEN_ISSUES_TOLERANCE_S). Returns None if stale or missing."""
+    cache_path = _open_issues_cache_path(repo)
+    if not cache_path.exists():
+        return None
+    try:
+        data = json.loads(cache_path.read_text())
+        if not isinstance(data, dict) or "issues" not in data or "timestamp" not in data:
+            return None
+        cached_age = time.time() - data["timestamp"]
+        if cached_age < OPEN_ISSUES_TOLERANCE_S:
+            return data["issues"]
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+def _write_cached_issues(repo: str, issues: list[dict]) -> None:
+    """Write issues to cache with current timestamp, with locking."""
+    lock_path = _open_issues_lock_path(repo)
+    cache_path = _open_issues_cache_path(repo)
+    try:
+        lock_path.parent.mkdir(parents=True, exist_ok=True)
+        with open(lock_path, "w") as lock_file:
+            fcntl.flock(lock_file, fcntl.LOCK_EX)
+            try:
+                # Re-check cache while holding lock (another process may have written while we waited)
+                current = _read_cached_issues(repo)
+                if current is not None:
+                    return  # Cache is fresh, skip write
+
+                cache_path.parent.mkdir(parents=True, exist_ok=True)
+                data = {"issues": issues, "timestamp": time.time()}
+                cache_path.write_text(json.dumps(data))
+            finally:
+                fcntl.flock(lock_file, fcntl.LOCK_UN)
+    except Exception:  # noqa: BLE001
+        pass  # cache write failure is non-fatal
+
+
+@contextmanager
+def _peer_read_issues(repo: str):
+    """Standby: try to read primary's cache via SSH. Yields (issues, success) tuple."""
+    try:
+        import brief_fallback
+        import machine_profile
+
+        # Only standby machines try peer-read
+        if brief_fallback.is_primary(machine_profile.registry_id()):
+            yield None, False
+            return
+
+        cache_path = _open_issues_cache_path(repo)
+        remote_path = brief_fallback._infer_remote_path(cache_path)
+        content = brief_fallback.read_remote(remote_path)
+
+        if content:
+            try:
+                data = json.loads(content)
+                if isinstance(data, dict) and "issues" in data and "timestamp" in data:
+                    cached_age = time.time() - data["timestamp"]
+                    if cached_age < OPEN_ISSUES_TOLERANCE_S:
+                        yield data["issues"], True
+                        return
+            except (ValueError, KeyError):
+                pass
+
+        yield None, False
+    except Exception:  # noqa: BLE001 -- peer-read failure should not block fetch
+        yield None, False
+
+
+def _open_issues(repo: str = REPO) -> list[dict] | None:
+    """Every open ticket in `repo`, using cache when possible (None when GitHub can't be read, with the reason in _UNREADABLE).
+
+    Cache strategy:
+    - Local: check for fresh cached issues (within OPEN_ISSUES_TOLERANCE_S)
+    - If stale/missing and standby: try to read primary's cache via SSH
+    - Otherwise: fetch from GitHub and cache locally (with locking for concurrent safety)
+    """
+    # Try local cache first
+    cached = _read_cached_issues(repo)
+    if cached is not None:
+        return cached
+
+    # Standby: try to read primary's cache via SSH
+    with _peer_read_issues(repo) as (peer_issues, got_peer):
+        if got_peer and peer_issues is not None:
+            # Cache primary's issues locally for quick re-access
+            _write_cached_issues(repo, peer_issues)
+            return peer_issues
+
+    # Primary or peer-read failed: fetch from GitHub
+    issues = _fetch_open_issues_from_github(repo)
+    if issues is not None:
+        _write_cached_issues(repo, issues)
+
+    return issues
 
 
 def queue_summary(pools: dict, unreadable: dict) -> str:

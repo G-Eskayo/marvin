@@ -147,6 +147,27 @@ def _isolate_board_registry(tmp_path_factory, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _isolate_open_issues_cache(request, tmp_path_factory, monkeypatch):
+    # The open issues cache writes locally and reads via brief_fallback; tests must never touch the real cache.
+    # Redirect to a temp directory per test so each has an isolated cache.
+    import ticket_pipeline
+    cache_dir = tmp_path_factory.mktemp("open-issues-cache")
+    monkeypatch.setattr(ticket_pipeline, "_open_issues_cache_path",
+                       lambda repo: cache_dir / f"{repo.replace('/', '-').lower()}.json")
+    # Only patch brief_fallback and machine_profile for tests that aren't testing them directly
+    module_name = request.module.__name__.rsplit(".", 1)[-1]
+    if module_name == "test_brief_fallback":
+        return
+    import brief_fallback
+    import machine_profile
+    # Peer-read should never make SSH calls in tests
+    monkeypatch.setattr(brief_fallback, "read_remote", lambda path, host=None, run=None: None)
+    # For other tests, make all device_ids appear as the primary so we don't try peer-read
+    monkeypatch.setattr(brief_fallback, "is_primary", lambda device_id: True)
+    monkeypatch.setattr(machine_profile, "registry_id", lambda: "mac-mini-1")
+
+
+@pytest.fixture(autouse=True)
 def _isolate_job_events(tmp_path_factory, monkeypatch):
     # Instrumented jobs write a run log; tests must never write the real ~/.claude/logs/jobs.
     import job_events
