@@ -79,10 +79,9 @@ describe('prFetchBanner: never an empty list that looks like "nothing to review"
   it('every project failing says so, with the cause and the age of what is shown', () => {
     const b = prFetchBanner({ errors: Array.from({ length: 13 }, (_, i) => ({ repo: `G-Eskayo/r${i}`, message: 'error connecting to api.github.com' })), projects: 13, lastGoodAt: at - 5 * 60_000 }, at)
     expect(b.tone).toBe('red')
-    // Format the expected time based on local timezone (clock() uses local time now, not UTC)
     const d = new Date(at - 5 * 60_000)
     const expectedTime = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
-    expect(b.text).toBe(`Couldn't reach GitHub for all 13 projects (no network, or GitHub unreachable). Showing the list from ${expectedTime}.`)
+    expect(b.text).toBe(`Couldn't reach GitHub for all 13 projects (no network, or GitHub unreachable), showing data from ${expectedTime}.`)
   })
   it('some failing names them', () => {
     const b = prFetchBanner({ errors: [{ repo: 'G-Eskayo/nourished', message: 'API rate limit exceeded' }], projects: 13, lastGoodAt: at }, at)
@@ -95,7 +94,7 @@ describe('prFetchBanner: never an empty list that looks like "nothing to review"
   })
   it('all failing with nothing ever loaded says there is no list yet', () => {
     const b = prFetchBanner({ errors: [{ repo: 'a/b', message: 'x' }], projects: 1, lastGoodAt: null }, at)
-    expect(b.text).toMatch(/No list to show yet/)
+    expect(b.text).toMatch(/Can't reach GitHub yet.*no list is saved/)
   })
 })
 

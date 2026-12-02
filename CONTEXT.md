@@ -2091,9 +2091,12 @@ runs no merge or test of its own and its memory is normal).
 - **Producer**: the Mac that made a copy. A non-producing Mac shows the producer's live copy, labelled "<Mac>, as of
   N min ago" (Gil's decision); a stale copy is never shown as current. The board registry is derived on read: a repo
   whose profile is `archived` is left out by `list_boards()`, so a Mac that doesn't scan agrees with the one that does.
-- **GitHub feed copy**: `github-feed.json` is now also served over `GET /copy/github-feed` (copy_route.js) and read by
-  any non-producer, credentialed Mac (`createRemoteFeedSource`, github_feed.js) with direct `gh` as its fallback when
-  the feed is stale (older than 5 min); the pull-only box still reads its local copy (10 min stale threshold).
+- **GitHub feed copy** (marvin#1466): `github-feed.json` is also served over `GET /copy/github-feed` (copy_route.js).
+  A full Mac that isn't the producer (the laptop) reads its open PRs and boards from it (`createRemoteFeedSource`,
+  `github_reads.js`): no PR or board list call of its own while the feed is fresh (5 min), one direct `gh` read per repo
+  when it is stale or the Mini unreachable, said as such on screen. Memory and the feed are compared by time, newer
+  wins, so a `fresh` read after a merge or a local write is never undone by an older feed copy. Writes are unchanged.
+  The pull-only box still reads its local copy (10 min stale threshold).
 
 ## Loops (ADR 0083, marvin#1123, 2026-11-04)
 

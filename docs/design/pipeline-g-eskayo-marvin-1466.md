@@ -49,3 +49,17 @@ All new/changed files: `dashboard/test/copy_route.test.js`, `dashboard/test/gith
 6. **`CONTEXT.md`**: add a short line near the ADR 0032 / pull-only-node and "Stamped copies (marvin#1223)" sections noting `github-feed.json` is now also served over `GET /copy/github-feed` and read by any non-producer, credentialed Mac (not just the box), with direct `gh` as its fallback.
 7. **Tests**: extend `dashboard/test/copy_route.test.js` (point 13 above); extend `dashboard/test/github_feed.test.js` with `createRemoteFeedSource`/`FALLBACK_STALE_MS`/`feedStatus(staleMs)` coverage (points 1, 2, 7, 8, 9, 12) plus the existing-style regex check that `index.js` wires `isPrimaryHost`/`primaryHostTailscaleName` and the new fallback helper into both `fetchOpenPrs` and `getBoardData` (mirroring `github_feed.test.js:192-202`); extend `dashboard/test/pr_fetch_status.test.js` for the new `'GitHub paused'` cause and HH:MM wording; extend `dashboard/test/workshop_now.test.jsx` to confirm the stale-banner path still renders correctly when the underlying failure originates from the new feed-then-direct path, not just a raw `gh` failure; add a regression test for point 10 (writes never touch `githubFeed`/never gated by the new producer check).
 8. Run the full existing dashboard test suite (not just the new/changed files) before calling this done, per the full-suites-before-merge rule.
+
+## Hand build (2026-12-02), after the pipeline was parked
+
+The pipeline's last round was parked on five must-fix review findings. The hand build replaces its `preferFeed`
+wiring with `electron/main/github_reads.js` (tested directly, not by regex over index.js):
+- `createRemoteFeedSource` has one async step, `load()`; `readAt`, `openPrs`, `board` and `status` are synchronous, so
+  `listedAt` is always a number (no Promise, no NaN `checkedAt`, clones over IPC).
+- `fresh` reads GitHub directly on the feed path; memory and the feed are compared by time so the older feed copy can't
+  bring a merged PR back.
+- The banner names every failing repo and cause on every path; a direct fallback is labelled as such with the Mini's
+  own data time; "showing data from HH:MM" uses when the data was true.
+- Workshop: `readSources` takes `mr.listStatus()` errors and `openTickets().failed` as failures and keeps those repos'
+  last good rows (the real cause of the 12-01 blank page: `mr.list()` answers `[]` rather than rejecting).
+- MR Review saves each repo's last good open PRs and shows them read-only for a repo GitHub turned away.

@@ -75,44 +75,44 @@ describe('reviewDotStatus', () => {
   })
 })
 
-describe('clock: formats time in local timezone, not UTC', () => {
-  it('formats hours and minutes using local time (getHours/getMinutes, not UTC variants)', () => {
-    // Create a known timestamp
-    const d = new Date('2026-12-01T14:35:00')
-    const ms = d.getTime()
-    // Expected output is the local time at this moment
-    const expected = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
-    expect(clock(ms)).toBe(expected)
+describe('clock and the "showing data from" line (marvin#1466)', () => {
+  const at = new Date(2026, 11, 1, 10, 11).getTime() // local 10:11
+  it('today is HH:MM, an earlier day carries its date', () => {
+    expect(clock(at, at + 60_000)).toBe('10:11')
+    expect(clock(at, at + 24 * 3600_000)).toBe('Dec 1 10:11')
   })
-  it('uses local timezone: a 2:00 AM UTC moment is not 02:00 on Mountain time', () => {
-    // This test verifies the fix: we use getHours() not getUTCHours()
-    const d = new Date('2026-01-01T02:00:00Z') // 2 AM UTC
-    const ms = d.getTime()
-    const result = clock(ms)
-
-    // Expected: use local time, not UTC
-    const localH = String(d.getHours()).padStart(2, '0')
-    const localM = String(d.getMinutes()).padStart(2, '0')
-    const expected = `${localH}:${localM}`
-
-    // Expected would fail (show UTC) if the implementation uses getUTCHours()
-    const utcH = String(d.getUTCHours()).padStart(2, '0')
-    const utcM = String(d.getUTCMinutes()).padStart(2, '0')
-    const wrongIfUTC = `${utcH}:${utcM}`
-
-    expect(result).toBe(expected)
-    // Verify that our expected value differs from the UTC variant (or we're on UTC TZ, so this test is weak)
-    // This ensures we didn't accidentally use UTC
-    if (expected !== wrongIfUTC) {
-      expect(result).not.toBe(wrongIfUTC)
-    }
+  it('the real gate refusal and githubState\'s cooldown both read "GitHub paused"', () => {
+    expect(plainCause('gh-gate: API rate limit: interactive call deferred, cooldown until 08:12 (burst)')).toBe('GitHub paused')
+    expect(plainCause('GitHub is cooling down after a rate limit; trying again shortly')).toBe('GitHub paused')
   })
-  it('the prFetchBanner uses clock() for timestamps, not a relative "X min ago"', () => {
-    const now = Date.now()
-    // Create a banner with an actual error so it's not null and we test the banner
-    const banner = prFetchBanner({ errors: [{ repo: 'G-Eskayo/test', message: 'HTTP 429' }], projects: 1, lastGoodAt: now - 5 * 60_000 }, now)
-    // Should have a time like "14:35", not "5 min ago"
-    expect(banner).not.toBeNull()
-    expect(banner.text).toMatch(/from \d{2}:\d{2}/)
+  it('every project paused with a last good list: "GitHub paused ... showing data from 10:11"', () => {
+    const errors = [{ repo: 'G-Eskayo/marvin', message: 'gh-gate: API rate limit: interactive call deferred, cooldown until 10:15' }]
+    expect(prFetchBanner({ errors, projects: 1, lastGoodAt: at }, at + 5 * 60_000).text).toBe("Couldn't reach GitHub for all 1 projects (GitHub paused), showing data from 10:11.")
+  })
+})
+
+describe('the peer feed path never hides errors (review findings on pr_fetch_status.js:30/32)', () => {
+  const now = new Date(2026, 11, 1, 10, 20).getTime()
+  const peer = (extra) => ({ from: 'peer', state: 'fresh', via: 'feed', dataAt: now - 30_000, ageMs: 30_000, text: 'x', ...extra })
+  it('fresh feed, no errors: no banner', () => {
+    expect(prFetchBanner({ errors: [], projects: 3, source: peer() }, now)).toBeNull()
+  })
+  it('fresh feed with a failing repo names the repo and its cause', () => {
+    const b = prFetchBanner({ errors: [{ repo: 'G-Eskayo/nourished', message: 'HTTP 401' }], projects: 3, source: peer() }, now)
+    expect(b.tone).toBe('amber')
+    expect(b.text).toMatch(/nourished: GitHub sign-in expired/)
+  })
+  it('a fallback that also failed names the repos too, not a generic "from the other Mac"', () => {
+    const b = prFetchBanner({ errors: [{ repo: 'G-Eskayo/a', message: 'ETIMEDOUT' }], projects: 2, source: peer({ state: 'stale', via: 'direct' }) }, now)
+    expect(b.text).toMatch(/Couldn't read 1 project \(a: no network/)
+    expect(b.text).not.toMatch(/other Mac/)
+  })
+  it('a direct fallback says how old the Mini\'s data is by the Mini\'s time, not when this Mac fetched it', () => {
+    const b = prFetchBanner({ errors: [], projects: 2, lastGoodAt: now, source: peer({ state: 'stale', via: 'direct', dataAt: now - 8 * 60_000 }) }, now)
+    expect(b.text).toBe('The Mini last read GitHub 8 min ago, so this list was read from GitHub directly.')
+    expect(b.text).not.toMatch(/just now|older list/)
+  })
+  it('the status dot ignores the info line', () => {
+    expect(reviewDotStatus({ status: 'green', fetch: { errors: [], projects: 2, source: peer({ state: 'missing', via: 'direct', dataAt: null }) } }, now)).toEqual({ dot: 'green', note: null })
   })
 })

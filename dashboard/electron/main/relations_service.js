@@ -18,6 +18,7 @@ export function createRelationsService({ getRepos, getBoardData, getDocs, getPro
     const columns = new Map()
     const cards = new Map()
     const loaded = []
+    const failed = [] // marvin#1466: repos whose board couldn't be read, named so a screen can keep their last good rows
     await Promise.all(
       getRepos().map(async (repo) => {
         try {
@@ -25,8 +26,9 @@ export function createRelationsService({ getRepos, getBoardData, getDocs, getPro
           loaded.push({ repo, data })
           for (const i of data.issues) tickets.push({ ...i, repo })
           for (const p of data.prs) prs.push({ ...p, repo })
-        } catch {
+        } catch (err) {
           // one project's outage must not hide every other project's relations
+          failed.push({ repo, message: String(err?.message || err).split('\n')[0] })
         }
       })
     )
@@ -47,7 +49,7 @@ export function createRelationsService({ getRepos, getBoardData, getDocs, getPro
       }
     }
     const docs = await getDocs().catch(() => [])
-    return { at: now(), index: buildRelationIndex({ tickets, prs, docs, projects: getProjects() }), columns, cards, prs, tickets }
+    return { at: now(), index: buildRelationIndex({ tickets, prs, docs, projects: getProjects() }), columns, cards, prs, tickets, failed }
   }
 
   async function ready() {
@@ -159,7 +161,7 @@ export function createRelationsService({ getRepos, getBoardData, getDocs, getPro
             closes: (card?.prs || []).filter((p) => p.relation === 'closes').map((p) => p.number)
           }
         })
-      return { at: b.at, tickets, projects: getProjects() }
+      return { at: b.at, tickets, projects: getProjects(), failed: b.failed || [] }
     },
     // What is waiting on you, ranked by impact: unblocks descending, priority ascending, age descending
     needsYou: async () => {

@@ -217,119 +217,96 @@ describe('box cards say why there is no Approve', () => {
   })
 })
 
-describe('createRemoteFeedSource: non-producer Mac reads from the producer with 60s cache throttle', () => {
-  const baseNow = 1_800_000_000_000
-  it('caches the fetched data for cacheMs (default 60s), and expires after the threshold', async () => {
-    let fetches = 0
-    let currentTime = baseNow
-    const fetchCopy = async () => { fetches += 1; return goodFeed(baseNow) }
-    const now = () => currentTime
-    const src = createRemoteFeedSource({ host: 'producer', fetchCopy, now, cacheMs: 100 })
-    // First fetch
-    await expect(src.openPrs(REPO)).resolves.toHaveLength(2)
-    expect(fetches).toBe(1)
-    // Within 100ms, cached
-    await expect(src.openPrs(REPO)).resolves.toHaveLength(2)
-    expect(fetches).toBe(1)
-    // After advancing time beyond cacheMs, fetches again on the same instance
-    currentTime += 150
-    await expect(src.openPrs(REPO)).resolves.toHaveLength(2)
-    expect(fetches).toBe(2)
+describe('createRemoteFeedSource: the laptop reads the Mini\'s feed over GET /copy/github-feed', () => {
+  const T = 1_800_000_000_000
+  const source = (fetchCopy, clock = { t: T }, opts = {}) => createRemoteFeedSource({ host: 'mini', fetchCopy, now: () => clock.t, ...opts })
+
+  it('every accessor is synchronous once loaded: readAt is a number, never a Promise (review finding: NaN checkedAt)', async () => {
+    const src = source(async () => goodFeed(T))
+    await src.load()
+    const at = src.readAt(REPO)
+    expect(at).toBe(T - 30 * MIN)
+    expect(at).not.toBeInstanceOf(Promise)
+    expect(Math.max(at || 0, 0)).toBe(T - 30 * MIN)
+    expect(src.openPrs(REPO)).toHaveLength(2)
+    expect(src.board(REPO).issues).toEqual([{ number: 5 }])
+    expect(src.status()).not.toBeInstanceOf(Promise)
+    // structured-clone safe, as IPC needs
+    expect(() => structuredClone({ at, prs: src.openPrs(REPO), status: src.status() })).not.toThrow()
   })
-  it('refresh() clears the cache immediately so the next read fetches fresh', async () => {
-    let fetches = 0
-    const fetchCopy = async () => { fetches += 1; return goodFeed(baseNow) }
-    let time = baseNow
-    const getNow = () => time
-    const src = createRemoteFeedSource({ host: 'producer', fetchCopy, now: getNow, cacheMs: 60_000 })
-    // First fetch
-    await src.openPrs(REPO)
-    expect(fetches).toBe(1)
-    // Still within throttle window
-    await src.openPrs(REPO)
-    expect(fetches).toBe(1)
-    // After refresh(), next read fetches fresh even within throttle window
-    if (src.refresh) await src.refresh()
-    await src.openPrs(REPO)
-    expect(fetches).toBe(2)
+  it('status says it is the peer feed, with the data time on the Mini (alive_at), and uses the 5-minute threshold', async () => {
+    const clock = { t: T }
+    const src = source(async () => goodFeed(T), clock, { cacheMs: 10 * MIN })
+    await src.load()
+    expect(src.status()).toMatchObject({ from: 'peer', state: 'fresh', dataAt: T - MIN })
+    clock.t = T + 3 * MIN // alive_at now 4 min old
+    expect(src.status().state).toBe('fresh')
+    clock.t = T + 5 * MIN // 6 min old: past FALLBACK_STALE_MS, though STALE_MS (10) would still call it fresh
+    expect(FALLBACK_STALE_MS).toBe(5 * MIN)
+    expect(src.status().state).toBe('stale')
   })
-  it('multiple repos in the same list fetch should reuse the same cached remote feed', async () => {
-    let fetches = 0
-    const fetchCopy = async () => { fetches += 1; return goodFeed(baseNow) }
-    let time = baseNow
-    const getNow = () => time
-    const src = createRemoteFeedSource({ host: 'producer', fetchCopy, now: getNow, cacheMs: 60_000 })
-    // Simulate a list fetch: multiple repos call openPrs() in quick succession
-    await src.openPrs(REPO)
-    expect(fetches).toBe(1)
-    await src.openPrs(REPO) // Same repo, cached
-    expect(fetches).toBe(1)
-    await src.board(REPO) // Different kind, same repo, cached
-    expect(fetches).toBe(1)
+  it('one GET per cacheMs however many reads, and concurrent cold loads share one GET', async () => {
+    let gets = 0
+    let release
+    const gate = new Promise((r) => { release = r })
+    const clock = { t: T }
+    const src = source(async () => { gets += 1; await gate; return goodFeed(clock.t) }, clock, { cacheMs: MIN })
+    const loads = [src.load(), src.load(), src.load()]
+    release()
+    await Promise.all(loads)
+    expect(gets).toBe(1)
+    for (let i = 0; i < 20; i += 1) await src.load()
+    expect(gets).toBe(1)
+    clock.t += MIN + 1
+    await src.load()
+    expect(gets).toBe(2)
   })
-  it('remote feed source has the same interface as createFeedSource: { refresh, openPrs, board, readAt, status }', async () => {
-    const fetchCopy = async () => goodFeed(baseNow)
-    const src = createRemoteFeedSource({ host: 'producer', fetchCopy, now: () => baseNow })
-    expect(typeof src.refresh).toBe('function')
-    expect(typeof src.openPrs).toBe('function')
-    expect(typeof src.board).toBe('function')
-    expect(typeof src.readAt).toBe('function')
-    expect(typeof src.status).toBe('function')
-    expect(Array.isArray(await src.openPrs(REPO))).toBe(true)
-    expect(typeof (await src.board(REPO))).toBe('object')
-    expect(typeof (await src.status())).toBe('object')
+  it('refresh() makes the next load fetch again inside the cache window', async () => {
+    let gets = 0
+    const src = source(async () => { gets += 1; return goodFeed(T) })
+    await src.load()
+    src.refresh()
+    await src.load()
+    expect(gets).toBe(2)
   })
-  it('concurrent callers on a cold cache share the same in-flight fetch (not 2×N GETs)', async () => {
-    let fetches = 0
-    let fetchCanStart = false
-    const fetchCopy = async () => {
-      fetches += 1
-      // Wait until all concurrent calls have queued up before actually fetching
-      while (!fetchCanStart) await new Promise(r => setTimeout(r, 10))
-      return goodFeed(baseNow)
+  it('the Mini unreachable (null, throw) keeps the last good copy, which then ages into stale; never throws', async () => {
+    const clock = { t: T }
+    let answer = async () => goodFeed(T)
+    const src = source(() => answer(), clock, { cacheMs: MIN })
+    await src.load()
+    answer = async () => null
+    clock.t += 2 * MIN
+    await expect(src.load()).resolves.toBeUndefined()
+    expect(src.openPrs(REPO)).toHaveLength(2)
+    answer = async () => { throw new Error('ECONNREFUSED') }
+    clock.t += 5 * MIN
+    await expect(src.load()).resolves.toBeUndefined()
+    expect(src.status().state).toBe('stale')
+  })
+  it('nothing yet (fresh install, Mini down): status missing, accessors throw FeedError, readAt null', async () => {
+    const src = source(async () => null)
+    await src.load()
+    expect(src.status().state).toBe('missing')
+    expect(() => src.openPrs(REPO)).toThrow(FeedError)
+    expect(src.readAt(REPO)).toBeNull()
+  })
+  it('hostile replies are no feed: an array, a non-object repos, __proto__ keys, a wrong-shaped entry', async () => {
+    for (const bad of [[], { repos: [] }, 'text', 42]) {
+      const src = source(async () => bad)
+      await src.load()
+      expect(src.status().state).toBe('missing')
     }
-    const src = createRemoteFeedSource({ host: 'producer', fetchCopy, now: () => baseNow, cacheMs: 60_000 })
-
-    // Start concurrent requests on a cold cache; they should all queue on the same pending promise
-    const p1 = src.openPrs(REPO)
-    const p2 = src.openPrs(REPO)
-    const p3 = src.board(REPO)
-    // Give a tick to ensure they've all queued
-    await new Promise(r => setImmediate(r))
-    // Should have only 1 fetch attempt so far
-    expect(fetches).toBe(1)
-
-    // Allow the fetch to complete
-    fetchCanStart = true
-    await Promise.all([p1, p2, p3])
-    // Still only 1 fetch total
-    expect(fetches).toBe(1)
+    const src = source(async () => JSON.parse(`{"alive_at": ${T}, "repos": {"__proto__": {"prs": {"at": 1, "value": [1]}}, "${REPO}": {"prs": {"at": 1, "value": "nope"}}}}`))
+    await src.load()
+    expect(({}).prs).toBeUndefined()
+    expect(() => src.openPrs(REPO)).toThrow(FeedError)
+    expect(() => src.openPrs('__proto__')).toThrow(FeedError)
   })
-})
-
-describe('index.js non-producer path: uses githubState.get() for caching and backoff', () => {
-  it('the non-producer path wraps feed calls in githubState.get() for PR lists', async () => {
-    const { readFileSync } = await import('fs')
-    const src = readFileSync(new URL('../electron/main/index.js', import.meta.url), 'utf-8')
-    // fetchOpenPrs should use githubState.get() for non-producer case
-    expect(src).toMatch(/if \(githubFeed && !pullOnly\) \{\s+\/\/ Non-producer: use githubState caching with feed source/)
-    expect(src).toMatch(/const feedFetch = \(\) => preferFeed/)
-    expect(src).toMatch(/return githubState\.get\('prs'/);
-  })
-  it('getBoardData wraps feed calls in githubState.get() for board data', async () => {
-    const { readFileSync } = await import('fs')
-    const src = readFileSync(new URL('../electron/main/index.js', import.meta.url), 'utf-8')
-    // getBoardData should use githubState.get() for non-producer case
-    expect(src).toMatch(/if \(githubFeed && !pullOnly\) return githubState\.get\('board', repo, \(\) => preferFeed/)
-  })
-  it('fetchOpenPrs bypasses feed for fresh=true to fetch directly from GitHub', async () => {
-    const { readFileSync } = await import('fs')
-    const src = readFileSync(new URL('../electron/main/index.js', import.meta.url), 'utf-8')
-    // On fresh, should bypass preferFeed and call ghListOpenPrs directly
-    expect(src).toMatch(/if \(fresh && githubFeed && !pullOnly\) \{/)
-    expect(src).toMatch(/const direct = \(\) => light \? ghListOpenPrs\(true\)/)
-    // Should NOT use preferFeed in the fresh branch
-    const freshSection = src.match(/if \(fresh && githubFeed && !pullOnly\) \{[\s\S]*?\n    \}/)[0]
-    expect(freshSection).not.toMatch(/preferFeed/)
+  it('no host (the registry names no primary): load is a no-op and the feed is missing', async () => {
+    let gets = 0
+    const src = createRemoteFeedSource({ host: null, fetchCopy: async () => { gets += 1; return goodFeed(T) }, now: () => T })
+    await src.load()
+    expect(gets).toBe(0)
+    expect(src.status().state).toBe('missing')
   })
 })
