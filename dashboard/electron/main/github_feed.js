@@ -1,11 +1,15 @@
 import { readFileSync, statSync } from 'fs'
 import { homedir } from 'os'
 import { join } from 'path'
+import { fetchCopyFrom } from './peer_copy.js'
 
 // marvin#954: mac-mini-2012 holds no secrets (ADR 0069), so its dashboard never calls GitHub. The M4 Mini's webhook
 // server writes what GitHub says (each registered repo's open PRs and board data) to github-feed.json
 // (webhook-server/github_feed_writer.js); the box copies it over the observer key every 2 minutes, beside the Mini's
 // health-status.json (config/mac-mini-2012/marvin-observer-feed.sh), and this module answers from that copy.
+//
+// A non-producer Mac (a credentialed but non-primary host) reads that same feed from the producer over GET /copy/github-feed
+// (dashboard/webhook-server/copy_route.js), with the producer's direct gh as a fallback when the feed goes stale.
 //
 // Feed shape (times are ms since the epoch, on the Mini's clock):
 //   { version: 1, host, alive_at, repos: { "owner/name": { prs: { at, value: [...] }, board: { at, value: {...} } } } }
@@ -17,6 +21,8 @@ export const FEED_PATH = join(homedir(), '.claude', 'logs', FEED_NAME)
 // Older than this (either the box's copy or the Mini's last look at GitHub) = the Mini isn't answering. The copy runs
 // every 2 min and the Mini's watch every 20 s, so 10 min is several missed rounds, not one slow one.
 export const STALE_MS = 10 * 60_000
+// A remote feed source (non-producer Mac fetching from the producer): fall back to direct gh after this stale age.
+export const FALLBACK_STALE_MS = 5 * 60_000
 
 // Errors from here say where the data comes from and never use words that read as "sign in again" (pr_fetch_status.js
 // maps /auth|credentials|401/ to "GitHub sign-in expired", which is the message this replaces).
@@ -90,12 +96,12 @@ export function agoText(ms) {
 }
 
 // One line for the screen: { from: 'mini', state: 'fresh' | 'stale' | 'missing', ageMs, text }.
-export function feedStatus(got, now = Date.now()) {
+export function feedStatus(got, now = Date.now(), staleMs = STALE_MS) {
   if (!got?.feed) {
     return { from: 'mini', state: 'missing', ageMs: null, text: "The Mini isn't answering: no GitHub data from it yet on this machine." }
   }
   const ageMs = feedAge(got, now)
-  if (ageMs == null || ageMs > STALE_MS) {
+  if (ageMs == null || ageMs > staleMs) {
     return { from: 'mini', state: 'stale', ageMs, text: `The Mini isn't answering: GitHub data last read from it ${agoText(ageMs)}.` }
   }
   return { from: 'mini', state: 'fresh', ageMs, text: `Read from the Mini, ${agoText(ageMs)}.` }
@@ -146,6 +152,69 @@ export function createFeedSource({ path = FEED_PATH, now = Date.now, read, mtime
       return Number.isFinite(at) ? at : null
     },
     status: () => feedStatus(current(), now())
+  }
+}
+
+// A remote feed source for a non-producer, credentialed Mac: reads from the producer's GET /copy/github-feed copy
+// every cacheMs ms (default 60s), and falls back to direct `gh` calls when that feed is stale or unavailable.
+// Returns the same interface as createFeedSource: { refresh, openPrs, board, readAt, status }.
+export function createRemoteFeedSource({ host, fetchCopy = fetchCopyFrom, now = Date.now, cacheMs = 60_000 } = {}) {
+  let cache = null
+  let cacheKey = null
+  let pending = null
+
+  async function refresh() {
+    cacheKey = now()
+    cache = null // Clear cache to fetch fresh data
+    pending = null // Clear pending so the next caller re-fetches
+  }
+
+  async function current() {
+    if (!cache || (now() - cacheKey > cacheMs)) {
+      if (!pending) {
+        // Start a new fetch only if none is in flight
+        pending = (async () => {
+          cacheKey = now()
+          try {
+            const data = await fetchCopy(host, 'github-feed')
+            cache = data ? { feed: data, copiedAt: now(), problem: null } : { feed: null, copiedAt: null, problem: 'not-available' }
+          } catch {
+            cache = { feed: null, copiedAt: null, problem: 'fetch-failed' }
+          }
+          pending = null
+          return cache
+        })()
+      }
+      await pending
+    }
+    return cache
+  }
+
+  const entry = async (repo, kind) => {
+    const got = await current()
+    if (!got.feed) throw new FeedError(feedStatus(got, now(), FALLBACK_STALE_MS).text)
+    const e = got.feed.repos[repo]?.[kind]
+    if (!isObj(e) || e.value == null) throw new FeedError(`${repo} isn't in the producer's GitHub feed yet.`)
+    return e
+  }
+
+  return {
+    refresh,
+    openPrs: async (repo, { light = false } = {}) => {
+      const e = await entry(repo, 'prs')
+      if (!Array.isArray(e.value)) throw new FeedError(`${repo}'s PR list in the producer's feed is unreadable.`)
+      return light ? e.value.map((p) => Object.fromEntries(LIGHT.map((f) => [f, p?.[f]]))) : e.value
+    },
+    board: async (repo) => {
+      const v = (await entry(repo, 'board')).value
+      if (!isObj(v) || !Array.isArray(v.issues) || !Array.isArray(v.prs)) throw new FeedError(`${repo}'s board in the producer's feed is unreadable.`)
+      return { issues: v.issues, prs: v.prs, holdComments: isObj(v.holdComments) ? v.holdComments : {} }
+    },
+    readAt: async (repo, kind = 'prs') => {
+      const at = (await current()).feed?.repos?.[repo]?.[kind]?.at
+      return Number.isFinite(at) ? at : null
+    },
+    status: async () => feedStatus(await current(), now(), FALLBACK_STALE_MS)
   }
 }
 
