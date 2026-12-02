@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Synthesise today's correlated research finds into ~/.claude/research-digest/YYYY-MM-DD.md."""
 import json
+import os
 import subprocess
 import sys
 from datetime import date
@@ -18,10 +19,13 @@ import brief_fallback  # noqa: E402
 
 sys.path.insert(0, str(SAFETY_MONITOR_SCRIPTS))
 try:
-    from verify import pass_or_quarantine
+    from verify import pass_or_quarantine, verify as safety_verify
+    import calibrate
     _SAFETY_MONITOR_AVAILABLE = True
 except ImportError:
     _SAFETY_MONITOR_AVAILABLE = False
+    safety_verify = None  # noqa: F841
+    calibrate = None  # noqa: F841
 
 DIGEST_PROMPT = """You are MARVIN's research analyst. Review today's research items and generate a digest.
 
@@ -96,6 +100,42 @@ def _fmt_item(item: dict) -> str:
     return f"  [{item.get('source', '?')}] {item.get('title', '')[:80]} <{item.get('url', '')}>"
 
 
+def _select_backend() -> str:
+    """Return the synthesis backend: 'ollama' (local) or 'claude' (cloud).
+
+    Respects COLONY_SYNTH_BACKEND env var, defaults to 'claude'.
+    """
+    return os.environ.get("COLONY_SYNTH_BACKEND", "claude").lower()
+
+
+def _run_synthesis(prompt: str, backend: str | None = None) -> marvin_launcher.LaunchResult:
+    """Run synthesis on the specified backend, or the env-selected one if backend is None.
+
+    Args:
+        prompt: The synthesis prompt
+        backend: 'ollama' or 'claude'; if None, uses _select_backend()
+
+    Returns:
+        LaunchResult with text, exit_code, etc.
+    """
+    if backend is None:
+        backend = _select_backend()
+
+    # Temporarily override COLONY_SYNTH_BACKEND env var to ensure the launcher uses the requested backend
+    old_backend = os.environ.get("COLONY_SYNTH_BACKEND")
+    try:
+        os.environ["COLONY_SYNTH_BACKEND"] = backend
+        return marvin_launcher.launch("background-analyst", prompt,
+            permission_mode=None, disallowed_tools="Write,Edit", timeout=120,
+            model=None,
+        )
+    finally:
+        if old_backend is not None:
+            os.environ["COLONY_SYNTH_BACKEND"] = old_backend
+        else:
+            os.environ.pop("COLONY_SYNTH_BACKEND", None)
+
+
 def generate(correlated: list[dict] | None = None) -> Path | None:
     today = date.today().isoformat()
     out_path = DIGEST_DIR / f"{today}.md"
@@ -118,24 +158,116 @@ def generate(correlated: list[dict] | None = None) -> Path | None:
 
     prompt = DIGEST_PROMPT.format(correlated=correlated_text, all_items=all_text)
 
+    # Hybrid backend: start with env-selected backend (usually ollama for local synthesis)
+    result = None
+    used_backend = None  # Track which backend actually produced result
+    ollama_verified_ok = False
+
     try:
-        result = marvin_launcher.launch("background-analyst", prompt,
-            # Write/Edit blocked: same bug as daily_digest.py (found
-            # 2026-07-06) — without this, the model tries to persist the
-            # digest itself via the Write tool, gets silently denied (no TTY
-            # to approve a permission prompt), and narrates that failure
-            # into the digest body instead of returning plain text. This
-            # script's own file write below is the only thing that should
-            # ever write the file.
-            permission_mode=None, disallowed_tools="Write,Edit", timeout=120,
-        )
+        used_backend = _select_backend()
+        result = _run_synthesis(prompt)
     except Exception as exc:
-        print(f"[colony] claude call failed: {exc}", file=sys.stderr)
-        notify("MARVIN research-colony failed", f"claude call failed: {str(exc)[:120]}", open_target=str(Path.home() / ".claude" / "logs" / "research-colony-error.log"))
-        return None
+        # If ollama fails with exception, escalate to Claude
+        if used_backend == "ollama":
+            print(f"[colony] ollama failed with exception: {exc}, escalating to Claude", file=sys.stderr)
+            try:
+                used_backend = "claude"
+                result = _run_synthesis(prompt, backend="claude")
+            except Exception as exc2:
+                print(f"[colony] claude fallback failed: {exc2}", file=sys.stderr)
+                notify("MARVIN research-colony failed", f"synthesis failed: {str(exc2)[:120]}", open_target=str(Path.home() / ".claude" / "logs" / "research-colony-error.log"))
+                return None
+        else:
+            print(f"[colony] synthesis call failed: {exc}", file=sys.stderr)
+            notify("MARVIN research-colony failed", f"synthesis call failed: {str(exc)[:120]}", open_target=str(Path.home() / ".claude" / "logs" / "research-colony-error.log"))
+            return None
+
+    # Escalation logic: if ollama failed outright, fall back to Claude
+    if used_backend == "ollama" and (result.exit_code != 0 or not result.text.strip()):
+        print(f"[colony] ollama failed (exit_code={result.exit_code}), escalating to Claude", file=sys.stderr)
+        try:
+            used_backend = "claude"
+            result = _run_synthesis(prompt, backend="claude")
+        except Exception as exc:
+            print(f"[colony] claude fallback failed: {exc}", file=sys.stderr)
+            notify("MARVIN research-colony failed", f"claude fallback failed: {str(exc)[:120]}", open_target=str(Path.home() / ".claude" / "logs" / "research-colony-error.log"))
+            return None
+    elif used_backend == "ollama" and _SAFETY_MONITOR_AVAILABLE and result.exit_code == 0 and result.text.strip():
+        # Quality check on successful ollama output — verify exactly once per run
+        try:
+            ollama_text = result.text.strip()
+            risk_score = safety_verify(ollama_text, loop_name="research_colony", source_context=prompt)
+            tau = calibrate.get_tau("research_colony") if calibrate else 0.3
+            if risk_score is not None and risk_score >= tau:
+                print(f"[colony] ollama quality score {risk_score:.2f} >= tau {tau:.2f}, escalating to Claude", file=sys.stderr)
+                try:
+                    used_backend = "claude"
+                    result = _run_synthesis(prompt, backend="claude")
+                except Exception as exc:
+                    print(f"[colony] claude fallback failed: {exc}, quarantining ollama result", file=sys.stderr)
+                    # Claude escalation failed: quarantine the ollama result directly (verify exactly once)
+                    if _SAFETY_MONITOR_AVAILABLE and not pass_or_quarantine(ollama_text, loop_name="research_colony", source_context=prompt):
+                        print(f"[colony] ollama result quarantined by safety-monitor — see ~/.claude/quarantine.md",
+                              file=sys.stderr)
+                        notify("MARVIN research-colony quarantined", "Today's research digest was flagged for review — check ~/.claude/quarantine.md",
+                               open_target=str(Path.home() / ".claude" / "quarantine.md"))
+                        body = (
+                            "_Quarantined by safety-monitor before shipping — flagged as risky "
+                            "against the research_colony rubric. See `~/.claude/quarantine.md` "
+                            "for the full text and to approve/modify/deny._"
+                        )
+                        DIGEST_DIR.mkdir(parents=True, exist_ok=True)
+                        if not brief_fallback.produced(out_path):
+                            out_path.write_text(
+                                f"# Research Digest — {today}\n\n"
+                                f"*{len(all_items)} items fetched · {len(correlated)} correlated*\n\n"
+                                + body
+                                + "\n"
+                            )
+                            print(f"[colony] research digest written → {out_path}", file=sys.stderr)
+                            return out_path
+                    return None
+                # If Claude succeeds, used_backend is now "claude" and result holds Claude output; continue to final checks
+                if result.exit_code != 0 or not result.text.strip():
+                    print(f"[colony] claude synthesis failed (exit_code={result.exit_code})", file=sys.stderr)
+                    # Claude failed outright: quarantine the original ollama result instead
+                    if _SAFETY_MONITOR_AVAILABLE and not pass_or_quarantine(ollama_text, loop_name="research_colony", source_context=prompt):
+                        print(f"[colony] ollama result quarantined by safety-monitor — see ~/.claude/quarantine.md",
+                              file=sys.stderr)
+                        notify("MARVIN research-colony quarantined", "Today's research digest was flagged for review — check ~/.claude/quarantine.md",
+                               open_target=str(Path.home() / ".claude" / "quarantine.md"))
+                        body = (
+                            "_Quarantined by safety-monitor before shipping — flagged as risky "
+                            "against the research_colony rubric. See `~/.claude/quarantine.md` "
+                            "for the full text and to approve/modify/deny._"
+                        )
+                        DIGEST_DIR.mkdir(parents=True, exist_ok=True)
+                        if not brief_fallback.produced(out_path):
+                            out_path.write_text(
+                                f"# Research Digest — {today}\n\n"
+                                f"*{len(all_items)} items fetched · {len(correlated)} correlated*\n\n"
+                                + body
+                                + "\n"
+                            )
+                            print(f"[colony] research digest written → {out_path}", file=sys.stderr)
+                            return out_path
+                    return None
+            else:
+                # Ollama passed verification, mark it to skip pass_or_quarantine later
+                ollama_verified_ok = True
+        except Exception as exc:
+            print(f"[colony] quality check failed: {exc}, escalating to Claude", file=sys.stderr)
+            try:
+                used_backend = "claude"
+                result = _run_synthesis(prompt, backend="claude")
+            except Exception as exc2:
+                print(f"[colony] claude fallback failed: {exc2}", file=sys.stderr)
+                notify("MARVIN research-colony failed", f"quality check and fallback failed: {str(exc2)[:120]}", open_target=str(Path.home() / ".claude" / "logs" / "research-colony-error.log"))
+                return None
+
     if result.exit_code != 0 or not result.text.strip():
-        print(f"[colony] claude call failed: {(result.stderr or result.text)[:200]}", file=sys.stderr)
-        notify("MARVIN research-colony failed", f"claude call failed: {(result.stderr or result.text)[:120]}", open_target=str(Path.home() / ".claude" / "logs" / "research-colony-error.log"))
+        print(f"[colony] synthesis call failed: {(result.stderr or result.text)[:200]}", file=sys.stderr)
+        notify("MARVIN research-colony failed", f"synthesis call failed: {(result.stderr or result.text)[:120]}", open_target=str(Path.home() / ".claude" / "logs" / "research-colony-error.log"))
         return None
 
     body = result.text.strip()
@@ -144,7 +276,8 @@ def generate(correlated: list[dict] | None = None) -> Path | None:
     # this guards is a relevance claim that doesn't survive reading the
     # summary carefully (e.g. a training technique claimed to transfer to a
     # system that only orchestrates a hosted model over an API).
-    if _SAFETY_MONITOR_AVAILABLE and not pass_or_quarantine(body, loop_name="research_colony", source_context=prompt):
+    # Only call if not already verified by safety_verify above.
+    if not ollama_verified_ok and _SAFETY_MONITOR_AVAILABLE and not pass_or_quarantine(body, loop_name="research_colony", source_context=prompt):
         print(f"[colony] digest quarantined by safety-monitor — see ~/.claude/quarantine.md",
               file=sys.stderr)
         notify("MARVIN research-colony quarantined", "Today's research digest was flagged for review — check ~/.claude/quarantine.md",
