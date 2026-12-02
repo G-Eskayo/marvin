@@ -46,6 +46,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import gh_env  # noqa: E402  (mark_background under __main__, marvin#1463)
 from task_dispatch import select_machine, dispatch  # noqa: E402
 import failure_breaker  # noqa: E402
 import ticket_stages as ts  # noqa: E402
@@ -1300,4 +1301,5 @@ def _dispatch_to_box(repo, ticket, step, summary, fail, dry_run) -> str:
 
 
 if __name__ == "__main__":
+    gh_env.mark_background()  # this run's gh calls are background for the gate unless the caller chose (marvin#1463)
     main()
