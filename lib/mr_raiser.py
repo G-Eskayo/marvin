@@ -35,6 +35,11 @@ import machine_profile  # noqa: E402
 AUTHOR = "Gil Eskayo <145878126+G-Eskayo@users.noreply.github.com>"
 CO_AUTHOR = "Co-Authored-By: MARVIN <marvin@marvin.dev>"
 
+# sandbox_orchestration's verdict when the tests and metrics passed and only code review is left. Review runs last,
+# so this verdict means everything before it passed.
+REVIEW_BLOCKED = "code review found must-fix issues"
+REVIEW_FINDINGS_LABEL = "review-findings"
+
 
 def _current_branch(worktree_path: Path) -> str:
     result = subprocess.run(
@@ -182,6 +187,22 @@ def _format_code_review(review: dict | None) -> str:
     return text
 
 
+def review_blocked_findings(execution_result: dict) -> list[str]:
+    """The must-fix findings of a build whose ONLY remaining blocker is code review, else []. A build like that used to
+    be thrown away after 3 rounds (Gil, 2026-12-02: 16 such failures in one night, each about 6 h of machine time);
+    now it becomes a draft PR. With no finding to show there is nothing to finish from, so it stays a failure."""
+    comparison = execution_result.get("final_comparison") or {}
+    if execution_result.get("passing") or comparison.get("verdict") != REVIEW_BLOCKED:
+        return []
+    return [str(f).strip() for f in comparison.get("fix_these") or [] if str(f).strip()]
+
+
+def _format_open_findings(findings: list[str]) -> str:
+    return ("⚠ **Not ready to merge: code review left must-fix findings the builder could not clear in its rounds.** "
+            "The tests and metrics passed. Fix these on this branch, then mark the PR ready:\n\n"
+            + "\n".join(f"- {f}" for f in findings))
+
+
 def _format_device() -> str:
     """Stamp the machine that raised this PR, identified by stable hardware UUID. Catches failures
     (e.g. ~/.claude permission issues in sandboxed/headless runs) and falls back, rather than
@@ -198,18 +219,12 @@ def _repo_of(ticket_ref: str) -> str | None:
     return ticket_ref.rsplit("#", 1)[0] if "/" in ticket_ref and "#" in ticket_ref else None
 
 
-def _default_open_pr(
-    ticket_ref: str,
-    branch: str,
-    comparison: dict,
-    test_results: dict | None = None,
-    dev_evidence: dict | None = None,
-    base_branch: str = "main",
-) -> str:
+def _pr_body(link: str, intro: str, ticket_ref: str, branch: str, comparison: dict, test_results: dict | None,
+             dev_evidence: dict | None, review_text: str) -> str:
     head = _head_sha(_repo_of(ticket_ref), branch) if dev_evidence and not dev_evidence.get("na") else None
-    body = (
-        f"Closes {ticket_ref}\n\n"
-        f"Autonomously implemented and verified by the MR pipeline.\n\n"
+    return (
+        f"{link}\n\n"
+        f"{intro}\n\n"
         f"## Device\n\n"
         f"{_format_device()}\n\n"
         f"## Metrics Comparison\n\n"
@@ -219,8 +234,20 @@ def _default_open_pr(
         f"## Dev Environment Evidence\n\n"
         f"{_format_dev_evidence(dev_evidence, _repo_of(ticket_ref), head)}\n\n"
         f"## Code Review\n\n"
-        f"{_format_code_review(comparison.get('code_review'))}"
+        f"{review_text}"
     )
+
+
+def _default_open_pr(
+    ticket_ref: str,
+    branch: str,
+    comparison: dict,
+    test_results: dict | None = None,
+    dev_evidence: dict | None = None,
+    base_branch: str = "main",
+) -> str:
+    body = _pr_body(f"Closes {ticket_ref}", "Autonomously implemented and verified by the MR pipeline.", ticket_ref,
+                    branch, comparison, test_results, dev_evidence, _format_code_review(comparison.get("code_review")))
     repo = _repo_of(ticket_ref)
     repo_args = ["--repo", repo] if repo else []
     try:
@@ -242,6 +269,58 @@ def _default_open_pr(
                     "Reworked after being sent back: rebuilt on the current base branch and re-verified. The results above are the new ones."],
                    check=True, capture_output=True, text=True)
     return url
+
+
+def _default_open_draft_pr(ticket_ref: str, branch: str, comparison: dict, findings: list[str],
+                           test_results: dict | None = None, dev_evidence: dict | None = None,
+                           base_branch: str = "main") -> str:
+    """A draft PR for a review-blocked build. "Part of", not "Closes": the ticket stays open until the finished PR
+    merges. GitHub refuses to merge a draft, and pr_order skips drafts, so it can't land or hold up another PR."""
+    body = _pr_body(f"Part of {ticket_ref}",
+                    "Built by the MR pipeline: tests and metrics passed, code review did not. Draft until the findings "
+                    "below are fixed.", ticket_ref, branch, comparison, test_results, dev_evidence,
+                    _format_open_findings(findings))
+    repo = _repo_of(ticket_ref)
+    repo_args = ["--repo", repo] if repo else []
+    try:
+        url = subprocess.run(
+            ["gh", "pr", "create", *repo_args, "--draft", "--title", _subject(ticket_ref), "--body", body,
+             "--base", base_branch, "--head", branch],
+            check=True, capture_output=True, text=True,
+        ).stdout.strip()
+    except subprocess.CalledProcessError as e:
+        if "already exists" not in (e.stderr or ""):
+            raise
+        url = subprocess.run(["gh", "pr", "view", branch, *repo_args, "--json", "url", "-q", ".url"],
+                             check=True, capture_output=True, text=True).stdout.strip()
+        subprocess.run(["gh", "pr", "edit", url, "--title", _subject(ticket_ref), "--body", body],
+                       check=True, capture_output=True, text=True)
+        # An earlier ready PR on this branch now carries unfinished work: back to draft so it can't be merged.
+        subprocess.run(["gh", "pr", "ready", url, "--undo"], capture_output=True, text=True)
+    _add_label(["pr", "edit", url], REVIEW_FINDINGS_LABEL, repo)
+    return url
+
+
+def _add_label(target: list[str], label: str, repo: str | None) -> None:
+    """Best effort: create the label once if the repo lacks it. A label is for the board; it never fails the raise."""
+    repo_args = ["--repo", repo] if repo else []
+    added = subprocess.run(["gh", *target, *repo_args, "--add-label", label], capture_output=True, text=True)
+    if getattr(added, "returncode", 0) != 0 and "not found" in (getattr(added, "stderr", "") or ""):
+        subprocess.run(["gh", "label", "create", label, *repo_args, "--color", "fbca04",
+                        "--description", "Built and tested; code review findings still open"], capture_output=True, text=True)
+        subprocess.run(["gh", *target, *repo_args, "--add-label", label], capture_output=True, text=True)
+
+
+def _default_comment_draft_on_ticket(ticket_ref: str, pr_url: str, findings: list[str]) -> None:
+    issue_number = ticket_ref.rsplit("#", 1)[-1]
+    repo = _repo_of(ticket_ref)
+    subprocess.run(
+        ["gh", "issue", "comment", issue_number, *(["--repo", repo] if repo else []), "--body",
+         f"Built and tested, but code review left {len(findings)} must-fix finding(s) the builder could not clear. "
+         f"The work is kept as a draft PR, with the findings listed, to finish rather than rebuild: {pr_url}"],
+        capture_output=True,
+    )
+    _add_label(["issue", "edit", issue_number], REVIEW_FINDINGS_LABEL, repo)
 
 
 def _default_comment_on_ticket(ticket_ref: str, pr_url: str) -> None:
@@ -279,6 +358,8 @@ def raise_mr(
     comment_on_ticket: Callable[[str, str], None] | None = None,
     notify: Callable[[str, str], dict] | None = None,
     fit_check: Callable[[str, object, str], None] | None = None,
+    open_draft_pr: Callable[..., str] | None = None,
+    comment_draft_on_ticket: Callable[[str, str, list], None] | None = None,
 ) -> dict:
     """Given sandbox_orchestration.execute_ticket's result, raise a PR only
     if verification passed. `test_results` and `dev_evidence` are
@@ -290,6 +371,14 @@ def raise_mr(
     disk before this call, since it's committed as part of the same
     `git add -A` this function makes. Returns
     {"raised", "pr_url", "reason"}."""
+    findings = review_blocked_findings(execution_result)
+    if findings:
+        branch = _commit_and_push(execution_result["worktree_path"], ticket_ref)
+        pr_url = (open_draft_pr or _default_open_draft_pr)(ticket_ref, branch, execution_result["final_comparison"],
+                                                          findings, test_results, dev_evidence)
+        (comment_draft_on_ticket or _default_comment_draft_on_ticket)(ticket_ref, pr_url, findings)
+        return {"raised": True, "pr_url": pr_url, "draft": True,
+                "reason": execution_result.get("explanation") or REVIEW_BLOCKED}
     if not execution_result["passing"]:
         return {
             "raised": False,

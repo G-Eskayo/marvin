@@ -824,3 +824,89 @@ def test_a_box_build_commits_as_the_bot_never_as_the_owner(monkeypatch):
         assert mr._author_args() == []
     monkeypatch.setenv("MARVIN_BOX_BUILD", "0")
     assert mr._author_args() == [f"--author={mr.AUTHOR}"]
+
+
+# ── review-blocked builds become a draft PR (Gil, 2026-12-02) ────────────────
+# A build that passed its tests and metrics but kept failing code review used to be thrown away after 3 rounds
+# (6 h of machine time per ticket overnight on 2026-12-01). Now its work is pushed as a draft PR that lists the
+# findings, so it can be finished instead of rebuilt from nothing.
+
+def _review_blocked_result(worktree_path, findings=("lib/x.py:10 race between two scans",)):
+    return {
+        "passing": False,
+        "worktree_path": worktree_path,
+        "iterations": 3,
+        "final_comparison": {"subsystem": "s", "verdict": mrr.REVIEW_BLOCKED, "passing": False, "metrics": {},
+                             "fix_these": list(findings)},
+        "explanation": "Did not reach a passing comparison after 3 iterations (max_iterations). "
+                       f"Final verdict: {mrr.REVIEW_BLOCKED}.",
+    }
+
+
+def test_review_blocked_findings_only_for_the_review_verdict(repo_with_worktree):
+    assert mrr.review_blocked_findings(_review_blocked_result(repo_with_worktree)) == ["lib/x.py:10 race between two scans"]
+    assert mrr.review_blocked_findings(_failing_result(repo_with_worktree)) == []
+    assert mrr.review_blocked_findings(_passing_result(repo_with_worktree)) == []
+    # a review verdict with no findings to show is not worth a draft: nothing tells the finisher what to fix
+    assert mrr.review_blocked_findings(_review_blocked_result(repo_with_worktree, findings=())) == []
+    assert mrr.review_blocked_findings(_review_blocked_result(repo_with_worktree, findings=("", "  "))) == []
+    assert mrr.review_blocked_findings({"passing": False, "final_comparison": None}) == []
+
+
+def test_a_review_blocked_build_is_pushed_as_a_draft_with_its_findings(repo_with_worktree):
+    seen = {}
+    result = mrr.raise_mr(
+        "G-Eskayo/marvin#1", _review_blocked_result(repo_with_worktree),
+        open_pr=lambda *a: pytest.fail("a review-blocked build must not open a ready PR"),
+        open_draft_pr=lambda ref, branch, comparison, findings, tr, de: seen.update(
+            ref=ref, branch=branch, findings=findings) or "http://draft",
+        comment_on_ticket=lambda *a: pytest.fail("the 'verification passed' comment is wrong here"),
+        comment_draft_on_ticket=lambda ref, url, findings: seen.update(comment=(ref, url, len(findings))),
+        notify=lambda *a: pytest.fail("no 'ready to merge' notification for a draft"),
+        fit_check=lambda *a: None,
+    )
+    assert result["raised"] is True and result["draft"] is True and result["pr_url"] == "http://draft"
+    assert seen["branch"] == "pipeline/ticket-1"
+    assert seen["findings"] == ["lib/x.py:10 race between two scans"]
+    assert seen["comment"] == ("G-Eskayo/marvin#1", "http://draft", 1)
+    pushed = subprocess.run(["git", "ls-remote", "--heads", "origin", "pipeline/ticket-1"],
+                            cwd=repo_with_worktree, capture_output=True, text=True).stdout
+    assert pushed.strip(), "the work itself must reach origin"
+
+
+def test_other_failures_still_raise_nothing(repo_with_worktree):
+    result = mrr.raise_mr(
+        "G-Eskayo/marvin#1", _failing_result(repo_with_worktree),
+        open_draft_pr=lambda *a: pytest.fail("only a review-blocked build becomes a draft"),
+    )
+    assert result["raised"] is False
+
+
+def test_the_draft_body_lists_every_finding_and_says_it_must_not_merge_yet(monkeypatch):
+    calls = []
+    monkeypatch.setattr(mrr.subprocess, "run", lambda cmd, **kw: calls.append(cmd) or subprocess.CompletedProcess(cmd, 0, "http://pr/9\n", ""))
+    comparison = _review_blocked_result(Path("/tmp/x"), findings=("a.py:1 first", "b.py:2 second"))["final_comparison"]
+    url = mrr._default_open_draft_pr("G-Eskayo/marvin#7", "pipeline/g-eskayo/marvin#7", comparison,
+                                     ["a.py:1 first", "b.py:2 second"], None, None)
+    assert url == "http://pr/9"
+    create = next(c for c in calls if c[:3] == ["gh", "pr", "create"])
+    assert "--draft" in create
+    body = create[create.index("--body") + 1]
+    assert "Part of G-Eskayo/marvin#7" in body and "Closes" not in body  # merging the draft must not close the ticket early
+    assert "- a.py:1 first" in body and "- b.py:2 second" in body
+    assert "must-fix" in body.lower()
+
+
+def test_an_existing_pr_on_the_branch_is_turned_back_into_a_draft(monkeypatch):
+    calls = []
+
+    def fake_run(cmd, **kw):
+        calls.append(cmd)
+        if cmd[:3] == ["gh", "pr", "create"]:
+            raise subprocess.CalledProcessError(1, cmd, stderr="a pull request for branch already exists")
+        return subprocess.CompletedProcess(cmd, 0, "http://pr/3\n", "")
+    monkeypatch.setattr(mrr.subprocess, "run", fake_run)
+    comparison = _review_blocked_result(Path("/tmp/x"))["final_comparison"]
+    url = mrr._default_open_draft_pr("G-Eskayo/marvin#7", "pipeline/b", comparison, ["x"], None, None)
+    assert url == "http://pr/3"
+    assert any(c[:4] == ["gh", "pr", "ready", "http://pr/3"] and "--undo" in c for c in calls)
