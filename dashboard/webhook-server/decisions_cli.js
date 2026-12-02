@@ -6,8 +6,8 @@ let body = ''
 process.stdin.setEncoding('utf8')
 process.stdin.on('data', (chunk) => { body += chunk })
 process.stdin.on('end', () => {
-  const { present, problems, questions } = parseDecisions(body)
+  const { present, problems, questions, plan } = parseDecisions(body)
   // questions (marvin#1226): each id, its question and the options ticked, so lib/supersession.py reads earlier answers
   const qs = questions.map((q) => ({ id: q.id, question: q.question, chosen: q.options.filter((o) => o.checked).map((o) => o.label), answer: q.answer || null }))
-  process.stdout.write(JSON.stringify({ present, problems, heading: askingHeading(body), asBuilt: answersAsBuilt(body), questions: qs }) + '\n')
+  process.stdout.write(JSON.stringify({ present, problems, heading: askingHeading(body), asBuilt: answersAsBuilt(body), plan, questions: qs }) + '\n')
 })

@@ -18,6 +18,7 @@
 // share it; the merge-server check is in decisions_gate.js.
 
 export const DECISIONS_MARKER = '<!-- marvin:decisions -->'
+export const PLAN_MARKER = '<!-- marvin:decisions plan -->'
 const QUESTION_RE = /^###\s+([^\s:]+)\s*:\s*(.+?)\s*$/
 const OPTION_RE = /^\s*[-*]\s+\[( |x|X)\]\s+(.+?)\s*$/
 const ANSWER_RE = /^>\s*\*\*Answer:\*\*\s?(.*)$/
@@ -65,7 +66,8 @@ function sectionRange(lines) {
 export function parseDecisions(body) {
   const lines = unfencedLines(body)
   const range = sectionRange(lines)
-  if (!range) return { present: false, questions: [], problems: [] }
+  if (!range) return { present: false, questions: [], problems: [], plan: false }
+  const plan = lines.slice(0, range[0]).some((l) => l !== null && l.trim() === PLAN_MARKER)
   const questions = []
   const problems = []
   let q = null
@@ -91,7 +93,7 @@ export function parseDecisions(body) {
     }
     if (!q) continue
     const o = line.match(OPTION_RE)
-    if (o) { q.options.push({ label: o[2], checked: o[1] !== ' ' }); continue }
+    if (o) { q.options.push({ label: o[2], checked: o[1] !== ' ', built: BUILT_MARK.test(o[2]) }); continue }
     const a = line.match(ANSWER_RE)
     if (a) { q.answer = a[1].trim() || null; continue }
     const n = line.match(NOTE_RE)
@@ -102,7 +104,7 @@ export function parseDecisions(body) {
     if (x.kind === 'single' && x.options.filter((o) => o.checked).length > 1) problems.push(`"${x.id}" takes one answer but has several ticked`)
   }
   if (!questions.length) problems.push('the decisions section has no questions')
-  return { present: true, questions: questions.map(({ line, ...rest }) => rest), problems }
+  return { present: true, questions: questions.map(({ line, ...rest }) => rest), problems, plan }
 }
 
 export function isAnswered(q) {
@@ -143,8 +145,8 @@ export function answersAsBuilt(body) {
     if (q.note && q.note.trim()) return false
     if (!ticked.length) continue
     answered++
-    if (q.options.some((o) => BUILT_MARK.test(o.label))) {
-      if (!ticked.every((o) => BUILT_MARK.test(o.label))) return false
+    if (q.options.some((o) => o.built)) {
+      if (!ticked.every((o) => o.built)) return false
     } else if (!(ticked.length === 1 && ticked[0] === q.options[0] && /recommended/i.test(ticked[0].label))) {
       return false
     }
@@ -152,11 +154,16 @@ export function answersAsBuilt(body) {
   return answered > 0
 }
 
+// Remove the built marker from an option label for display.
+export function stripBuiltMark(label) {
+  return label.replace(BUILT_MARK, '').trim()
+}
+
 // What the card needs: null when the description has no decisions section.
 export function summarizeDecisions(body) {
   const parsed = parseDecisions(body)
   if (!parsed.present) return null
-  return { ...parsed, pending: pendingDecisions(parsed) }
+  return { present: parsed.present, questions: parsed.questions, problems: parsed.problems, plan: parsed.plan, pending: pendingDecisions(parsed) }
 }
 
 // The first heading that asks the owner something, trimmed, else null. The ask word is the whole heading, or is followed

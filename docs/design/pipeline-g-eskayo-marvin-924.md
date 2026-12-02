@@ -1,0 +1,62 @@
+## North-star fit
+
+**Reuses before adding anything new:**
+- `docs/design/answers-are-approval-924/answer_state.js` — the exact button rule (`merge`/`send-back`/`send`/`disabled`/`two-step`), already signed off by Gil on PR #934 and already covered by `dashboard/test/answers_are_approval_proto.test.js`. The established pattern for "mock-up signed off → build" is `dashboard/src/lib/merge_motion.js`, ported from `docs/design/merge-animation-757/merge_motion.js` (classic IIFE script → real ES module, design doc kept untouched as historical record, prototype test retired once the production module has its own tests — confirmed by precedent: no `merge_motion_proto.test.js` exists alongside `dashboard/test/merge_motion.test.js`). This ticket follows the same move: port `answer_state.js` into `dashboard/src/lib/answerState.js`.
+- `webhook-server/decisions.js`'s existing `BUILT_MARK` regex and `answersAsBuilt` (marvin#987) — the "(built here)" marker already exists and is tested; it just isn't documented or exposed per-option yet.
+- `mr:approve` / `mr:deny` IPC (electron/main/index.js:1204, 1253) — the actual merge/send-back side effects already exist and are guarded (ADR 0025's native confirm dialog on Deny). The one button calls these, it doesn't reimplement them.
+- `ApproveDenyActions`'s existing merge-status plumbing (`statusFromOp`, `mr:mergeEvent`) — reused, not duplicated, via an extracted hook (see Task 5), honoring the existing comment that approve/deny must stay one implementation, not a second copy that could drift.
+
+**Simplest sufficient approach:** almost all of the hard logic (which label, which action, pre-selection, notes-override-nothing-if-untouched, old-format fallback, merge-failed retry) is already written and tested in the mock-up's `answer_state.js`. The real work is wiring: (1) teach the one pure parser (`decisions.js`) the two new markers, (2) give the PR card one new state that hides Approve and lets the ported rule drive the single button, (3) route that button's `merge`/`send-back`/`send` actions at the two existing IPC calls.
+
+**Resource cost:** net code shrinks for old-format PRs (unchanged) and grows modestly for new-format ones; no new services, no new polling — the merge-failed status reuses the existing `mr:mergeEvent` push, not a new timer. Runs entirely in the dashboard's existing Electron main/renderer processes.
+
+**Phone-OS direction:** more OS-shaped — one action per situation, named by its consequence, is the discoverable-and-decisive-at-a-glance affordance that direction is pulling PR review toward.
+
+**User outcome:** removes a redundant click, leaving Gil more capable (fewer wasted actions) without any judgment moved off him — every answer is still his, and the one click only automates the paperwork of previously-separate Submit/Approve, not the decision itself.
+
+## Decisions
+
+None. This ticket's design ambiguity was already resolved in the mock-up PR (#934), where all five raised questions were answered by Gil on 2026-11-02:
+
+| id | Answer |
+|---|---|
+| `look` | Keep the mock-up's wording/look exactly as shown |
+| `unbuilt-answer` | Answering a question nothing was built for → **Send back**, MARVIN builds it first |
+| `text-answer` | A written `(text)` answer on a code PR → **Send back**, same as a note |
+| `merge-failed` | "Your answers are saved. The merge failed: (why)." / button reads "Try the merge again" |
+| `header-line` | Only Deny stays at top; Approve & Merge moves under Decisions, top line reads "Your answers decide it" |
+
+One implementation-only call I'm making (not a product choice, so not a Decisions item): "Send back with answers" goes through the existing `mr:deny` IPC path unchanged, including its native OS confirm dialog (ADR 0025, electron/main/index.js:1253). That ADR treats the Deny side effect's confirm as a hard safety rule; silently dropping it to make send-back a single click would contradict a recorded decision, so I'm keeping it even though it costs one extra click beyond the mock-up's idealized "one press."
+
+## Tests first
+
+**From "How we'll try to break it":**
+1. A PR with no `(built here)` markers (old format) → falls back to today's two steps (`Submit decisions`, then `Approve & Merge` stays at top) — `prState.test.js` + `decisions.test.js`.
+2. Answers saved but the merge fails → answers stay saved, failure shows, button becomes "Try the merge again" and retries only the merge — `answerState.test.js` (ported from the proto suite) + a `Decisions.jsx` integration test driving a fake `mr:mergeEvent` failure.
+3. Pressing twice → button goes busy/disabled mid-send, second press is a no-op — `answerState.test.js` (`canPress`) + a component test that fires two rapid clicks and asserts one network call.
+
+**Misuse the ticket didn't spell out:**
+4. Malformed/huge/empty Decisions body (reuse the existing `parseDecisions` adversarial fixtures: no id, duplicate id, too-few options, huge body) still parses `built`/`plan` correctly and never throws.
+5. A pick-one question with two `(built here)` marks (contradictory build state) → broken, falls back to two-step (already in the proto suite — must survive the port).
+6. A `<!-- marvin:decisions plan -->` marker stray on a real code PR with commits → still tolerated as a flag (it only ever disables pre-selection, never fabricates "nothing to merge" beyond what the UI does with it) — test that parsing it doesn't change `pendingDecisions`/`DECISIONS_PENDING` behavior.
+7. Each dependency failing: `gh api` PATCH fails after submit (existing `disagreed` path) must still refuse to also fire `mr:approve`/`mr:deny` — the one button must not call the merge/deny side effect unless the answer save genuinely succeeded.
+8. `window.api.mr.approve` returns `queued`/`waiting-memory`/`interrupted`/`reengaged` mid one-button-merge — the button must show the same states `ApproveDenyActions` already shows (reusing its logic, not a second, divergent copy that silently swallows these).
+9. Repeats/concurrency: GitHub's stored body disagrees with what was sent (the existing `disagreed`/`followGithub` logic) while the one button is mid-press — must not fire merge/deny against a stale assumption.
+10. Wrong permissions/machine: `pr.canMerge === false` (another project's PR) — the one button must not appear at all; today's "Review on GitHub ↗" read-only path stays exactly as is (already covered by existing `ApproveDenyActions` tests; add a case confirming Decisions doesn't offer `merge`/`send-back` either).
+11. Stale state: reopening a PR whose answers were already ticked (post a prior "merge failed" retry) must seed the button from what's actually ticked, not re-default to "built," so a second press doesn't silently revert an edited answer — test `initialPicks`-style seeding against a body with real ticks already present.
+12. A person's mistake: picking a label that no longer exists (options changed upstream) → `disabled`, never silently ignored as "no answer" (already in the proto suite — must survive the port and also be checked against `validateAnswers`' existing stale-reload guard).
+13. `bin/gh`'s rule I2 gate (`lib/decisions_check.py` / `decisions_cli.js`) must still accept a body containing the new markers without regressing `DECISIONS_NOT_ASKABLE`/`DECISIONS_UNPARSED` — add fixtures with `(built here)` and `<!-- marvin:decisions plan -->` to the existing gate tests.
+14. The merge gate (`decisions_gate.js`'s `assertDecisions`) must still refuse `DECISIONS_PENDING` server-side even if a client bug lets the one button fire while required questions are unanswered — defense in depth, already present; add an explicit regression test pinning this for the new format too.
+
+## Task List
+
+1. `webhook-server/decisions.js`: add `built` (bool, via existing `BUILT_MARK`) to each parsed option; add `PLAN_MARKER = '<!-- marvin:decisions plan -->'` and a `plan` flag on `parseDecisions`'s/`summarizeDecisions`'s return (detected via `unfencedLines`, same technique as the existing marker line scan). Refactor `answersAsBuilt` to read the new `o.built` field instead of re-testing the regex (behavior-preserving; existing `answers_as_built.test.js` fixtures must keep passing unchanged). Add `stripBuiltMark(label)` for display use.
+2. `webhook-server/decisions_cli.js`: forward `plan` in its JSON output alongside the existing `asBuilt`.
+3. `docs/agents/decisions-format.md`: document `(built here)` / `(Recommended, built here)` / `(built)` / `as built` as the "this is what MARVIN built" marker on an option line, and `<!-- marvin:decisions plan -->` as the mock-up/plan-PR marker, per the mock-up README's existing wording.
+4. New `dashboard/src/lib/answerState.js`: port `answerState`/`canPress`/`answered`/`kindOf` from the mock-up as real ES exports (same tested behavior, no DOM). New `dashboard/test/answer_state.test.js` carries over every case from `dashboard/test/answers_are_approval_proto.test.js`; delete the proto test file once it's redundant (matches the `merge_motion` precedent). The mock-up directory itself (`docs/design/answers-are-approval-924/`) stays untouched as the historical, signed-off record.
+5. `dashboard/src/components/MrReview.jsx`: extract `ApproveDenyActions`'s approve/deny side effects (the `handleApprove` body and the deny-with-payload call, including its progress/queued/waiting-memory/interrupted/reengaged handling) into a shared hook, e.g. `useApproveDeny(pr, { onApproved, onDenied })`, consumed by `ApproveDenyActions` itself (no behavior change) and by the new one-button wiring in task 7 — so there is exactly one implementation of "what pressing merge/deny actually does," not two.
+6. `dashboard/src/lib/prState.js`: add a `newFormat(dec)` check (any option anywhere has `built`, and no pick-one question has two built marks) and a new early-return state — `decisions-drive` — for `dec.present && newFormat(dec)`, with `approve: 'hidden'`, `deny: 'enabled'`, headline `'A mock-up: nothing to merge'` (when `dec.plan`) or `'Your answers decide it'` (otherwise), replacing the `decisions-pending`/`ready`-via-decisions path for this case only. Old-format PRs keep today's exact `decisions-pending`/`ready` behavior, unchanged.
+7. `dashboard/src/components/Decisions.jsx`: compute `newFormat`/`plan` from the passed `decisions`; when true, seed picks from `answerState`'s "untouched = built default" semantics for never-answered questions (new helper, e.g. `initialPicks`) instead of today's `initialDraft`; drive the panel's single button from `answerState()`'s `action`/`label`/`reason`/`busy`; on press, submit the answers (existing `submitDecisions` path, unchanged) and then, depending on `action`, call the `useApproveDeny` hook's `approve()` (for `merge`) or `deny({action: 'send_feedback', reasons: [], comment: <generated from the differing answers>})` (for `send-back`), or nothing further (for `send`, i.e. plan/mock-up PRs — identical to today's behavior). Track merge status/failure by reusing `statusFromOp` against the existing `mr:mergeEvent`/`mr:mergeState` stream (no new polling). Keep the entire old-format path (today's Submit-then-Approve two steps) exactly as is when `newFormat` is false.
+8. `dashboard/src/components/WorkshopItem.jsx` and `dashboard/src/components/MrDetail.jsx`: both already render `<ApproveDenyActions>` and `<Decisions>` side by side for a PR; wire the shared `useApproveDeny` hook's `approve`/`deny` into the `<Decisions>` props so both live detail surfaces get the one-button flow identically (no divergence between the two pages).
+9. Tests for every item in "Tests first," split across `dashboard/test/answer_state.test.js` (pure rule), `dashboard/test/decisions.test.js` (parser additions: `built`, `plan`, `answersAsBuilt` refactor), `dashboard/test/decisions_gate.test.js`/`lib/tests/test_decisions_check.py` (gate regression with new markers), `dashboard/test/prState.test.js` (new `decisions-drive` state, old-format untouched), and `dashboard/test/decisions_view.test.jsx` plus a WorkshopItem/MrDetail integration test (one-button press → submit → approve/deny, merge-failed retry, double-press, stale-body disagreement, read-only PR hides the button).
+10. Manual verification: load the dashboard, open a real or seeded new-format PR, confirm the three button states (merge/send-back/send) render and act correctly end to end against a scratch repo/PR before calling this done — UI changes need to be seen running, not just type-checked.

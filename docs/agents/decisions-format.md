@@ -36,12 +36,14 @@ Put every question the owner must answer in one **Decisions** section:
 - Each question is `### <id>: <question>`. The id is lowercase letters, digits, `-` or `_`, and unique.
 - Options are task-list items (`- [ ]`), at least two per choice question. Make each option self-explanatory, and put
   any image it refers to above the section (the PR detail shows images first).
+  - To mark an option as the one you built, add `(built here)`, `(Recommended, built here)`, `(built)` or `as built` at the end. The dashboard pre-selects it. One-button merge for unchanged built answers will be available soon (marvin#924).
 - Flags go at the end of the question line:
   - none: **one** answer, **required**.
   - `(pick any)`: several answers allowed.
   - `(text)`: a written answer, with no options.
   - `(optional)`: not required for approval.
 - Don't answer the questions yourself, and don't pre-tick a box unless it records an answer the owner already gave.
+- For a mock-up or plan PR that describes possible changes but won't merge, add `<!-- marvin:decisions plan -->` before the Decisions section. The marker is parsed and recorded; button behavior will be enhanced soon (marvin#924).
 
 ## How it's answered
 

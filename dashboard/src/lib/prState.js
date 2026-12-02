@@ -11,6 +11,32 @@
 // it is stale as soon as the state changes, so it is never shown as an error.
 const MIRRORED_REFUSALS = /^(SENT_BACK|CI_PENDING|CI_FAILED|WRONG_BASE|NO_UI_EVIDENCE|IMAGES_UNPINNED|DECISIONS_PENDING|DECISIONS_UNSTRUCTURED)\b/
 
+// Shared predicate: a question that accepts exactly one answer ('single' and 'pick-one' both).
+// Keep this aligned with answerState's KIND mapping (see dashboard/src/lib/answerState.js).
+function isSingleChoice(q) {
+  return q.kind === 'single' || q.kind === 'pick-one'
+}
+
+// Check if decisions are in the new format (all options have built flag, and either it's a plan or at least one option is marked built, and no pick-one has two built marks).
+function isNewDecisionsFormat(dec) {
+  if (!dec?.questions?.length) return false
+  // All options must have a built field (even if false)
+  const allHaveBuilt = dec.questions.every((q) => !q.options || q.options.every((o) => 'built' in o))
+  if (!allHaveBuilt) return false
+  // For code PRs, at least one option somewhere must be marked as built. Plans don't require this.
+  if (!dec.plan) {
+    const anyBuilt = dec.questions.some((q) => q.options && q.options.some((o) => o.built))
+    if (!anyBuilt) return false
+  }
+  // Check no single-choice question has two built marks
+  const noBroken = dec.questions.every((q) => {
+    if (!isSingleChoice(q)) return true
+    const builtCount = (q.options || []).filter((o) => o.built).length
+    return builtCount <= 1
+  })
+  return noBroken
+}
+
 // The owner's answer on #767 (marvin#848): a draft offers no Approve until it's marked ready for review. A merge
 // already under way (merging, saved, merged) is shown as it is.
 const DRAFT_KEEPS = new Set(['merging', 'queued', 'merged'])
@@ -135,6 +161,15 @@ function describeState(pr, { status = 'idle', errorMessage = null, progress = fa
         'choices as a Decisions section; then you pick from buttons here.', 'hidden', 'enabled',
       { actions: [{ id: 'sendBackForOptions', label: 'Send back for options' }] })
   }
+
+  // New format (marvin#924): one-button merge flow for PRs with decisions using built marks and optional plan marker.
+  // GATED until the full wiring lands (Decisions.jsx, useApproveDeny, WorkshopItem/MrDetail integration).
+  // For now, new-format PRs fall through to decisions-pending or ready behavior.
+  // if (dec?.present && isNewDecisionsFormat(dec)) {
+  //   return base('decisions-drive', 'ready', dec.plan ? 'A mock-up: nothing to merge' : 'Your answers decide it',
+  //     null, 'hidden', 'enabled')
+  // }
+
   if (dec?.pending?.length) {
     const n = dec.pending.length
     return base('decisions-pending', 'wait', 'Answer the decisions first',
@@ -220,3 +255,6 @@ export function queueLineFor(pr, opts = {}) {
   const kind = describePrState(pr, opts).kind
   return SAID_BY_HEADLINE[kind]?.test(entry.reason) ? null : entry
 }
+
+// Exported for use in answerState (marvin#924): keeps the two predicates aligned
+export { isSingleChoice }

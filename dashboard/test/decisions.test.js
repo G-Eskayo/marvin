@@ -106,6 +106,48 @@ describe('parseDecisions', () => {
     const huge = SEAL + 'x\n'.repeat(200000)
     expect(parseDecisions(huge).questions).toHaveLength(4)
   })
+
+  it('detects the plan marker and sets plan flag', () => {
+    const plan = `<!-- marvin:decisions plan -->
+## Mock-up
+
+## Decisions
+<!-- marvin:decisions -->
+### dance: Which dance?
+- [ ] A
+- [ ] B`
+    expect(parseDecisions(plan).plan).toBe(true)
+    expect(parseDecisions(SEAL).plan).toBe(false)
+  })
+
+  it('includes built marks in parsed options', () => {
+    const withBuilt = `<!-- marvin:decisions -->
+### pick: Choose one
+- [ ] Option A (built here)
+- [ ] Option B
+- [x] Option C (Recommended, built here)`
+    const d = parseDecisions(withBuilt)
+    expect(d.questions[0].options[0].built).toBe(true)
+    expect(d.questions[0].options[1].built).toBe(false)
+    expect(d.questions[0].options[2].built).toBe(true)
+    expect(d.questions[0].options[2].checked).toBe(true)
+  })
+
+  it('summarizeDecisions propagates plan flag through to callers', () => {
+    const plan = `<!-- marvin:decisions plan -->
+## Mock-up
+
+## Decisions
+<!-- marvin:decisions -->
+### pick: Choose?
+- [ ] A
+- [ ] B`
+    const summary = summarizeDecisions(plan)
+    expect(summary).not.toBeNull()
+    expect(summary.plan).toBe(true)
+    expect(summary.present).toBe(true)
+    expect(summary.pending).toEqual(['pick'])
+  })
 })
 
 describe('pending decisions', () => {
