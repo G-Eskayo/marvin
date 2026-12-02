@@ -58,6 +58,27 @@ export function phaseOf(events) {
   return 'ship'
 }
 
+// Your move holds only real asks (Gil, 2026-12-02): on real data 20 of 180 needs-info tickets had a question he could
+// answer; 68 waited on another ticket and 84 stated no need. `decisions` is the ticket's parsed Decisions section
+// ({ pending: [ids] }, relations_service openTickets via webhook-server/decisions.js), `blockedBy` board.js's OPEN
+// dependencies (a closed blocker is already dropped). Anything malformed counts as no question.
+const pendingAsks = (t) => (Array.isArray(t?.decisions?.pending) ? t.decisions.pending.length : 0)
+const openBlockers = (t) => (Array.isArray(t?.blockedBy) ? t.blockedBy.filter((n) => Number.isInteger(n)) : [])
+const waitingOn = (nums) => `Waiting on ${nums.map((n) => `#${n}`).join(', ')}`
+function askOrNull(t, step) {
+  const n = pendingAsks(t)
+  return n ? step('owner', `Answer ${n} decision${n === 1 ? '' : 's'}`, 'yours') : null
+}
+function needsInfoStep(t, step) {
+  const ask = askOrNull(t, step)
+  if (ask) return ask
+  // Answered but still needs-info: the pipeline won't take it until MARVIN acts on the answers (flips the label).
+  if (t?.decisions?.answered === true) return step('marvin', 'Act on your answers', 'stuck', { stuckSince: ms(t.updatedAt) })
+  const blockers = openBlockers(t)
+  if (blockers.length) return step('nobody', waitingOn(blockers), 'waiting')
+  return step('marvin', 'Triage: state what it needs', 'waiting')
+}
+
 // One ticket's next step. ctx: { live: Map<key, {machine}>, events: Map<key, events[]>, queued: Map<key, position>, now }
 export function ticketStep(t, ctx = {}) {
   const now = ctx.now ?? Date.now()
@@ -83,18 +104,27 @@ export function ticketStep(t, ctx = {}) {
   if (pos != null) return step('marvin', pos === 1 ? 'Next' : 'Ready', 'next')
   if (t.column === 'blocked') {
     // Parked after failed builds and handed over (needs-info + the parking comment): the owner's move, not Stuck.
-    if (/^Pipeline failed/.test(reason) && labels.has('needs-info')) return step('owner', 'Give info', 'yours')
+    // With a question for the owner it is his move; without one the failed build stays MARVIN's (below).
+    if (/^Pipeline failed/.test(reason) && labels.has('needs-info')) {
+      const ask = askOrNull(t, step)
+      if (ask) return ask
+    }
     if (/^Pipeline failed/.test(reason)) return step('marvin', 'Build failed', 'stuck', { stuckSince: lastAt(events) ?? ms(t.updatedAt) })
     if (/no activity for/.test(reason)) return step('marvin', 'No movement', 'stuck', { stuckSince: lastAt(events) ?? ms(t.updatedAt) })
     if (/^Sent back/.test(reason)) return step('marvin', 'Rework', 'next')
-    return step('nobody', 'Blocked', 'waiting')
+    if (labels.has('needs-info')) {
+      const ask = askOrNull(t, step)
+      if (ask) return ask
+    }
+    const blockers = openBlockers(t)
+    return step('nobody', blockers.length ? waitingOn(blockers) : 'Blocked', 'waiting')
   }
   if (t.column === 'review') {
     // The pipeline is past the build with no PR open yet (a PR, when open, carries the ticket instead).
     const phase = phaseOf(events)
     return step('marvin', phase === 'ship' ? 'Shipping' : 'Checks running', 'marvin', { phase })
   }
-  if (labels.has('needs-info')) return step('owner', 'Give info', 'yours')
+  if (labels.has('needs-info')) return needsInfoStep(t, step)
   if (labels.has('ready-for-human')) return step('owner', 'Your task', 'yours')
   if (labels.has('ready-for-agent')) return step('marvin', 'Ready', 'next')
   return step('nobody', labels.has('needs-triage') ? 'Needs triage' : 'Not triaged', 'waiting')
