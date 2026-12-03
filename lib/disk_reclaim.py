@@ -11,9 +11,10 @@ detectors:
 Every delete is re-validated immediately before execution (TOCTOU close),
 logged to ~/.claude/logs/mr-pipeline-sweep.md.
 
-Run standalone: ~/.agents/venv/bin/python lib/disk_reclaim.py [--dry-run] [--confirm]
+Run standalone: ~/.agents/venv/bin/python lib/disk_reclaim.py [--dry-run|--no-dry-run] [--confirm]
   --dry-run (default): list candidates, don't delete
-  --confirm: run WITHOUT per-action confirmation prompts (DANGEROUS for automation)
+  --no-dry-run: actually delete items (requires --confirm or interactive TTY)
+  --confirm: skip per-item confirmation prompts (DANGEROUS; requires explicit --no-dry-run)
 """
 from __future__ import annotations
 
@@ -144,46 +145,75 @@ def _find_unavailable_simulators() -> list[dict]:
     return candidates
 
 
+def _format_candidate(candidate: dict) -> str:
+    """Format a candidate for display: type, label, size, tier, reason.
+
+    Tolerant of candidates missing a 'path' key (e.g., simulators use uuid/name).
+    """
+    cand_type = candidate.get("type", "unknown")
+    tier = candidate.get("tier", "unknown")
+    reason = candidate.get("reason", "")
+    size_mb = candidate.get("size", 0) / 1024 / 1024
+
+    # Determine label: prefer path.name, fall back to name or uuid
+    if "path" in candidate:
+        label = candidate["path"].name
+    elif "name" in candidate:
+        label = candidate["name"]
+    elif "uuid" in candidate:
+        label = candidate["uuid"][:8]  # Short UUID
+    else:
+        label = "unknown"
+
+    return f"{cand_type:25} {label:30} {size_mb:8.0f} MB  {tier:12} {reason}"
+
+
 def enumerate_candidates(dry_run: bool = True) -> list[dict]:
     """Enumerate all reclaimable candidates.
 
     Returns [
-      { type: 'category', category: str, path: Path, size: int, reason: str, safe: bool },
+      { type: 'category', path: Path, size: int, tier: 'disposable'|'costly', reason: str, safe: bool },
       ...
     ]
 
-    Each candidate is labelled with whether it's safe to delete (will be
-    re-validated immediately before actual delete).
+    Each candidate is tagged with:
+      - type: candidate category
+      - tier: 'disposable' (recreated in seconds to minutes) or 'costly' (slow/large download)
+      - reason: why it can be deleted
+      - safe: whether it's safe to delete (re-validated immediately before actual delete)
     """
     candidates = []
 
-    # Category 1: Duplicate installers
+    # Category 1: Duplicate installers (disposable tier — ADR 0065)
     for cand in _find_duplicate_installers():
         candidates.append({
             "type": "duplicate-installer",
             "path": cand["path"],
             "size": cand["size"],
+            "tier": "disposable",
             "reason": cand["note"],
             "safe": True,  # Safe to delete (verified by hash)
         })
 
-    # Category 2: Unused Ollama models
+    # Category 2: Unused Ollama models (costly tier — ADR 0065)
     for cand in _find_unused_ollama_models():
         candidates.append({
             "type": "unused-model",
             "path": cand["path"],
             "size": cand["size"],
+            "tier": "costly",
             "reason": f"unused since {cand['last_accessed']}",
             "safe": cand["path"].name not in ["mistral", "llama2", "stable-code"],  # Common defaults
         })
 
-    # Category 3: Unavailable simulators
+    # Category 3: Unavailable simulators (costly tier — ADR 0065)
     for cand in _find_unavailable_simulators():
         candidates.append({
             "type": "unavailable-simulator",
             "uuid": cand["uuid"],
             "name": cand["name"],
             "size": 0,  # xcrun doesn't report sizes easily
+            "tier": "costly",
             "reason": f"device unavailable ({cand['status']})",
             "safe": True,  # Safe to erase
         })
@@ -196,6 +226,14 @@ def enumerate_candidates(dry_run: bool = True) -> list[dict]:
         pass
 
     return candidates
+
+
+def _list_candidates(candidates: list[dict]) -> None:
+    """Print each formatted candidate and summary."""
+    total_freed = sum(c.get("size", 0) for c in candidates)
+    for cand in candidates:
+        print(_format_candidate(cand))
+    print(f"Would reclaim {total_freed / 1024 / 1024:.0f} MiB from {len(candidates)} item(s)")
 
 
 def re_validate_path(path: Path) -> bool:
@@ -242,10 +280,17 @@ def delete_with_confirmation(
     """Delete path after confirmation prompt (or auto if confirm_fn returns True).
 
     Returns True if deleted, False if skipped/refused/error.
+
+    If confirm_fn is None:
+      - If stdin is a TTY: use input() to prompt
+      - If stdin is NOT a TTY: refuse to delete (conservative, for automation safety)
     """
-    confirm_fn = confirm_fn or (
-        lambda msg: input(f"{msg} [y/N] ").lower().strip() == "y"
-    )
+    if confirm_fn is None:
+        if sys.stdin.isatty():
+            confirm_fn = lambda msg: input(f"{msg} [y/N] ").lower().strip() == "y"
+        else:
+            # No TTY and no explicit confirm_fn: refuse
+            return False
 
     if not path.exists():
         return False
@@ -293,18 +338,47 @@ def log_sweep(freed_kb: int, deleted_items: list[dict], start_time: datetime) ->
     SWEEP_LOG.write_text(log_entry)
 
 
-if __name__ == "__main__":
+def _build_parser():
+    """Build and return the argument parser for disk_reclaim."""
     import argparse
 
     parser = argparse.ArgumentParser(__doc__)
-    parser.add_argument("--dry-run", action="store_true", default=True, help="List only (default)")
-    parser.add_argument("--confirm", action="store_true", help="Auto-confirm all deletions (DANGEROUS)")
+    parser.add_argument(
+        "--dry-run",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="List candidates only (default: --dry-run); use --no-dry-run to delete"
+    )
+    parser.add_argument(
+        "--confirm",
+        action="store_true",
+        help="Skip per-item confirmation prompts (DANGEROUS; only valid with --no-dry-run)"
+    )
+    return parser
+
+
+if __name__ == "__main__":
+    parser = _build_parser()
     args = parser.parse_args()
 
     candidates = enumerate_candidates(dry_run=args.dry_run)
+
+    # Handle dry-run: just list and exit
+    if args.dry_run:
+        _list_candidates(candidates)
+        sys.exit(0)
+
+    # Handle no-TTY without --confirm: refuse, list, and exit
+    if not args.confirm and not sys.stdin.isatty():
+        print("Error: No TTY and --confirm not given; refusing to delete interactively.")
+        print("Use --confirm to skip prompts, or run from an interactive terminal.")
+        print()
+        _list_candidates(candidates)
+        sys.exit(1)
+
+    # Live deletion run
     deleted = []
     freed = 0
-
     confirm_fn = (lambda _: True) if args.confirm else None
     start = datetime.now(timezone.utc)
 
@@ -320,12 +394,12 @@ if __name__ == "__main__":
             except Exception:
                 pass
         else:
-            path = cand["path"]
-            if delete_with_confirmation(path, confirm_fn=confirm_fn, dry_run=args.dry_run):
+            path = cand.get("path")
+            if path and delete_with_confirmation(path, confirm_fn=confirm_fn, dry_run=False):
                 deleted.append(cand)
                 freed += cand["size"]
 
-    if deleted and not args.dry_run:
+    if deleted:
         log_sweep(freed, deleted, start)
 
-    print(f"Would reclaim {freed / 1024 / 1024:.0f} MiB from {len(deleted)} item(s)")
+    _list_candidates(deleted)
