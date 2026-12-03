@@ -103,6 +103,18 @@ export function gateCheckNames(dir = path.join(os.homedir(), '.agents')) {
   }
 }
 
+// marvin#1094: every check name branch protection requires on main (.github/required-checks.json, CI-only ones
+// included: the secret scan). Main's own CI is judged on these alone, so an optional check can't make main red.
+// Unreadable or broken: [] (the caller then counts every check: never fewer than branch protection).
+export function requiredCheckNames(dir = path.join(os.homedir(), '.agents')) {
+  try {
+    const checks = JSON.parse(readFileSync(path.join(dir, '.github', 'required-checks.json'), 'utf8')).checks
+    return Array.isArray(checks) ? checks.filter((c) => c && typeof c.name === 'string').map((c) => c.name) : []
+  } catch {
+    return []
+  }
+}
+
 // After the gate's checks pass, say so on the commit it merges, so GitHub shows what was really checked. Best effort:
 // a refused or failed post never blocks the merge.
 export async function postGateStatus(prUrl, exec, names = []) {

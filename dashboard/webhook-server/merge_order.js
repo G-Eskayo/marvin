@@ -58,19 +58,29 @@ export function healthCountsFor(health, headSha) {
   return a.length >= 7 && (b.startsWith(a) || a.startsWith(b))
 }
 
-export function mainStateFrom({ issues = [], health = null, base = 'main', headSha = null, mainCi = null } = {}) {
+// marvin#1094 Decision A: how long GitHub CI may be silent on main's head (no checks posted, or stuck pending) before
+// the queue stops waiting. Past it, a local health failure on that same commit stands in as red; with no local
+// failure the queue goes on (the merge gate still tests every PR's rebased commit itself).
+export const MAIN_CI_SILENT_MS = 90 * 60 * 1000
+
+// mainCi: GitHub CI's verdict on main's head (ciState: passing / failing / pending / none), 'unreachable' when GitHub
+// could not be read, or null when not read (not the engine repo). GitHub CI is the one judge of main: the local health
+// check (healthRed) is display-only, except as the stand-in once CI has been silent past the deadline.
+// ciSince: when the silent-CI clock started for this head (its commit date). now: for tests.
+export function mainStateFrom({ issues = [], health = null, base = 'main', headSha = null, mainCi = null, ciSince = null, now = Date.now() } = {}) {
   const open = (issues || []).filter((i) => i && (!i.state || String(i.state).toUpperCase() === 'OPEN'))
   const byNumber = (a, b) => a - b
   const redTickets = open.filter(isRedTicket).map((i) => i.number).sort(byNumber)
   const fixTickets = open.filter(isFixTicket).map((i) => i.number).sort(byNumber)
   const healthRed = healthCountsFor(health, headSha) && health.ok === false
-  const ciState = String(mainCi || '')
-  const ciRed = ciState === 'failing'
-  const ciPending = ciState === 'pending' || ciState === 'none' || mainCi === 'unreachable'
-  // GitHub CI is authoritative; local health counts only when CI is reachable (not explicitly unreachable).
-  // When GitHub is unreachable, health is ignored to avoid stale local checks holding the queue.
-  const red = redTickets.length > 0 || ciRed || (mainCi !== 'unreachable' && healthRed)
-  return { base, red, pending: ciPending, redTickets, fixTickets, healthRed, mainCi, headSha: headSha || null }
+  const ci = mainCi == null ? null : String(mainCi)
+  const silentState = ci === 'pending' || ci === 'none'
+  const since = ciSince == null ? NaN : (typeof ciSince === 'number' ? ciSince : Date.parse(ciSince))
+  const ciDeadlineAt = silentState && Number.isFinite(since) ? since + MAIN_CI_SILENT_MS : null
+  const ciSilent = ciDeadlineAt != null && now >= ciDeadlineAt
+  const pending = ci === 'unreachable' || (silentState && !ciSilent)
+  const red = redTickets.length > 0 || ci === 'failing' || (ciSilent && healthRed)
+  return { base, red, pending, redTickets, fixTickets, healthRed, mainCi: ci, ciSilent, ciDeadlineAt: ciSilent ? null : ciDeadlineAt, headSha: headSha || null }
 }
 
 // The facts mergeOrder reads off each PR, from what each side already has. One implementation for both.

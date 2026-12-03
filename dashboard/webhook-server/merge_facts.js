@@ -3,7 +3,7 @@ import os from 'os'
 import path from 'path'
 import { fileURLToPath } from 'url'
 import { enrichForOrder, mainStateFrom } from './merge_order.js'
-import { gateCheckNames, ciState } from './ci_status.js'
+import { gateCheckNames, ciState, requiredCheckNames } from './ci_status.js'
 import { readRebaseStatus } from './rebase_status.js'
 import { engineRepo, owner } from '../electron/main/instance.js'
 
@@ -32,19 +32,19 @@ export const readRepairFailures = () => {
   return out
 }
 
-// Fetch main's CI status from GitHub check-runs REST API and map to ciState() format.
-export async function fetchMainCiStatus(exec, repo, headSha) {
-  if (!headSha) return null
-  try {
-    const { stdout } = await exec('gh', ['api', `repos/${repo}/commits/${headSha}/check-runs`, '--paginate', '--jq', '.check_runs | map({name, status, conclusion})'], { timeout: 30_000 })
-    const runs = JSON.parse(String(stdout || '[]'))
-    if (!Array.isArray(runs)) return null
-    // Map REST format to GraphQL-like format for ciState()
-    const rollup = runs.map((r) => ({ __typename: 'CheckRun', name: r.name, status: String(r.status || '').toUpperCase(), conclusion: String(r.conclusion || '').toUpperCase() }))
-    return { rollup, state: ciState(rollup).state }
-  } catch {
-    return null
-  }
+// marvin#1094: GitHub CI's verdict on main's head commit, from its check-runs, scoped to the checks branch protection
+// requires (`required`; empty = every check counts). --paginate with a per-run --jq prints one JSON object per line
+// across all pages (a per-page array would print one array per page, which doesn't parse as one). Any failure (gh,
+// network, malformed output) THROWS: the caller says "unreachable" and waits; it never guesses green.
+export async function fetchMainCiStatus(exec, repo, headSha, { required = requiredCheckNames() } = {}) {
+  if (!headSha) throw new Error("main's head commit is unknown")
+  const { stdout } = await exec('gh', ['api', `repos/${repo}/commits/${headSha}/check-runs`, '--paginate', '--jq', '.check_runs[] | {name, status, conclusion}'], { timeout: 30_000 })
+  const runs = String(stdout || '').split('\n').map((l) => l.trim()).filter(Boolean).map((l) => JSON.parse(l))
+  const want = new Set(Array.isArray(required) ? required : [])
+  const rollup = runs
+    .filter((r) => r && typeof r === 'object' && (!want.size || want.has(r.name)))
+    .map((r) => ({ __typename: 'CheckRun', name: r.name, status: String(r.status || '').toUpperCase(), conclusion: String(r.conclusion || '').toUpperCase() }))
+  return ciState(rollup)
 }
 
 // owner_decisions.py rows that are MARVIN's move: the owner answered, nothing replied, and no work commit came after.
@@ -135,7 +135,7 @@ const PR_FIELDS = 'number,title,url,body,baseRefName,headRefName,headRefOid,merg
 
 // load(repo) for the queue runner: { openPrs (enriched), mainState }. Throws when GitHub can't be read: the runner
 // then decides nothing (a queue never merges on a guess).
-export function createQueueLoader({ exec, unbuilt, baseOf, health = readMainHealth, repairs = readRepairFailures, rebase = readRebaseStatus, covers = () => gateCheckNames() }) {
+export function createQueueLoader({ exec, unbuilt, baseOf, health = readMainHealth, repairs = readRepairFailures, rebase = readRebaseStatus, covers = () => gateCheckNames(), required = () => requiredCheckNames() }) {
   return async (repo) => {
     const [prsOut, issuesOut] = await Promise.all([
       exec('gh', ['pr', 'list', '--repo', repo, '--state', 'open', '--limit', '100', '--json', PR_FIELDS]),
@@ -149,20 +149,22 @@ export function createQueueLoader({ exec, unbuilt, baseOf, health = readMainHeal
     // local check is ignored and CI's main-red ticket alone says red.
     let headSha = null
     let mainCi = null
+    let ciSince = null
     if (repo === engineRepo()) {
+      // One read gives the head and its commit date (the silent-CI clock, marvin#1094). Either read failing: GitHub is
+      // unreachable, and the queue waits with that reason instead of merging on an unknown main.
       try {
-        headSha = String((await exec('gh', ['api', `repos/${repo}/commits/${base}`, '--jq', '.sha']))?.stdout || '').trim() || null
-      } catch { headSha = null }
-      try {
-        const ciStatus = await fetchMainCiStatus(exec, repo, headSha)
-        mainCi = ciStatus?.state || null
+        const [sha, date] = String((await exec('gh', ['api', `repos/${repo}/commits/${base}`, '--jq', '.sha + " " + .commit.committer.date']))?.stdout || '').trim().split(/\s+/)
+        headSha = sha || null
+        ciSince = date || null
+        mainCi = (await fetchMainCiStatus(exec, repo, headSha, { required: required() })).state
       } catch {
         mainCi = 'unreachable'
       }
     }
     return {
       openPrs: enrichForOrder(prs.filter((p) => !p.isCrossRepository).map((p) => ({ ...p, repo })), { repo, issues, unbuilt: unbuilt(), repairFailed: repairs(), rebaseStatus: rebase(), gateCovers: repo === engineRepo() ? covers() : null }),
-      mainState: mainStateFrom({ issues, health: repo === engineRepo() ? health() : null, base, headSha, mainCi })
+      mainState: mainStateFrom({ issues, health: repo === engineRepo() ? health() : null, base, headSha, mainCi, ciSince })
     }
   }
 }

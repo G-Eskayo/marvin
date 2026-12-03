@@ -105,13 +105,26 @@ describe('mergeOrder: main is red', () => {
     expect(out.next).toBeNull()
   })
 
-  it('health is display-only and does not block; mainCi pending blocks with its own reason', () => {
-    const main = mainStateFrom({ health: { ok: false, sha: 'abc1234' }, mainCi: 'pending' })
-    expect(main.healthRed).toBe(false)  // health matching was false (sha mismatch with headSha null)
-    expect(main.pending).toBe(true)
-    expect(main.red).toBe(false)  // only mainCi or redTickets make it red, not health
+  it('health is display-only: a local failure on main\'s CURRENT commit with CI passing holds nothing', () => {
+    const head = 'abc1234def5678'
+    const main = mainStateFrom({ health: { ok: false, sha: 'abc1234', failed: ['x'] }, headSha: head, mainCi: 'passing' })
+    expect(main.healthRed).toBe(true)   // the sha matches: the local failure is real and is shown
+    expect(main.red).toBe(false)        // but it never holds the queue while CI is green
+    expect(main.pending).toBe(false)
     const out = mergeOrder([pr(1)], main, q(1))
-    expect(line(out, 1).reason).toBe('CI is still checking main')
+    expect(out.next).toBe(url(1))
+  })
+
+  it('a local failure on the current commit with CI pending: waits for CI, not "main is red"', () => {
+    const main = mainStateFrom({ health: { ok: false, sha: 'abc1234' }, headSha: 'abc1234def5678', mainCi: 'pending', ciSince: new Date().toISOString() })
+    expect(main.red).toBe(false)
+    expect(line(mergeOrder([pr(1)], main, q(1)), 1).reason).toBe('CI is still checking main')
+  })
+
+  it('GitHub unreachable: every PR waits and says why', () => {
+    const out = mergeOrder([pr(1)], mainStateFrom({ mainCi: 'unreachable' }), q(1))
+    expect(line(out, 1).reason).toBe("can't reach GitHub to check main")
+    expect(out.next).toBeNull()
   })
 
   it('a closed main-red ticket is green, and an incident alone does not make main red', () => {

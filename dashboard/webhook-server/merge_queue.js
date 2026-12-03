@@ -171,8 +171,10 @@ export function retryAt(reason, now) {
 // marvin#1183: a PR held on the same conflicting commit this long is told to the owner (onStuck), once per commit.
 export const CONFLICT_TELL_MS = 24 * 60 * 60 * 1000
 
-export function createMergeQueue({ store, load, run, afterRun = async () => {}, onWaiting = () => {}, onStuck = () => {}, log = () => {}, clock = Date.now }) {
+export function createMergeQueue({ store, load, run, afterRun = async () => {}, onWaiting = () => {}, onStuck = () => {}, log = () => {}, clock = Date.now,
+  wake = (ms, fn) => { const t = setTimeout(fn, ms); t.unref?.(); return t } }) {
   const busy = new Set()
+  const wakes = new Map() // repo -> the silent-CI deadline a wake is already set for (marvin#1094)
   const again = new Set()
   const running = new Map() // repo -> url
   const views = new Map() // repo -> the last decision, for GET /merge-queue
@@ -199,6 +201,13 @@ export function createMergeQueue({ store, load, run, afterRun = async () => {}, 
       }
     }
     views.set(repo, { at: Date.now(), entries: out.entries, order: out.order, main: mainState, prs: openPrs })
+    // marvin#1094: CI silent on main holds every PR until its deadline, and nothing else may trigger the queue then (no
+    // check finishes, main doesn't move): one wake at that moment, never a second for the same deadline.
+    const at = mainState?.pending ? Number(mainState.ciDeadlineAt) : NaN
+    if (Number.isFinite(at) && at > clock() && wakes.get(repo) !== at) {
+      wakes.set(repo, at)
+      wake(at - clock() + 1000, () => { if (wakes.get(repo) === at) wakes.delete(repo); return kick(repo) })
+    }
     return out
   }
 
@@ -274,6 +283,11 @@ export function createMergeQueue({ store, load, run, afterRun = async () => {}, 
     return true
   }
 
+  function kick(repo) {
+    if (!store.forRepo(repo).items.length && !busy.has(repo)) return Promise.resolve(false)
+    return drain(repo)
+  }
+
   return {
     // An Approve: queued once per url; `attach` gets its place at once unless it runs now (then `run` answers it).
     approve(repo, url, { by = 'you', attach = null } = {}) {
@@ -282,10 +296,7 @@ export function createMergeQueue({ store, load, run, afterRun = async () => {}, 
       return drain(repo, attach)
     },
     // Any trigger for one repo (GitHub changed, checks finished, startup). Nothing queued: nothing to do, no reads.
-    kick(repo) {
-      if (!store.forRepo(repo).items.length && !busy.has(repo)) return Promise.resolve(false)
-      return drain(repo)
-    },
+    kick,
     kickAll() {
       return Promise.all(store.repos().map((r) => this.kick(r)))
     },
