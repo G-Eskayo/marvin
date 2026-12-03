@@ -53,10 +53,36 @@ def test_an_unreadable_machine_is_reported_to_a_caller_that_asks():
     assert rt.all_running({"mac-mini-1": None}, lambda: "", remote, "G-Eskayo/marvin") == []   # old callers unchanged
 
 
-def test_box_builds_in_flight_count_as_running_on_the_box(monkeypatch):
+def test_box_builds_in_flight_count_as_running_on_the_box(monkeypatch, tmp_path):
     import box_build
     import running_tickets as rtk
-    monkeypatch.setattr(box_build, "running", lambda: [{"repo": "G-Eskayo/marvin", "ticket": 7, "run_id": "x"}])
+    monkeypatch.setattr(box_build, "SETTLE_QUEUE_DIR", tmp_path / "queue")
+    monkeypatch.setattr(box_build, "running", lambda *a: [{"repo": "G-Eskayo/marvin", "ticket": 7, "run_id": "x"}])
     assert rtk.box_running() == [{"machine": "mac-mini-2012", "repo": "G-Eskayo/marvin", "number": 7}]
-    monkeypatch.setattr(box_build, "running", lambda: [{"repo": "x"}])   # a broken record: nothing, never a crash
-    assert rtk.box_running() == []
+    unreadable = []
+    monkeypatch.setattr(box_build, "running", lambda *a: [{"repo": "x"}])   # a broken record: nothing, never a crash
+    assert rtk.box_running(unreadable) == [] and unreadable == []
+
+
+def test_a_queued_box_settle_counts_as_running_so_its_claim_is_not_released(monkeypatch, tmp_path):
+    """#1486: a settle GitHub refused is still in hand; the dead-claim rule must not release its claim meanwhile."""
+    import box_build
+    import running_tickets as rtk
+    monkeypatch.setattr(box_build, "SETTLE_QUEUE_DIR", tmp_path / "queue")
+    monkeypatch.setattr(box_build, "running", lambda *a: [])
+    assert box_build._queue_settle(961, {"raised": False}, [], repo="G-Eskayo/marvin", run_id="abc123",
+                                   claim_label=box_build.CLAIM_LABEL)
+    assert rtk.box_running() == [{"machine": "mac-mini-2012", "repo": "G-Eskayo/marvin", "number": 961}]
+
+
+def test_an_unreadable_box_queue_is_couldnt_look_not_nothing_running(monkeypatch, tmp_path):
+    """#1486 finding: an unreadable (or, before, a contended) queue read as "nothing pending" let the dead-claim rule
+    release exactly the claims the queue protects."""
+    import box_build
+    import running_tickets as rtk
+    def boom(*a, **k):
+        raise box_build.SettleQueueUnreadable("permission denied")
+    monkeypatch.setattr(box_build, "active_tickets", boom)
+    unreadable = []
+    assert rtk.box_running(unreadable) == [] and unreadable == ["mac-mini-2012"]
+    assert rtk.box_running() == []   # old callers: still never a crash

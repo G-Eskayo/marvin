@@ -471,6 +471,11 @@ def test_run_passes_the_cause_and_the_last_must_fix_findings_to_park(monkeypatch
                                "fix_these": ["lib/a.py:3 — crashes on None"]}
     res["explanation"] = "Did not reach a passing comparison after 3 iterations. Final verdict: code review found must-fix issues."
     monkeypatch.setattr(rt, "execute_ticket", lambda *a: res)
+    # A review-blocked build gathers evidence for its draft; here the draft couldn't be raised, so it still parks
+    monkeypatch.setattr(rt, "test_command_for", lambda wt: ["pytest", "-q"])
+    monkeypatch.setattr(rt, "capture_test_results", lambda wt, cmd, **kw: {})
+    monkeypatch.setattr(rt, "ticket_touches_ui", lambda wt: False)
+    monkeypatch.setattr(rt, "capture_dev_evidence", lambda wt, touches_ui: {})
     monkeypatch.setattr(rt, "raise_mr", lambda *a, **kw: {"raised": False, "pr_url": None, "reason": res["explanation"]})
     monkeypatch.setattr(rt, "_consecutive_failure_streak", lambda issue_number: rt.MAX_CONSECUTIVE_FAILURES - 1)
     monkeypatch.setattr(rt, "_comment_failure", lambda *a, **k: None)
@@ -1336,3 +1341,47 @@ def test_retire_worktree_never_fails_the_run(monkeypatch, tmp_path):
     monkeypatch.setattr(cold_store, "default_drive", boom)
     rt._retire_worktree(tmp_path / "wt")   # no exception
     rt._retire_worktree(None)
+
+
+# ── review-blocked builds become a draft PR (Gil, 2026-12-02) ────────────────
+
+def _review_blocked():
+    return {
+        "passing": False, "worktree_path": Path("/tmp/fake-worktree"), "iterations": 3,
+        "final_comparison": {"subsystem": "ticket-20", "verdict": "code review found must-fix issues", "metrics": {},
+                             "fix_these": ["lib/a.py:1 a race"]},
+        "explanation": "Did not reach a passing comparison after 3 iterations.",
+    }
+
+
+def test_a_review_blocked_build_gets_its_test_results_for_the_draft(monkeypatch):
+    seen = {}
+    monkeypatch.setattr(rt, "execute_ticket", lambda *a, **k: _review_blocked())
+    monkeypatch.setattr(rt, "test_command_for", lambda wt: ["pytest", "-q"])
+    monkeypatch.setattr(rt, "capture_test_results", lambda wt, cmd, **kw: {"passed": 5})
+    monkeypatch.setattr(rt, "ticket_touches_ui", lambda wt: False)
+    monkeypatch.setattr(rt, "capture_dev_evidence", lambda wt, touches_ui: {"na": "x"})
+    monkeypatch.setattr(rt, "raise_mr", lambda ref, result, test_results=None, dev_evidence=None: seen.update(tr=test_results) or
+                        {"raised": True, "pr_url": "https://x/pr/2", "reason": "review", "draft": True})
+    monkeypatch.setattr(rt, "_trigger_redispatch", lambda *a, **k: None)
+    rt.run(44)
+    assert seen["tr"] == {"passed": 5}
+
+
+def test_a_draft_is_not_a_failure_strike_and_not_a_breaker_success(monkeypatch):
+    import failure_breaker as fb
+    events = []
+    monkeypatch.setattr(fb, "record_success", lambda *a, **k: events.append("success"))
+    monkeypatch.setattr(fb, "record_failure", lambda *a, **k: events.append("failure"))
+    for name in ("_comment_failure", "_park_stuck_ticket", "_release_claim"):
+        monkeypatch.setattr(rt, name, lambda *a, n=name, **k: events.append(n))
+    monkeypatch.setattr(rt, "_trigger_redispatch", lambda *a, **k: events.append("redispatch"))
+    rt.settle(45, {"raised": True, "pr_url": "https://x/pr/3", "reason": "review", "draft": True}, ["f"])
+    assert events == ["redispatch"]
+    last = ts.read_stages(45)[-1]
+    assert last["stage"] == "done" and "draft" in last["detail"].lower()
+
+
+def test_build_only_line_carries_the_draft_flag():
+    line = rt.build_only_line({"raised": True, "pr_url": "u", "reason": None, "draft": True}, [])
+    assert '"draft": true' in line

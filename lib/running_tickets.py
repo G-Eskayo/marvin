@@ -64,12 +64,23 @@ def current(unreadable: list | None = None) -> list[dict]:
     # The box runs no run_ticket.py on its host (a box build runs inside its VM), so the box's ps is not read here
     # (ADR 0069: no ticket work on the host); this Mac's box-build records say what it has in flight there.
     machines = {d: h for d, h in machines.items() if d != "mac-mini-2012"}
-    return all_running(machines, _local_ps, _remote_ps, tp.REPO, unreadable) + box_running()
+    return all_running(machines, _local_ps, _remote_ps, tp.REPO, unreadable) + box_running(unreadable)
 
 
-def box_running() -> list[dict]:
+def box_running(unreadable: list | None = None) -> list[dict]:
+    """Box builds this Mac has in flight, plus box settles still queued for retry (#1486): a queued settle's ticket is
+    still being worked on (its claim is released by the settle, not by the stale-claim pass). When the records or the
+    queue can't be read, the box is appended to `unreadable`, so the dead-claim rule doesn't release on a guess."""
     try:
         import box_build
-        return [{"machine": box_build.BOX, "repo": r["repo"], "number": int(r["ticket"])} for r in box_build.running()]
-    except Exception:  # noqa: BLE001 -- unreadable records: count nothing, the box's own lock still holds
+        active = box_build.active_tickets()
+    except Exception as exc:  # noqa: BLE001
+        print(f"[running-tickets] box records unreadable: {exc}", file=sys.stderr)
+        if unreadable is not None:
+            unreadable.append("mac-mini-2012")
         return []
+    out = []
+    for repo, number in active:
+        if isinstance(repo, str) and isinstance(number, int) and not isinstance(number, bool):
+            out.append({"machine": box_build.BOX, "repo": repo, "number": number})
+    return out

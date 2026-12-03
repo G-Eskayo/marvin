@@ -29,7 +29,8 @@ ON = {**dc.DEFAULTS, "box_builds": {**dc.DEFAULTS["box_builds"], "slots": 1}}
 def isolated(tmp_path, monkeypatch):
     for name, rel in (("RECORDS_DIR", "dispatch/box"), ("LANE_PATH", "dispatch/box-lane.json"),
                       ("LOG_PATH", "logs/box-builds.jsonl"), ("RUN_LOGS", "logs/box-builds"),
-                      ("BILLING_LOG", "logs/builder-billing.jsonl"), ("BOX_LOCK", "cache/box-build.lock")):
+                      ("BILLING_LOG", "logs/builder-billing.jsonl"), ("BOX_LOCK", "cache/box-build.lock"),
+                      ("SETTLE_QUEUE_DIR", "dispatch/box-settle-queue")):
         monkeypatch.setattr(bb, name, tmp_path / rel)
     for name, value in (("BOT_TOKEN", BOT), ("OAUTH_TOKEN", OAUTH), ("API_KEY", APIKEY)):
         f = tmp_path / f".{name.lower()}"
@@ -508,3 +509,268 @@ def test_the_vm_ignores_only_the_tests_that_need_the_private_claude_folder():
 
 def test_the_vm_gives_the_model_steps_longer_on_the_slow_box():
     assert f"MARVIN_STEP_TIMEOUT_SCALE={bb.STEP_SCALE}" in bb.vm_command("G-Eskayo/marvin#7", SHA, "abc123def456")
+
+
+# ── settle retry queue (#1486) ──────────────────────────────────────────────────────────────────────────────────
+# These try to break it: GitHub refusing for an hour, two scans retrying at once (threads and real processes), a newer
+# outcome queued mid-retry, a contended or unreadable queue read as "nothing pending", junk in the queue.
+
+OUT = {"raised": False, "pr_url": None, "reason": "verdict mixed"}
+
+
+def queue(n=7, run_id="aaa111", repo="G-Eskayo/marvin", **kw):
+    assert bb._queue_settle(n, kw.pop("outcome", OUT), kw.pop("findings", ["f1"]), repo=repo, run_id=run_id,
+                            claim_label=bb.CLAIM_LABEL, **kw)
+    return bb.SETTLE_QUEUE_DIR / f"{run_id}.json"
+
+
+def log_lines():
+    return [json.loads(l) for l in bb.LOG_PATH.read_text().splitlines()] if bb.LOG_PATH.exists() else []
+
+
+class Cooldown:
+    """gh refusing until `ok_after` calls have been made, then succeeding; counts every call."""
+    def __init__(self, ok_after=0):
+        self.ok_after, self.calls, self.ok = ok_after, [], []
+
+    def __call__(self, n, outcome, findings, **kw):
+        self.calls.append((n, kw["run_id"]))
+        if len(self.calls) <= self.ok_after:
+            raise RuntimeError("gh-gate: API rate limit: cooldown until 08:12")
+        self.ok.append((n, kw["run_id"]))
+        return {**outcome}
+
+
+def test_a_refused_settle_is_logged_and_queued_with_everything_needed_to_retry_it():
+    def refused(*a, **k):
+        raise RuntimeError("gh-gate: API rate limit: cooldown until 08:12")
+    r = bb.run("G-Eskayo/marvin#7", "abc123def456", settings=ON, ssh=FakeSSH(box_says(outcome=OUT)), sha=SHA,
+               settle=refused, record_failure=lambda *a, **k: None, label_pr=lambda *a: None)
+    assert "cooldown" in r["settle_error"] and r["settle_queued"] is True
+    entry = log_lines()[-1]
+    assert "cooldown" in entry["settle_error"] and entry["settle_queued"] is True
+    [q] = bb.pending_settles()
+    assert (q["repo"], q["ticket"], q["run_id"], q["claim_label"]) == ("G-Eskayo/marvin", 7, "abc123def456", bb.CLAIM_LABEL)
+    assert q["outcome"]["reason"] == "verdict mixed" and q["attempts"] == 1
+
+
+def test_a_settle_error_never_puts_a_secret_in_the_queue_or_the_log():
+    def refused(*a, **k):
+        raise RuntimeError(f"auth failed for {BOT}")
+    bb.run("G-Eskayo/marvin#7", "abc123def456", settings=ON, ssh=FakeSSH(box_says(outcome={**OUT, "reason": f"x {OAUTH}"})),
+           sha=SHA, settle=refused, record_failure=lambda *a, **k: None, label_pr=lambda *a: None)
+    blob = bb.LOG_PATH.read_text() + "".join(f.read_text() for f in bb.SETTLE_QUEUE_DIR.glob("*.json"))
+    assert BOT not in blob and OAUTH not in blob
+
+
+def test_a_queue_that_cannot_be_written_never_breaks_the_run(isolated):
+    bb.SETTLE_QUEUE_DIR.parent.mkdir(parents=True, exist_ok=True)
+    bb.SETTLE_QUEUE_DIR.write_text("a file where the folder should be")
+    def refused(*a, **k):
+        raise RuntimeError("gh down")
+    r = bb.run("G-Eskayo/marvin#7", "abc123def456", settings=ON, ssh=FakeSSH(box_says(outcome=OUT)), sha=SHA,
+               settle=refused, record_failure=lambda *a, **k: None, label_pr=lambda *a: None)
+    assert r["settle_queued"] is False and log_lines()[-1]["settle_queued"] is False
+
+
+def test_a_bad_run_id_never_becomes_a_path():
+    assert bb._queue_settle(7, OUT, [], repo="G-Eskayo/marvin", run_id="../../etc/x", claim_label=bb.CLAIM_LABEL)
+    [f] = list(bb.SETTLE_QUEUE_DIR.glob("*.json"))
+    assert f.parent == bb.SETTLE_QUEUE_DIR and ".." not in f.name
+
+
+def test_an_hour_of_cooldown_then_the_settle_lands_exactly_once():
+    """Break-it 1: gh cooldown for an hour (4 scans at 15 min): the settle waits and succeeds after, exactly once."""
+    queue()
+    gh = Cooldown(ok_after=4)
+    for _ in range(4):
+        assert [r["result"] for r in bb.retry_pending_settles(settle=gh)] == ["retry_failed"]
+        assert len(bb.pending_settles()) == 1
+    assert bb.pending_settles()[0]["attempts"] == 5 and "cooldown" in bb.pending_settles()[0]["last_error"]
+    assert [r["result"] for r in bb.retry_pending_settles(settle=gh)] == ["settled"]
+    for _ in range(3):   # later scans find nothing and never settle again
+        assert bb.retry_pending_settles(settle=gh) == []
+    assert gh.ok == [(7, "aaa111")] and bb.pending_settles() == []
+    assert any(e.get("settle_retry") == "settled" for e in log_lines())
+
+
+def test_two_threads_retrying_at_once_settle_the_entry_once():
+    """Break-it 2 (the finding: the lock was released around settle()): the second pass starts while the first is
+    inside settle(); only one proceeds."""
+    queue()
+    inside, release = threading.Event(), threading.Event()
+    calls = []
+
+    def slow_settle(n, outcome, findings, **kw):
+        calls.append(kw["run_id"])
+        inside.set()
+        assert release.wait(10)
+        return {**outcome}
+
+    results = {}
+    t = threading.Thread(target=lambda: results.setdefault("first", bb.retry_pending_settles(settle=slow_settle)))
+    t.start()
+    assert inside.wait(10)
+    results["second"] = bb.retry_pending_settles(settle=slow_settle)
+    release.set()
+    t.join(10)
+    assert results["second"] == [{"result": "locked"}]
+    assert [r["result"] for r in results["first"]] == ["settled"]
+    assert calls == ["aaa111"] and bb.pending_settles() == []
+
+
+def test_many_threads_racing_settle_each_entry_once():
+    for i in range(5):
+        queue(n=100 + i, run_id=f"bbb00{i}")
+    calls, lock = [], threading.Lock()
+    start = threading.Barrier(8)
+
+    def settle(n, outcome, findings, **kw):
+        with lock:
+            calls.append(n)
+        return {**outcome}
+
+    def worker():
+        start.wait()
+        for _ in range(3):
+            bb.retry_pending_settles(settle=settle)
+
+    ts = [threading.Thread(target=worker) for _ in range(8)]
+    [t.start() for t in ts]
+    [t.join(20) for t in ts]
+    assert sorted(calls) == [100, 101, 102, 103, 104]
+
+
+_CHILD = r"""
+import json, sys, time
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+import box_build as bb
+q, out = Path(sys.argv[2]), Path(sys.argv[3])
+bb.LOG_PATH = q.parent / "child-log.jsonl"
+def settle(n, outcome, findings, **kw):
+    with out.open("a") as fh:
+        fh.write(json.dumps([n, kw["run_id"]]) + "\n")
+    time.sleep(float(sys.argv[4]))
+    return dict(outcome)
+print(json.dumps(bb.retry_pending_settles(settle=settle, queue_dir=q)))
+"""
+
+
+def test_two_scan_processes_retrying_at_once_settle_the_entry_once(isolated):
+    """Break-it 2 across real processes (two overlapping scans are two processes): flock, not a thread lock."""
+    queue()
+    out = isolated / "settled.jsonl"
+    lib = str(Path(bb.__file__).resolve().parent)
+    import sys as _sys
+    procs = [subprocess.Popen([_sys.executable, "-c", _CHILD, lib, str(bb.SETTLE_QUEUE_DIR), str(out), "1.5"],
+                              stdout=subprocess.PIPE, text=True) for _ in range(3)]
+    results = [json.loads(p.communicate(timeout=30)[0]) for p in procs]
+    assert len(out.read_text().splitlines()) == 1
+    assert sorted(r[0]["result"] for r in results) == ["locked", "locked", "settled"]
+    assert bb.pending_settles() == []
+
+
+def test_a_fresh_outcome_queued_while_a_settle_is_in_flight_is_kept():
+    """The finding: cleanup deleted by (repo, ticket), so a newer outcome queued mid-settle was lost."""
+    queue(run_id="aaa111")
+
+    def settle(n, outcome, findings, **kw):
+        queue(run_id="ccc222", outcome={**OUT, "reason": "newer run"})   # run() re-queues the same ticket meanwhile
+        return {**outcome}
+
+    assert [r["result"] for r in bb.retry_pending_settles(settle=settle)] == ["settled"]
+    [left] = bb.pending_settles()
+    assert left["run_id"] == "ccc222" and left["outcome"]["reason"] == "newer run"
+    gh = Cooldown()
+    bb.retry_pending_settles(settle=gh)
+    assert gh.ok == [(7, "ccc222")] and bb.pending_settles() == []
+
+
+def test_a_fresh_outcome_queued_while_a_failed_retry_is_rewritten_is_kept():
+    queue(run_id="aaa111")
+
+    def settle(n, outcome, findings, **kw):
+        queue(run_id="ccc222")
+        raise RuntimeError("still cooling down")
+
+    bb.retry_pending_settles(settle=settle)
+    assert sorted(e["run_id"] for e in bb.pending_settles()) == ["aaa111", "ccc222"]
+
+
+def test_an_older_outcome_for_the_same_ticket_is_superseded_not_settled():
+    old = queue(run_id="aaa111", outcome={**OUT, "reason": "old"})
+    data = json.loads(old.read_text()); data["first_queued_at"] = "2026-12-01T00:00:00+00:00"; old.write_text(json.dumps(data))
+    queue(run_id="0bb222", outcome={**OUT, "reason": "new"})   # sorts first by name, but is newer
+    queue(n=8, run_id="ddd333")                                 # another ticket: untouched by the supersession
+    gh = Cooldown()
+    res = bb.retry_pending_settles(settle=gh)
+    assert sorted(gh.ok) == [(7, "0bb222"), (8, "ddd333")]
+    assert {r["run_id"]: r["result"] for r in res} == {"aaa111": "superseded", "0bb222": "settled", "ddd333": "settled"}
+
+
+def test_a_contended_queue_still_reads_as_pending():
+    """The finding: pending_settle_numbers returned [] when the lock was held, which reads as "nothing pending"."""
+    queue()
+    import fcntl
+    bb.SETTLE_QUEUE_DIR.mkdir(parents=True, exist_ok=True)
+    with open(bb.SETTLE_QUEUE_DIR / bb.SETTLE_LOCK_NAME, "a+") as fh:
+        fcntl.flock(fh, fcntl.LOCK_EX)   # a retry pass is mid-settle
+        assert [e["ticket"] for e in bb.pending_settles()] == [7]
+        assert ("G-Eskayo/marvin", 7) in bb.active_tickets(running_func=lambda d: [])
+
+
+def test_an_unreadable_queue_raises_instead_of_reading_as_empty(isolated):
+    queue()
+    bb.SETTLE_QUEUE_DIR.chmod(0)
+    try:
+        if os.access(bb.SETTLE_QUEUE_DIR, os.R_OK):
+            pytest.skip("running as a user that ignores permissions")
+        with pytest.raises(bb.SettleQueueUnreadable):
+            bb.pending_settles()
+        with pytest.raises(bb.SettleQueueUnreadable):
+            bb.active_tickets(running_func=lambda d: [])
+        assert [r["result"] for r in bb.retry_pending_settles(settle=Cooldown())] == ["unreadable"]
+    finally:
+        bb.SETTLE_QUEUE_DIR.chmod(0o755)
+
+
+def test_no_queue_folder_is_empty_not_unreadable():
+    assert bb.pending_settles() == [] and bb.retry_pending_settles(settle=Cooldown()) == []
+    assert not bb.SETTLE_QUEUE_DIR.exists()   # a retry pass never creates it
+
+
+def test_junk_in_the_queue_is_never_active_and_is_cleared_by_the_retry_pass():
+    queue()
+    q = bb.SETTLE_QUEUE_DIR
+    (q / "broken.json").write_text("{broken")
+    (q / "norepo.json").write_text(json.dumps({"ticket": 9, "run_id": "eee444", "claim_label": "x", "outcome": {}}))
+    (q / "boolticket.json").write_text(json.dumps({"ticket": True, "repo": "a/b", "run_id": "fff555", "claim_label": "x",
+                                                   "outcome": {}}))
+    assert [e["ticket"] for e in bb.pending_settles()] == [7]
+    assert (q / "broken.json").exists()   # readers never delete
+    gh = Cooldown()
+    res = bb.retry_pending_settles(settle=gh)
+    assert gh.ok == [(7, "aaa111")]
+    assert sorted(r["result"] for r in res) == ["invalid_entry"] * 3 + ["settled"]
+    assert not any(q.glob("*.json"))
+
+
+def test_a_settle_that_returns_junk_stays_queued():
+    queue()
+    bb.retry_pending_settles(settle=lambda *a, **k: None)
+    assert bb.pending_settles()[0]["attempts"] == 2
+
+
+def test_active_tickets_is_the_union_of_live_builds_and_queued_settles():
+    queue(n=8, run_id="aaa111")
+    queue(n=7, run_id="bbb222", repo="G-Eskayo/clarity-captions")
+    live = [{"pid": 1, "ticket": 7, "repo": "G-Eskayo/marvin", "started": "2026-12-02T06:00:00+00:00"}]
+    active = bb.active_tickets(running_func=lambda d: live)
+    assert set(active) == {("G-Eskayo/marvin", 7), ("G-Eskayo/marvin", 8), ("G-Eskayo/clarity-captions", 7)}
+    assert active[("G-Eskayo/marvin", 8)]["pending_settle"] and "pending_settle" not in active[("G-Eskayo/marvin", 7)]
+    assert bb.active_tickets(running_func=lambda d: []) .keys() >= {("G-Eskayo/marvin", 8)}
+
+
+def test_nothing_running_and_nothing_queued_is_empty():
+    assert bb.active_tickets(running_func=lambda d: []) == {}
