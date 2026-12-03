@@ -29,12 +29,15 @@ export function useWorkshopNow() {
     if (!api?.mr || !api?.activity?.openTickets || !api?.queue) return Promise.resolve()
     running.current = (async () => {
       try {
-        const { value, failed } = await readSources(api, latest.current.value || undefined)
+        const { value, failed, causes = [] } = await readSources(api, latest.current.value || undefined)
         const events = await readEvents(api, value)
         const now = Date.now()
         const at = failed.length ? latest.current.at : now
         if (!failed.length) save(storage(), value, events, now)
-        setState({ value, events: events.size || !failed.length ? events : latest.current.events, at, failed, loaded: true, saved: latest.current.saved })
+        // marvin#1466: GitHub unreachable with nothing read or saved before: no list at all ("can't reach GitHub yet"),
+        // never an empty one that reads as "nothing waiting".
+        const neverRead = !latest.current.value && failed.some((f) => f === 'pull requests' || f === 'tickets')
+        setState({ value: neverRead ? null : value, events: events.size || !failed.length ? events : latest.current.events, at, failed, causes, loaded: true, saved: latest.current.saved })
       } catch {
         setState((s) => ({ ...s, failed: ['everything'], loaded: true }))
       } finally {
@@ -244,7 +247,7 @@ export function WorkshopNow({ feed, onOpen, now = Date.now(), store = storageOf(
   const stale = feed.failed?.length > 0
   if (!data) {
     return feed.loaded
-      ? <p className="mt-6 text-sm text-red-400">Can’t reach GitHub ({feed.failed.join(', ')}), and nothing is saved from an earlier read yet.</p>
+      ? <p className="mt-6 text-sm text-red-400">Can’t reach GitHub yet ({[...(feed.failed || []), ...(feed.causes || [])].join(', ')}), and nothing is saved from an earlier read.</p>
       : <p className="mt-6 text-sm text-neutral-500">Loading…</p>
   }
   const { stuck, yours, marvin, next, waiting } = data.sections
@@ -262,7 +265,7 @@ export function WorkshopNow({ feed, onOpen, now = Date.now(), store = storageOf(
     <div>
       {stale && (
         <p className="mt-4 rounded-md border border-amber-900/60 bg-amber-950/30 px-3 py-2 text-xs text-amber-300" data-testid="as-of">
-          Can’t read {feed.failed.join(', ')} right now: showing the last known list{asOf ? `, as of ${asOf}` : ''}.
+          Can’t read {feed.failed.join(', ')} right now{feed.causes?.length ? ` (${feed.causes.join('; ')})` : ''}: showing the last known list{asOf ? `, as of ${asOf}` : ''}.
         </p>
       )}
       {stuck.length > 0 && (

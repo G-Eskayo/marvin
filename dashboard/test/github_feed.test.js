@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest'
 import { mkdtempSync, writeFileSync, utimesSync, rmSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
-import { isPullOnlyNode, readFeed, feedAge, feedStatus, createFeedSource, feedOnlyGh, FeedError, STALE_MS } from '../electron/main/github_feed.js'
+import { isPullOnlyNode, readFeed, feedAge, feedStatus, createFeedSource, createRemoteFeedSource, feedOnlyGh, FeedError, STALE_MS, FALLBACK_STALE_MS } from '../electron/main/github_feed.js'
 import { plainCause, prFetchBanner } from '../src/lib/pr_fetch_status.js'
 
 const MIN = 60_000
@@ -214,5 +214,99 @@ describe('box cards say why there is no Approve', () => {
     const { readFileSync } = await import('fs')
     const src = readFileSync(new URL('../electron/main/index.js', import.meta.url), 'utf-8')
     expect(src).toMatch(/if \(!fixturePrs && !pullOnly\) listOpenPrs\(\)\.then\(\(prs\) => stackRetarget\.check\(prs\)\)/)
+  })
+})
+
+describe('createRemoteFeedSource: the laptop reads the Mini\'s feed over GET /copy/github-feed', () => {
+  const T = 1_800_000_000_000
+  const source = (fetchCopy, clock = { t: T }, opts = {}) => createRemoteFeedSource({ host: 'mini', fetchCopy, now: () => clock.t, ...opts })
+
+  it('every accessor is synchronous once loaded: readAt is a number, never a Promise (review finding: NaN checkedAt)', async () => {
+    const src = source(async () => goodFeed(T))
+    await src.load()
+    const at = src.readAt(REPO)
+    expect(at).toBe(T - 30 * MIN)
+    expect(at).not.toBeInstanceOf(Promise)
+    expect(Math.max(at || 0, 0)).toBe(T - 30 * MIN)
+    expect(src.openPrs(REPO)).toHaveLength(2)
+    expect(src.board(REPO).issues).toEqual([{ number: 5 }])
+    expect(src.status()).not.toBeInstanceOf(Promise)
+    // structured-clone safe, as IPC needs
+    expect(() => structuredClone({ at, prs: src.openPrs(REPO), status: src.status() })).not.toThrow()
+  })
+  it('status says it is the peer feed, with the data time on the Mini (alive_at), and uses the 5-minute threshold', async () => {
+    const clock = { t: T }
+    const src = source(async () => goodFeed(T), clock, { cacheMs: 10 * MIN })
+    await src.load()
+    expect(src.status()).toMatchObject({ from: 'peer', state: 'fresh', dataAt: T - MIN })
+    clock.t = T + 3 * MIN // alive_at now 4 min old
+    expect(src.status().state).toBe('fresh')
+    clock.t = T + 5 * MIN // 6 min old: past FALLBACK_STALE_MS, though STALE_MS (10) would still call it fresh
+    expect(FALLBACK_STALE_MS).toBe(5 * MIN)
+    expect(src.status().state).toBe('stale')
+  })
+  it('one GET per cacheMs however many reads, and concurrent cold loads share one GET', async () => {
+    let gets = 0
+    let release
+    const gate = new Promise((r) => { release = r })
+    const clock = { t: T }
+    const src = source(async () => { gets += 1; await gate; return goodFeed(clock.t) }, clock, { cacheMs: MIN })
+    const loads = [src.load(), src.load(), src.load()]
+    release()
+    await Promise.all(loads)
+    expect(gets).toBe(1)
+    for (let i = 0; i < 20; i += 1) await src.load()
+    expect(gets).toBe(1)
+    clock.t += MIN + 1
+    await src.load()
+    expect(gets).toBe(2)
+  })
+  it('refresh() makes the next load fetch again inside the cache window', async () => {
+    let gets = 0
+    const src = source(async () => { gets += 1; return goodFeed(T) })
+    await src.load()
+    src.refresh()
+    await src.load()
+    expect(gets).toBe(2)
+  })
+  it('the Mini unreachable (null, throw) keeps the last good copy, which then ages into stale; never throws', async () => {
+    const clock = { t: T }
+    let answer = async () => goodFeed(T)
+    const src = source(() => answer(), clock, { cacheMs: MIN })
+    await src.load()
+    answer = async () => null
+    clock.t += 2 * MIN
+    await expect(src.load()).resolves.toBeUndefined()
+    expect(src.openPrs(REPO)).toHaveLength(2)
+    answer = async () => { throw new Error('ECONNREFUSED') }
+    clock.t += 5 * MIN
+    await expect(src.load()).resolves.toBeUndefined()
+    expect(src.status().state).toBe('stale')
+  })
+  it('nothing yet (fresh install, Mini down): status missing, accessors throw FeedError, readAt null', async () => {
+    const src = source(async () => null)
+    await src.load()
+    expect(src.status().state).toBe('missing')
+    expect(() => src.openPrs(REPO)).toThrow(FeedError)
+    expect(src.readAt(REPO)).toBeNull()
+  })
+  it('hostile replies are no feed: an array, a non-object repos, __proto__ keys, a wrong-shaped entry', async () => {
+    for (const bad of [[], { repos: [] }, 'text', 42]) {
+      const src = source(async () => bad)
+      await src.load()
+      expect(src.status().state).toBe('missing')
+    }
+    const src = source(async () => JSON.parse(`{"alive_at": ${T}, "repos": {"__proto__": {"prs": {"at": 1, "value": [1]}}, "${REPO}": {"prs": {"at": 1, "value": "nope"}}}}`))
+    await src.load()
+    expect(({}).prs).toBeUndefined()
+    expect(() => src.openPrs(REPO)).toThrow(FeedError)
+    expect(() => src.openPrs('__proto__')).toThrow(FeedError)
+  })
+  it('no host (the registry names no primary): load is a no-op and the feed is missing', async () => {
+    let gets = 0
+    const src = createRemoteFeedSource({ host: null, fetchCopy: async () => { gets += 1; return goodFeed(T) }, now: () => T })
+    await src.load()
+    expect(gets).toBe(0)
+    expect(src.status().state).toBe('missing')
   })
 })

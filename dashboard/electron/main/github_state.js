@@ -136,6 +136,25 @@ export function createGithubState({ now = Date.now, safetyMs = SAFETY_MS, cooldo
     return e?.has ? e.at : null
   }
 
+  // marvin#1466: what memory holds for one key, without asking GitHub: { value, at } or null.
+  function held(kind, repo) {
+    const e = entries.get(`${kind}|${repo ?? '*'}`)
+    return e?.has ? { value: e.value, at: e.at } : null
+  }
+
+  // A value read elsewhere (the Mini's feed), taken as this key's state as of `at`. Clears a failure: the key has a
+  // current answer again. Local writes made after this keep applying through patch() as usual.
+  function put(kind, repo, value, at = now()) {
+    const key = `${kind}|${repo ?? '*'}`
+    entries.set(key, { ...(entries.get(key) || {}), value, at, gen: currentGen(repo), has: true, pending: null, failures: 0, retryAt: 0, error: null })
+    failures.delete(key)
+  }
+
+  // The key is answered from somewhere current (the feed confirmed memory is still newest): no longer failing.
+  function clearFailure(kind, repo) {
+    failures.delete(`${kind}|${repo ?? '*'}`)
+  }
+
   // Every repo's last-known value of one kind, without asking GitHub: [{repo, value}] (the check watch's input).
   function peek(kind) {
     const out = []
@@ -146,7 +165,7 @@ export function createGithubState({ now = Date.now, safetyMs = SAFETY_MS, cooldo
     return out
   }
 
-  return { get, patch, localSeq: () => seq, changed, changedAll, failing, fetchedAt, peek, stats: () => ({ hits, reads, entries: entries.size }), _genOf: genOf }
+  return { get, patch, localSeq: () => seq, changed, changedAll, failing, fetchedAt, peek, held, put, clearFailure, stats: () => ({ hits, reads, entries: entries.size }), _genOf: genOf }
 }
 
 // "github:owner/repo" (the change watch's ping source) -> "owner/repo"

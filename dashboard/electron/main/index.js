@@ -173,10 +173,11 @@ import { allowedRoots } from './show.js'
 import { createBoundsStore } from './show_bounds.js'
 import { readFileForView, fileFromBuffer } from './outbox.js'
 import { resolveLocalClone } from './docs_local.js'
-import { resolveServiceDefaults, resolveDeviceId, peerHosts, primaryDeviceId } from './device_identity.js'
+import { resolveServiceDefaults, resolveDeviceId, peerHosts, primaryDeviceId, isPrimaryHost, primaryHostTailscaleName } from './device_identity.js'
 import { createHelpersReader } from './chat_helpers.js'
 import { createChatsReader, createChatSender } from './chat_tabs.js'
-import { isPullOnlyNode, createFeedSource, feedOnlyGh, readNetworkRegistry, assertActsHere as assertPullOnlyActs, canMergeHere, withReadOnlyReason } from './github_feed.js'
+import { isPullOnlyNode, createFeedSource, createRemoteFeedSource, feedOnlyGh, readNetworkRegistry, assertActsHere as assertPullOnlyActs, canMergeHere, withReadOnlyReason } from './github_feed.js'
+import { createGithubReads, readOpenPrsList, createFollowUp } from './github_reads.js'
 import { createAccounts } from './accounts.js'
 import { createAlerts } from './alerts.js'
 import { createLoops } from './loops.js'
@@ -194,10 +195,15 @@ const loopsView = createLoops({ execFile: execFileAsync, renew: (account) => acc
 
 // marvin#954: a pull-only node (mac-mini-2012, ADR 0069) holds no GitHub credential. Its dashboard reads the open PRs
 // and boards from the Mini's feed (github_feed.js) and every other GitHub read or write here is refused in plain words,
-// so nothing on it can end in gh's login prompt. Decided once at startup: the registry changes rarely and a rebuild
+// so nothing on it can end in gh's login prompt. marvin#1466: a full Mac that isn't the GitHub producer (the laptop)
+// reads the same feed from the Mini over GET /copy/github-feed (copy_route.js) for its open PRs and boards, with a
+// direct gh read only when that feed is stale or the Mini unreachable (github_reads.js). Writes are unchanged.
+// MARVIN_PEER_FEED=0 turns the peer read off. Decided once at startup: the registry changes rarely and a rebuild
 // relaunches the app.
 const pullOnly = isPullOnlyNode({ deviceId: resolveDeviceId(), registry: readNetworkRegistry() })
 const githubFeed = pullOnly ? createFeedSource() : null
+const peerFeedHost = !pullOnly && process.env.MARVIN_PEER_FEED !== '0' && !isPrimaryHost() ? primaryHostTailscaleName() : null
+const peerFeed = peerFeedHost ? createRemoteFeedSource({ host: peerFeedHost }) : null
 // Every `gh` this process runs, as its stdout.
 const ghOut = pullOnly ? feedOnlyGh : async (args, opts) => (await execFileAsync('gh', args, opts)).stdout
 
@@ -227,6 +233,7 @@ const ghListOpenPrs = (light) => async (repo) => JSON.parse(await ghOut(prListAr
 // state of its repo until the change watch says that repo changed, the person's own action needs fresh data, or a
 // 30-minute safety refresh. Tab switches and timers never reach GitHub on their own.
 const githubState = createGithubState()
+const githubReads = createGithubReads({ githubState, feed: peerFeed, ghList: ghListOpenPrs })
 // Health ▸ Safety reviews (approved 2026-10-26): runs the safety monitor's own script; read on open and on the
 // 'quarantine' file trigger below, never polled.
 const QUARANTINE_REVIEWS_SCRIPT = join(homedir(), '.agents', 'skills', 'safety-monitor', 'scripts', 'process_quarantine_reviews.py')
@@ -252,13 +259,10 @@ function githubChanged(source) {
 // A full listing also answers a light one. `fresh` (a merge) re-reads every repo.
 async function fetchOpenPrs(light, fresh = false) {
   if (githubFeed) return fetchOpenPrsFromMini(light)
-  const perRepo = (repo) => {
-    const full = () => githubState.get('prs', repo, () => ghListOpenPrs(false)(repo), { fresh })
-    if (!light) return full()
-    return githubState.get('prs-light', repo, () => ghListOpenPrs(true)(repo), { fresh })
-  }
   const repos = readRegistry().map((b) => b.repo)
-  const listed = await listOpenPrsAcrossRepos(repos, perRepo, { listedAt: (repo) => githubState.fetchedAt(light ? 'prs-light' : 'prs', repo) })
+  // marvin#1466: on the laptop each repo comes from the Mini's feed while it is fresh (listedAt is the Mini's read time,
+  // always a number); `fresh` reads GitHub directly on every path.
+  const listed = await readOpenPrsList({ repos, reads: githubReads, light, fresh, previous: prFetch })
   const errors = listed.errors
   // A merge running here whose PR is no longer in its repo's open list (and that repo was read fine) was closed or
   // merged elsewhere: ask GitHub about just those (marvin#568).
@@ -276,12 +280,27 @@ async function fetchOpenPrs(light, fresh = false) {
     appendError({ source: 'dashboard:mr:list', message: `could not list PRs for ${e.repo}`, raw: e.message })
   }
   // #422: what the Open list is built from, so it can say "couldn't reach GitHub" instead of looking empty.
-  const stale = githubState.failing(light ? 'prs-light' : 'prs').filter((f) => !errors.some((e) => e.repo === f.repo))
-  const all = [...errors.map((e) => ({ repo: e.repo, message: e.message })), ...stale]
-  prFetch = { errors: all, projects: repos.length, lastGoodAt: all.length ? prFetch.lastGoodAt : Date.now() }
+  const via = listed.status.source?.via || null
+  if (via && via !== lastPeerVia) {
+    lastPeerVia = via
+    console.log(`[mr] open PRs: ${via === 'feed' ? 'from the Mini\'s feed' : `read from GitHub directly (${listed.status.source.text})`}`)
+  }
+  prFetch = listed.status
   return prs
 }
 let prFetch = { errors: [], projects: 0, lastGoodAt: null }
+let lastPeerVia = null
+// marvin#1466: a change ping on the laptop arrives about when the Mini re-reads that repo, so the read the ping causes can
+// still get the Mini's older copy. One more look 30 s after a burst of pings picks up its new one (no timer otherwise).
+const peerFeedListeners = []
+const peerFeedFollowUp = createFollowUp({
+  delayMs: 30_000,
+  run: () => {
+    peerFeed?.refresh()
+    for (const l of peerFeedListeners) l()
+    mainWindow?.webContents.send('mr:refresh')
+  }
+})
 // The box (marvin#954): the same list, read from the Mini's feed copy. No GitHub call, nothing to cache or back off
 // from. A repo missing from the feed is listed as such; the Mini not answering is a status line, not this machine's
 // error, so it is logged once per change of wording instead of into the error log every 2 minutes.
@@ -329,7 +348,7 @@ async function ghIssueView(issueNumber, repo = MARVIN_REPO) {
 // Raw tickets + PRs per repo, shared by the board view and the relation index: from memory until that repo changes.
 function getBoardData(repo, gh) {
   if (githubFeed) return Promise.resolve().then(() => githubFeed.board(repo))
-  return githubState.get('board', repo, () => fetchBoardData(repo, gh))
+  return githubReads.board(repo, (r) => fetchBoardData(r, gh))
 }
 
 // Event-driven refresh for the Activity tab (CONTEXT.md "Triggers over polling").
@@ -701,6 +720,7 @@ function registerDocsHandlers() {
   // local clones when there are any, else the GitHub index; the cache is dropped on the same triggers
   // that refresh the boards and docs.
   const ghForRelations = (args) => ghOut(args, { maxBuffer: 50 * 1024 * 1024 })
+  peerFeedListeners.push(() => relations.invalidate())
   const relations = createRelationsService({
     getRepos: () => readRegistry().map((b) => b.repo),
     getBoardData: (repo) => getBoardData(repo, ghForRelations),
@@ -1429,6 +1449,7 @@ app.whenReady().then(() => {
     const topics = Array.isArray(payload.topics) ? payload.topics : ['mr']
     for (const topic of topics) {
       if (topic === 'mr') {
+        if (peerFeed) { peerFeed.refresh(); peerFeedFollowUp() }
         githubChanged(payload.source)
         mainWindow?.webContents.send('mr:refresh')
         checkMergedElsewhere(repoOfSource(payload.source))

@@ -420,6 +420,52 @@ describe('a parked ticket is the owner\'s move, not Stuck (stuck sweep, 2026-11-
   })
 })
 
+// marvin#1466: Gil, 2026-12-01: "Workshop and Review are both empty." mr.list() doesn't reject when GitHub turns a read
+// away: it answers [] (or only the repos it could read) and says which failed in mr.listStatus(). Same for the boards
+// behind openTickets. The Now view must take those as failures and keep the last good rows for those repos.
+describe('a GitHub read refused per repo keeps the last good rows (marvin#1466)', () => {
+  const OTHER_PR = { ...pr(9), repo: OTHER, key: `${OTHER}#9`, url: `https://github.com/${OTHER}/pull/9` }
+  const paused = 'gh-gate: API rate limit: interactive call deferred, cooldown until 10:15 (burst)'
+  const apiWith = ({ list = [], status = { errors: [] }, tickets = { tickets: [], projects }, } = {}) => ({
+    mr: { list: () => Promise.resolve(list), listStatus: () => Promise.resolve(status) },
+    activity: { openTickets: () => Promise.resolve(tickets) },
+    queue: { list: () => Promise.resolve({ queue: [], running: [] }) },
+    proposals: { list: () => Promise.resolve({ ok: true, proposals: [] }) }
+  })
+  const prev = { prs: [pr(1), OTHER_PR], tickets: [ticket(2, ['needs-info']), { ...ticket(3), repo: OTHER }], projects, running: [], queue: [], proposals: [] }
+
+  it('every repo paused: mr.list() answers [], yet the last good PRs stay and "pull requests" is failed with its cause', async () => {
+    const api = apiWith({ list: [], status: { errors: [{ repo: REPO, message: paused }, { repo: OTHER, message: paused }] } })
+    const { value, failed, causes } = await readSources(api, prev)
+    expect(value.prs.map((p) => p.number).sort()).toEqual([1, 9])
+    expect(failed).toContain('pull requests')
+    expect(causes).toContain('GitHub paused')
+  })
+  it('one repo paused: its last good PRs stay beside the other repo\'s new list', async () => {
+    const api = apiWith({ list: [pr(4)], status: { errors: [{ repo: OTHER, message: paused }] } })
+    const { value, failed } = await readSources(api, prev)
+    expect(value.prs.map((p) => p.number).sort()).toEqual([4, 9])
+    expect(failed).toContain('pull requests')
+  })
+  it('a board that failed keeps that repo\'s last good tickets and marks tickets failed', async () => {
+    const api = apiWith({ tickets: { tickets: [ticket(5)], projects, failed: [{ repo: OTHER, message: paused }] } })
+    const { value, failed } = await readSources(api, prev)
+    expect(value.tickets.map((t) => t.number).sort()).toEqual([3, 5])
+    expect(failed).toContain('tickets')
+  })
+  it('all fine: nothing failed, the new lists replace the old', async () => {
+    const { value, failed } = await readSources(apiWith({ list: [pr(4)], tickets: { tickets: [ticket(5)], projects } }), prev)
+    expect(failed).toEqual([])
+    expect(value.prs.map((p) => p.number)).toEqual([4])
+  })
+  it('the banner says GitHub is paused and shows data from a time, never "nothing waiting"', () => {
+    const h = render(feedOf(prev, { failed: ['pull requests'], causes: ['GitHub paused'], at: NOW - 600_000 }))
+    expect(h).toMatch(/GitHub paused/)
+    expect(h).toMatch(/showing (the last known list|data from)/)
+    expect(h).toContain('PR 1')
+  })
+})
+
 describe('Your move holds only real asks (Gil, 2026-12-02: 180 needs-info rows, 20 with a question)', () => {
   // needs-info used to mean "Give info, your move" whatever the ticket said. On real data only 20 of 180 had a
   // question Gil could answer; 68 waited on another ticket and 84 stated no need at all. These try to break the rule.
