@@ -1,5 +1,7 @@
 # Changelog
 
+- UI evidence capture returns a blank frame and calls it a live screenshot ([#1530](https://github.com/G-Eskayo/marvin/pull/1530))
+
 - Nightly sweep and low-disk check retire straggler worktrees with the finished policy ([#1531](https://github.com/G-Eskayo/marvin/pull/1531))
 
 - Workshop and Review keep the last good data when GitHub is paused, and the laptop reads the Mini's feed ([#1532](https://github.com/G-Eskayo/marvin/pull/1532))
