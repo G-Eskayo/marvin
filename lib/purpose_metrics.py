@@ -694,6 +694,9 @@ FIRST_AID: dict[str, tuple[Callable[[], dict], str]] = {
     "disk-clean-merged-worktrees": (lambda: _disk_clean_merged_worktrees(),
                                     "remove merged PRs' worktrees (none with uncommitted work or a process inside) "
                                     "and their Xcode build products"),
+    # marvin#1437: move finished worktrees to the cold drive when space runs low
+    "cold-move-finished-worktrees": (lambda: _cold_move_finished_worktrees(),
+                                     "move finished worktrees' leftovers to the cold drive"),
 }
 
 
@@ -705,6 +708,13 @@ def _disk_clear_rebuildable() -> dict:
 def _disk_clean_merged_worktrees() -> dict:
     import disk_triggers
     return disk_triggers.merged_worktrees_step()
+
+
+def _cold_move_finished_worktrees() -> dict:
+    import cleanup_sweep
+    result = cleanup_sweep.run_finished_mover()
+    return {"changed": bool(result.get("moved")), "detail": f"moved {len(result.get('moved', []))} worktree(s), "
+                                                            f"{result.get('freed_bytes', 0) / 1e9:.2f} GB freed"}
 
 
 def first_aid_here(name: str) -> dict:

@@ -1948,6 +1948,40 @@ def _cold_drive_check() -> dict | None:
     return cold_drive.check()
 
 
+def check_cold_mover_backups() -> dict | None:
+    """Check the status of the finished-worktree mover on this Mac (if it owns a cold drive).
+    Returns None if this Mac doesn't own a cold drive. Otherwise returns status based on the mover's last run."""
+    import cold_drive
+    try:
+        cfg = cold_drive.load_config()
+    except Exception:
+        return None
+    if not cfg:
+        return None
+    here = machine_profile.registry_id()
+    if cfg.get("host") != here:
+        return None
+    import cleanup_sweep
+    try:
+        status_text = cleanup_sweep.MOVER_STATUS_PATH.read_text()
+        status = json.loads(status_text)
+    except (OSError, ValueError, TypeError):
+        return {"severity": "yellow", "detail": "mover status hasn't been written yet"}
+    try:
+        last_run = datetime.fromisoformat(status.get("timestamp", ""))
+        age = _now() - last_run
+        if age > timedelta(days=7):
+            return {"severity": "yellow", "detail": f"mover hasn't run in {age.days} days"}
+    except (ValueError, TypeError):
+        pass
+    refused = status.get("refused_backups", [])
+    if refused:
+        detail_lines = [f"{r.get('name')}: {r.get('reason')}" for r in refused[:3]]
+        more = f", +{len(refused) - 3} more" if len(refused) > 3 else ""
+        return {"severity": "yellow", "detail": f"refused backups: {'; '.join(detail_lines)}{more}"}
+    return {"severity": "green", "detail": f"moved {status.get('moved', 0)} worktree(s) in last run"}
+
+
 def _mirror_health():
     import mirror_health  # lib/mirror_health.py: the pull-only node's mirror, read from this Mac (marvin#910)
     return mirror_health
@@ -1977,6 +2011,7 @@ def default_checks(reach: dict[str, str] | None = None, reach_results: list[dict
         ("catalog:fresh", "Project catalog is current", check_catalog_fresh, CHECK_BUDGET_S),
         ("graphify:fresh", "Code graph is current", check_graphify_fresh, CHECK_BUDGET_S),
         ("drive:cold", "Cold drive", _cold_drive_check, CHECK_BUDGET_S),
+        ("drive:cold-mover", "Finished worktrees moved to the cold drive", check_cold_mover_backups, CHECK_BUDGET_S),
         ("tickets:project-tags", "Tickets are on their project's board", check_project_tags, CHECK_BUDGET_S),
         ("tickets:hold-revisit", "Hold tickets have revisit dates", check_hold_revisit, CHECK_BUDGET_S),
         ("github:budget", "GitHub request budget", check_github_budget, CHECK_BUDGET_S),
@@ -2055,7 +2090,10 @@ def write_status(status: dict | None = None) -> dict:
 DISK_FIRST_AID_STEP = "disk-clear-rebuildable"
 DISK_FIRST_AID_EVERY = timedelta(hours=1)
 DISK_FIRST_AID_STAMP = HOME / ".claude" / "logs" / "disk-first-aid.json"
-_MEASURED_DISK = re.compile(r"^\d+ GiB free of \d+ \(\d+%\)")
+_MEASURED_DISK = re.compile(r"^(?P<free_gib>\d+) GiB free of (?P<total_gib>\d+) \((?P<percent>\d+)%\)")
+WORKTREE_MOVER_FLOOR_GIB = 25
+WORKTREE_MOVER_EVERY = timedelta(hours=1)
+WORKTREE_MOVER_STAMP = HOME / ".claude" / "logs" / "worktree-mover.json"
 
 
 def react_to_low_disk(checks: list[dict], run=None, stamp_path: Path | None = None, now: datetime | None = None) -> list[dict]:
@@ -2090,6 +2128,56 @@ def react_to_low_disk(checks: list[dict], run=None, stamp_path: Path | None = No
             ok = all(x.get("ok") for x in res) if res else True
             detail = "; ".join(str(x.get("detail", "")) for x in res)[:300] or "ran"
         except Exception as exc:  # noqa: BLE001 -- first aid failing must not break the health check
+            ok, detail = False, f"{type(exc).__name__}: {str(exc)[:200]}"
+        out.append({"device": dev, "ok": ok, "detail": detail})
+    try:
+        stamp_path.parent.mkdir(parents=True, exist_ok=True)
+        stamp_path.write_text(json.dumps(stamps))
+    except OSError:
+        pass
+    return out
+
+
+def react_to_worktree_pileup(checks: list[dict], run=None, stamp_path: Path | None = None, now: datetime | None = None) -> list[dict]:
+    """Run the finished-worktree mover on each Mac whose disk has less than WORKTREE_MOVER_FLOOR_GIB free, at most
+    once per WORKTREE_MOVER_EVERY. Never raises."""
+    stamp_path = stamp_path or WORKTREE_MOVER_STAMP
+    now = now or _now()
+    if run is None:
+        import purpose_metrics as pm
+        run = lambda dev: pm.first_aid_everywhere("cold-move-finished-worktrees", only={dev})  # noqa: E731
+    try:
+        stamps = json.loads(stamp_path.read_text())
+        stamps = stamps if isinstance(stamps, dict) else {}
+    except (OSError, ValueError):
+        stamps = {}
+    out = []
+    for r in checks:
+        rid = str(r.get("id", ""))
+        if not rid.startswith("disk:space@") or r.get("severity") not in ("yellow", "red"):
+            continue
+        m = _MEASURED_DISK.match(str(r.get("detail") or ""))
+        if not m:
+            continue
+        try:
+            free_gib = int(m.group("free_gib"))
+        except (ValueError, AttributeError):
+            continue
+        if free_gib >= WORKTREE_MOVER_FLOOR_GIB:
+            continue
+        dev = rid.split("@", 1)[1]
+        try:
+            last = datetime.fromisoformat(stamps[dev])
+            if now - last < WORKTREE_MOVER_EVERY:
+                continue
+        except (KeyError, TypeError, ValueError):
+            pass
+        stamps[dev] = now.isoformat()
+        try:
+            res = run(dev) or []
+            ok = all(x.get("ok") for x in res) if res else True
+            detail = "; ".join(str(x.get("detail", "")) for x in res)[:300] or "ran"
+        except Exception as exc:  # noqa: BLE001 -- mover failure must not break the health check
             ok, detail = False, f"{type(exc).__name__}: {str(exc)[:200]}"
         out.append({"device": dev, "ok": ok, "detail": detail})
     try:
@@ -2151,6 +2239,9 @@ def _cli() -> None:
 
     for aid in react_to_low_disk(out.get("checks", [])):
         job_events.step("Disk first aid", f"{aid['device']}: {'ok' if aid['ok'] else 'failed'}, {aid['detail']}")
+
+    for aid in react_to_worktree_pileup(out.get("checks", [])):
+        job_events.step("Worktree pileup", f"{aid['device']}: {'ok' if aid['ok'] else 'failed'}, {aid['detail']}")
 
     job_events.step("Accounts", react_to_accounts())
 
