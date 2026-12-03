@@ -336,6 +336,19 @@ def _isolate_disk_triggers(tmp_path_factory, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_real_snapshots_or_attempts(request, monkeypatch):
+    # marvin#1520: reclaim() deletes Time Machine snapshots and empty pipeline worktrees; no test may reach the
+    # machine's real ones (preflight, helper_tab and health first aid all call it). Tests of those two parts mark
+    # themselves real_reclaim_parts and pass fakes or temp folders in.
+    if "real_reclaim_parts" in request.keywords:
+        return
+    import cleanup_sweep
+    import disk_triggers
+    monkeypatch.setattr(disk_triggers, "thin_backed_up_snapshots", lambda **k: {"freed_bytes": 0, "detail": "stubbed"})
+    monkeypatch.setattr(cleanup_sweep, "remove_empty_attempts", lambda **k: {"freed_bytes": 0, "detail": "stubbed"})
+
+
+@pytest.fixture(autouse=True)
 def _full_node_by_default(request, monkeypatch):
     # marvin#911: the cleanup sweep and the health check skip GitHub and sync writes on a pull-only node, read from the
     # registry. The suite must give the same answers on any machine (mac-mini-2012 is the test machine, ADR 0069), so

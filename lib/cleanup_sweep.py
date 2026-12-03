@@ -509,6 +509,71 @@ def decide_worktree(wt: dict, pr_state: str | None, claimed: bool) -> tuple[str,
     return "remove", "empty attempt (no PR, no commits, no changes)"
 
 
+LOW_DISK_EMPTY_MIN_AGE_HOURS = 0.5  # below the floor, an empty attempt this old with no live run is disposable (#1520)
+_PIPELINE_NAME_RE = re.compile(r"^pipeline-g-eskayo-(?P<repo>.+)-(?P<n>\d+)$")
+
+
+def _running_ticket_lines() -> str:
+    """Command lines of live ticket runs on this Mac (run_ticket, box builds), for a cheap is-it-running check that
+    needs no GitHub call: the claim lives on GitHub, and during a cooldown that read is the one refused (#1520)."""
+    out = subprocess.run(["ps", "-Ao", "args"], capture_output=True, text=True).stdout
+    return "\n".join(l for l in out.splitlines() if "run_ticket" in l or "box_build" in l)
+
+
+def _ticket_run_alive(repo_slug: str, number: str, lines: str) -> bool:
+    for line in lines.splitlines():
+        if re.search(rf"run_ticket\.py\b.*(?<![\w#/-]){number}(?!\w)", line):
+            return True
+        if re.search(rf"/{re.escape(repo_slug)}#{number}(?!\d)", line, re.I):
+            return True
+    return False
+
+
+def _du_kb(path: Path) -> int:
+    r = subprocess.run(["du", "-sk", str(path)], capture_output=True, text=True)
+    try:
+        return int(r.stdout.split()[0])
+    except (IndexError, ValueError):
+        return 0
+
+
+def remove_empty_attempts(list_worktrees: Callable[[], list[dict]] | None = None,
+                          remove: Callable[[dict], bool] | None = None,
+                          size_kb: Callable[[Path], int] | None = None,
+                          running: Callable[[], str] | None = None,
+                          pipeline_root: Path | None = None,
+                          min_age_hours: float = LOW_DISK_EMPTY_MIN_AGE_HOURS) -> dict:
+    """Low-disk first aid (marvin#1520): pipeline worktrees of failed attempts that hold nothing, removed without
+    waiting out the daily sweep's 24 h hold. Only under the pipeline's root (never a helper's worktree), only with
+    zero commits ahead of origin/main, nothing uncommitted or untracked, no process inside, no live run of that
+    ticket on this Mac, and older than `min_age_hours`. Lossless removal (git refuses anything untracked); the branch
+    stays. No GitHub call, so a cooldown can't stop it. Called by disk_triggers.reclaim, which runs only below the
+    dispatch floor. Returns {"changed", "freed_bytes", "removed", "detail"}."""
+    list_worktrees = list_worktrees or _default_list_worktrees
+    remove = remove or _default_remove_worktree
+    size_kb = size_kb or _du_kb
+    root = Path(pipeline_root or WORKTREES_ROOT).resolve()
+    lines = (running or _running_ticket_lines)()
+    removed, refused, freed = [], [], 0
+    for wt in list_worktrees():
+        path = Path(wt.get("path", ""))
+        if wt.get("broken") or wt.get("repo") is None or path.resolve().parent != root:
+            continue
+        m = _PIPELINE_NAME_RE.match(path.name)
+        if not m or wt.get("ahead") != 0 or wt.get("dirty") or wt.get("in_use"):
+            continue
+        if wt.get("age_hours", 0) < min_age_hours or _ticket_run_alive(m.group("repo"), m.group("n"), lines):
+            continue
+        kb = size_kb(path)
+        if remove(wt):
+            removed.append(path.name)
+            freed += kb * 1024
+        else:
+            refused.append(path.name)
+    detail = f"removed {len(removed)} empty attempt(s)" + (f", git refused {len(refused)}" if refused else "")
+    return {"changed": bool(removed), "freed_bytes": freed, "removed": removed, "refused": refused, "detail": detail}
+
+
 def sweep_worktrees(
     list_worktrees: Callable[[], list[dict]] | None = None,
     pr_state: Callable[[str, str], str | None] | None = None,
