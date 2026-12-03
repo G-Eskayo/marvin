@@ -156,6 +156,10 @@ def slot(what: str, merge: bool = False, d: Path | None = None, say=None) -> Ite
 
 # ── workers sized to free memory ─────────────────────────────────────────────────────────────────────────────────
 
+MIN_WORKERS = 2
+CORE_RESERVE = 1
+
+
 def parse_vm_stat(out: str) -> int | None:
     """Bytes macOS can hand out now: free + inactive + speculative + purgeable pages."""
     m = re.search(r"page size of (\d+) bytes", out)
@@ -184,10 +188,20 @@ def free_memory() -> int | None:
 
 
 def workers(free_bytes: int | None = -1, cores: int | None = None, per_worker: int | None = None,
-            reserve: int = RESERVE) -> int:
-    """How many test workers fit: (free - reserve) / per worker, at least 1, at most the cores. Unknown free memory
-    gives a small safe number."""
-    cores = cores or os.cpu_count() or 1
+            reserve: int = RESERVE, background: bool = False, efficiency_cores: int | None = None,
+            busy: int | None = None) -> int:
+    """How many test workers fit. When background (main_health), efficiency cores / busy. When non-background,
+    (cores - CORE_RESERVE) / busy. For memory-based sizing (traditional), (free - reserve) / per_worker.
+    At least MIN_WORKERS, at most the total cores."""
+    all_cores = cores or os.cpu_count() or 1
+    if busy is not None and busy > 0:
+        if background:
+            if efficiency_cores is None:
+                efficiency_cores = max(1, all_cores // 2)
+            worker_count = max(MIN_WORKERS, efficiency_cores // busy)
+        else:
+            worker_count = max(MIN_WORKERS, (all_cores - CORE_RESERVE) // busy)
+        return min(all_cores, worker_count)
     if per_worker is None:
         try:
             per_worker = int(os.environ.get(WORKER_MB_ENV, "")) * 2**20
@@ -195,8 +209,8 @@ def workers(free_bytes: int | None = -1, cores: int | None = None, per_worker: i
             per_worker = PER_WORKER
     free_bytes = free_memory() if free_bytes == -1 else free_bytes
     if free_bytes is None:
-        return min(UNKNOWN_WORKERS, cores)
-    return max(1, min(cores, int((free_bytes - reserve) // per_worker)))
+        return min(UNKNOWN_WORKERS, all_cores)
+    return max(1, min(all_cores, int((free_bytes - reserve) // per_worker)))
 
 
 # ── which runs take the slot ─────────────────────────────────────────────────────────────────────────────────────
@@ -223,7 +237,9 @@ def main(argv: list[str] | None = None) -> int:
     h = sub.add_parser("hold")
     h.add_argument("--merge", action="store_true")
     h.add_argument("--what", default="a test run")
-    for name in ("hold-merge", "workers", "status"):
+    w = sub.add_parser("workers")
+    w.add_argument("--background", action="store_true", help="main-health (after-merge) mode: scale by efficiency cores")
+    for name in ("hold-merge", "status"):
         sub.add_parser(name)
     a = ap.parse_args(argv)
     if a.cmd == "run":
@@ -246,7 +262,16 @@ def main(argv: list[str] | None = None) -> int:
             sys.stdin.read()   # until the webhook closes the pipe or dies
         return 0
     if a.cmd == "workers":
-        print(workers())
+        busy = 1
+        if a.background:
+            try:
+                sys.path.insert(0, str(Path(__file__).resolve().parent))
+                from dispatch_concurrency import slots_in_use
+                busy = max(1, len(slots_in_use()))
+            except Exception as e:
+                import logging
+                logging.warning(f"[test_slot] couldn't read dispatch concurrency: {e}; using busy=1")
+        print(workers(background=a.background, busy=busy))
         return 0
     print(json.dumps({"holder": holder(), "merge_pending": merge_pending()}))
     return 0

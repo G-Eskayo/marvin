@@ -707,16 +707,19 @@ def _build_wrapper_command(issue_number: int, repo: str = REPO, run_id: str = ""
     the pre-#95 raw-prompt dispatch this replaced. Another project's ticket is named
     `owner/repo#n` and gets its own log file. run_id is threaded through
     the environment so run_ticket.py can check it on release."""
+    import host_os
     if repo == REPO:
-        return (
+        cmd = (
             f"MARVIN_RUN_ID={run_id} {VENV_PYTHON} {RUN_TICKET_SCRIPT} {issue_number} "
             f"> ~/dispatch_issue{issue_number}.log 2>&1"
         )
-    slug = repo.split("/")[-1].lower()
-    return (
-        f"MARVIN_RUN_ID={run_id} {VENV_PYTHON} {RUN_TICKET_SCRIPT} {repo}#{issue_number} "
-        f"> ~/dispatch_{slug}_issue{issue_number}.log 2>&1"
-    )
+    else:
+        slug = repo.split("/")[-1].lower()
+        cmd = (
+            f"MARVIN_RUN_ID={run_id} {VENV_PYTHON} {RUN_TICKET_SCRIPT} {repo}#{issue_number} "
+            f"> ~/dispatch_{slug}_issue{issue_number}.log 2>&1"
+        )
+    return host_os.low_priority_shell_wrapper(cmd)
 
 
 def _due_for(repo: str) -> dict | None:

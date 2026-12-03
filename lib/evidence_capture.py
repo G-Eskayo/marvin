@@ -138,6 +138,9 @@ def run_timed(cmd: list[str], cwd=None, env: dict | None = None, timeout_s: floa
     A wait longer than slot_wait_cap_s (default SLOT_WAIT_CAP_S) raises SlotWaitTimedOut. Either way the whole process
     group is killed. Event-driven: the deadline is re-read whenever a slot line arrives or the process ends."""
     cap = SLOT_WAIT_CAP_S if slot_wait_cap_s is None else slot_wait_cap_s
+    import host_os
+    original_cmd = cmd
+    cmd = host_os.low_priority_cmd(cmd)
     proc = subprocess.Popen(cmd, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                             start_new_session=True, preexec_fn=preexec_fn)
     out: list[bytes] = []
@@ -195,13 +198,13 @@ def run_timed(cmd: list[str], cwd=None, env: dict | None = None, timeout_s: floa
             if left <= 0:
                 _kill_group(proc)
                 proc.wait()
-                raise SlotWaitTimedOut(cmd, cap, output())
+                raise SlotWaitTimedOut(original_cmd, cap, output())
         else:
             left = start + timeout_s + waited - now
             if left <= 0:
                 _kill_group(proc)
                 proc.wait()
-                raise TestTimedOut(cmd, timeout_s, output())
+                raise TestTimedOut(original_cmd, timeout_s, output())
         wake.wait(left)
         wake.clear()
     return proc.returncode, output()
