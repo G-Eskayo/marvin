@@ -471,6 +471,10 @@ function queuedPendingHeads() {
     const view = mergeQueue.view(repo)
     if (!view) continue
     for (const pr of view.prs || []) if (view.entries[pr.url]?.queued) heads.push(...pendingCheckHeads(repo, [pr]))
+    // Also watch main's own CI status so a change in main's CI pings mergeQueue.kick() promptly
+    if (repo === engineRepo() && view.main?.headSha) {
+      heads.push({ repo, sha: view.main.headSha, checkRuns: '', statuses: '' })
+    }
   }
   return heads
 }

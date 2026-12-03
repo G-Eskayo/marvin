@@ -132,3 +132,18 @@ describe('gateCheckNames and postGateStatus (marvin#1099)', async () => {
     expect(await postGateStatus('not a url', async () => ({ stdout: '' }))).toBe(false)
   })
 })
+
+describe('requiredCheckNames (marvin#1094): every name branch protection requires, CI-only ones too', () => {
+  it('includes CI-only checks that gateCheckNames leaves out; unreadable -> []', async () => {
+    const { mkdtempSync, mkdirSync, writeFileSync } = await import('fs')
+    const { tmpdir } = await import('os')
+    const { join } = await import('path')
+    const { requiredCheckNames, gateCheckNames } = await import('../webhook-server/ci_status.js')
+    const d = mkdtempSync(join(tmpdir(), 'req-'))
+    mkdirSync(join(d, '.github'))
+    writeFileSync(join(d, '.github', 'required-checks.json'), JSON.stringify({ checks: [{ name: 'Rules' }, { name: 'Secret scan', where: 'ci' }, { nope: 1 }] }))
+    expect(requiredCheckNames(d)).toEqual(['Rules', 'Secret scan'])
+    expect(gateCheckNames(d)).toEqual(['Rules'])
+    expect(requiredCheckNames(join(d, 'missing'))).toEqual([])
+  })
+})

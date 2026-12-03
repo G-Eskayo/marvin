@@ -607,3 +607,36 @@ describe('resume() restores interrupted merges to the front of the queue', () =>
     expect(store.forRepo(REPO).items.map((i) => i.number)).toEqual([302, 301])
   })
 })
+
+// marvin#1094: CI silent on main's head holds every PR only until the silent-CI deadline. Nothing else may trigger the
+// queue then (no check finishes, main doesn't move), so the queue wakes itself once, at that moment.
+describe('merge queue: wakes itself at the silent-CI deadline', () => {
+  it('main pending with a deadline: one wake is set for then, and it re-runs the queue', async () => {
+    const w = world([{ number: 1 }])
+    let deadline = 5000
+    w.load = async () => {
+      const open = [...w.prs.values()].map((p) => ({ ...p }))
+      const pending = deadline !== null
+      return { openPrs: enrichForOrder(open, { repo: REPO, issues: [] }), mainState: { ...mainStateFrom({}), pending, mainCi: pending ? 'none' : 'passing', ciDeadlineAt: deadline } }
+    }
+    const wakes = []
+    const { queue } = make(w, { clock: () => 1000, wake: (ms, fn) => { wakes.push({ ms, fn }); return wakes.length } })
+    await queue.approve(REPO, url(1))
+    expect(w.merged).toEqual([])
+    expect(wakes.map((x) => x.ms)).toEqual([5000])
+    deadline = null   // the deadline passed: main no longer pending
+    await wakes[0].fn()
+    expect(w.merged).toEqual([1])
+  })
+
+  it('the same deadline seen again does not stack a second wake', async () => {
+    const w = world([{ number: 1 }])
+    w.load = async () => ({ openPrs: enrichForOrder([...w.prs.values()].map((p) => ({ ...p })), { repo: REPO, issues: [] }),
+      mainState: { ...mainStateFrom({}), pending: true, mainCi: 'none', ciDeadlineAt: 5000 } })
+    const wakes = []
+    const { queue } = make(w, { clock: () => 1000, wake: (ms, fn) => { wakes.push(ms); return wakes.length } })
+    await queue.approve(REPO, url(1))
+    await queue.kick(REPO)
+    expect(wakes).toEqual([5000])
+  })
+})

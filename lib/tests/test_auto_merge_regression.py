@@ -264,3 +264,69 @@ def test_a_bot_written_regression_fix_waits_until_the_bots_ramp_is_open():
 
 def test_a_regression_fix_whose_author_is_unknown_waits():
     assert amr.verdict({**_pr(), "author": ""}, _facts(author_ramp_open=True), RULES)["verdict"] == "ask"
+
+
+# ── marvin#1094: _main_green asks GitHub about THIS repo's main: its open red tickets and its head's CI ──────────
+
+def _fake_gh(issues=(), runs=(), fail=None):
+    calls = []
+
+    def gh(args):
+        calls.append(list(args))
+        if fail and fail in args[0:2]:
+            raise subprocess.CalledProcessError(1, ["gh", *args])
+        if args[:2] == ["issue", "list"]:
+            return json.dumps(list(issues))
+        if args[0] == "api" and args[1].endswith("/check-runs"):
+            return "".join(json.dumps(r) + "\n" for r in runs)
+        raise AssertionError(f"unexpected gh call {args}")
+    return gh, calls
+
+
+GREEN_RUN = {"name": "Rules", "status": "completed", "conclusion": "success"}
+
+
+def test_main_green_when_no_red_ticket_and_ci_passing():
+    gh, calls = _fake_gh(runs=[GREEN_RUN])
+    assert amr._main_green("o/r", gh) is True
+    issue_call = next(c for c in calls if c[:2] == ["issue", "list"])
+    assert "--repo" in issue_call and issue_call[issue_call.index("--repo") + 1] == "o/r"   # never all of GitHub
+    assert any(c[0] == "api" and c[1] == "repos/o/r/commits/main/check-runs" for c in calls)
+
+
+def test_main_not_green_with_an_open_red_ticket_in_this_repo():
+    gh, _ = _fake_gh(issues=[{"number": 9, "title": "Main is red at abc", "labels": [{"name": "main-red"}], "state": "OPEN"}], runs=[GREEN_RUN])
+    assert amr._main_green("o/r", gh) is False
+
+
+def test_a_hand_filed_bug_p0_main_red_ticket_counts_too():
+    gh, _ = _fake_gh(issues=[{"number": 9, "title": "Main is red", "labels": [{"name": "bug"}, {"name": "priority:p0"}], "state": "OPEN"}], runs=[GREEN_RUN])
+    assert amr._main_green("o/r", gh) is False
+
+
+def test_an_issue_that_is_not_a_red_ticket_does_not_count():
+    gh, _ = _fake_gh(issues=[{"number": 9, "title": "Something else", "labels": [{"name": "bug"}], "state": "OPEN"}], runs=[GREEN_RUN])
+    assert amr._main_green("o/r", gh) is True
+
+
+@pytest.mark.parametrize("conclusion", ["failure", "cancelled", "timed_out"])
+def test_main_not_green_when_ci_on_main_failed(conclusion):
+    gh, _ = _fake_gh(runs=[GREEN_RUN, {"name": "Python tests", "status": "completed", "conclusion": conclusion}])
+    assert amr._main_green("o/r", gh) is False
+
+
+def test_main_not_green_while_ci_pending_or_silent():
+    assert amr._main_green("o/r", _fake_gh(runs=[{"name": "Rules", "status": "in_progress", "conclusion": None}])[0]) is False
+    assert amr._main_green("o/r", _fake_gh(runs=[])[0]) is False
+
+
+@pytest.mark.parametrize("fail", ["issue", "api"])
+def test_gh_failing_fails_closed(fail):
+    gh, _ = _fake_gh(runs=[GREEN_RUN], fail=fail)
+    assert amr._main_green("o/r", gh) is False
+
+
+def test_malformed_check_runs_fail_closed():
+    def gh(args):
+        return "[]" if args[:2] == ["issue", "list"] else '{"name": "Ru'
+    assert amr._main_green("o/r", gh) is False

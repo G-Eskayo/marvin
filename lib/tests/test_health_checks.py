@@ -834,8 +834,8 @@ def test_main_is_red_and_names_the_failing_tests(tmp_path):
     p = tmp_path / "m.json"
     p.write_text(json.dumps({"sha": "def5678", "ok": False, "failed": ["tests/test_a.py::test_x"], "summary": "1 failed", "checked_at": hc._now().isoformat()}))
     r = hc.check_main_health(path=p)
-    assert r["severity"] == "red"
-    assert "tests/test_a.py::test_x" in r["detail"] and "merges" in r["detail"].lower()
+    assert r["severity"] == "yellow"
+    assert "fails only on" in r["detail"] and "tests/test_a.py::test_x" in r["detail"]
 
 
 def test_main_health_is_yellow_when_never_checked_or_stale(tmp_path):
@@ -1891,3 +1891,16 @@ def test_check_model_availability_untagged_model_match(tmp_path, monkeypatch):
     result = hc.check_model_availability()
     assert result["severity"] == "green"
     assert "all 1 ollama models present" in result["detail"]
+
+
+def test_main_health_old_state_without_machine_names_this_mac(tmp_path):
+    """marvin#1094 review: a state file written before the `machine` field existed must not raise (NameError) and
+    names this Mac; a file that carries `machine` names that one. Local failures are yellow, never 'merges refused'."""
+    from machine_profile import machine_label
+    p = tmp_path / "m.json"
+    p.write_text(json.dumps({"sha": "def5678", "ok": False, "failed": ["t::x"], "checked_at": hc._now().isoformat()}))
+    r = hc.check_main_health(path=p)
+    assert r["severity"] == "yellow" and f"fails only on {machine_label()}" in r["detail"]
+    assert "refused" not in r["detail"].lower()
+    p.write_text(json.dumps({"sha": "def5678", "ok": False, "failed": ["t::x"], "machine": "box-1", "checked_at": hc._now().isoformat()}))
+    assert "fails only on box-1" in hc.check_main_health(path=p)["detail"]

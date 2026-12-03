@@ -245,11 +245,32 @@ def _checks_green(rollup) -> bool:
                                 for c in rollup if isinstance(c, dict))
 
 
-def _main_green() -> bool:
-    import main_health
+_FAILED = {"failure", "timed_out", "cancelled", "action_required", "startup_failure"}
+
+
+def _main_green(repo: str, gh, required: list[str] | None = None) -> bool:
+    """Is THIS repo's main green, by GitHub (marvin#1094: GitHub CI is the one judge of main, not the local
+    main_health file)? Green = no open red ticket in this repo (pr_ticket_check.is_red_ticket: the main-red label, or a
+    hand-filed bug+p0 "Main is red") AND every required check on main's head finished and passed. Pending or no checks
+    yet is not green. Any gh error or malformed answer fails closed."""
+    import pr_ticket_check
+    import required_checks
     try:
-        return json.loads(main_health.STATE.read_text()).get("ok") is True
-    except (OSError, ValueError, AttributeError):
+        if required is None:
+            try:
+                required = required_checks.names(Path.home() / ".agents")
+            except ValueError:
+                required = []
+        issues = json.loads(gh(["issue", "list", "--repo", repo, "--state", "open", "--limit", "100",
+                                "--search", "label:main-red OR label:priority:p0", "--json", "number,title,labels,state"]))
+        if any(pr_ticket_check.is_red_ticket(i) for i in issues):
+            return False
+        out = gh(["api", f"repos/{repo}/commits/main/check-runs", "--paginate", "--jq", ".check_runs[] | {name, status, conclusion}"])
+        runs = [json.loads(line) for line in out.splitlines() if line.strip()]
+        want = set(required or [])
+        runs = [r for r in runs if isinstance(r, dict) and (not want or r.get("name") in want)]
+        return bool(runs) and all(r.get("status") == "completed" and (r.get("conclusion") or "") not in _FAILED for r in runs)
+    except Exception:  # noqa: BLE001 -- gh or a malformed answer: conservative, assume not green
         return False
 
 
@@ -284,7 +305,7 @@ def run(repo: str | None = None, path: Path = STATE_PATH, gh=None) -> list[dict]
                     s2.setdefault("tested", {})[p["url"]] = cached
         entries.append({"pr": p, "labels": labels, "test": cached, "probe": spec["measure"] if spec else None})
     tops = set(_git(clone, "ls-tree", "--name-only", "-d", "origin/main").stdout.split())
-    main_green, ramp = _main_green(), trust_ramp.is_open(repo)
+    main_green, ramp = _main_green(repo, gh), trust_ramp.is_open(repo)
     by_url = {r["pr"]["url"]: r for r in entries}
     seen = observe([{"number": r["pr"]["number"], "repo": repo, "url": r["pr"]["url"], "title": r["pr"]["title"],
                      "incident": incident_of(r["pr"]), "body": r["pr"].get("body") or "",

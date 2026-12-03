@@ -93,9 +93,37 @@ describe('mergeOrder: main is red', () => {
     expect(line(out, 1).reason).toBe('main is red · waits for #978')
   })
 
-  it('main-health red on main\'s current commit, with no ticket, still holds every PR', () => {
-    const out = mergeOrder([pr(1)], mainStateFrom({ health: { ok: false, sha: 'abc1234', failed: ['x'] }, headSha: 'abc1234def' }), q(1))
+  it('mainCi failing on main, with no ticket, holds every PR', () => {
+    const out = mergeOrder([pr(1)], mainStateFrom({ mainCi: 'failing' }), q(1))
     expect(line(out, 1).reason).toBe('main is red · waits for a fix')
+    expect(out.next).toBeNull()
+  })
+
+  it('mainCi pending, with no ticket, holds every PR with CI status reason', () => {
+    const out = mergeOrder([pr(1)], mainStateFrom({ mainCi: 'pending' }), q(1))
+    expect(line(out, 1).reason).toBe('CI is still checking main')
+    expect(out.next).toBeNull()
+  })
+
+  it('health is display-only: a local failure on main\'s CURRENT commit with CI passing holds nothing', () => {
+    const head = 'abc1234def5678'
+    const main = mainStateFrom({ health: { ok: false, sha: 'abc1234', failed: ['x'] }, headSha: head, mainCi: 'passing' })
+    expect(main.healthRed).toBe(true)   // the sha matches: the local failure is real and is shown
+    expect(main.red).toBe(false)        // but it never holds the queue while CI is green
+    expect(main.pending).toBe(false)
+    const out = mergeOrder([pr(1)], main, q(1))
+    expect(out.next).toBe(url(1))
+  })
+
+  it('a local failure on the current commit with CI pending: waits for CI, not "main is red"', () => {
+    const main = mainStateFrom({ health: { ok: false, sha: 'abc1234' }, headSha: 'abc1234def5678', mainCi: 'pending', ciSince: new Date().toISOString() })
+    expect(main.red).toBe(false)
+    expect(line(mergeOrder([pr(1)], main, q(1)), 1).reason).toBe('CI is still checking main')
+  })
+
+  it('GitHub unreachable: every PR waits and says why', () => {
+    const out = mergeOrder([pr(1)], mainStateFrom({ mainCi: 'unreachable' }), q(1))
+    expect(line(out, 1).reason).toBe("can't reach GitHub to check main")
     expect(out.next).toBeNull()
   })
 
