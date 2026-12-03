@@ -1,5 +1,7 @@
 # Changelog
 
+- Workshop and Review keep the last good data when GitHub is paused, and the laptop reads the Mini's feed ([#1532](https://github.com/G-Eskayo/marvin/pull/1532))
+
 - Box builds: a settle that hits GitHub's cooldown leaves the ticket claimed forever; dashboard hides VM builds ([#1517](https://github.com/G-Eskayo/marvin/pull/1517))
 
 - Review-blocked builds become a draft PR with the findings, not thrown away ([#1516](https://github.com/G-Eskayo/marvin/pull/1516))
