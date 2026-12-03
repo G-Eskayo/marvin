@@ -267,11 +267,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate {
             webView.evaluateJavaScript(
                 "window.renderFrame ? (window.renderFrame(performance.now()), window.framesDrawn) : -1") { [weak self] result, error in
                 guard let self = self else { return }
-                let frames = (result as? NSNumber)?.intValue ?? -1
+                let (frames, state) = parseFrameResult(result, error: error)
                 if frames >= 0 { self.liveness.report("\(id)", frames: frames, at: Date()) }
-                let state: String
-                if let error = error { state = "error: \(error.localizedDescription)" }
-                else { state = frames >= 0 ? "ok" : "missing" }
                 guard self.drawState[id] != state else { return }
                 self.drawState[id] = state
                 // "missing" = page not loaded (or crashed) so there's nothing to draw with.
