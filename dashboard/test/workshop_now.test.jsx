@@ -235,6 +235,46 @@ describe('a queue that lists a ticket twice (seen on real data, 2026-11-02)', ()
   })
 })
 
+// marvin#1214 bug 2. Gil, 2026-12-03: "the workshop is growing with tasks in for you that I don't need to respond to
+// again". prStep had no draft case, so every draft fell through to "Look at it" in Your move; since #1502 every
+// review-blocked build is a draft, so the list grew each night (7 of 31 rows on 12-03). A draft offers no Approve
+// (#848), so it is never the owner's move by itself.
+describe('a draft is not the owner\'s move (marvin#1214)', () => {
+  const findings = (n, extra = {}) => pr(n, { isDraft: true, labels: ['review-findings'], ticketRef: n + 1000, ...extra })
+  const running = (n, min) => ({
+    live: new Map([[`${REPO}#${n + 1000}`, { machine: 'builder-1' }]]),
+    events: new Map([[`${REPO}#${n + 1000}`, [{ stage: 'executing', status: 'running', timestamp: ago(min) }]]]),
+    now: NOW
+  })
+
+  it('a review-blocked draft nobody is working on waits, named as such, never "Look at it"', () => {
+    expect(prStep(findings(80))).toMatchObject({ owner: 'nobody', section: 'waiting', verb: 'Draft: review findings open' })
+  })
+  it('a plain draft (no findings label) waits as "Draft"', () => {
+    expect(prStep(pr(81, { isDraft: true }))).toMatchObject({ owner: 'nobody', section: 'waiting', verb: 'Draft' })
+  })
+  it('a draft whose ticket has a run going is MARVIN\'s, and a quiet run turns it Stuck', () => {
+    expect(prStep(findings(82), running(82, 5))).toMatchObject({ owner: 'marvin', section: 'marvin', verb: 'Fixing review findings' })
+    expect(prStep(findings(82), running(82, 31))).toMatchObject({ owner: 'marvin', section: 'stuck', verb: 'No movement' })
+  })
+  it('the label alone hides nothing: a PR marked ready that still carries review-findings is the owner\'s Approve', () => {
+    expect(prStep(pr(83, { isDraft: false, labels: ['review-findings'] }))).toMatchObject({ owner: 'owner', verb: 'Approve', section: 'yours' })
+  })
+  it('a draft that asks the owner a Decision still asks (the merge queue\'s order is unchanged)', () => {
+    expect(prStep(findings(84, { decisions: { pending: ['a'], problems: [] } }))).toMatchObject({ owner: 'owner', verb: 'Answer 1 decision' })
+  })
+  it('a draft with failing checks or a conflict keeps its own step', () => {
+    expect(prStep(findings(85, { checks: { state: 'failing', failing: ['ci'], pending: [] } }))).toMatchObject({ owner: 'marvin', verb: 'Being fixed' })
+    expect(prStep(findings(86, { conflicts: true }))).toMatchObject({ owner: 'marvin', verb: 'Fixing a conflict' })
+  })
+  it('Your move counts no drafts: 7 drafts and 1 ready PR give one row, the drafts under waiting', () => {
+    const drafts = [80, 81, 82, 83, 84, 85, 86].map((n) => findings(n))
+    const { sections } = buildNow({ prs: [...drafts, pr(90)], tickets: [], projects, running: [], queue: [], proposals: [], events: new Map() }, NOW)
+    expect(sections.yours.map((i) => i.key)).toEqual([`${REPO}#90`])
+    expect(sections.waiting.filter((i) => i.type === 'pr')).toHaveLength(7)
+  })
+})
+
 describe('a PR\'s own blockers in the merge queue\'s order (seen on real data)', () => {
   it('Decisions waiting beat a conflict: the owner\'s move, and the line doesn\'t repeat the verb', () => {
     const p = pr(70, { conflicts: true, decisions: { pending: ['a', 'b'], problems: [] }, mergeQueue: { reason: '2 Decisions are waiting for you' } })

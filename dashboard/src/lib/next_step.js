@@ -166,6 +166,12 @@ export function prStep(pr, ctx = {}) {
   if (kind === 'checks-failed') return mine('Being fixed', 'build')
   if (kind === 'needs-images') return mine('Adding images', 'review')
   if (kind === 'waiting-checks') return mine('Checks running', 'review')
+  // marvin#1214: a draft offers no Approve (#848), so it is never the owner's move by itself. Since #1502 a build that
+  // code review held is kept as a draft labelled review-findings: MARVIN's while a run works its ticket, else it waits.
+  if (kind === 'draft') {
+    if (live) return mine('Fixing review findings', 'review')
+    return step('nobody', (pr.labels || []).includes('review-findings') ? 'Draft: review findings open' : 'Draft', 'waiting')
+  }
   if (kind === 'wrong-base') return step('owner', 'Change the base', 'yours')
   if (kind === 'error' || kind === 'tests-after-rebase') return step('owner', 'Approve again', 'yours')
   if (kind === 'ready' || kind === 'stacked') return step('owner', pr.mockups?.length ? 'Approve the look' : 'Approve', 'yours')
