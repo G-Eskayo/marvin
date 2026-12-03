@@ -243,6 +243,7 @@ export default function WorkshopItem({ target, feed, onBack, onOpenItem, onOpenD
             key={JSON.stringify(decisions.questions.map((q) => [q.id, q.question, q.options.map((o) => o.label)]))}
             repo={repo}
             number={pr && !readOnly ? pr.number : ticketNumber}
+            ticketNumber={ticketNumber ?? null}
             decisions={decisions}
             refsFor={(q) => imageRefsFor(q.question, pr?.images)}
             onSeeImage={(index) => showImage(GALLERY, index)}

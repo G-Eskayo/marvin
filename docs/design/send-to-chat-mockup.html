@@ -1,0 +1,189 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Send to Chat Control — Mockup</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <style>
+    body { background: #0f0f0f; color: #e5e7eb; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; }
+    .mockup-container { max-width: 500px; margin: 2rem auto; }
+  </style>
+</head>
+<body class="bg-neutral-950 text-neutral-100">
+  <div class="mockup-container">
+    <h1 class="text-2xl font-bold mb-8">Send to Chat Control — Two States</h1>
+
+    <!-- State 1: Idle, ready to send -->
+    <section class="mb-12">
+      <h2 class="text-sm font-mono font-semibold text-neutral-400 mb-4">State 1: Idle (after save)</h2>
+      <div class="rounded-lg border-2 border-sky-800 bg-sky-950/20 p-4">
+        <div class="mb-3">
+          <h4 class="font-mono text-sm font-semibold text-white">Decisions</h4>
+          <p class="text-xs text-neutral-400">All required decisions are answered.</p>
+        </div>
+
+        <div class="rounded-lg border border-neutral-800 bg-neutral-900 p-4 mb-3">
+          <div class="mb-3 flex flex-wrap items-center gap-2">
+            <p class="text-base font-medium text-white">Which launch animation?</p>
+            <span class="rounded-full border px-2 py-0.5 text-[11px] border-emerald-700 text-emerald-300">Answered</span>
+          </div>
+          <div class="flex flex-wrap gap-2">
+            <button class="min-h-[44px] rounded-xl border-2 px-4 py-2 text-left text-sm font-medium border-neutral-700 bg-neutral-900 text-neutral-200 hover:border-neutral-500 opacity-40">A: Clap &amp; wiggle</button>
+            <button class="min-h-[44px] rounded-xl border-2 px-4 py-2 text-left text-sm font-medium border-emerald-500 bg-emerald-500/15 text-emerald-200"><span class="mr-1.5">✓</span>B: Balance a bubble</button>
+          </div>
+        </div>
+
+        <!-- Saved message + Send control -->
+        <div class="mt-3 space-y-3">
+          <p class="text-right text-sm text-emerald-300">
+            Saved to the description.
+            <span class="text-neutral-400">Recording on GitHub…</span>
+          </p>
+          <div class="flex flex-wrap items-center justify-end gap-2">
+            <button
+              type="button"
+              class="rounded-lg bg-sky-600 px-4 py-2 text-sm font-semibold text-white transition-transform hover:bg-sky-500 active:scale-95"
+            >
+              Send to chat
+            </button>
+          </div>
+        </div>
+      </div>
+      <p class="text-xs text-neutral-500 mt-2">✓ Button is enabled, ready to click</p>
+    </section>
+
+    <!-- State 2: Refusal (no chat found) -->
+    <section class="mb-12">
+      <h2 class="text-sm font-mono font-semibold text-neutral-400 mb-4">State 2: Refusal (no live chat)</h2>
+      <div class="rounded-lg border-2 border-sky-800 bg-sky-950/20 p-4">
+        <div class="mb-3">
+          <h4 class="font-mono text-sm font-semibold text-white">Decisions</h4>
+          <p class="text-xs text-neutral-400">All required decisions are answered.</p>
+        </div>
+
+        <div class="rounded-lg border border-neutral-800 bg-neutral-900 p-4 mb-3">
+          <div class="mb-3 flex flex-wrap items-center gap-2">
+            <p class="text-base font-medium text-white">Which launch animation?</p>
+            <span class="rounded-full border px-2 py-0.5 text-[11px] border-emerald-700 text-emerald-300">Answered</span>
+          </div>
+          <div class="flex flex-wrap gap-2">
+            <button class="min-h-[44px] rounded-xl border-2 px-4 py-2 text-left text-sm font-medium border-neutral-700 bg-neutral-900 text-neutral-200 hover:border-neutral-500 opacity-40">A: Clap &amp; wiggle</button>
+            <button class="min-h-[44px] rounded-xl border-2 px-4 py-2 text-left text-sm font-medium border-emerald-500 bg-emerald-500/15 text-emerald-200"><span class="mr-1.5">✓</span>B: Balance a bubble</button>
+          </div>
+        </div>
+
+        <!-- Saved message + Send control in error state -->
+        <div class="mt-3 space-y-3">
+          <p class="text-right text-sm text-emerald-300">
+            Saved to the description.
+            <span class="text-neutral-400">Recording on GitHub…</span>
+          </p>
+          <div class="flex flex-wrap items-center justify-end gap-2">
+            <button
+              type="button"
+              class="rounded-lg bg-sky-600 px-4 py-2 text-sm font-semibold text-white transition-transform hover:bg-sky-500 active:scale-95"
+            >
+              Send to chat
+            </button>
+            <span class="text-sm text-red-400">No live chat for that ticket</span>
+          </div>
+        </div>
+      </div>
+      <p class="text-xs text-neutral-500 mt-2">✓ Button still clickable, but error explains why send failed</p>
+    </section>
+
+    <!-- State 3: Sending -->
+    <section class="mb-12">
+      <h2 class="text-sm font-mono font-semibold text-neutral-400 mb-4">State 3: Sending</h2>
+      <div class="rounded-lg border-2 border-sky-800 bg-sky-950/20 p-4">
+        <div class="mb-3">
+          <h4 class="font-mono text-sm font-semibold text-white">Decisions</h4>
+          <p class="text-xs text-neutral-400">All required decisions are answered.</p>
+        </div>
+
+        <div class="rounded-lg border border-neutral-800 bg-neutral-900 p-4 mb-3">
+          <div class="mb-3 flex flex-wrap items-center gap-2">
+            <p class="text-base font-medium text-white">Which launch animation?</p>
+            <span class="rounded-full border px-2 py-0.5 text-[11px] border-emerald-700 text-emerald-300">Answered</span>
+          </div>
+          <div class="flex flex-wrap gap-2">
+            <button class="min-h-[44px] rounded-xl border-2 px-4 py-2 text-left text-sm font-medium border-neutral-700 bg-neutral-900 text-neutral-200 hover:border-neutral-500 opacity-40">A: Clap &amp; wiggle</button>
+            <button class="min-h-[44px] rounded-xl border-2 px-4 py-2 text-left text-sm font-medium border-emerald-500 bg-emerald-500/15 text-emerald-200"><span class="mr-1.5">✓</span>B: Balance a bubble</button>
+          </div>
+        </div>
+
+        <!-- Saved message + Send control in sending state -->
+        <div class="mt-3 space-y-3">
+          <p class="text-right text-sm text-emerald-300">
+            Saved to the description.
+            <span class="text-neutral-400">Recording on GitHub…</span>
+          </p>
+          <div class="flex flex-wrap items-center justify-end gap-2">
+            <button
+              type="button"
+              disabled
+              class="rounded-lg bg-sky-600 px-4 py-2 text-sm font-semibold text-white transition-transform hover:bg-sky-500 active:scale-95 opacity-50 cursor-wait"
+            >
+              Sending…
+            </button>
+          </div>
+        </div>
+      </div>
+      <p class="text-xs text-neutral-500 mt-2">✓ Button is disabled while sending (prevents double-click)</p>
+    </section>
+
+    <!-- State 4: Sent -->
+    <section>
+      <h2 class="text-sm font-mono font-semibold text-neutral-400 mb-4">State 4: Successfully sent</h2>
+      <div class="rounded-lg border-2 border-sky-800 bg-sky-950/20 p-4">
+        <div class="mb-3">
+          <h4 class="font-mono text-sm font-semibold text-white">Decisions</h4>
+          <p class="text-xs text-neutral-400">All required decisions are answered.</p>
+        </div>
+
+        <div class="rounded-lg border border-neutral-800 bg-neutral-900 p-4 mb-3">
+          <div class="mb-3 flex flex-wrap items-center gap-2">
+            <p class="text-base font-medium text-white">Which launch animation?</p>
+            <span class="rounded-full border px-2 py-0.5 text-[11px] border-emerald-700 text-emerald-300">Answered</span>
+          </div>
+          <div class="flex flex-wrap gap-2">
+            <button class="min-h-[44px] rounded-xl border-2 px-4 py-2 text-left text-sm font-medium border-neutral-700 bg-neutral-900 text-neutral-200 hover:border-neutral-500 opacity-40">A: Clap &amp; wiggle</button>
+            <button class="min-h-[44px] rounded-xl border-2 px-4 py-2 text-left text-sm font-medium border-emerald-500 bg-emerald-500/15 text-emerald-200"><span class="mr-1.5">✓</span>B: Balance a bubble</button>
+          </div>
+        </div>
+
+        <!-- Saved message + Send control in sent state -->
+        <div class="mt-3 space-y-3">
+          <p class="text-right text-sm text-emerald-300">
+            Saved to the description.
+            <span class="text-neutral-400">Recording on GitHub…</span>
+          </p>
+          <div class="flex flex-wrap items-center justify-end gap-2">
+            <button
+              type="button"
+              class="rounded-lg bg-sky-600 px-4 py-2 text-sm font-semibold text-white transition-transform hover:bg-sky-500 active:scale-95"
+            >
+              Sent to the chat.
+            </button>
+          </div>
+        </div>
+      </div>
+      <p class="text-xs text-neutral-500 mt-2">✓ Button text changes to reflect successful send, stays clickable for re-send</p>
+    </section>
+
+    <!-- Design notes -->
+    <div class="mt-12 rounded-lg border border-neutral-800 bg-neutral-900 p-4 text-sm text-neutral-400">
+      <h3 class="text-white font-semibold mb-2">Implementation Notes</h3>
+      <ul class="space-y-1 list-disc list-inside">
+        <li>Button appears only in <code class="text-sky-300">status.state === 'saved'</code> block</li>
+        <li>Placement: right-aligned, below "Saved to the description" message</li>
+        <li>Button disabled while <code class="text-sky-300">sendStatus.state === 'sending'</code></li>
+        <li>Errors render inline as red text</li>
+        <li>Control hidden when user edits answers again (until next save)</li>
+        <li>Control hidden when <code class="text-sky-300">ticketNumber == null</code> (no linked ticket on PR)</li>
+      </ul>
+    </div>
+  </div>
+</body>
+</html>

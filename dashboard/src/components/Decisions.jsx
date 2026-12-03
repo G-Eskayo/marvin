@@ -44,6 +44,48 @@ export function toggleChoice(q, choices, label) {
   return has ? [] : [label]
 }
 
+export function chatsForTicket(macs, ticketNumber) {
+  if (ticketNumber == null) return []
+  return Object.values(macs || {}).filter((m) => m.here && m.ticket === ticketNumber)
+}
+
+export function pickSendTarget(chats) {
+  if (chats.length === 0) return { why: 'No live chat for that ticket' }
+  if (chats.length === 1) return { chat: chats[0] }
+  return { why: 'Multiple chats on the same ticket — pick one manually' }
+}
+
+export function decisionAnswerText(changes) {
+  return Object.entries(changes || {}).map(([id, answer]) => {
+    const labels = Array.isArray(answer.choices) ? answer.choices.join(', ') : (answer.text || '')
+    return `${id}: ${labels}`
+  }).join('\n')
+}
+
+export async function sendDecisionsToChat({ ticketNumber, changes, listChats, sendToChat }) {
+  if (ticketNumber == null) return { why: 'No ticket linked to this PR' }
+
+  let macs
+  try {
+    macs = await listChats()
+  } catch (err) {
+    return { why: `Couldn't reach the chat system: ${String(err?.message || err).slice(0, 100)}` }
+  }
+
+  const chats = chatsForTicket(macs, ticketNumber)
+  const target = pickSendTarget(chats)
+  if (target.why) return target
+
+  const text = decisionAnswerText(changes)
+  if (!text) return { why: 'No decisions to send' }
+
+  try {
+    return await sendToChat(target.chat.id, text)
+  } catch (err) {
+    return { why: `Send failed: ${String(err?.message || err).slice(0, 100)}` }
+  }
+}
+
 function Badge({ children, tone }) {
   const tones = { req: 'border-amber-700 text-amber-300', done: 'border-emerald-700 text-emerald-300', opt: 'border-neutral-700 text-neutral-400', multi: 'border-sky-800 text-sky-300' }
   return <span className={`rounded-full border px-2 py-0.5 text-[11px] ${tones[tone]}`}>{children}</span>
@@ -137,11 +179,13 @@ export function followGithub({ questions, editing, status }) {
 
 // `submitSlot` (the Workshop item page's next-step bar, #863): an element the Submit button renders into instead of the
 // panel's foot. The same button and the same rules; only where it sits changes.
-export default function Decisions({ repo, number, decisions, onSubmitted, refsFor = () => [], onSeeImage, submitSlot = null, submit = (p) => window.api.decisions.submit(p), onRecorded = (cb) => window.api.decisions.onRecorded?.(cb) }) {
+export default function Decisions({ repo, number, ticketNumber = number, decisions, onSubmitted, refsFor = () => [], onSeeImage, submitSlot = null, submit = (p) => window.api.decisions.submit(p), onRecorded = (cb) => window.api.decisions.onRecorded?.(cb), listChats = () => window.api.marvin?.listChats?.() || Promise.resolve({}), sendToChat = (id, text) => window.api.marvin?.sendToChat?.(id, text) || Promise.reject(new Error('sendToChat not available')) }) {
   const questions = decisions?.questions || []
   const [draft, setDraft] = useState(() => initialDraft(questions))
   const [editing, setEditing] = useState(() => (decisions?.pending || []).length > 0)
   const [status, setStatus] = useState({ state: 'idle' }) // idle | saving | saved | error
+  const [sendStatus, setSendStatus] = useState({ state: 'idle' }) // idle | sending | sent | error
+  const [lastChanges, setLastChanges] = useState(null)
   // Local-first: the answers show as soon as GitHub accepted the edit; the record comment lands a moment later.
   const sig = answersSignature(questions)
   useEffect(() => {
@@ -154,6 +198,11 @@ export default function Decisions({ repo, number, decisions, onSubmitted, refsFo
     if (rec?.repo !== repo || Number(rec?.number) !== Number(number)) return
     setStatus((s) => (s.state === 'saved' ? { ...s, result: { ...s.result, ...rec, recording: false } } : s))
   }), [repo, number])
+  useEffect(() => {
+    if (editing && sendStatus.state !== 'idle') {
+      setSendStatus({ state: 'idle' })
+    }
+  }, [editing, sendStatus])
   if (!decisions?.present || !questions.length) return null
 
   const missing = missingRequired(questions, draft)
@@ -168,9 +217,25 @@ export default function Decisions({ repo, number, decisions, onSubmitted, refsFo
       const out = submitOutcome(r)
       setStatus(out.status)
       setEditing(out.editing)
+      setLastChanges(changes)
+      setSendStatus({ state: 'idle' })
       onSubmitted?.(r)
     } catch (err) {
       setStatus({ state: 'error', message: String(err?.message || err).replace(/^Error invoking remote method '[^']+': (Error: )?/, '') })
+    }
+  }
+
+  async function onSendToChat() {
+    setSendStatus({ state: 'sending' })
+    try {
+      const result = await sendDecisionsToChat({ ticketNumber, changes: lastChanges, listChats, sendToChat })
+      if (result.ok) {
+        setSendStatus({ state: 'sent', result })
+      } else {
+        setSendStatus({ state: 'error', message: result.why || 'Send failed' })
+      }
+    } catch (err) {
+      setSendStatus({ state: 'error', message: String(err?.message || err).slice(0, 100) })
     }
   }
 
@@ -220,13 +285,31 @@ export default function Decisions({ repo, number, decisions, onSubmitted, refsFo
       )}
       {editing && submitSlot && createPortal(submitButton, submitSlot)}
       {status.state === 'saved' && (
-        <p className="mt-3 text-right text-sm text-emerald-300">
-          Saved to the description.{' '}
-          {status.result?.commentUrl && <a href={status.result.commentUrl} target="_blank" rel="noreferrer" className="underline">Recorded on GitHub ↗</a>}
-          {status.result?.recording && <span className="text-neutral-400">Recording on GitHub…</span>}
-          {status.result?.commentError && <span className="block text-amber-300">{status.result.commentError}</span>}
-          {status.result?.labelsChanged && <span className="block">The ticket is now ready for an agent.</span>}
-        </p>
+        <div className="mt-3 space-y-3">
+          <p className="text-right text-sm text-emerald-300">
+            Saved to the description.{' '}
+            {status.result?.commentUrl && <a href={status.result.commentUrl} target="_blank" rel="noreferrer" className="underline">Recorded on GitHub ↗</a>}
+            {status.result?.recording && <span className="text-neutral-400">Recording on GitHub…</span>}
+            {status.result?.commentError && <span className="block text-amber-300">{status.result.commentError}</span>}
+            {status.result?.labelsChanged && <span className="block">The ticket is now ready for an agent.</span>}
+          </p>
+          {ticketNumber != null && (
+            <div className="flex flex-wrap items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={onSendToChat}
+                disabled={sendStatus.state === 'sending'}
+                data-send-to-chat="1"
+                className="rounded-lg bg-sky-600 px-4 py-2 text-sm font-semibold text-white transition-transform hover:bg-sky-500 active:scale-95 disabled:opacity-50"
+              >
+                {sendStatus.state === 'sending' ? 'Sending…' : sendStatus.state === 'sent' ? 'Sent to the chat.' : 'Send to chat'}
+              </button>
+              {sendStatus.state === 'error' && (
+                <span className="text-sm text-red-400">{sendStatus.message}</span>
+              )}
+            </div>
+          )}
+        </div>
       )}
       {status.state === 'error' && <p className="mt-3 text-right text-sm text-red-400">Not saved: {status.message}</p>}
     </div>

@@ -1,0 +1,8 @@
+1. Add `chatsForTicket(macs, ticketNumber)` and `pickSendTarget(chats)` pure functions to `Decisions.jsx`, with tests.
+2. Add `decisionAnswerText(changes)` pure function to `Decisions.jsx`, with tests.
+3. Add `sendDecisionsToChat({ ticketNumber, changes, listChats, sendToChat })` orchestration function, with tests covering every path above (no match, ambiguous, dependency failure, happy path, busy-chat passthrough).
+4. Wire `Decisions` component: new `ticketNumber` (default `number`), `listChats`, `sendToChat` props; snapshot `changes` into state at submit time; render the send control inside the `status.state === 'saved'` block (wording/placement per the Decisions above), with `idle | sending | sent | error` UI state and the button disabled while sending.
+5. Pass the real ticket number at the two PR call sites: `MrDetail.jsx` (`ticketNumber={pr.ticketNumber}`) and `WorkshopItem.jsx` (`ticketNumber={ticketNumber}`); leave `ProjectBoard.jsx` unchanged (its `number` already is the ticket number).
+6. Extend `decisions_view.test.jsx` with the component-level tests above (render states, disabled-while-sending, hide-on-re-edit, null-ticketNumber cases for all three call sites).
+7. Build a quick mock-up (two short screenshots: idle "Send to chat" state and a refusal state) and show it with `marvin-show` alongside the PR, since the ticket calls for deciding this on screen and the Decisions block above carries the actual choice.
+8. Run the full dashboard test suite (not just the new file) before opening the PR, per the hand-merge/full-suite rule.
