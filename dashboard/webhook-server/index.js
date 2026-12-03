@@ -30,6 +30,7 @@ import { listHelpers } from './chat_helpers.js'
 import { startChangeWatch, createGithubProbe, startCheckWatch, createCheckProbe } from './gh_watch.js'
 import { createGithubFeedWriter } from './github_feed_writer.js'
 import { gateCooldownUntil } from '../electron/main/github_state.js'
+import { createOwnerDecisionsWatch } from './decisions_github_watch.js'
 import { readRegistry } from '../electron/main/boards.js'
 import { execFile } from 'child_process'
 import { promisify } from 'util'
@@ -532,6 +533,7 @@ server.listen(PORT, () => {
       skip: () => Date.now() < gateCooldownUntil()
     })
   }
+  const ownerDecisionsWatch = createOwnerDecisionsWatch({ exec: execAsync, skip: () => Date.now() < gateCooldownUntil() })
   startChangeWatch({
     onTick: (answered) => githubFeed?.alive(answered),
     getRepos: () => [...new Set([...readRegistry().map((b) => b.repo), ...supportRepos()])],
@@ -548,6 +550,7 @@ server.listen(PORT, () => {
       // marvin#231: a PR updated, a ticket labelled, main's CI opening or closing its main-red ticket: the queue looks
       // again (answers first, so a just-built PR is seen built).
       refreshFacts().finally(() => mergeQueue.kick(repo).catch(() => {}))
+      ownerDecisionsWatch.onRepoChange(repo).catch((err) => { console.warn(`[decisions-watch] error on ${repo}:`, err?.message || err) })
       forwardRefreshPing(DASHBOARD_REFRESH_URL, (url) => postJson(url, { topics: ['activity', 'mr'], source: `github:${repo}` }))
       forwardRefreshPing(MOBILE_REFRESH_URL, postJson)
     }

@@ -248,3 +248,24 @@ export function decisionsComment(parsed, answers) {
   const json = JSON.stringify({ answers }, null, 2)
   return `### Decisions from the owner\n\n${rows.join('\n')}\n\n<details><summary>machine-readable</summary>\n\n\`\`\`marvin-decisions\n${json}\n\`\`\`\n</details>`
 }
+
+// Single-kind questions where more than one option is ticked (ticking multiple on a single-choice question is an error).
+export function overTickedQuestions(parsed) {
+  if (!parsed?.present) return []
+  return parsed.questions.filter((q) => q.kind === 'single' && q.options.filter((o) => o.checked).length > 1).map((q) => q.id)
+}
+
+// Builds the { id: { choices, text, note } } shape that recordAnswers and decisionsComment expect from a parsed body.
+export function answersFromParsed(parsed) {
+  if (!parsed?.present) return {}
+  const answers = {}
+  for (const q of parsed.questions) {
+    const checked = q.options.filter((o) => o.checked)
+    if (q.kind === 'text') {
+      if (q.answer || q.note) answers[q.id] = { text: q.answer || null, note: q.note || null }
+    } else if (checked.length) {
+      answers[q.id] = { choices: checked.map((o) => o.label), note: q.note || null }
+    }
+  }
+  return answers
+}
