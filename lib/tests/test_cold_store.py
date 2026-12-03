@@ -613,3 +613,41 @@ def test_cli_a_failed_repark_after_a_failing_command_reports_both_and_keeps_the_
                     "exit 4"]) == 4
     assert "in use" in capsys.readouterr().err
     assert cs.main(["ensure", str(world["data"]), "--part", "models", "--then-park", "--", "true"]) == cs.BUSY
+
+
+# ---- Drive.reconcile() excludes build-cache temp roots ────────────────────
+
+def test_drive_reconcile_excludes_build_cache_from_orphan_scan(tmp_path):
+    """Drive.reconcile() should exclude build-cache/ from the *.tar.zst orphan scan."""
+    import locations
+    root = tmp_path / "cold-drive"
+    root.mkdir()
+
+    # Create a catalog
+    catalog_path = root / ".marvin" / "locations.sqlite"
+    catalog = locations.Catalog(catalog_path)
+
+    # Create build-cache directory with a tar.zst file
+    build_cache = root / "build-cache"
+    build_cache.mkdir()
+    temp_root = build_cache / "pytest_basetemp"
+    temp_root.mkdir()
+    # This should NOT be reported as an orphan
+    orphan_in_build_cache = temp_root / "marvin-pytest-abc123.tar.zst"
+    orphan_in_build_cache.write_bytes(b"fake archive")
+
+    # Create a legitimate tar.zst outside build-cache (should be detected as orphan)
+    orphan_outside = root / "legitimate-orphan.tar.zst"
+    orphan_outside.write_bytes(b"fake archive")
+
+    # Create a Drive instance
+    drive = cs.Drive(root=root, machine="test-machine")
+
+    # Run reconcile
+    result = drive.reconcile()
+
+    # The orphan outside build-cache should be reported
+    assert "legitimate-orphan.tar.zst" in result["orphans"]
+
+    # The file inside build-cache should NOT be reported
+    assert not any("build-cache" in o for o in result["orphans"])

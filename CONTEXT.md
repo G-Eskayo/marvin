@@ -2080,6 +2080,12 @@ runs no merge or test of its own and its memory is normal).
   lost catalog is rebuilt from the drive.
 - **Leftovers**: what git ignores in a worktree (build output, node_modules, caches, downloaded models). It's the only
   part of a worktree that goes to the drive: code comes back from GitHub, and uncommitted edits never leave the SSD.
+- **Build-cache temp roots** (marvin#1437, storage plan step 3): disposable temporary directories for pytest and builds
+  (`pytest_basetemp`, `build_tmpdir`), created and managed via `lib/build_cache_root.temp_root()`. Each has
+  `kind="temp"` and `replacement_cost="disposable"`. Recorded in the location catalog with `size_raw=None` (size filled
+  in later by the cleanup sweep). When the cold drive is healthy ("green" or "yellow"), temp roots live there; when
+  unreachable or unhealthy ("red"), fall back to local SSD. Temp roots are wrapped in unique session names on each use
+  and cleaned up unconditionally on exit, so the build-cache directory itself may accumulate them until the next sweep.
 
 ## Stamped copies (marvin#1223, decided with Gil 2026-11-09)
 
