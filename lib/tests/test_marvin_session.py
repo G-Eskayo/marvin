@@ -409,3 +409,96 @@ def test_the_main_answer_says_it_focused_an_existing_chat(ticket_dir, monkeypatc
     assert ms.main(["open", "--ticket", "1063"]) == 0
     out = json.loads(capsys.readouterr().out)
     assert out["ok"] and out["focused"] is True and out["pane"] == 16
+
+
+# ── focus command (marvin#1067, show origin jump-back) ──────────────────────
+
+def test_find_by_id_returns_the_chat_with_matching_id(monkeypatch):
+    # Mock session_work's functions that compute chat ids
+    def mock_import(name, *args, **kwargs):
+        if name == "session_work":
+            class MockSW:
+                @staticmethod
+                def chat_key(c):
+                    return f"key-{c['pane']}"
+                @staticmethod
+                def chat_id(key):
+                    # Returns "id-{pane}" for "key-{pane}"
+                    return key.replace("key-", "id-")
+            return MockSW()
+        return __import__(name, *args, **kwargs)
+
+    chats = [_chat(pane=1), _chat(pane=2), _chat(pane=3)]
+    monkeypatch.setattr("builtins.__import__", mock_import)
+    result = ms.find_by_id("id-2", chats=chats)
+    assert result is not None and result["pane"] == 2
+
+
+def test_find_by_id_returns_none_when_chat_not_found(monkeypatch):
+    def mock_import(name, *args, **kwargs):
+        if name == "session_work":
+            class MockSW:
+                @staticmethod
+                def chat_key(c):
+                    return f"key-{c['pane']}"
+                @staticmethod
+                def chat_id(key):
+                    return key.replace("key-", "id-")
+            return MockSW()
+        return __import__(name, *args, **kwargs)
+
+    chats = [_chat(pane=1)]
+    monkeypatch.setattr("builtins.__import__", mock_import)
+    result = ms.find_by_id("id-999", chats=chats)
+    assert result is None
+
+
+def test_find_by_id_returns_none_for_invalid_id():
+    assert ms.find_by_id("", chats=[]) is None
+    assert ms.find_by_id(None, chats=[]) is None
+
+
+def test_find_by_id_does_not_call_live_chats_when_given_empty_list(monkeypatch):
+    """Empty list is falsy, but should be treated as 'list provided, don't query live'."""
+    live_called = []
+    monkeypatch.setattr(ms, "_live_chats", lambda: (live_called.append(1), [])[1])
+    # With empty list, should not call _live_chats
+    result = ms.find_by_id("any-id", chats=[])
+    assert result is None and live_called == []
+    # With None (default), should call _live_chats
+    result = ms.find_by_id("any-id")
+    assert result is None and live_called == [1]
+
+
+def test_focus_command_requires_id_argument(capsys):
+    assert ms.main(["focus"]) == 1
+    out = json.loads(capsys.readouterr().out)
+    assert not out.get("ok") and "needs --id" in out.get("reason", "")
+
+
+def test_focus_command_returns_error_when_chat_not_found(monkeypatch, capsys):
+    monkeypatch.setattr(ms, "find_by_id", lambda id, chats=None: None)
+    assert ms.main(["focus", "--id", "id-123"]) == 1
+    out = json.loads(capsys.readouterr().out)
+    assert not out.get("ok") and "not open" in out.get("reason", "")
+
+
+def test_focus_command_calls_focus_chat_and_returns_ok(monkeypatch, capsys):
+    focused = []
+    def mock_focus(c):
+        focused.append(c["pane"])
+    monkeypatch.setattr(ms, "find_by_id", lambda id, chats=None: _chat(pane=5))
+    monkeypatch.setattr(ms, "focus_chat", mock_focus)
+    assert ms.main(["focus", "--id", "id-5"]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out.get("ok") is True and focused == [5]
+
+
+def test_focus_command_returns_error_on_wezterm_failure(monkeypatch, capsys):
+    def mock_focus(c):
+        raise ms.wezterm_cli.WeztermError("pane not found")
+    monkeypatch.setattr(ms, "find_by_id", lambda id, chats=None: _chat(pane=5))
+    monkeypatch.setattr(ms, "focus_chat", mock_focus)
+    assert ms.main(["focus", "--id", "id-5"]) == 1
+    out = json.loads(capsys.readouterr().out)
+    assert not out.get("ok") and "pane not found" in out.get("reason", "")

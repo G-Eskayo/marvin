@@ -403,3 +403,42 @@ def test_broken_state_plus_reachable_remote_never_blocks(tmp_path, monkeypatch):
     monkeypatch.setattr(sw, "STATE_PATH", p)
 
     assert sw.handle("pre", {"session_id": "B", "tool_input": {"file_path": "/x"}}, now=T) is None
+
+
+# ── show origin tracking (marvin#1067) ──────────────────────────────────────
+
+def test_origin_from_env_extracts_mac_and_pane_from_valid_wezterm_env():
+    """origin_from_env returns {mac, pane} for a valid WezTerm pane, None otherwise."""
+    env = {"WEZTERM_PANE": "7", "WEZTERM_UNIX_SOCKET": "/tmp/sock"}
+    result = sw.origin_from_env(env)
+    assert result is not None
+    assert isinstance(result, dict)
+    assert "mac" in result
+    assert result["pane"] == 7
+    assert isinstance(result["mac"], str)
+
+
+def test_origin_from_env_returns_none_for_invalid_pane():
+    """origin_from_env returns None when WEZTERM_PANE is not an integer."""
+    env = {"WEZTERM_PANE": "not-a-number"}
+    assert sw.origin_from_env(env) is None
+
+
+def test_origin_from_env_returns_none_when_pane_is_missing():
+    """origin_from_env returns None when WEZTERM_PANE is missing."""
+    env = {}
+    assert sw.origin_from_env(env) is None
+
+
+def test_origin_from_env_returns_none_for_helper_tabs():
+    """origin_from_env returns None when MARVIN_HELPER_TAB is set."""
+    env = {"WEZTERM_PANE": "7", "MARVIN_HELPER_TAB": "1"}
+    assert sw.origin_from_env(env) is None
+
+
+def test_origin_from_env_pane_is_integer():
+    """origin_from_env always returns pane as an integer."""
+    env = {"WEZTERM_PANE": "123"}
+    result = sw.origin_from_env(env)
+    assert isinstance(result["pane"], int)
+    assert result["pane"] == 123

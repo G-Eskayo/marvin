@@ -175,7 +175,7 @@ import { readFileForView, fileFromBuffer } from './outbox.js'
 import { resolveLocalClone } from './docs_local.js'
 import { resolveServiceDefaults, resolveDeviceId, peerHosts, primaryDeviceId } from './device_identity.js'
 import { createHelpersReader } from './chat_helpers.js'
-import { createChatsReader, createChatSender } from './chat_tabs.js'
+import { createChatsReader, createChatSender, createChatFocuser } from './chat_tabs.js'
 import { isPullOnlyNode, createFeedSource, feedOnlyGh, readNetworkRegistry, assertActsHere as assertPullOnlyActs, canMergeHere, withReadOnlyReason } from './github_feed.js'
 import { createAccounts } from './accounts.js'
 import { createAlerts } from './alerts.js'
@@ -1282,6 +1282,10 @@ function registerMrReviewHandlers() {
 // reached through the local refresh server's POST /show. lib/marvin_show.py is the CLI.
 function registerShowHandlers() {
   const projects = () => readCatalog({ deviceId: deviceId() })?.projects || []
+  // For matching show request origin to live chats
+  let chatPeers = null
+  const readChats = createChatsReader({ peers: () => (chatPeers ||= peerHosts()) })
+  const focusChat = createChatFocuser({ readChats })
   const showWindows = createShowWindows({
     BrowserWindow,
     session,
@@ -1317,7 +1321,9 @@ function registerShowHandlers() {
     // was moved to.
     WebContentsView,
     bounds: createBoundsStore(join(app.getPath('userData'), 'show-window-bounds.json')),
-    screenAreas: () => screen.getAllDisplays().map((d) => d.workArea)
+    screenAreas: () => screen.getAllDisplays().map((d) => d.workArea),
+    readChats,
+    focusChat
   })
   ipcMain.handle('show:current', (event) => showWindows.current(event.sender))
   ipcMain.handle('show:read', (event) => showWindows.read(event.sender))
@@ -1325,6 +1331,7 @@ function registerShowHandlers() {
   ipcMain.handle('show:image', (event, src) => showWindows.image(event.sender, src))
   ipcMain.handle('show:webBounds', (event, rect) => showWindows.setWebBounds(event.sender, rect))
   ipcMain.handle('show:openLink', (_event, url) => openLink(String(url || ''), { openExternal: shell.openExternal }))
+  ipcMain.handle('show:focusOrigin', (event) => showWindows.focusOrigin(event.sender))
   // "Open in Docs": the main window comes forward on the Docs tab at this item (an outbox file as its deliverable, a
   // clone file as its doc, anything else at its project).
   ipcMain.handle('show:openInDocs', (event) => {

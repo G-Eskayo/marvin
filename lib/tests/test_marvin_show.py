@@ -332,3 +332,50 @@ def test_main_with_here_never_asks_the_other_mac(world, monkeypatch, capsys):
     monkeypatch.setattr(ms, "build_request", lambda t, **kw: ({"kind": "file", "path": t, "project": "marvin"}, t))
     assert ms.main([str(f), "--here", "--outbox-name", "marvin-2026-11-02-a"]) == 0
     assert "Shown on this Mac, in the marvin window" in capsys.readouterr().out
+
+
+# ── show origin tracking (marvin#1067) ──────────────────────────────────────
+
+def test_remote_args_includes_origin_mac_and_pane():
+    """remote_args forwards origin mac and pane to the other Mac."""
+    body = {"kind": "file", "path": "/x/a.md", "origin": {"mac": "mini", "pane": 5}}
+    args = ms.remote_args(body, "/x/a.md")
+    assert "--origin-mac" in args
+    assert "mini" in args
+    assert "--origin-pane" in args
+    assert "5" in args
+
+
+def test_remote_args_ignores_malformed_origin():
+    """remote_args ignores origin that isn't {mac, pane}."""
+    body = {"kind": "file", "path": "/x/a.md", "origin": {"mac": "mini"}}  # missing pane
+    args = ms.remote_args(body, "/x/a.md")
+    assert "--origin-mac" not in args
+
+    body = {"kind": "file", "path": "/x/a.md", "origin": {"pane": 5}}  # missing mac
+    args = ms.remote_args(body, "/x/a.md")
+    assert "--origin-pane" not in args
+
+    body = {"kind": "file", "path": "/x/a.md", "origin": {"mac": "mini", "pane": "not-int"}}  # pane not int
+    args = ms.remote_args(body, "/x/a.md")
+    assert "--origin-pane" not in args
+
+
+def test_remote_args_includes_origin_with_pane_zero():
+    """Pane 0 is a valid WezTerm pane id and should not be dropped as falsy."""
+    body = {"kind": "file", "path": "/x/a.md", "origin": {"mac": "mini", "pane": 0}}
+    args = ms.remote_args(body, "/x/a.md")
+    assert "--origin-mac" in args and "mini" in args
+    assert "--origin-pane" in args and "0" in args
+
+
+def test_remote_args_works_with_pr_and_url_kinds():
+    """remote_args forwards origin with PR and URL kinds."""
+    body = {"kind": "pr", "repo": "o/r", "number": 42, "path": "a.md", "origin": {"mac": "mini", "pane": 7}}
+    args = ms.remote_args(body, None)
+    assert "--origin-mac" in args and "mini" in args
+    assert "--origin-pane" in args and "7" in args
+
+    body = {"kind": "url", "url": "https://x.example", "origin": {"mac": "mini", "pane": 7}}
+    args = ms.remote_args(body, None)
+    assert "--origin-mac" in args and "--origin-pane" in args

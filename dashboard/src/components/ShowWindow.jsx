@@ -135,6 +135,16 @@ export default function ShowWindow({ project, api = window.api.show, initialItem
 
   const isWeb = item?.kind === 'link' && item.web && item.web.state !== 'failed'
   const linkUrl = item?.kind === 'link' ? item.web?.url || item.url : null
+  const focusOrigin = async () => {
+    try {
+      const result = await api.focusOrigin?.()
+      if (!result?.ok) {
+        setNotice(result?.reason || 'Failed to focus origin')
+      }
+    } catch (err) {
+      setNotice(String(err?.message || err))
+    }
+  }
   return (
     <div className="show-root flex h-screen flex-col" data-show-window={project}>
       <header className="show-hud flex items-center gap-3 px-3 py-2">
@@ -143,8 +153,16 @@ export default function ShowWindow({ project, api = window.api.show, initialItem
           <p className="show-label truncate" title={item?.path || item?.url || ''}>{item?.label || ' '}</p>
         </div>
         {item && <span className="show-tag" data-show-tag="">{itemTag(item)}</span>}
+        {item?.origin && (
+          <span className="show-origin-badge" data-show-origin={item.origin.mac} title={`from #${item.origin.pane}`}>
+            #{item.origin.pane}
+          </span>
+        )}
         {linkUrl && (
           <button onClick={() => api.openLink(linkUrl)} className="show-btn" data-show-open-browser="">Open in browser</button>
+        )}
+        {item?.origin?.canFocus && (
+          <button onClick={focusOrigin} className="show-btn" data-show-focus-origin="">Focus</button>
         )}
         {item && (
           <button onClick={() => api.openInDocs()} className="show-btn">Open in Docs</button>

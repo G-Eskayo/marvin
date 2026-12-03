@@ -96,3 +96,31 @@ describe('HistoryStrip', () => {
     expect(renderToStaticMarkup(<HistoryStrip history={history.slice(0, 1)} currentId="h2" onSelect={() => {}} />)).toBe('')
   })
 })
+
+describe('focus origin button', () => {
+  it('shows the button when item has origin with canFocus=true', () => {
+    const item = { kind: 'link', url: 'https://example.com', label: 'example.com', project, origin: { mac: 'mini', pane: 5, canFocus: true } }
+    const html = win(item)
+    expect(html).toContain('data-show-focus-origin')
+    expect(html).toContain('Focus')
+  })
+
+  it('does not show the button when item has no origin', () => {
+    const item = link(null)
+    const html = win(item)
+    expect(html).not.toContain('data-show-focus-origin')
+  })
+
+  it('does not show the button when canFocus=false', () => {
+    const item = { kind: 'link', url: 'https://example.com', label: 'example.com', project, origin: { mac: 'mini', pane: 5, canFocus: false } }
+    const html = win(item)
+    expect(html).not.toContain('data-show-focus-origin')
+  })
+
+  it('shows origin badge when item has origin', () => {
+    const item = { kind: 'link', url: 'https://example.com', label: 'example.com', project, origin: { mac: 'mini', pane: 5, canFocus: true } }
+    const html = win(item)
+    expect(html).toContain('data-show-origin')
+    expect(html).toContain('#5')
+  })
+})

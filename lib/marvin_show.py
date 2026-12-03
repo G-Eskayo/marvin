@@ -424,6 +424,10 @@ def remote_args(body: dict, remote_path: str | None) -> list[str]:
         args += ["--label", body["label"]]
     if body.get("outboxName"):
         args += ["--outbox-name", body["outboxName"]]
+    if body.get("origin"):
+        origin = body["origin"]
+        if isinstance(origin, dict) and origin.get("mac") and isinstance(origin.get("pane"), int):
+            args += ["--origin-mac", str(origin["mac"]), "--origin-pane", str(origin["pane"])]
     if body["kind"] == "file":
         return args + [remote_path]
     if body["kind"] == "pr":
@@ -496,6 +500,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--label", help="the title shown in the window")
     ap.add_argument("--here", action="store_true", help="show it on this Mac, not the one with the most recent input")
     ap.add_argument("--outbox-name", help=argparse.SUPPRESS)  # sent by the other Mac with --here
+    ap.add_argument("--origin-mac", help=argparse.SUPPRESS)  # sent by the other Mac with --here
+    ap.add_argument("--origin-pane", type=int, help=argparse.SUPPRESS)  # sent by the other Mac with --here
     ap.add_argument("--no-launch", action="store_true", help="don't start the dashboard if it isn't running")
     ap.add_argument("--json", action="store_true", help="print the answer as JSON")
     a = ap.parse_args(argv)
@@ -510,6 +516,19 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     if a.outbox_name:
         body["outboxName"] = a.outbox_name
+    origin = None
+    if a.origin_mac and a.origin_pane is not None:
+        origin = {"mac": a.origin_mac, "pane": a.origin_pane}
+    else:
+        try:
+            import sys as sys_
+            sys_.path.insert(0, str(Path(__file__).resolve().parent))
+            from session_work import origin_from_env
+            origin = origin_from_env(os.environ)
+        except Exception:  # noqa: BLE001
+            pass
+    if origin:
+        body["origin"] = origin
     where = "this Mac"
     got = None
     if a.here or os.environ.get("MARVIN_SHOW_HERE") == "1":

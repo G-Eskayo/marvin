@@ -252,6 +252,19 @@ def find_chat(chats: list[dict], directory: Path, repo: str, ticket: int) -> dic
     return max(match, key=lambda c: c.get("seen_at") or 0) if match else None
 
 
+def find_by_id(chat_id: str, chats: list[dict] | None = None) -> dict | None:
+    """Find a chat by its opaque id (from session_work.chat_id), None if not found or the id is malformed."""
+    if not isinstance(chat_id, str) or not chat_id.strip():
+        return None
+    if chats is None:
+        chats = _live_chats()
+    import session_work
+    for c in chats:
+        if isinstance(c, dict) and session_work.chat_id(session_work.chat_key(c)) == chat_id:
+            return c
+    return None
+
+
 def _raise_gui(pid: int) -> None:
     """Bring that WezTerm process forward, onto its Space if it lives on another (best effort)."""
     subprocess.run(["/usr/bin/osascript", "-e", "tell application \"System Events\" to set frontmost of "
@@ -300,11 +313,32 @@ def open_session(ticket: int | None, repo: str = "G-Eskayo/marvin", proposal: st
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("command", choices=["open"])
+    parser.add_argument("command", choices=["open", "focus"])
     parser.add_argument("--ticket", type=int)
     parser.add_argument("--repo", default="G-Eskayo/marvin")
     parser.add_argument("--proposal")
+    parser.add_argument("--id", help="chat id (used with focus command)")
     args = parser.parse_args(argv)
+
+    if args.command == "focus":
+        try:
+            if not args.id:
+                print(json.dumps({"ok": False, "reason": "focus needs --id <chat-id>"}))
+                return 1
+            chat = find_by_id(args.id)
+            if not chat:
+                print(json.dumps({"ok": False, "reason": "that chat is not open on this Mac"}))
+                return 1
+            focus_chat(chat)
+            print(json.dumps({"ok": True}))
+            return 0
+        except (wezterm_cli.WeztermError, ValueError, KeyError) as exc:
+            print(json.dumps({"ok": False, "reason": str(exc)[:200]}))
+            return 1
+        except Exception as exc:  # noqa: BLE001
+            print(json.dumps({"ok": False, "reason": f"focus error: {str(exc)[:200]}"}))
+            return 1
+
     try:
         directory, chat = _open(args.ticket, args.repo, args.proposal, None, None)
     except (SessionError, subprocess.TimeoutExpired) as exc:

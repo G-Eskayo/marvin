@@ -78,7 +78,7 @@ export function cleanRepoPath(p) {
 //   { kind: 'file', path }                       a local file (absolute)
 //   { kind: 'pr', repo, number?, ref?, path }    a file on a PR branch or a ref (repo-relative)
 //   { kind: 'url', url }                         a web address (shown as a link Gil opens in his browser)
-// plus optional { project, label }. Returns { ok: true, req } or { ok: false, reason }.
+// plus optional { project, label, origin }. Returns { ok: true, req } or { ok: false, reason }.
 export function parseShowRequest(body) {
   const b = body && typeof body === 'object' ? body : {}
   const extra = {}
@@ -88,6 +88,13 @@ export function parseShowRequest(body) {
   }
   if (b.label != null) extra.label = String(b.label).slice(0, 200)
   if (b.outboxName != null) extra.outboxName = String(b.outboxName).slice(0, 300)
+  if (b.origin != null) {
+    const o = b.origin
+    if (o && typeof o === 'object' && typeof o.mac === 'string' && Number.isInteger(o.pane) &&
+        o.pane >= 0 && o.pane <= 2000000) {
+      extra.origin = { mac: String(o.mac).slice(0, 100), pane: o.pane }
+    }
+  }
   if (b.kind === 'file') {
     if (typeof b.path !== 'string' || !path.isAbsolute(b.path)) return { ok: false, reason: 'A file must be named by its absolute path' }
     return { ok: true, req: { kind: 'file', path: b.path, ...extra } }

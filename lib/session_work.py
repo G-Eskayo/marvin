@@ -336,6 +336,14 @@ def _mac() -> str:
         return socket.gethostname().split(".")[0]
 
 
+def origin_from_env(env) -> dict | None:
+    """The show request origin {mac, pane} when called from a person's chat in a WezTerm pane, None otherwise."""
+    pane = str(env.get("WEZTERM_PANE") or "")
+    if not pane.isdigit() or env.get("MARVIN_HELPER_TAB") == "1":
+        return None
+    return {"mac": _mac(), "pane": int(pane)}
+
+
 def chat_from_env(payload: dict, env, proc: Proc | None, mac: str, git, version: str | None = None) -> dict | None:
     """The chat-tab record for this session, None when it isn't a person's chat in a WezTerm pane (no pane, a helper
     tab, a one-off `claude -p`, or no claude process found)."""

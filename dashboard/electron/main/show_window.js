@@ -91,7 +91,9 @@ export function createShowWindows({
   WebContentsView = null, // Electron's; without it a web address is only the link card
   webPartition = SHOW_WEB_PARTITION,
   bounds = null, // show_bounds.js createBoundsStore: the last moved show window's place
-  screenAreas = () => [] // the screens' work areas, so a saved place on an unplugged screen isn't used
+  screenAreas = () => [], // the screens' work areas, so a saved place on an unplugged screen isn't used
+  readChats = () => null, // () => { [mac]: [{ id, pane, ... }] }, for matching origin
+  focusChat = async () => ({}) // (mac, pane) => { ok?, reason? }, for focusing the origin chat
 }) {
   const byProject = new Map() // project id -> { win, item, frameId }
   let past = null // project id -> [{ id, label, kind, at, request }], newest first
@@ -211,9 +213,33 @@ export function createShowWindows({
     if (!parsed.ok) return parsed
     const req = parsed.req
     const ctx = context() || {}
+
+    let originData = null
+    if (req.origin) {
+      try {
+        const chatsList = await readChats?.()
+        if (chatsList && typeof chatsList === 'object' && Array.isArray(chatsList.macs)) {
+          const thisMac = chatsList.macs.find((m) => m.here && m.status === 'ok')
+          if (thisMac && Array.isArray(thisMac.chats)) {
+            const chat = thisMac.chats.find((c) => c.mac === req.origin.mac && c.pane === req.origin.pane)
+            if (chat && chat.canFocus) {
+              originData = { mac: req.origin.mac, pane: req.origin.pane, canFocus: true }
+            }
+          }
+        }
+      } catch {
+        // readChats failed or is unavailable; origin remains null
+      }
+    }
+
+    const makeItem = (item) => {
+      if (originData) item.origin = originData
+      return item
+    }
+
     if (req.kind === 'url') {
       const project = projectFor(req, ctx)
-      return { ok: true, item: { kind: 'link', url: req.url, label: req.label || req.url, project } }
+      return { ok: true, item: makeItem({ kind: 'link', url: req.url, label: req.label || req.url, project }) }
     }
     if (req.kind === 'file') {
       const c = checkPath(req.path, { roots: roots() })
@@ -221,7 +247,7 @@ export function createShowWindows({
       const project = projectFor(req, { ...ctx, real: c.real })
       const label = req.label || path.basename(c.real)
       const kind = viewKind(c.real)
-      return { ok: true, item: { kind, label, path: c.real, size: c.size, project, read: { local: c.real } } }
+      return { ok: true, item: makeItem({ kind, label, path: c.real, size: c.size, project, read: { local: c.real } }) }
     }
     // A PR file: read at the PR's head commit (or the named branch), from the local clone or GitHub.
     if (!source) return { ok: false, reason: 'PR files can\'t be read on this Mac' }
@@ -235,7 +261,7 @@ export function createShowWindows({
     if (!first.ok) return { ok: false, reason: first.reason || 'not found on the branch' }
     const project = projectFor(req, ctx)
     const label = req.label || `${path.posix.basename(req.path)}${req.number ? ` · PR #${req.number}` : ''}`
-    return { ok: true, item: { kind: viewKind(req.path), label, path: req.path, size: first.body.length, project, pr: { repo: req.repo, number: req.number, ref: target.ref }, read: { target, file: req.path, first } } }
+    return { ok: true, item: makeItem({ kind: viewKind(req.path), label, path: req.path, size: first.body.length, project, pr: { repo: req.repo, number: req.number, ref: target.ref }, read: { target, file: req.path, first } }) }
   }
 
   function makeWindow(project) {
@@ -431,5 +457,11 @@ export function createShowWindows({
     return f.kind === 'image' ? { ok: true, dataUrl: f.dataUrl } : no(f.reason || 'not an image')
   }
 
-  return { show, select, current, read, image, itemOf, setWebBounds, handle, _byProject: byProject, _frames: frames }
+  async function focusOrigin(webContents) {
+    const item = itemOf(webContents)
+    if (!item?.origin?.canFocus) return { ok: false, reason: 'Origin chat is not reachable' }
+    return focusChat?.(item.origin.mac, item.origin.pane) || { ok: false, reason: 'Chat focus not available' }
+  }
+
+  return { show, select, current, read, image, itemOf, setWebBounds, handle, focusOrigin, _byProject: byProject, _frames: frames }
 }

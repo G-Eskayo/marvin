@@ -522,3 +522,96 @@ describe('a new window opens where the last one was moved', () => {
     expect(bounds.save).not.toHaveBeenCalled()
   })
 })
+
+describe('origin (show jump-back)', () => {
+  it('attaches origin when readChats finds a matching chat on this Mac', async () => {
+    const a = put('agents/a.md', 'A')
+    const readChats = vi.fn(async () => ({
+      macs: [
+        { here: true, status: 'ok', chats: [{ id: 'chat-1', mac: 'mini', pane: 5, canFocus: true }] }
+      ]
+    }))
+    const { sw } = make({ readChats })
+    const result = await sw.show({ kind: 'file', path: a, origin: { mac: 'mini', pane: 5 } })
+    expect(result.ok).toBe(true)
+    const item = sw._byProject.get('marvin').item
+    expect(item.origin).toEqual({ mac: 'mini', pane: 5, canFocus: true })
+  })
+
+  it('does not attach origin when the chat cannot be focused', async () => {
+    const a = put('agents/a.md', 'A')
+    const readChats = vi.fn(async () => ({
+      macs: [
+        { here: true, status: 'ok', chats: [{ id: 'chat-1', mac: 'mini', pane: 5, canFocus: false }] }
+      ]
+    }))
+    const { sw } = make({ readChats })
+    await sw.show({ kind: 'file', path: a, origin: { mac: 'mini', pane: 5 } })
+    const item = sw._byProject.get('marvin').item
+    expect(item.origin).toBeUndefined()
+  })
+
+  it('does not attach origin when readChats fails', async () => {
+    const a = put('agents/a.md', 'A')
+    const readChats = vi.fn(async () => { throw new Error('readChats failed') })
+    const { sw } = make({ readChats })
+    await sw.show({ kind: 'file', path: a, origin: { mac: 'mini', pane: 5 } })
+    const item = sw._byProject.get('marvin').item
+    expect(item.origin).toBeUndefined()
+  })
+
+  it('does not attach origin when this Mac is not ready (here=false)', async () => {
+    const a = put('agents/a.md', 'A')
+    const readChats = vi.fn(async () => ({
+      macs: [
+        { here: false, status: 'ok', chats: [{ id: 'chat-1', mac: 'mini', pane: 5, canFocus: true }] }
+      ]
+    }))
+    const { sw } = make({ readChats })
+    await sw.show({ kind: 'file', path: a, origin: { mac: 'mini', pane: 5 } })
+    const item = sw._byProject.get('marvin').item
+    expect(item.origin).toBeUndefined()
+  })
+
+  it('does not attach origin when the pane is not found', async () => {
+    const a = put('agents/a.md', 'A')
+    const readChats = vi.fn(async () => ({
+      macs: [
+        { here: true, status: 'ok', chats: [{ id: 'chat-1', mac: 'mini', pane: 5, canFocus: true }] }
+      ]
+    }))
+    const { sw } = make({ readChats })
+    await sw.show({ kind: 'file', path: a, origin: { mac: 'mini', pane: 9 } })
+    const item = sw._byProject.get('marvin').item
+    expect(item.origin).toBeUndefined()
+  })
+
+  it('does not attach origin when the mac does not match (cross-Mac relay bug)', async () => {
+    const a = put('agents/a.md', 'A')
+    const readChats = vi.fn(async () => ({
+      macs: [
+        { here: true, status: 'ok', chats: [
+          { id: 'chat-1', mac: 'mini', pane: 5, canFocus: true }
+        ] }
+      ]
+    }))
+    const { sw } = make({ readChats })
+    // Request for pane 5 on 'laptop', but we're on 'mini': should not attach origin even though pane 5 exists locally
+    await sw.show({ kind: 'file', path: a, origin: { mac: 'laptop', pane: 5 } })
+    const item = sw._byProject.get('marvin').item
+    expect(item.origin).toBeUndefined()
+  })
+
+  it('handles pane 0 correctly (not treated as falsy)', async () => {
+    const a = put('agents/a.md', 'A')
+    const readChats = vi.fn(async () => ({
+      macs: [
+        { here: true, status: 'ok', chats: [{ id: 'chat-0', mac: 'mini', pane: 0, canFocus: true }] }
+      ]
+    }))
+    const { sw } = make({ readChats })
+    await sw.show({ kind: 'file', path: a, origin: { mac: 'mini', pane: 0 } })
+    const item = sw._byProject.get('marvin').item
+    expect(item.origin).toEqual({ mac: 'mini', pane: 0, canFocus: true })
+  })
+})

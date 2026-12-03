@@ -158,3 +158,67 @@ describe('sending into a chat (marvin#1067)', async () => {
     expect((await send(MAIN, { id: ID, text: 'x' })).ok).toBe(false)
   })
 })
+
+describe('focus a chat by id', () => {
+  const fakeRun = (stdout = '', err = null) => (py, args, opts, cb) => {
+    setImmediate(() => cb(err, stdout))
+  }
+
+  it('focuses a chat on this Mac with matching mac and pane', async () => {
+    const readChats = async () => ({
+      macs: [
+        { here: true, mac: 'mini', status: 'ok', chats: [{ id: '12345678', pane: 5, canFocus: true }] }
+      ]
+    })
+    const focus = require('../electron/main/chat_tabs.js').createChatFocuser({ readChats, run: fakeRun('{"ok": true}') })
+    expect((await focus('mini', 5)).ok).toBe(true)
+  })
+
+  it('refuses when the requested mac does not match this Mac', async () => {
+    const readChats = async () => ({
+      macs: [
+        { here: true, mac: 'mini', status: 'ok', chats: [{ id: '12345678', pane: 5, canFocus: true }] }
+      ]
+    })
+    const focus = require('../electron/main/chat_tabs.js').createChatFocuser({ readChats, run: fakeRun('{"ok": true}') })
+    const result = await focus('macbook-pro', 5)
+    expect(result.ok).toBe(false)
+    expect(result.reason).toContain('not on this Mac')
+  })
+
+  it('refuses when the pane is not found', async () => {
+    const readChats = async () => ({
+      macs: [
+        { here: true, mac: 'mini', status: 'ok', chats: [{ id: '12345678', pane: 5, canFocus: true }] }
+      ]
+    })
+    const focus = require('../electron/main/chat_tabs.js').createChatFocuser({ readChats, run: fakeRun('{"ok": true}') })
+    const result = await focus('mini', 9)
+    expect(result.ok).toBe(false)
+    expect(result.reason).toContain('reachable')
+  })
+
+  it('refuses when the chat cannot be focused', async () => {
+    const readChats = async () => ({
+      macs: [
+        { here: true, mac: 'mini', status: 'ok', chats: [{ id: '12345678', pane: 5, canFocus: false }] }
+      ]
+    })
+    const focus = require('../electron/main/chat_tabs.js').createChatFocuser({ readChats, run: fakeRun('{"ok": true}') })
+    const result = await focus('mini', 5)
+    expect(result.ok).toBe(false)
+    expect(result.reason).toContain('can\'t be focused')
+  })
+
+  it('refuses when this Mac is not ready', async () => {
+    const readChats = async () => ({
+      macs: [
+        { here: true, mac: 'mini', status: 'error', chats: [] }
+      ]
+    })
+    const focus = require('../electron/main/chat_tabs.js').createChatFocuser({ readChats, run: fakeRun('{"ok": true}') })
+    const result = await focus('mini', 5)
+    expect(result.ok).toBe(false)
+    expect(result.reason).toContain('not ready')
+  })
+})

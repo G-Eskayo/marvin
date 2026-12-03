@@ -155,3 +155,27 @@ describe('viewKind', () => {
     expect(viewKind('a.pdf')).toBe('pdf')
   })
 })
+
+describe('parseShowRequest: origin tracking', () => {
+  it('accepts origin {mac, pane} and stores it', () => {
+    const result = parseShowRequest({ kind: 'file', path: '/Users/t/a.png', origin: { mac: 'mini', pane: 5 } })
+    expect(result.req.origin).toEqual({ mac: 'mini', pane: 5 })
+  })
+
+  it('validates origin pane is a valid integer (truncates mac to 100 chars)', () => {
+    expect(parseShowRequest({ kind: 'file', path: '/Users/t/a.png', origin: { mac: 'mini', pane: -1 } }).req.origin).toBeUndefined()
+    expect(parseShowRequest({ kind: 'file', path: '/Users/t/a.png', origin: { mac: 'mini', pane: 'five' } }).req.origin).toBeUndefined()
+    expect(parseShowRequest({ kind: 'file', path: '/Users/t/a.png', origin: { mac: 'mini', pane: 2000001 } }).req.origin).toBeUndefined()
+    expect(parseShowRequest({ kind: 'file', path: '/Users/t/a.png', origin: { mac: 'mini' } }).req.origin).toBeUndefined()
+  })
+
+  it('truncates mac to 100 chars', () => {
+    const result = parseShowRequest({ kind: 'file', path: '/Users/t/a.png', origin: { mac: 'x'.repeat(150), pane: 5 } })
+    expect(result.req.origin).toEqual({ mac: 'x'.repeat(100), pane: 5 })
+  })
+
+  it('works with PR and URL kinds', () => {
+    expect(parseShowRequest({ kind: 'pr', repo: 'o/r', number: 42, path: 'a.md', origin: { mac: 'mini', pane: 7 } }).req.origin).toEqual({ mac: 'mini', pane: 7 })
+    expect(parseShowRequest({ kind: 'url', url: 'https://x.example', origin: { mac: 'mini', pane: 7 } }).req.origin).toEqual({ mac: 'mini', pane: 7 })
+  })
+})

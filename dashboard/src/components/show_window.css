@@ -20,6 +20,8 @@
 .show-label { font: 14px/1.4 var(--mono); color: var(--amber); }
 .show-tag { font: 600 10px/1 var(--display); letter-spacing: 2px; text-transform: uppercase; color: var(--dim);
   border: 1px solid var(--line); border-radius: 2px; padding: 3px 6px; white-space: nowrap; }
+.show-origin-badge { font: 600 10px/1 var(--display); letter-spacing: 1.5px; text-transform: uppercase; color: var(--dim);
+  border: 1px solid var(--line); border-radius: 2px; padding: 3px 6px; white-space: nowrap; }
 .show-btn { font: 11px/1 var(--mono); letter-spacing: 1px; text-transform: uppercase; color: var(--amber);
   border: 1px solid var(--line); border-radius: 2px; padding: 6px 9px; background: transparent; white-space: nowrap;
   transition: color .15s, border-color .15s, box-shadow .15s; cursor: pointer; }

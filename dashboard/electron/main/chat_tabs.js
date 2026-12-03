@@ -146,3 +146,30 @@ export function createChatSender({ isMainWindow, readChats, run = execFile } = {
     })
   }
 }
+
+// Focusing a chat by id (marvin#1067, show origin origin jump-back): only the main dashboard window may ask, only
+// for a chat on this Mac the list says can focus.
+const MARVIN_SESSION = path.join(homedir(), '.agents', 'bin', 'marvin-session')
+
+export function createChatFocuser({ readChats, run = execFile } = {}) {
+  return async function focusChat(mac, pane) {
+    const { macs } = await readChats()
+    const thisMac = macs.find((m) => m.here && m.status === 'ok')
+    if (!thisMac) return { ok: false, reason: 'this Mac is not ready' }
+    if (thisMac.mac !== mac) return { ok: false, reason: 'that chat is not on this Mac' }
+    const chat = thisMac.chats.find((c) => c.pane === pane)
+    if (!chat) return { ok: false, reason: 'that chat isn\'t reachable on this Mac' }
+    if (!chat.canFocus) return { ok: false, reason: 'that chat can\'t be focused right now' }
+    return new Promise((resolve) => {
+      run(PY, [MARVIN_SESSION, 'focus', '--id', chat.id || ''], { timeout: 5000, maxBuffer: 64 * 1024 }, (err, stdout) => {
+        if (err) return resolve({ ok: false, reason: String(err?.message || 'focus failed').slice(0, 200) })
+        try {
+          const result = JSON.parse(String(stdout).trim().split('\n').pop())
+          resolve(result?.ok ? { ok: true } : { ok: false, reason: result?.reason || 'focus failed' })
+        } catch {
+          resolve({ ok: false, reason: 'focus response not understood' })
+        }
+      })
+    })
+  }
+}
