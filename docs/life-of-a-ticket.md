@@ -98,8 +98,16 @@ Each step answers four questions: **What happens? Who does it? How long? What ca
 ### 5 · Scan + claim 🟢
 
 - **What happens:** every hour the **Mac mini** looks for tickets that are ready, unclaimed, unblocked and not already
-  done. It takes the most important one and labels it `claimed:mac-mini-1`, so no one else takes it. It also runs
-  sooner, right after a merge.
+  done. It picks the next ticket using this order (ADR 0086):
+  1. **Main-red**: fixes for broken main (every merge hangs on these)
+  2. **Owner decisions**: tickets your answer is waiting on (merge queue waits for them)
+  3. **Finishing work**: tickets already in progress (review-findings, needs-reengagement, findings-pending) — these come before new work at the same priority
+  4. Within each tier: by priority label, then bugs before features, then urgency score, then age
+  
+  It labels the chosen ticket `claimed:mac-mini-1`, so no one else takes it. It also runs sooner, right after a merge.
+- **WIP cap:** No more than **5** finishing tickets can be in progress at once. When the limit is reached, only
+  main-red, owner-decisions, and bugs are dispatched; new work waits. This keeps the pipeline from getting stuck with
+  too much incomplete work.
 - **Parallel work:** up to **3 at once**, 2 on the mini and 1 on the laptop. It holds back if disk drops under 15 GB or
   GitHub's hourly allowance under 20%.
 - **What can go wrong:**
@@ -107,6 +115,8 @@ Each step answers four questions: **What happens? Who does it? How long? What ca
     stale-claims agent can release them, but it's propose-only.
   - **"Already done" false matches.** A docs commit that only *mentioned* #213 and #259 made them look finished.
     Fixed tonight: a commit now counts only if it *claims* the ticket.
+  - 🟡 **Stale specs.** A ticket not touched in 30+ days may be superseded by newer work. Before dispatching, a Judge
+    checks (ADR 0086); if superseded, it's handed to you for review. If not, it proceeds to build.
 
 ### 6 · Build 🟢
 

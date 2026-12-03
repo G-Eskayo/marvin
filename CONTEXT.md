@@ -2221,3 +2221,14 @@ machine), power cycle once a smart plug is listed in `config/peer_care.json` und
    ~/.agents/bin/marvin-peer-unlock-setup <peer> <user>@<lan-ip>`). It installs the unlock script, adds
    a sudoers rule, and stores the peer's FileVault password in the System keychain. The locked fix then has what it
    needs to send the unlock command.
+
+## Ticket dispatch: finishing tier and WIP cap (ADR 0086, 2026-12-03)
+
+The ticket pipeline prioritizes completing in-progress work over starting new work, with a cap on how much work can be finishing at once.
+
+- **Finishing tier**: Tickets already invested in (open to review, sent back for rework, or pending findings review) are ordered ahead of new work at the same priority. Three states:
+  - **Review-findings**: work complete, findings on ticket, branch open for review
+  - **Needs-reengagement**: sent back for a rebuild on current main
+  - **Findings-pending**: findings submitted, PR draft stage
+- **WIP cap**: An upper limit (default 5) on how many finishing tickets can be in progress at once. When exceeded, only critical work is dispatched: main-red (merge-blocking), owner-decisions (merge-queue waits on them), bugs (ADR 0054 tier), and finishing tickets themselves (exempt by definition). New work waits until some finishing tickets complete.
+- **Stale spec check**: before dispatching a ticket whose spec hasn't been updated in 30+ days, a Judge (Haiku, no tools) checks whether a newer ticket has superseded its goal. A superseded verdict hands the ticket to a person; a stale spec that isn't superseded proceeds to dispatch.

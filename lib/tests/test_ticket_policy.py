@@ -477,3 +477,32 @@ def test_automated_comment_kinds():
     assert pol.automated_comment(f"anything\n{pol.HANDOFF_MARKER}") == "handoff"
     for person in ("try again", "", None, 7, f"I disagree with: {pol.SENT_BACK_MARKER}", "PR #3 looks fine to me"):
         assert pol.automated_comment(person) is None, person
+
+
+# ── finishing tier (ADR 0086) ──
+
+def test_finishing_kind_returns_review_findings_only_when_open_branch():
+    assert tp.finishing_kind(issue(labels=["review-findings"]), has_open_branch=True) == "review-findings"
+    assert tp.finishing_kind(issue(labels=["review-findings"]), has_open_branch=False) is None
+
+
+def test_finishing_kind_returns_needs_reengagement_always():
+    assert tp.finishing_kind(issue(labels=["needs-reengagement"]), has_open_branch=True) == "needs-reengagement"
+    assert tp.finishing_kind(issue(labels=["needs-reengagement"]), has_open_branch=False) == "needs-reengagement"
+
+
+def test_finishing_kind_returns_findings_pending_always():
+    assert tp.finishing_kind(issue(labels=[tp.FINDINGS_PENDING_LABEL]), has_open_branch=True) == tp.FINDINGS_PENDING_LABEL
+    assert tp.finishing_kind(issue(labels=[tp.FINDINGS_PENDING_LABEL]), has_open_branch=False) == tp.FINDINGS_PENDING_LABEL
+
+
+def test_finishing_kind_prefers_review_findings_when_multiple_labels():
+    t = issue(labels=["review-findings", "needs-reengagement"])
+    assert tp.finishing_kind(t, has_open_branch=True) == "review-findings"
+    t = issue(labels=["review-findings", tp.FINDINGS_PENDING_LABEL])
+    assert tp.finishing_kind(t, has_open_branch=True) == "review-findings"
+
+
+def test_finishing_kind_returns_none_for_no_finishing_labels():
+    assert tp.finishing_kind(issue(labels=["ready-for-agent"]), has_open_branch=True) is None
+    assert tp.finishing_kind(issue(labels=[]), has_open_branch=True) is None

@@ -333,8 +333,10 @@ def _default_comment_on_ticket(ticket_ref: str, pr_url: str) -> None:
     )
     # A reworked ticket was tagged needs-reengagement when it was sent back; it has a fresh PR now, so the
     # board should stop calling it "sent back". Best effort: the label may not be there.
+    import ticket_policy  # noqa: E402
     subprocess.run(["gh", "issue", "edit", issue_number, *(["--repo", repo] if repo else []),
-                    "--remove-label", "needs-reengagement"], capture_output=True)
+                    "--remove-label", "needs-reengagement",
+                    "--remove-label", ticket_policy.FINDINGS_PENDING_LABEL], capture_output=True)
 
 
 def _post_fit_check(ticket_ref: str, worktree_path, pr_url: str) -> None:

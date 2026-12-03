@@ -44,9 +44,19 @@ def test_invalid_values_fall_back_field_by_field_not_wholesale(tmp_path):
 def test_validate_names_each_problem_and_save_refuses_invalid(tmp_path):
     assert dc.validate({**ON, "max_total": 0})[1] == ["max_total must be a whole number from 1 to 8"]
     assert dc.validate({**ON, "max_per_project": 99})[1] == ["max_per_project must be a whole number from 1 to 8"]
+    assert dc.validate({**ON, "wip_cap": 0})[1] == ["wip_cap must be a whole number from 1 to 8"]
     with pytest.raises(ValueError, match="max_total"):
         dc.save({**ON, "max_total": 0}, tmp_path / "d.json")
     assert not (tmp_path / "d.json").exists()
+
+
+def test_wip_cap_defaults_to_5_and_validates_as_whole_number():
+    assert dc.DEFAULTS["wip_cap"] == 5
+    assert dc.validate({**ON, "wip_cap": 3})[0]["wip_cap"] == 3
+    _, problems = dc.validate({**ON, "wip_cap": -1})
+    assert any("wip_cap" in p for p in problems)
+    _, problems = dc.validate({**ON, "wip_cap": "x"})
+    assert any("wip_cap" in p for p in problems)
 
 
 def test_save_then_load_round_trips(tmp_path):

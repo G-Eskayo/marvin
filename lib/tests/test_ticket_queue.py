@@ -115,3 +115,20 @@ def test_all_duplicate_tickets_across_multiple_identical_repos():
     assert len(q) == 2
     assert [r["number"] for r in q] == [7, 3]  # sorted by score descending
     assert [r["position"] for r in q] == [1, 2]
+
+
+def test_queue_with_finishing_tier_annotations():
+    """Regression: _finishing field should not break queue building (ADR 0086)."""
+    finishing = issue(1, score=5.0, labels=["needs-reengagement"])
+    finishing["_finishing"] = "needs-reengagement"
+    new_work = issue(2, score=3.0)
+    new_work["_finishing"] = None
+
+    q = tq.build_queue(
+        repos=["o/a"],
+        ready=lambda repo: [finishing, new_work],
+        machines=lambda repo: ["m1"])
+
+    # Should build queue successfully with both tickets
+    assert len(q) == 2
+    assert [r["number"] for r in q] == [1, 2]  # finishing comes first (higher score)

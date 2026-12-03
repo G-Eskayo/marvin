@@ -31,6 +31,7 @@ DEFAULTS = {
     "parallel": False,
     "max_total": 2,
     "max_per_project": 1,
+    "wip_cap": 5,
     "machine_slots": {"mac-mini-1": 2, "macbook-pro-1": 1},
     # Extra slots that open only while that machine's API credit is ready (#849): the plan's slots come first.
     "credit_slots": {},
@@ -80,7 +81,7 @@ def validate(raw: dict) -> tuple[dict, list[str]]:
             out["parallel"] = raw["parallel"]
         else:
             problems.append("parallel must be true or false")
-    for key in ("max_total", "max_per_project"):
+    for key in ("max_total", "max_per_project", "wip_cap"):
         if key in raw:
             if _whole(raw[key]):
                 out[key] = raw[key]
