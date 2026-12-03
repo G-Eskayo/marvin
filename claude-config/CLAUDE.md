@@ -16,7 +16,7 @@ Skills at `~/.agents/skills/`. Auto-invoke by reading `SKILL.md` when triggers m
 | `handoff` | **Auto before context switch.** Topic shift, long conversation, unit of work done. Save to `~/.claude/handoffs/`. |
 | `caveman` | "Caveman mode", "less tokens", "be brief", `/caveman` |
 | `write-a-skill` | "Create/write a new skill" |
-| `setup-matt-pocock-skills` | First use in new repo. Activates: triage, to-issues, to-prd. |
+| `setup-matt-pocock-skills` | Manual only (`/setup-matt-pocock-skills`). Suggest on first use in a new repo, before `to-issues`, `to-prd`, `triage`, `diagnose`, `tdd`, `improve-codebase-architecture` or `zoom-out`. |
 | `self-improve` | Pattern worth preserving, explicit `/self-improve` request. Also runs automatically in the background after every handoff (tool-restricted reviewer, no user prompt needed). |
 | `research` | Research topic, investigate claim, evaluate technology or theory |
 | `creative` | Creative work, ideation, "be creative", "surprise me" |
