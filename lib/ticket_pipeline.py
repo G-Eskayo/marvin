@@ -133,27 +133,29 @@ def _rate_deferred(proc) -> bool:
 
 def _open_issues(repo: str = REPO) -> list[dict] | None:
     """Every open ticket in `repo`, in one call (None when GitHub can't be read, with the reason in _UNREADABLE)."""
+    import gh_etag_cache
     waited = 0
+    last_error = None
     for attempt in range(LIST_RETRIES + 1):
-        proc = subprocess.run(
-            ["gh", "issue", "list", "--repo", repo, "--state", "open", "--limit", "1000",
-             "--json", "number,title,labels,createdAt,updatedAt,body"],
-            capture_output=True, text=True, timeout=30,
-        )
-        if proc.returncode == 0:
+        try:
+            issues = gh_etag_cache.cached_issue_list(repo, state="open", limit=1000)
             _UNREADABLE.pop(repo, None)
-            return json.loads(proc.stdout)
-        if not _rate_deferred(proc) or attempt == LIST_RETRIES:
-            break
-        pause = min(LIST_WAIT_S * (attempt + 1), LIST_WAIT_CAP_S - waited)
-        if pause <= 0:
-            break
-        print(f"{LOG_PREFIX} {repo}: GitHub paused (rate limit), waiting {pause}s to read its tickets", file=sys.stderr)
-        time.sleep(pause)
-        waited += pause
-    why = (proc.stderr or "").strip().splitlines()[-1:] or [f"exit {proc.returncode}"]
-    _UNREADABLE[repo] = why[0][:200]
-    print(f"{LOG_PREFIX} gh issue list failed: {proc.stderr[:300]}", file=sys.stderr)
+            return issues
+        except RuntimeError as e:
+            last_error = str(e)
+            # Check if this is a rate limit error (would warrant a retry)
+            is_rate_limit = "rate limit" in last_error.lower()
+            if not is_rate_limit or attempt == LIST_RETRIES:
+                break
+            pause = min(LIST_WAIT_S * (attempt + 1), LIST_WAIT_CAP_S - waited)
+            if pause <= 0:
+                break
+            print(f"{LOG_PREFIX} {repo}: GitHub paused (rate limit), waiting {pause}s to read its tickets", file=sys.stderr)
+            time.sleep(pause)
+            waited += pause
+    why = last_error or "unknown error"
+    _UNREADABLE[repo] = why[:200]
+    print(f"{LOG_PREFIX} gh issue list failed: {why[:300]}", file=sys.stderr)
     return None
 
 

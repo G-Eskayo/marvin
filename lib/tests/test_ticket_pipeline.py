@@ -60,33 +60,26 @@ def _issue(number, created, labels=(), title="a ticket", body=""):
 
 
 def test_unclaimed_ready_tickets_filters_out_claimed(monkeypatch):
-    import json
     issues = [
         _issue(1, "2026-01-01T00:00:00Z", labels=["ready-for-agent", "claimed:mac-mini"]),
         _issue(2, "2026-01-02T00:00:00Z", labels=["ready-for-agent"]),
     ]
-    monkeypatch.setattr(tp.subprocess, "run", lambda *a, **kw: SimpleNamespace(
-        returncode=0, stdout=json.dumps(issues), stderr=""))
-    result = tp._unclaimed_ready_tickets()
+    result = tp._unclaimed_ready_tickets(issues=issues)
     assert [i["number"] for i in result] == [2]
 
 
 def test_unclaimed_ready_tickets_sorted_oldest_first(monkeypatch):
-    import json
     issues = [
         _issue(5, "2026-03-01T00:00:00Z", labels=["ready-for-agent"]),
         _issue(3, "2026-01-01T00:00:00Z", labels=["ready-for-agent"]),
         _issue(4, "2026-02-01T00:00:00Z", labels=["ready-for-agent"]),
     ]
-    monkeypatch.setattr(tp.subprocess, "run", lambda *a, **kw: SimpleNamespace(
-        returncode=0, stdout=json.dumps(issues), stderr=""))
-    result = tp._unclaimed_ready_tickets()
+    result = tp._unclaimed_ready_tickets(issues=issues)
     assert [i["number"] for i in result] == [3, 4, 5]
 
 
 def test_unclaimed_ready_tickets_returns_empty_on_gh_failure(monkeypatch):
-    monkeypatch.setattr(tp.subprocess, "run", lambda *a, **kw: SimpleNamespace(
-        returncode=1, stdout="", stderr="not authenticated"))
+    monkeypatch.setattr(tp, "_open_issues", lambda *a, **kw: None)
     assert tp._unclaimed_ready_tickets() == []
 
 
@@ -96,10 +89,8 @@ def test_label_for_device():
 
 
 def test_main_dry_run_does_not_claim_or_dispatch(monkeypatch, capsys):
-    import json
     issues = [_issue(20, "2026-01-01T00:00:00Z", labels=["ready-for-agent"])]
-    monkeypatch.setattr(tp.subprocess, "run", lambda *a, **kw: SimpleNamespace(
-        returncode=0, stdout=json.dumps(issues), stderr=""))
+    monkeypatch.setattr(tp, "_unclaimed_ready_tickets", lambda: issues)
     monkeypatch.setattr(tp, "select_machine", lambda target=None, **_: ("mac-mini-1", {"is_self": True}))
     claim_calls = []
     monkeypatch.setattr(tp, "_claim", lambda n, l, **kw: claim_calls.append((n, l)) or True)
@@ -262,8 +253,7 @@ def test_onboarding_refresh_failure_does_not_abort_scan(monkeypatch):
 # ── what the dispatcher will and will not pick ──────────────────────────────
 
 def _fake_gh(monkeypatch, issues):
-    import json
-    monkeypatch.setattr(tp.subprocess, "run", lambda *a, **kw: SimpleNamespace(returncode=0, stdout=json.dumps(issues), stderr=""))
+    monkeypatch.setattr(tp, "_open_issues", lambda *a, **kw: issues)
 
 
 def test_a_ticket_with_an_open_blocker_is_not_dispatched(monkeypatch):
@@ -595,12 +585,10 @@ def test_the_process_check_looks_for_run_ticket_and_treats_an_error_as_busy(monk
 
 
 def test_unclaimed_ready_skips_tickets_that_already_have_work(monkeypatch):
-    import json
     issues = [_issue(1, "2026-01-01T00:00:00Z", labels=["ready-for-agent"]),
               _issue(2, "2026-01-02T00:00:00Z", labels=["ready-for-agent"]),
               _issue(3, "2026-01-03T00:00:00Z", labels=["ready-for-agent"])]
-    monkeypatch.setattr(tp.subprocess, "run", lambda *a, **kw: SimpleNamespace(
-        returncode=0, stdout=json.dumps(issues), stderr=""))
+    monkeypatch.setattr(tp, "_open_issues", lambda *a, **kw: issues)
     monkeypatch.setattr(tp, "_evidence_facts", lambda repo: {
         "prs": [{"number": 9, "body": "Closes #1", "headRefName": "x"}], "branches": [], "rescue": [],
         "commits": [("abc", "Add thing (issue #2)")]})
@@ -608,18 +596,14 @@ def test_unclaimed_ready_skips_tickets_that_already_have_work(monkeypatch):
 
 
 def test_unclaimed_ready_still_dispatches_when_evidence_unreadable(monkeypatch):
-    import json
     issues = [_issue(1, "2026-01-01T00:00:00Z", labels=["ready-for-agent"])]
-    monkeypatch.setattr(tp.subprocess, "run", lambda *a, **kw: SimpleNamespace(
-        returncode=0, stdout=json.dumps(issues), stderr=""))
+    monkeypatch.setattr(tp, "_open_issues", lambda *a, **kw: issues)
     monkeypatch.setattr(tp, "_evidence_facts", lambda repo: None)
     assert [i["number"] for i in tp._unclaimed_ready_tickets()] == [1]
 
 
 def _stub_issues(monkeypatch, issues):
-    import json
-    monkeypatch.setattr(tp.subprocess, "run", lambda *a, **kw: SimpleNamespace(
-        returncode=0, stdout=json.dumps(issues), stderr=""))
+    monkeypatch.setattr(tp, "_open_issues", lambda *a, **kw: issues)
 
 
 PR_FACTS = {"prs": [{"number": 30, "body": "Closes #7", "headRefName": "pipeline/x-7"}],
@@ -896,31 +880,24 @@ def _ready(number, created, labels=()):
 
 
 def test_a_newer_ticket_on_a_hard_deadline_project_is_picked_before_older_plain_work(monkeypatch):
-    import json
     issues = [_ready(1, "2026-09-20T00:00:00Z"), _ready(2, "2026-10-05T00:00:00Z")]
-    monkeypatch.setattr(tp.subprocess, "run", lambda *a, **kw: SimpleNamespace(
-        returncode=0, stdout=json.dumps(issues), stderr=""))
     monkeypatch.setattr(tp, "_due_for", lambda repo: {"date": "2026-10-25", "hard": True} if repo == "G-Eskayo/captions" else None)
-    plain = tp._unclaimed_ready_tickets(repo="G-Eskayo/other")
-    deadline = tp._unclaimed_ready_tickets(repo="G-Eskayo/captions")
+    plain = tp._unclaimed_ready_tickets(repo="G-Eskayo/other", issues=issues)
+    deadline = tp._unclaimed_ready_tickets(repo="G-Eskayo/captions", issues=issues)
     candidates = [("G-Eskayo/other", plain[0]), ("G-Eskayo/captions", deadline[-1])]  # its NEWEST ticket
     assert min(candidates, key=lambda c: tp._order_key(c[1]))[0] == "G-Eskayo/captions"
 
 
 def test_a_priority_label_a_person_set_still_wins_over_a_deadline(monkeypatch):
-    import json
     issues = [_ready(1, "2026-10-05T00:00:00Z", labels=("priority:p0",)), _ready(2, "2026-09-01T00:00:00Z")]
-    monkeypatch.setattr(tp.subprocess, "run", lambda *a, **kw: SimpleNamespace(
-        returncode=0, stdout=json.dumps(issues), stderr=""))
+    monkeypatch.setattr(tp, "_open_issues", lambda repo="G-Eskayo/marvin": issues)
     monkeypatch.setattr(tp, "_due_for", lambda repo: {"date": "2026-10-08", "hard": True})
     assert [i["number"] for i in tp._unclaimed_ready_tickets()] == [1, 2]
 
 
 def test_ordering_survives_an_unreadable_deadline_source(monkeypatch):
-    import json
     issues = [_ready(4, "2026-02-01T00:00:00Z"), _ready(3, "2026-01-01T00:00:00Z")]
-    monkeypatch.setattr(tp.subprocess, "run", lambda *a, **kw: SimpleNamespace(
-        returncode=0, stdout=json.dumps(issues), stderr=""))
+    monkeypatch.setattr(tp, "_open_issues", lambda repo="G-Eskayo/marvin": issues)
     def boom(repo):
         raise OSError("catalog unreadable")
     monkeypatch.setattr(tp, "_due_for", boom)
@@ -2389,3 +2366,112 @@ def test_the_scan_retries_queued_box_settles_and_says_what_happened(monkeypatch,
         assert tp._retry_box_settles() == "another scan is retrying them"
     monkeypatch.setattr(bb, "retry_pending_settles", lambda: 1 / 0)
     assert tp._retry_box_settles().startswith("skipped")
+
+
+# --- _open_issues with gh_etag_cache integration ---
+
+def test_open_issues_calls_cached_issue_list(monkeypatch, tmp_path):
+    """_open_issues uses gh_etag_cache.cached_issue_list."""
+    import gh_etag_cache
+
+    monkeypatch.setattr(gh_etag_cache, "CACHE_DIR", tmp_path / "cache")
+
+    called = []
+    def mock_list(repo, *, state, limit):
+        called.append((repo, state, limit))
+        return [{"number": 1, "title": "issue 1", "createdAt": "2026-10-01T00:00:00Z"}]
+
+    monkeypatch.setattr(gh_etag_cache, "cached_issue_list", mock_list)
+
+    result = tp._open_issues(repo="o/test")
+
+    assert called == [("o/test", "open", 1000)]
+    assert result == [{"number": 1, "title": "issue 1", "createdAt": "2026-10-01T00:00:00Z"}]
+    assert "o/test" not in tp._UNREADABLE
+
+
+def test_open_issues_records_unreadable_on_error(monkeypatch, tmp_path):
+    """_open_issues records repo in _UNREADABLE on failure."""
+    import gh_etag_cache
+
+    monkeypatch.setattr(gh_etag_cache, "CACHE_DIR", tmp_path / "cache")
+    tp._UNREADABLE.clear()
+
+    def mock_list(repo, *, state, limit):
+        raise RuntimeError("test error")
+
+    monkeypatch.setattr(gh_etag_cache, "cached_issue_list", mock_list)
+
+    result = tp._open_issues(repo="o/test")
+
+    assert result is None
+    assert "o/test" in tp._UNREADABLE
+    assert "test error" in tp._UNREADABLE["o/test"]
+
+
+def test_open_issues_retries_on_rate_limit(monkeypatch, tmp_path):
+    """_open_issues retries on rate limit error."""
+    import gh_etag_cache
+
+    monkeypatch.setattr(gh_etag_cache, "CACHE_DIR", tmp_path / "cache")
+    tp._UNREADABLE.clear()
+
+    attempts = []
+    def mock_list(repo, *, state, limit):
+        attempts.append(1)
+        if len(attempts) < 2:
+            raise RuntimeError("rate limit exceeded")
+        return [{"number": 1}]
+
+    monkeypatch.setattr(gh_etag_cache, "cached_issue_list", mock_list)
+    # Mock time.sleep to avoid waiting in tests
+    monkeypatch.setattr(time, "sleep", lambda s: None)
+
+    result = tp._open_issues(repo="o/test")
+
+    assert len(attempts) == 2  # First attempt failed, second succeeded
+    assert result == [{"number": 1}]
+    assert "o/test" not in tp._UNREADABLE
+
+
+def test_open_issues_gives_up_after_retries(monkeypatch, tmp_path):
+    """_open_issues stops retrying after LIST_RETRIES attempts."""
+    import gh_etag_cache
+
+    monkeypatch.setattr(gh_etag_cache, "CACHE_DIR", tmp_path / "cache")
+    tp._UNREADABLE.clear()
+
+    attempts = []
+    def mock_list(repo, *, state, limit):
+        attempts.append(1)
+        raise RuntimeError("rate limit exceeded")
+
+    monkeypatch.setattr(gh_etag_cache, "cached_issue_list", mock_list)
+    monkeypatch.setattr(time, "sleep", lambda s: None)
+
+    result = tp._open_issues(repo="o/test")
+
+    # Should retry LIST_RETRIES + 1 times total (0, 1, 2)
+    assert len(attempts) == tp.LIST_RETRIES + 1
+    assert result is None
+    assert "o/test" in tp._UNREADABLE
+
+
+def test_open_issues_clears_unreadable_on_success(monkeypatch, tmp_path):
+    """_open_issues removes repo from _UNREADABLE on success."""
+    import gh_etag_cache
+
+    monkeypatch.setattr(gh_etag_cache, "CACHE_DIR", tmp_path / "cache")
+
+    # Pre-populate _UNREADABLE
+    tp._UNREADABLE["o/test"] = "previous error"
+
+    def mock_list(repo, *, state, limit):
+        return [{"number": 1}]
+
+    monkeypatch.setattr(gh_etag_cache, "cached_issue_list", mock_list)
+
+    result = tp._open_issues(repo="o/test")
+
+    assert result == [{"number": 1}]
+    assert "o/test" not in tp._UNREADABLE

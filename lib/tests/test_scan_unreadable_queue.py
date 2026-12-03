@@ -4,61 +4,68 @@
 every caller for 60 s, the scan's `gh issue list` calls were deferred (exit 75) and the scan logged "no unclaimed
 ready-for-agent tickets" with about 20 ready."""
 from __future__ import annotations
-import subprocess
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import ticket_pipeline as tp  # noqa: E402
-
-DEFERRED = subprocess.CompletedProcess([], 75, "", "gh-gate: API rate limit: background call deferred, cooldown until 09:29 (burst)\n")
-OK = subprocess.CompletedProcess([], 0, '[{"number": 1, "title": "t", "labels": []}]', "")
-BROKEN = subprocess.CompletedProcess([], 1, "", "HTTP 502: Bad Gateway\n")
-
-
-def _runner(results):
-    calls = []
-
-    def run(cmd, **kw):
-        calls.append(cmd)
-        return results.pop(0)
-    return run, calls
+import gh_etag_cache  # noqa: E402
 
 
 def test_a_deferred_list_waits_out_the_pause_and_reads(monkeypatch):
-    run, calls = _runner([DEFERRED, OK])
+    attempts = []
     slept = []
-    monkeypatch.setattr(tp.subprocess, "run", run)
+
+    def mock_list(repo, *, state, limit):
+        attempts.append(1)
+        if len(attempts) < 2:
+            raise RuntimeError("rate limit exceeded")
+        return [{"number": 1, "title": "t", "labels": []}]
+
+    monkeypatch.setattr(gh_etag_cache, "cached_issue_list", mock_list)
     monkeypatch.setattr(tp.time, "sleep", slept.append)
     tp._UNREADABLE.clear()
     assert tp._open_issues("G-Eskayo/marvin") == [{"number": 1, "title": "t", "labels": []}]
-    assert len(calls) == 2 and slept and 60 <= slept[0] <= 180
+    assert len(attempts) == 2 and slept and 60 <= slept[0] <= 180
     assert tp._UNREADABLE == {}
 
 
 def test_still_deferred_after_the_retries_is_unreadable_not_empty(monkeypatch):
-    run, calls = _runner([DEFERRED] * 10)
-    monkeypatch.setattr(tp.subprocess, "run", run)
+    attempts = []
+
+    def mock_list(repo, *, state, limit):
+        attempts.append(1)
+        raise RuntimeError("rate limit exceeded")
+
+    monkeypatch.setattr(gh_etag_cache, "cached_issue_list", mock_list)
     monkeypatch.setattr(tp.time, "sleep", lambda s: None)
     tp._UNREADABLE.clear()
     assert tp._open_issues("G-Eskayo/marvin") is None
-    assert len(calls) == 1 + tp.LIST_RETRIES
+    assert len(attempts) == 1 + tp.LIST_RETRIES
     assert "rate limit" in tp._UNREADABLE["G-Eskayo/marvin"]
 
 
 def test_a_non_rate_failure_is_not_retried_but_is_unreadable(monkeypatch):
-    run, calls = _runner([BROKEN])
-    monkeypatch.setattr(tp.subprocess, "run", run)
+    attempts = []
+
+    def mock_list(repo, *, state, limit):
+        attempts.append(1)
+        raise RuntimeError("HTTP 502: Bad Gateway")
+
+    monkeypatch.setattr(gh_etag_cache, "cached_issue_list", mock_list)
     monkeypatch.setattr(tp.time, "sleep", lambda s: (_ for _ in ()).throw(AssertionError("slept on a non-rate failure")))
     tp._UNREADABLE.clear()
-    assert tp._open_issues("G-Eskayo/marvin") is None and len(calls) == 1
+    assert tp._open_issues("G-Eskayo/marvin") is None and len(attempts) == 1
     assert "502" in tp._UNREADABLE["G-Eskayo/marvin"]
 
 
 def test_the_wait_never_exceeds_its_cap(monkeypatch):
     slept = []
-    run, _ = _runner([DEFERRED] * 10)
-    monkeypatch.setattr(tp.subprocess, "run", run)
+
+    def mock_list(repo, *, state, limit):
+        raise RuntimeError("rate limit exceeded")
+
+    monkeypatch.setattr(gh_etag_cache, "cached_issue_list", mock_list)
     monkeypatch.setattr(tp.time, "sleep", slept.append)
     tp._open_issues("G-Eskayo/marvin")
     assert sum(slept) <= tp.LIST_WAIT_CAP_S

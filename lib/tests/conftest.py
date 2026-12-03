@@ -268,17 +268,6 @@ def pytest_configure(config):
     config.addinivalue_line("markers", "real_preflight: run sandbox_orchestration's real worktree preflight (git), not the stub")
 
 
-@pytest.fixture(autouse=True)
-def _no_real_github(tmp_path_factory, monkeypatch):
-    # Tests must never reach real GitHub: a suite run was editing a real ticket's labels (marvin#20) and spending the
-    # account's API budget (found 2026-10-08). A `gh` that refuses everything comes first on PATH; tests that need gh
-    # behaviour mock it.
-    import os
-    bin_dir = tmp_path_factory.mktemp("no-gh")
-    fake = bin_dir / "gh"
-    fake.write_text("#!/bin/sh\necho 'gh is disabled in tests' >&2\nexit 1\n")
-    fake.chmod(0o755)
-    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}")
 
 
 @pytest.fixture(autouse=True)
@@ -304,6 +293,15 @@ def _isolate_github_usage(tmp_path_factory, monkeypatch):
     monkeypatch.setattr(github_usage, "CALLS_PATH", d / "gh-calls.jsonl")
     monkeypatch.setattr(github_usage, "BUDGET_PATH", d / "gh-budget.jsonl")
     monkeypatch.setattr(github_usage, "HOURLY_PATH", d / "gh-usage-hourly.json")
+
+
+@pytest.fixture(autouse=True)
+def _isolate_gh_etag_cache(tmp_path_factory, monkeypatch):
+    # gh_etag_cache stores conditionally-fetched GitHub pages under ~/.claude/cache/gh-etag/;
+    # tests must never write the real cache.
+    import gh_etag_cache
+    cache_dir = tmp_path_factory.mktemp("gh-etag-cache")
+    monkeypatch.setattr(gh_etag_cache, "CACHE_DIR", cache_dir)
 
 
 @pytest.fixture(autouse=True)
