@@ -1,0 +1,8 @@
+1. [ ] Add font-pixel-grid constants (`P = 40`, `upm = 1000`, matching `design/fonts/src/build.py`) and pure functions `crisp_sizes(scale, lo, hi)` / `step(current, scale, dir, lo, hi)` to a new `config/wezterm/readability.lua`.
+2. [ ] Add pure functions `is_solid(overrides)` / `toggle_override(overrides, palette)` to the same module, with a safe fallback when `palette` is `nil`.
+3. [ ] Add `palette_entries()` returning the 3 command-palette descriptors (toggle, size up, size down), sharing the same action objects used by the key bindings.
+4. [ ] Add `M.apply(config, palette)` in `readability.lua`: appends the toggle + size-up/size-down bindings to `config.keys` (per the `toggle-key`/`size-keys` decisions above, once answered) without clearing any pre-existing entries, and registers the `augment-command-palette` handler backed by `palette_entries()`.
+5. [ ] Wire `readability.lua` into `marvin.lua`'s `M.apply()`, inside its own `pcall` (same defensive pattern as `helper_tabs_marvin`, marvin.lua:68), passing the palette table already read by `read_palette()`.
+6. [ ] Write `lib/tests/test_wezterm_readability.py` covering tests 1–12 above, following the existing real-WezTerm-with-skip pattern from `test_wezterm_look.py`.
+7. [ ] Run the new test file plus the full existing `test_wezterm_look.py` (and the full repo suite, per the hand-merge/full-suite rule) before opening the PR.
+8. [ ] Open the PR ("Closes #1073") carrying the Decisions section above; `marvin-show` the `marvin.lua`/`readability.lua` diff once the owner's key choices are known.
