@@ -1,0 +1,23 @@
+1. `lib/supersession.py`: promote the inline `"## Earlier answers to the same question"` string in `section()` to a module constant `HEADING`. No behavior change.
+2. `lib/owner_decisions.py`:
+   - Rename `_GitHubError` → `GitHubError` (public; update both raise sites, the one `except` in `sync()`, and existing tests).
+   - Add `REPLY_FILENAME = ".marvin-decisions-reply.md"` and `MAX_REPLY_CHARS = 60000`.
+   - Add `earlier_targets(text: str) -> frozenset[tuple[str, int]]`: strip fenced code blocks, scope to the `HEADING` section (to the next `#`/`##` heading or EOF), extract `` `path`:line `` pairs from its checklist lines.
+   - Add `mismatch_detail(want: frozenset, got: frozenset) -> str | None`: pure set comparison, names what's missing/unexpected.
+   - Add `post_reply(repo, pr_number, reply_text, since, run=subprocess.run) -> str`: dedupes against an existing `ADDRESSED_MARKER` comment since `since` (idempotent across retries/races), otherwise posts `reply_text + ADDRESSED_MARKER`; returns `"already posted"`, `"skipped: PR no longer exists"`, `"posted"`, or `"failed: ..."`.
+   - Update `followup_body()`'s instructional text and `earlier_ac`: tell the agent to write its full reply (answers, what changed, screenshot note, and — if `earlier_section` is present — the same `path`:line targets) to `REPLY_FILENAME` in its worktree; never commit it, never post it, never write `ADDRESSED_MARKER` itself.
+3. `lib/run_ticket.py`:
+   - Import `owner_decisions`.
+   - Add `_ticket_body(issue_number, repo=REPO) -> str` (mirrors `_issue_comments()`; fails closed to `""`).
+   - Add `_take_decisions_reply(worktree_path) -> str | None` (best-effort read-then-delete; `None` on any failure).
+   - In `build()`, right after `worktree_path = result.get("worktree_path")` (before `raise_mr` is called, so the file is gone before `_commit_and_push`'s `git add -A`): look up `owner_decisions.followup_marker(_ticket_body(issue_number, repo))`; if present, call `_take_decisions_reply(worktree_path)`. After `outcome = raise_mr(...)` returns, if a marker was found, merge `{"decisions_marker": marker, "decisions_reply": reply_text, "decisions_earlier_targets": sorted(owner_decisions.earlier_targets(ticket_body))}` into `outcome`.
+   - Add `_decisions_reply_outcome(issue_number, outcome, repo) -> dict` returning `{"status": "done"|"failed", "detail": ...}`: empty/oversized reply or a target-set mismatch → `"failed"` with the reason, no GitHub call; otherwise calls `owner_decisions.post_reply(...)` and maps its result.
+   - In `settle()`, right after `findings = list(findings or [])`: when `outcome.get("decisions_marker")` and not `outcome.get("draft")`, call `_decisions_reply_outcome`. On `"done"`: release the claim, record the stage `done`/`passed`, credit `failure_breaker.record_success` only if `outcome.get("raised")` was already true, trigger redispatch, and return — bypassing the rest of `settle()` (this is what lets a zero-code-change reply-only ticket close). On `"failed"`: rewrite `outcome` to `{**outcome, "raised": False, "pr_url": None, "reason": detail, "decisions_reply_failed": True}` and fall through into the existing failure branches unchanged.
+   - In the generic failure branch, skip `_feed_breaker(...)` when `outcome.get("decisions_reply_failed")`.
+   - Add `"decisions_reply_failed": "a bad or missing owner-decisions reply is retried on its own streak, not a sign the pipeline's environment is broken"` to `BREAKER_EXEMPT`.
+   - Add `"decisions_marker"`, `"decisions_reply"`, `"decisions_earlier_targets"` to `build_only_line()`'s `keep` tuple.
+4. `lib/box_build.py`: add the same three keys to `classify()`'s `clean = {k: outcome[k] for k in (...)}` whitelist (~line 306) so they survive a box build's JSON round-trip.
+5. Write the tests listed above in `lib/tests/test_owner_decisions.py`, `lib/tests/test_run_ticket.py`, `lib/tests/test_box_build.py`; confirm each fails against unmodified code first, then make steps 1–4 pass.
+6. Update `docs/agents/decisions-format.md`'s "After the owner answers: it is MARVIN's move" section: replace "Whoever acts replies on the PR with the marker" with the file-then-pipeline-posts flow, naming `REPLY_FILENAME` and `lib/run_ticket.py`'s `settle()`.
+7. Add a dated entry to `CONTEXT.md` recording this decision, following the file's existing log convention, linking marvin#1481.
+8. Run the full Python suite (`MARVIN_MERGE_GATE=1 pytest -n auto`) and confirm green before raising the PR.

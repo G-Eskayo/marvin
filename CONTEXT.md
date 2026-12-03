@@ -2126,6 +2126,13 @@ runs no merge or test of its own and its memory is normal).
   plans and memory: by decision id (agrees, differs, "same id, different question", or "history (kept)") and by docs
   citing the same ticket. The PR acting on the decisions amends each with an "Amendment (date)" note or keeps it,
   explicitly. Lists only; meaning still needs judgment, so nothing is auto-edited.
+- **Owner decisions reply** (marvin#1481, amends #607, built 2026-12-03): the agent acts on a follow-up ticket by carrying out the
+  owner's choices, then writes `.marvin-decisions-reply.md` in the worktree with the full reply: answers, what changed
+  (with the commit), screenshot notes, and — if earlier answers are listed — the same `path`:line targets amended or
+  kept. The agent never commits the file or posts it. The pipeline (`lib/run_ticket.py`) posts the reply after raising
+  the PR, adding the addressed marker (idempotent across retries/races). Zero-change-but-reply-only tickets close as
+  passed without raising a PR. Code: `lib/owner_decisions.py` (`post_reply`, `earlier_targets`, `mismatch_detail`),
+  `lib/run_ticket.py` (`settle`, `build`), `docs/agents/decisions-format.md`.
 - **Resume check** (`lib/resume_check.py`, marvin#1221): at SessionStart and on a cross-machine resume prompt, the
   handoff's ticket and PR refs (read by `relations.js extractRefs` through `refs_cli.mjs`, no second parser) are
   checked in one GraphQL call with a 5 s budget. An item **changed since** if it was closed, reopened or merged after

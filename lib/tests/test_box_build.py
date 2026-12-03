@@ -774,3 +774,23 @@ def test_active_tickets_is_the_union_of_live_builds_and_queued_settles():
 
 def test_nothing_running_and_nothing_queued_is_empty():
     assert bb.active_tickets(running_func=lambda d: []) == {}
+
+
+# ── decisions reply fields survive classify and JSON round-trip (marvin#1481) ────────────────────
+
+def test_classify_preserves_decisions_fields():
+    outcome = {
+        "raised": True,
+        "pr_url": "https://github.com/G-Eskayo/marvin/pull/123",
+        "reason": None,
+        "decisions_marker": {"pr": 123, "question": True},
+        "decisions_reply": "Done and done",
+        "decisions_earlier_targets": [("path.md", 10)],
+    }
+    result = bb.classify(0, bb.RESULT_PREFIX + json.dumps({"outcome": outcome}))
+    clean, findings, kind, raw = result
+    assert "decisions_marker" in clean
+    assert clean["decisions_marker"] == {"pr": 123, "question": True}
+    assert clean["decisions_reply"] == "Done and done"
+    # JSON converts tuples to lists, so check as lists
+    assert clean["decisions_earlier_targets"] == [["path.md", 10]]

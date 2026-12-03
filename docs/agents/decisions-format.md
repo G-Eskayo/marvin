@@ -59,14 +59,22 @@ The description is the source of truth: the card, the merge gate and GitHub all 
 - **Tickets:** a ticket labelled `needs-info` with a Decisions section moves to `ready-for-agent` once every required
   question is answered.
 
-## After the owner answers: it is MARVIN's move (marvin#607)
+## After the owner answers: it is MARVIN's move (marvin#607, amended marvin#1481)
 
 A PR whose latest *Decisions from the owner* comment has no commit after it, no owner-account reply carrying
 `<!-- marvin:decisions-addressed -->`, and no completed follow-up ticket, is **waiting on MARVIN**, never on the owner.
 After 4 hours (`MARVIN_DECISIONS_GRACE_HOURS`) the hourly ticket scan files one follow-up ticket *Act on owner decisions
 on PR #N* (`ready-for-agent`, `owner-decisions`), flagged when the notes ask a question, and closes it once the PR is
-addressed or closes. It shows at the top of the dashboard's ranked attention list. Whoever acts replies on the PR with
-the marker. Code: `lib/owner_decisions.py`.
+addressed or closes. It shows at the top of the dashboard's ranked attention list.
+
+The agent acts on the follow-up by carrying out the owner's choices on the PR's branch, then writes the full reply to
+`.marvin-decisions-reply.md` in the worktree: answers, what changed (with the commit), screenshot notes, and — if there
+are earlier answers listed — the same `path`:line targets amended or kept. The agent never commits this file, never posts
+it, and never writes `<!-- marvin:decisions-addressed -->` itself. After the ticket pipeline's `lib/run_ticket.py` raises
+the PR, it posts the reply on behalf of the agent (idempotent across retries/races), adding the marker. The PR is marked
+addressed, the follow-up closes, and the ticket moves on; zero-change-but-reply-only tickets close as passed without raising
+a PR. Code: `lib/owner_decisions.py` (`post_reply`, `earlier_targets`, `mismatch_detail`), `lib/run_ticket.py` (`settle`
+and `build`).
 
 ## Merge-time and merged-PR re-checks (marvin#1261)
 

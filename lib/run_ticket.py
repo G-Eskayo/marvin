@@ -30,6 +30,7 @@ import failure_breaker  # noqa: E402
 import ticket_stages as ts  # noqa: E402
 import redispatch_trigger  # noqa: E402
 import ticket_policy  # noqa: E402
+import owner_decisions  # noqa: E402
 from datetime import datetime, timedelta, timezone  # noqa: E402
 
 REPO = "G-Eskayo/marvin"
@@ -221,6 +222,36 @@ def _load_catalog() -> dict:
         return {"projects": []}
 
 
+def _ticket_body(issue_number: int, repo: str = REPO) -> str:
+    """The ticket's body, or "" on any failure (fails closed to empty)."""
+    try:
+        proc = subprocess.run(
+            ["gh", "issue", "view", str(issue_number), "--repo", repo, "--json", "body"],
+            capture_output=True, text=True, timeout=30, check=False,
+        )
+        if proc.returncode != 0:
+            return ""
+        data = json.loads(proc.stdout)
+        return str(data.get("body") or "")
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def _take_decisions_reply(worktree_path: str | None) -> str | None:
+    """Best-effort read-then-delete of REPLY_FILENAME from worktree; None on any failure."""
+    if not worktree_path:
+        return None
+    try:
+        reply_file = Path(worktree_path) / owner_decisions.REPLY_FILENAME
+        if reply_file.exists():
+            reply_text = reply_file.read_text(encoding="utf-8")
+            reply_file.unlink()
+            return reply_text
+    except Exception:  # noqa: BLE001
+        pass
+    return None
+
+
 def parse_ticket_arg(arg: str) -> tuple[str, int]:
     """'123' (marvin's, as before) or 'owner/repo#123'."""
     m = re.fullmatch(r"([\w.-]+/[\w.-]+)#(\d+)", arg.strip())
@@ -274,6 +305,7 @@ def _retire_worktree(worktree_path) -> None:
 BREAKER_EXEMPT = {
     "env_missing": "a machine lacking a tool hands the ticket to a capable machine, whose success proves the environment",
     "too_vague": "the planner judged this ticket's text (P6, 2026-10-21): it goes to a person, it is the ticket, not the system",
+    "decisions_reply_failed": "a bad or missing owner-decisions reply is retried on its own streak, not a sign the pipeline's environment is broken",
 }
 
 
@@ -325,6 +357,13 @@ def build(issue_number: int, repo: str = REPO) -> tuple[dict, list[str]]:
                 )
 
             worktree_path = result.get("worktree_path")
+            # Check for owner decisions reply before raise_mr (so the file isn't committed)
+            ticket_body = _ticket_body(issue_number, repo)
+            decisions_marker = owner_decisions.followup_marker(ticket_body)
+            decisions_reply = None
+            if decisions_marker:
+                decisions_reply = _take_decisions_reply(worktree_path)
+
             findings = list((result.get("final_comparison") or {}).get("fix_these") or [])
             test_results = None
             dev_evidence = None
@@ -344,6 +383,12 @@ def build(issue_number: int, repo: str = REPO) -> tuple[dict, list[str]]:
                         test_results["notes"] = measurer.pr_note()
 
             outcome = raise_mr(ticket_ref, result, test_results=test_results, dev_evidence=dev_evidence)
+            # Merge decisions info into outcome if present
+            if decisions_marker:
+                early_targets = owner_decisions.earlier_targets(ticket_body)
+                outcome["decisions_marker"] = decisions_marker
+                outcome["decisions_reply"] = decisions_reply
+                outcome["decisions_earlier_targets"] = sorted(early_targets)
     except pp.EnvMissing as exc:
         # This machine lacks a tool the project's required check needs. That is about the machine, not the
         # ticket: no comment, no strike, no breaker entry; the claim goes back so a capable machine can take it.
@@ -378,6 +423,45 @@ def build(issue_number: int, repo: str = REPO) -> tuple[dict, list[str]]:
     return outcome, findings
 
 
+def _decisions_reply_outcome(issue_number: int, outcome: dict, repo: str = REPO) -> dict:
+    """Check and post the decisions reply. Returns {"status": "done"|"failed", "detail": ...}."""
+    reply_text = outcome.get("decisions_reply")
+    marker = outcome.get("decisions_marker")
+    early_targets = outcome.get("decisions_earlier_targets", [])
+
+    # Validate reply
+    if not reply_text or not isinstance(reply_text, str):
+        return {"status": "failed", "detail": "empty or missing reply text"}
+
+    if len(reply_text) > owner_decisions.MAX_REPLY_CHARS:
+        return {"status": "failed", "detail": f"reply is {len(reply_text)} chars, max {owner_decisions.MAX_REPLY_CHARS}"}
+
+    # Validate targets match earlier answers
+    if marker.get("question") and early_targets:
+        reply_targets = owner_decisions.earlier_targets(reply_text)
+        mismatch = owner_decisions.mismatch_detail(frozenset(early_targets), reply_targets)
+        if mismatch:
+            return {"status": "failed", "detail": f"target mismatch: {mismatch}"}
+
+    # Post the reply
+    pr_number = marker.get("pr")
+    if not isinstance(pr_number, int) or pr_number <= 0:
+        return {"status": "failed", "detail": "invalid PR number in marker"}
+
+    try:
+        result = owner_decisions.post_reply(repo, pr_number, reply_text, marker.get("since"))
+        if result == "posted":
+            return {"status": "done", "detail": "reply posted"}
+        elif result == "already posted":
+            return {"status": "done", "detail": "reply already posted"}
+        elif result == "skipped: PR no longer exists":
+            return {"status": "done", "detail": "PR no longer exists"}
+        else:
+            return {"status": "failed", "detail": result}
+    except Exception as exc:  # noqa: BLE001
+        return {"status": "failed", "detail": f"exception: {exc}"}
+
+
 def settle(issue_number: int, outcome: dict, findings: list[str] | tuple = (), repo: str = REPO,
            run_id: str | None = None, claim_label: str | None = None) -> dict:
     """Everything after the build, wherever the build ran: the comment, the claim (released, kept or parked), the
@@ -387,6 +471,21 @@ def settle(issue_number: int, outcome: dict, findings: list[str] | tuple = (), r
     kw = {"repo": repo} if other else {}
     lab = {"label": claim_label} if claim_label else {}
     findings = list(findings or [])
+
+    # Handle owner decisions reply
+    if outcome.get("decisions_marker") and not outcome.get("draft"):
+        reply_outcome = _decisions_reply_outcome(issue_number, outcome, repo)
+        if reply_outcome["status"] == "done":
+            _release_claim(issue_number, **kw, **lab, run_id=run_id)
+            ts.record_stage(issue_number, "done", "passed", f"decisions reply posted: {reply_outcome['detail']}", **kw)
+            if outcome.get("raised"):
+                failure_breaker.record_success(issue_number, **({"project": repo} if other else {}))
+            _trigger_redispatch()
+            return outcome
+        elif reply_outcome["status"] == "failed":
+            outcome = {**outcome, "raised": False, "pr_url": None, "reason": reply_outcome["detail"],
+                      "decisions_reply_failed": True}
+            # Fall through to failure handling below
 
     if not outcome["raised"]:
         if outcome.get("env_missing"):
@@ -438,7 +537,8 @@ def settle(issue_number: int, outcome: dict, findings: list[str] | tuple = (), r
         _comment_failure(issue_number, outcome["reason"], **kw, **({} if parking else {"retry": _retry_line(prior_streak + 1)}))
         # Feed the cross-ticket breaker (failure_breaker.py): the SAME failure across
         # different tickets means the system is broken, not the tickets.
-        _feed_breaker(issue_number, outcome["reason"], repo)
+        if not outcome.get("decisions_reply_failed"):
+            _feed_breaker(issue_number, outcome["reason"], repo)
         if prior_streak + 1 >= MAX_CONSECUTIVE_FAILURES:
             _park_stuck_ticket(issue_number, prior_streak + 1, **kw, **lab, reason=outcome["reason"], findings=findings)
             ts.record_stage(issue_number, "done", "failed", f"parked after {prior_streak + 1} consecutive failures", **kw)
@@ -465,7 +565,7 @@ BUILD_OUTCOME_PREFIX = "MARVIN_BUILD_OUTCOME "
 def build_only_line(outcome: dict, findings: list[str]) -> str:
     """The one line `--build-only` prints for box_build to read: the outcome's own keys, JSON-safe."""
     keep = {k: outcome.get(k) for k in ("raised", "pr_url", "reason", "env_missing", "timed_out", "model_unavailable",
-                                       "too_vague", "draft") if k in outcome}
+                                       "too_vague", "draft", "decisions_marker", "decisions_reply", "decisions_earlier_targets") if k in outcome}
     reason = None if keep.get("reason") is None else str(keep["reason"])
     # Head and tail: an exception's cause is at its end (a 900 s prompt in a command line hid it, marvin #951).
     keep["reason"] = reason if reason is None or len(reason) <= 2000 else f"{reason[:600]} [...] {reason[-1390:]}"

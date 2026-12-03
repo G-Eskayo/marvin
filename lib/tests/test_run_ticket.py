@@ -2,6 +2,7 @@
     ~/.agents/venv/bin/python -m pytest lib/tests/test_run_ticket.py -v
 """
 from __future__ import annotations
+import subprocess
 import sys
 from pathlib import Path
 from subprocess import TimeoutExpired
@@ -1274,7 +1275,7 @@ def test_every_non_success_outcome_feeds_the_breaker_unless_it_is_a_named_except
 
 
 def test_the_exemptions_are_named_with_a_reason_and_only_env_missing():
-    assert set(rt.BREAKER_EXEMPT) == {"env_missing", "too_vague"}
+    assert set(rt.BREAKER_EXEMPT) == {"env_missing", "too_vague", "decisions_reply_failed"}
     assert all(isinstance(why, str) and len(why) > 20 for why in rt.BREAKER_EXEMPT.values())
 
 
@@ -1385,3 +1386,135 @@ def test_a_draft_is_not_a_failure_strike_and_not_a_breaker_success(monkeypatch):
 def test_build_only_line_carries_the_draft_flag():
     line = rt.build_only_line({"raised": True, "pr_url": "u", "reason": None, "draft": True}, [])
     assert '"draft": true' in line
+
+
+# ── owner decisions reply handling (marvin#1481) ────────────────────────────────────────────────
+
+def test_take_decisions_reply_reads_and_deletes_reply_file(tmp_path):
+    reply_file = tmp_path / rt.owner_decisions.REPLY_FILENAME
+    reply_file.write_text("Reply text", encoding="utf-8")
+    result = rt._take_decisions_reply(str(tmp_path))
+    assert result == "Reply text"
+    assert not reply_file.exists()
+
+
+def test_take_decisions_reply_returns_none_if_file_missing(tmp_path):
+    result = rt._take_decisions_reply(str(tmp_path))
+    assert result is None
+
+
+def test_take_decisions_reply_returns_none_if_path_invalid():
+    result = rt._take_decisions_reply(None)
+    assert result is None
+
+
+def test_ticket_body_reads_from_github(monkeypatch):
+    def fake_run(cmd, **kw):
+        if cmd[0] == "gh":
+            return subprocess.CompletedProcess(cmd, 0, '{"body": "Ticket description"}', "")
+        return subprocess.CompletedProcess(cmd, 1, "", "")
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    body = rt._ticket_body(123)
+    assert body == "Ticket description"
+
+
+def test_ticket_body_returns_empty_on_error(monkeypatch):
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(["gh"], 1, "", "error"))
+    body = rt._ticket_body(123)
+    assert body == ""
+
+
+def test_decisions_reply_outcome_checks_reply_length():
+    result = rt._decisions_reply_outcome(
+        123,
+        {
+            "decisions_marker": {"pr": 456, "question": False},
+            "decisions_reply": "x" * (rt.owner_decisions.MAX_REPLY_CHARS + 1),
+            "decisions_earlier_targets": [],
+        }
+    )
+    assert result["status"] == "failed"
+    assert "chars" in result["detail"]
+
+
+def test_decisions_reply_outcome_validates_target_match():
+    import owner_decisions as od
+    result = rt._decisions_reply_outcome(
+        123,
+        {
+            "decisions_marker": {"pr": 456, "question": True},
+            "decisions_reply": "Reply without targets",
+            "decisions_earlier_targets": [("path.md", 10), ("path2.md", 20)],
+        }
+    )
+    assert result["status"] == "failed"
+    assert "target" in result["detail"].lower()
+
+
+def test_build_only_line_carries_decisions_fields():
+    outcome = {
+        "raised": True,
+        "pr_url": "u",
+        "reason": None,
+        "decisions_marker": {"pr": 123},
+        "decisions_reply": "text",
+        "decisions_earlier_targets": [("a.md", 1)],
+    }
+    line = rt.build_only_line(outcome, [])
+    assert '"decisions_marker"' in line
+    assert '"decisions_reply"' in line
+    assert '"decisions_earlier_targets"' in line
+
+
+def test_settle_handles_decisions_reply_success(monkeypatch, tmp_path):
+    import ticket_stages as ts
+    import failure_breaker as fb
+
+    # Setup
+    events = []
+    monkeypatch.setattr(ts, "record_stage", lambda *a, **k: events.append(("stage", a)))
+    monkeypatch.setattr(fb, "record_success", lambda *a, **k: events.append("success"))
+    monkeypatch.setattr(rt, "_release_claim", lambda *a, **k: events.append("release"))
+    monkeypatch.setattr(rt, "_trigger_redispatch", lambda *a, **k: events.append("redispatch"))
+
+    def fake_post_reply(*a, **k):
+        return "posted"
+    monkeypatch.setattr(rt.owner_decisions, "post_reply", fake_post_reply)
+
+    outcome = {
+        "raised": True,
+        "decisions_marker": {"pr": 123, "question": False},
+        "decisions_reply": "Done",
+        "decisions_earlier_targets": [],
+    }
+
+    result = rt.settle(100, outcome, [])
+    assert "release" in events
+    assert "redispatch" in events
+    assert "success" in events
+
+
+def test_settle_converts_failed_reply_to_failure(monkeypatch):
+    import failure_breaker as fb
+
+    events = []
+    monkeypatch.setattr(fb, "record_success", lambda *a, **k: events.append("success"))
+    monkeypatch.setattr(fb, "record_failure", lambda *a, **k: events.append("failure"))
+    monkeypatch.setattr(rt, "_comment_failure", lambda *a, **k: None)
+    monkeypatch.setattr(rt, "_release_claim", lambda *a, **k: None)
+    monkeypatch.setattr(rt, "_trigger_redispatch", lambda *a, **k: None)
+
+    def fake_post_reply(*a, **k):
+        return "failed: test error"
+    monkeypatch.setattr(rt.owner_decisions, "post_reply", fake_post_reply)
+
+    outcome = {
+        "raised": False,
+        "decisions_marker": {"pr": 123, "question": False},
+        "decisions_reply": "Done",
+        "decisions_earlier_targets": [],
+    }
+
+    result = rt.settle(100, outcome, [])
+    assert result.get("decisions_reply_failed")
+    assert not result.get("raised")

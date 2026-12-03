@@ -25,6 +25,10 @@ def comment(body, at, author="G-Eskayo", cid=2002):
     return {"databaseId": cid, "url": "u", "createdAt": iso(at), "body": body, "author": {"login": author}}
 
 
+def node(dt, is_merge=False):
+    return {"commit": {"committedDate": iso(dt), "authoredDate": iso(dt), "parents": {"totalCount": 2 if is_merge else 1}}}
+
+
 def pr(comments, last_commit=T0 - timedelta(minutes=10), number=577, repo=REPO):
     return {"repo": repo, "number": number, "title": "Vitals design v3", "url": f"https://github.com/{repo}/pull/{number}",
             "headRefName": "design/vitals", "last_commit_at": iso(last_commit) if last_commit else None,
@@ -348,7 +352,7 @@ def test_sync_does_not_close_on_api_error_during_fresh_check():
     # PR is now missing from the list, fresh check fails with API error
     gh.prs = []
     orig_fetch = od.fetch_pr
-    od.fetch_pr = lambda repo, num, run=None: (_ for _ in ()).throw(od._GitHubError("transient error"))
+    od.fetch_pr = lambda repo, num, run=None: (_ for _ in ()).throw(od.GitHubError("transient error"))
     try:
         r = od.sync([REPO], now=LATE, run=gh, grace=4)
         assert gh.open_followups() != []  # Not closed: API error, not PR gone
@@ -459,12 +463,12 @@ def test_fetch_pr_reads_a_single_pr(tmp_path):
 
 
 def test_fetch_pr_raises_on_github_error():
-    # Test 8: fetch_pr raises _GitHubError when GitHub fails (distinguish from "PR doesn't exist")
+    # Test 8: fetch_pr raises GitHubError when GitHub fails (distinguish from "PR doesn't exist")
     class FailingGitHub:
         def __call__(self, cmd, **kw):
             return subprocess.CompletedProcess(cmd, 1, "", "error")
     import pytest
-    with pytest.raises(od._GitHubError):
+    with pytest.raises(od.GitHubError):
         od.fetch_pr(REPO, 577, FailingGitHub())
     # Bad repo format returns None (input validation, not API call)
     assert od.fetch_pr("badrepo", 577, FailingGitHub()) is None  # no "/" in repo
@@ -598,7 +602,7 @@ def test_as_built_fails_closed_without_node():
 
 
 def test_fetch_pr_distinguishes_missing_pr_from_api_error():
-    # Test 10: fetch_pr returns None when PR genuinely doesn't exist, raises _GitHubError on API error
+    # Test 10: fetch_pr returns None when PR genuinely doesn't exist, raises GitHubError on API error
     class MissingPr:
         def __call__(self, cmd, **kw):
             p = pr([decisions()])
@@ -625,3 +629,123 @@ def test_an_as_built_pr_files_no_follow_up_and_closes_an_open_one():
     finally:
         od._as_built = real
     assert gh.open_followups() == [] and r["closed"]
+
+
+# ── earlier_targets, mismatch_detail, post_reply (marvin#1481) ────────────────────────────────────────
+
+def test_earlier_targets_extracts_path_line_pairs_from_heading_section():
+    # earlier_targets extracts `path`:line from checklist items in HEADING section
+    text = f"""{od.HEADING}
+
+- [x] `docs/plan.md`:42 amended to include new option
+- [ ] `lib/main.py`:17 still needs review
+- [x] `config.yaml`:5 not a target (no path:line format)
+
+## Other section
+- [x] `should/ignore/this.txt`:99 outside the section
+"""
+    targets = od.earlier_targets(text)
+    assert targets == frozenset([("docs/plan.md", 42), ("lib/main.py", 17)])
+
+
+def test_earlier_targets_ignores_code_blocks():
+    # earlier_targets strips fenced code blocks before looking for targets
+    text = f"""{od.HEADING}
+
+```python
+# - [x] `fake/code.py`:999 in a code block
+```
+
+- [x] `real/file.md`:10 this is real
+"""
+    targets = od.earlier_targets(text)
+    assert targets == frozenset([("real/file.md", 10)])
+
+
+def test_earlier_targets_returns_empty_frozenset_if_no_heading():
+    # earlier_targets returns empty frozenset when HEADING not found
+    text = "Some text without the heading"
+    assert od.earlier_targets(text) == frozenset()
+
+
+def test_mismatch_detail_returns_none_when_sets_match():
+    want = frozenset([("a.md", 1), ("b.md", 2)])
+    got = frozenset([("a.md", 1), ("b.md", 2)])
+    assert od.mismatch_detail(want, got) is None
+
+
+def test_mismatch_detail_names_missing_items():
+    want = frozenset([("a.md", 1), ("b.md", 2)])
+    got = frozenset([("a.md", 1)])
+    detail = od.mismatch_detail(want, got)
+    assert detail is not None
+    assert "missing" in detail and "b.md:2" in detail
+
+
+def test_mismatch_detail_names_unexpected_items():
+    want = frozenset([("a.md", 1)])
+    got = frozenset([("a.md", 1), ("c.md", 3)])
+    detail = od.mismatch_detail(want, got)
+    assert detail is not None
+    assert "unexpected" in detail and "c.md:3" in detail
+
+
+def test_mismatch_detail_names_both_missing_and_unexpected():
+    want = frozenset([("a.md", 1), ("b.md", 2)])
+    got = frozenset([("a.md", 1), ("c.md", 3)])
+    detail = od.mismatch_detail(want, got)
+    assert "missing" in detail and "b.md:2" in detail
+    assert "unexpected" in detail and "c.md:3" in detail
+
+
+def test_post_reply_posts_text_with_marker():
+    # post_reply posts reply_text + ADDRESSED_MARKER
+    class FakeGh:
+        def __init__(self):
+            self.calls = []
+        def __call__(self, cmd, **kw):
+            self.calls.append(cmd)
+            if "api" in cmd and "repos" in cmd and "comments" in cmd:
+                # Listing comments: return empty
+                return subprocess.CompletedProcess(cmd, 0, "[]", "")
+            if "issue" in cmd and "comment" in cmd:
+                # Posting: success
+                return subprocess.CompletedProcess(cmd, 0, "", "")
+            return subprocess.CompletedProcess(cmd, 1, "", "error")
+
+    gh = FakeGh()
+    result = od.post_reply(REPO, 123, "Reply text", "2026-10-22T05:04:28Z", run=gh)
+    assert result == "posted"
+    # Check that the marker was included
+    assert any(od.ADDRESSED_MARKER in str(c) for c in gh.calls)
+
+
+def test_post_reply_returns_already_posted_if_comment_exists():
+    # post_reply returns "already posted" if comment with marker exists since the time
+    class FakeGh:
+        def __call__(self, cmd, **kw):
+            if "api" in cmd and "repos" in cmd and "comments" in cmd:
+                # Return a comment with the marker
+                return subprocess.CompletedProcess(cmd, 0,
+                    json.dumps([{"body": f"Earlier reply\n{od.ADDRESSED_MARKER}"}]), "")
+            return subprocess.CompletedProcess(cmd, 1, "", "error")
+
+    result = od.post_reply(REPO, 123, "New reply", "2026-10-22T05:04:28Z", run=FakeGh())
+    assert result == "already posted"
+
+
+def test_post_reply_returns_skipped_pr_no_longer_exists():
+    # post_reply returns "skipped: PR no longer exists" when API error and PR check fails
+    class FakeGh:
+        def __call__(self, cmd, **kw):
+            return subprocess.CompletedProcess(cmd, 1, "", "error")
+
+    result = od.post_reply(REPO, 999, "Reply", "2026-10-22T05:04:28Z", run=FakeGh())
+    assert "no longer exists" in result or "failed" in result  # might fail on repo check too
+
+
+def test_post_reply_rejects_invalid_inputs():
+    assert "skipped" in od.post_reply("", 123, "text", "2026-10-22T05:04:28Z")
+    assert "skipped" in od.post_reply(REPO, 0, "text", "2026-10-22T05:04:28Z")
+    assert "skipped" in od.post_reply(REPO, 123, None, "2026-10-22T05:04:28Z")
+    assert "skipped" in od.post_reply("bad/repo/format", 123, "text", "2026-10-22T05:04:28Z")

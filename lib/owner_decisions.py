@@ -52,6 +52,8 @@ DEFAULT_GRACE_HOURS = 4.0
 COMMENTS_PER_PR = 30
 COMMITS_PER_PR = 20
 MAX_PAGES = 5
+REPLY_FILENAME = ".marvin-decisions-reply.md"
+MAX_REPLY_CHARS = 60000
 _MARKER_RE = re.compile(r"<!-- marvin:owner-decisions pr=(\d+) comment=(\d+) since=(\S+) question=(yes|no) -->")
 _JSON_BLOCK_RE = re.compile(r"```marvin-decisions[ \t]*\n(.*?)\n```", re.S)
 
@@ -105,6 +107,7 @@ def _ts(s: str | None) -> datetime | None:
 
 # ── question detection ─────────────────────────────────────────────────────────────────────────────────────────
 
+_FENCE = re.compile(r"```.*?```|~~~.*?~~~", re.S)
 _STRIP_RE = re.compile(r"```.*?```|`[^`\n]*`|https?://\S+", re.S)
 # Gil often types a question without its "?" (dyslexia): an auxiliary verb + a pronoun opening a sentence counts too.
 _ASK_RE = re.compile(r"(?:^|[.!:\n])\s*(?:[-*]\s+)?(?:do|does|did|is|are|can|could|should|would|will|have|has)\s+"
@@ -264,13 +267,13 @@ def fetch(repos, run=subprocess.run) -> dict | None:
     return {"prs": prs, "followups": followups, "complete": complete}
 
 
-class _GitHubError(Exception):
+class GitHubError(Exception):
     """GitHub API or response error; don't treat as "PR doesn't exist"."""
     pass
 
 
 def fetch_pr(repo: str, number: int, run=subprocess.run) -> dict | None:
-    """One PR's decisions data, or None if the PR does not exist. Raises _GitHubError on API failure."""
+    """One PR's decisions data, or None if the PR does not exist. Raises GitHubError on API failure."""
     if not repo or "/" not in repo:
         return None
     try:
@@ -281,14 +284,14 @@ def fetch_pr(repo: str, number: int, run=subprocess.run) -> dict | None:
             "-F", f"number={number}"]
     out = _gh(args, run)
     if out.returncode != 0:
-        raise _GitHubError(f"gh command failed: {out.stderr[:100]}")
+        raise GitHubError(f"gh command failed: {out.stderr[:100]}")
     try:
         response = json.loads(out.stdout)
         if "errors" in response:
-            raise _GitHubError(f"GraphQL error: {response.get('errors')}")
+            raise GitHubError(f"GraphQL error: {response.get('errors')}")
         data = response.get("data")
         if data is None:
-            raise _GitHubError("GraphQL returned null data")
+            raise GitHubError("GraphQL returned null data")
         repository = data.get("repository")
         if repository is None:
             return None  # Repository not found: PR doesn't exist, not an API error
@@ -302,7 +305,7 @@ def fetch_pr(repo: str, number: int, run=subprocess.run) -> dict | None:
                 "last_work_at": last_work_at(commits),
                 "comments": (pr.get("comments") or {}).get("nodes") or []}
     except (ValueError, KeyError, TypeError) as e:
-        raise _GitHubError(f"Failed to parse GitHub response: {e}") from e
+        raise GitHubError(f"Failed to parse GitHub response: {e}") from e
 
 
 def last_work_at(commit_nodes) -> str | None:
@@ -318,6 +321,109 @@ def last_work_at(commit_nodes) -> str | None:
         if t and (best is None or t > best):
             best = t
     return best.strftime("%Y-%m-%dT%H:%M:%SZ") if best else None
+
+
+def earlier_targets(text: str) -> frozenset[tuple[str, int]]:
+    """Extract `` `path`:line `` pairs from checklist lines in the HEADING section of `text`.
+    Strips fenced code blocks, scopes to the HEADING section (to next `#`/`##` heading or EOF),
+    and extracts targets from checklist items."""
+    if not isinstance(text, str):
+        return frozenset()
+
+    # Strip fenced code blocks
+    plain = _FENCE.sub(" ", text)
+
+    # Find the HEADING section (this is the owner decisions heading, not supersession's)
+    m = re.search(re.escape(HEADING), plain)
+    if not m:
+        return frozenset()
+
+    # Scope to next heading or EOF
+    section_start = m.end()
+    next_heading = re.search(r"(?:^|\n)#{1,2}\s", plain[section_start:])
+    section_end = section_start + next_heading.start() if next_heading else len(plain)
+    section = plain[section_start:section_end]
+
+    # Extract `path`:line from checklist lines
+    targets = set()
+    for line in section.split('\n'):
+        # Match checklist items: - [ ] or - [x]
+        m = re.search(r'-\s+\[[x\s]\]\s+(.*)', line)
+        if m:
+            content = m.group(1)
+            # Look for `path`:line pattern where path contains at least one /
+            m = re.search(r'`([^`]*\/[^`]*)`:\s*(\d+)', content)
+            if m:
+                targets.add((m.group(1), int(m.group(2))))
+
+    return frozenset(targets)
+
+
+def mismatch_detail(want: frozenset[tuple[str, int]], got: frozenset[tuple[str, int]]) -> str | None:
+    """Pure set comparison: names what's missing or unexpected. Returns None if sets match."""
+    if want == got:
+        return None
+
+    missing = want - got
+    unexpected = got - want
+    details = []
+    if missing:
+        details.append(f"missing {len(missing)}: {', '.join(f'{p}:{l}' for p, l in sorted(missing))}")
+    if unexpected:
+        details.append(f"unexpected {len(unexpected)}: {', '.join(f'{p}:{l}' for p, l in sorted(unexpected))}")
+
+    return "; ".join(details)
+
+
+def post_reply(repo: str, pr_number: int, reply_text: str, since: str, run=subprocess.run) -> str:
+    """Post a reply to a PR, deduping against existing ADDRESSED_MARKER comments since `since`.
+    Returns "already posted", "skipped: PR no longer exists", "posted", or "failed: ..."."""
+    if not repo or "/" not in repo:
+        return "skipped: invalid repo"
+    if not isinstance(pr_number, int) or pr_number <= 0:
+        return "skipped: invalid PR number"
+    if not isinstance(reply_text, str):
+        return "skipped: invalid reply text"
+
+    try:
+        owner, name = repo.split("/", 1)
+    except ValueError:
+        return "skipped: invalid repo format"
+
+    # Check if reply already exists
+    args = ["api", "-H", "Accept: application/vnd.github.v3+json", "repos", owner, name, "pulls", str(pr_number),
+            "comments", "-f", f"since={since}"]
+    out = _gh(args, run)
+    if out.returncode != 0:
+        # PR might not exist
+        try:
+            test_args = ["api", "repos", owner, name, "pulls", str(pr_number)]
+            test_out = _gh(test_args, run)
+            if test_out.returncode != 0 or not test_out.stdout.strip():
+                return "skipped: PR no longer exists"
+        except Exception:  # noqa: BLE001
+            pass
+        return f"failed: could not list comments ({out.stderr[:100]})"
+
+    try:
+        comments = json.loads(out.stdout) if isinstance(out.stdout, str) else []
+        if not isinstance(comments, list):
+            comments = []
+    except (ValueError, TypeError):
+        comments = []
+
+    # Check if any comment since `since` has the marker
+    for c in comments:
+        if isinstance(c, dict) and ADDRESSED_MARKER in (c.get("body") or ""):
+            return "already posted"
+
+    # Post the reply
+    reply_body = reply_text + "\n\n" + ADDRESSED_MARKER
+    out = _gh(["issue", "comment", str(pr_number), "--repo", repo, "--body", reply_body], run)
+    if out.returncode != 0:
+        return f"failed: {out.stderr.strip()[:120]}"
+
+    return "posted"
 
 
 def followup_marker(body: str | None) -> dict | None:
@@ -359,7 +465,7 @@ def followup_body(s: dict) -> str:
     quoted = "\n".join(f"> {line}" for t in s["texts"] for line in str(t).strip().splitlines()) or "> (no notes)"
     ask = ("**The owner asked a question.** Answer it on the PR. " if s["question"] else "")
     state = ("The PR already has commits since then, but no reply says what they changed, so the owner can't tell. "
-             "Check whether they carry out every choice, finish what they don't, and post the reply."
+             "Check whether they carry out every choice, finish what they don't, and write the reply."
              if s.get("committed_since") else "Nothing has acted on them: no commit and no reply.")
     return f"""<!-- marvin:owner-decisions pr={s['number']} comment={s['comment_id']} since={s['since']} question={'yes' if s['question'] else 'no'} -->
 ## What to build
@@ -370,22 +476,24 @@ ago. {state} {ask}Record: {s['comment_url']}
 {quoted}
 
 Read the whole Decisions comment and the PR. Carry out the chosen options on the PR's branch (`{s['branch']}`) where you
-can; if the work belongs in a new PR, link PR #{s['number']} from it. Answer every question the owner asked in a PR
-comment that contains `{ADDRESSED_MARKER}`. The reply says what changed (with the commit), and whether the screenshots
-were retaken and pinned to that commit, or why not (for example "the look didn't change, so the images stand"). If the
-answer needs the owner to choose again, give him a Decisions section (docs/agents/decisions-format.md), never a question
-in prose.
+can; if the work belongs in a new PR, link PR #{s['number']} from it. Answer every question the owner asked by writing
+your full reply to `{REPLY_FILENAME}` in this worktree: answers, what changed (with the commit), screenshot notes, and
+— if there are earlier answers listed below — the same `path`:line targets. Never commit `{REPLY_FILENAME}`, never post
+it yourself, never write `{ADDRESSED_MARKER}` yourself: the pipeline posts the reply after you finish. If the answer
+needs the owner to choose again, give him a Decisions section (docs/agents/decisions-format.md), never a question in prose.
 
 {s.get("earlier_section") or ""}{"" if not s.get("earlier_section") else chr(10)}## Acceptance criteria
 
 - [ ] Every chosen option is carried out or, if it can't be, the reply says why.{earlier_ac}
-- [ ] Every owner question is answered in a reply on PR #{s['number']} carrying the addressed marker.
+- [ ] Every owner question is answered in `{REPLY_FILENAME}`.
 - [ ] The reply says what changed and whether the screenshots were retaken and pinned to the new commit, or why not.
+- [ ] `{REPLY_FILENAME}` is not committed (the pipeline posts it on your behalf).
 
 ## How we'll try to break it
 
 - The notes contradict a chosen option: say so in the reply instead of guessing.
 - The PR changed since the decisions: re-read it before acting.
+- Earlier answers are listed but the reply doesn't name the same targets: the pipeline catches it.
 
 Filed by the ticket scan (lib/owner_decisions.py, marvin#607). It closes itself once PR #{s['number']} is addressed or closed.
 """
@@ -490,7 +598,7 @@ def sync(repos, now: datetime | None = None, run=subprocess.run, dry_run: bool =
                         fresh_status = pr_built_status(fresh, now, _completed_comments(data.get("followups")))
                         if fresh_status and fresh_status["addressed_by"] in ("reply", "as-built", "follow-up"):
                             why = f"PR #{pr} was addressed (a {fresh_status['addressed_by']} after the decisions)."
-                except _GitHubError:
+                except GitHubError:
                     # Transient API error: don't close the follow-up, might succeed next scan
                     pass
             # else: list was truncated, don't close (might not have all info)
@@ -571,7 +679,7 @@ def main(argv=None) -> int:
             return 2
         try:
             pr = fetch_pr(repo, number)
-        except _GitHubError:
+        except GitHubError:
             print(json.dumps({"error": "could not fetch PR"}))
             return 1
         if pr is None:
