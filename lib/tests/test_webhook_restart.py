@@ -123,3 +123,41 @@ def test_merge_ending_false_respects_settle_window():
     base = dict(server_start_ts=NOW - 10 * H, webhook_commit_ts=NOW - 30,
                 last_attempt_ts=None, merge_inflight=False, now=NOW)
     assert wr.decide(**base, merge_ending=False)[0] == "skip"
+
+
+# ── #998 review: a dead server restarts whatever the in-flight file says; a leftover entry can't block forever ──
+
+def test_a_dead_server_restarts_even_with_a_merge_listed_in_flight():
+    assert d(server_start_ts=None, merge_inflight=True)[0] == "restart"
+
+
+def test_merge_inflight_reads_fresh_entries_only(tmp_path, monkeypatch):
+    import json as _j
+    import time as _t
+    f = tmp_path / "merge-inflight.json"
+    monkeypatch.setattr(wr, "MERGE_INFLIGHT_FILE", f)
+    now_ms = int(_t.time() * 1000)
+    f.write_text(_j.dumps({"u1": {"stage": "gate", "startedAt": now_ms - 60_000}}))
+    assert wr._merge_inflight() is True
+    old = now_ms - (wr.MERGE_INFLIGHT_STALE_SECONDS + 60) * 1000
+    f.write_text(_j.dumps({"u1": {"stage": "gate", "startedAt": old}}))
+    assert wr._merge_inflight() is False   # a crash's leftover never blocks restarts forever
+    f.write_text(_j.dumps({"u1": {"stage": "gate", "startedAt": old}, "u2": {"startedAt": now_ms}}))
+    assert wr._merge_inflight() is True
+
+
+def test_an_entry_without_a_start_time_ages_by_the_file(tmp_path, monkeypatch):
+    import json as _j
+    import os as _os
+    import time as _t
+    f = tmp_path / "merge-inflight.json"
+    monkeypatch.setattr(wr, "MERGE_INFLIGHT_FILE", f)
+    f.write_text(_j.dumps({"u1": {"stage": "gate"}}))
+    assert wr._merge_inflight() is True
+    t = _t.time() - wr.MERGE_INFLIGHT_STALE_SECONDS - 60
+    _os.utime(f, (t, t))
+    assert wr._merge_inflight() is False
+
+
+def test_stale_bound_outlasts_the_longest_merge():
+    assert wr.MERGE_INFLIGHT_STALE_SECONDS >= 2 * 3600

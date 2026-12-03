@@ -10,13 +10,16 @@ const VENV_PYTHON = path.join(homedir(), '.agents', 'venv', 'bin', 'python')
 const WEBHOOK_RESTART_SCRIPT = path.join(homedir(), '.agents', 'lib', 'webhook_restart.py')
 export const WEBHOOK_RESTART_CHECK_ARGS = [WEBHOOK_RESTART_SCRIPT]
 
-// When a merge ends, the inflight entry may not be cleared yet (depends on timing).
-// Schedule a follow-up check after the entry is definitely cleared.
-const MERGE_ENDING_SETTLE_MS = 2000
+// #998 review: a merge's end restarts the server only once it is idle. The merge queue's afterRun calls the trigger
+// with mergeEnding=true after the post-merge jobs (restartAfterRun); it waits MERGE_QUIET_MS (restarted by each merge
+// end, so a run of merges gets one check after the last) and then, if no merge or repo job is running (busy), spawns
+// ONE check with --merge-ending. Busy then: nothing is spawned and nothing is retried; the merge that is running ends
+// in its own afterRun and triggers again. One timer per merge end, never a poll.
+export const MERGE_QUIET_MS = 30_000
 
-export function createWebhookRestartCheckTrigger({ spawn = nodeSpawn, now = Date.now, minGapMs = 60_000 } = {}) {
+export function createWebhookRestartCheckTrigger({ spawn = nodeSpawn, now = Date.now, minGapMs = 60_000, busy = () => false } = {}) {
   let last = -Infinity
-  let scheduleTimer = null
+  let quietTimer = null
 
   function doTrigger(mergeEnding = false) {
     const args = mergeEnding ? [WEBHOOK_RESTART_SCRIPT, '--merge-ending'] : [WEBHOOK_RESTART_SCRIPT]
@@ -29,22 +32,36 @@ export function createWebhookRestartCheckTrigger({ spawn = nodeSpawn, now = Date
     }
   }
 
-  return (mergeEnding = false) => {
-    if (!mergeEnding && now() - last < minGapMs) return false
-    last = now()
+  function stillBusy() {
+    try { return Boolean(busy()) } catch { return true }   // can't tell: don't restart under a merge
+  }
 
-    // For merge-ending triggers, do an immediate check and schedule a follow-up after the settle window
+  return (mergeEnding = false) => {
     if (mergeEnding) {
-      doTrigger(true)
-      // Clear any pending timer and schedule a fresh one
-      if (scheduleTimer) clearTimeout(scheduleTimer)
-      scheduleTimer = setTimeout(() => {
-        scheduleTimer = null
-        doTrigger(false)
-      }, MERGE_ENDING_SETTLE_MS)
+      if (quietTimer) clearTimeout(quietTimer)
+      quietTimer = setTimeout(() => {
+        quietTimer = null
+        if (stillBusy()) return
+        last = now()
+        doTrigger(true)
+      }, MERGE_QUIET_MS)
+      quietTimer.unref?.()
       return true
     }
-
+    if (now() - last < minGapMs) return false
+    last = now()
     return doTrigger(false)
+  }
+}
+
+// The merge queue's afterRun, then a merge-ending check. The trigger throwing never replaces the after-run's result
+// or error (design test 23).
+export function restartAfterRun(afterRun, trigger) {
+  return async (repo) => {
+    try {
+      return await afterRun(repo)
+    } finally {
+      try { trigger(true) } catch (e) { console.error(`[webhook-restart-check] trigger failed: ${String(e?.message || e)}`) }
+    }
   }
 }

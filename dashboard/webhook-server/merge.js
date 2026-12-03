@@ -20,7 +20,6 @@ import { applyVersionBump } from './changelog.js'
 import { createCountParser, gateExtension, machineLoad } from './merge_progress.js'
 import { machineLabel } from '../src/lib/merge_progress.js'
 import { holdTestSlot, TEST_SLOT_SCRIPT } from './test_slot.js'
-import { createWebhookRestartCheckTrigger } from './webhook_restart_check.js'
 
 const execFileAsync = promisify(execFile)
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
@@ -702,6 +701,11 @@ function inRepoQueue(key, fn) {
   return run
 }
 
+// #998: any merge or post-merge job queued or running, in any repo (the webhook-restart check waits for none).
+export function repoJobsBusy() {
+  return queueDepth.size > 0
+}
+
 // marvin#231: resolves once every job queued so far for this repo (a merge's post-merge checks and stacked-PR moves)
 // has finished, so the merge queue decides its next step on the repo as those left it.
 export function repoJobsDone(repo) {
@@ -1176,14 +1180,11 @@ export function kickMemoryGuard(spawnFn = spawn) {
   try { spawnFn(VENV_PYTHON, [MEMORY_GUARD_SCRIPT, 'kick'], { detached: true, stdio: 'ignore' }).unref() } catch { /* never breaks a merge */ }
 }
 
-// Trigger for webhook restart check (restarts the webhook-server when its code changes).
-const webhookRestartCheck = createWebhookRestartCheckTrigger()
-
 // marvin#940 (merges first): a merge is marked on this machine (lib/test_slot.py merges.lock) from the Approve to its
 // end, so new helpers wait while it runs (memory_guard.py) and other test runs let it go first. The mark is let go
 // before the kick, so the drain the kick starts already sees the merge over. A mark that can't be taken never stops
 // the merge; the merge's own error comes through unchanged.
-export async function withMergeMark(merge, { hold = holdTestSlot, kick = kickMemoryGuard, webhookRestart = webhookRestartCheck } = {}) {
+export async function withMergeMark(merge, { hold = holdTestSlot, kick = kickMemoryGuard } = {}) {
   let mark = null
   try { mark = await hold(['hold-merge']) } catch { /* unmarked: the merge goes ahead */ }
   try {
@@ -1191,10 +1192,6 @@ export async function withMergeMark(merge, { hold = holdTestSlot, kick = kickMem
   } finally {
     try { await mark?.release() } catch { /* the holder ends with this process anyway */ }
     kick()
-    // Trigger webhook restart: at this point a merge is ending. Pass true to trigger merge-ending mode,
-    // which skips the settle window (the code is known fresh from the merge) and schedules a follow-up
-    // after the merge-inflight entry is cleared (guarding against removal timing races).
-    webhookRestart(true)
   }
 }
 

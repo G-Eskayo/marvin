@@ -33,18 +33,21 @@ WEBHOOK_SOURCE_PATHS = ("dashboard/webhook-server", "dashboard/electron/main")
 
 SETTLE_SECONDS = 60              # let a fresh change settle before restarting
 BACKOFF_SECONDS = 6 * 3600       # minimum gap between attempts
+# A merge-inflight entry older than this is a leftover (a crash, a failed resume), not a merge: the longest gate run
+# (Python tests 30 min + dashboard 20 min + rebase and retries) is well under it. #998 review.
+MERGE_INFLIGHT_STALE_SECONDS = 3 * 3600
 
 
 def decide(*, server_start_ts, webhook_commit_ts, last_attempt_ts, merge_inflight, merge_ending=False, now) -> tuple[str, str]:
     """('restart' | 'skip', reason)."""
-    if merge_inflight:
-        return "skip", "a merge is in flight; waiting for it to end"
     if webhook_commit_ts is None:
         return "skip", "no webhook commit to compare against"
     if last_attempt_ts is not None and now - last_attempt_ts < BACKOFF_SECONDS:
         return "skip", "backing off after a recent restart attempt"
     if server_start_ts is None:
-        return "restart", "webhook server is not running"
+        return "restart", "webhook server is not running"   # a dead server is merging nothing (#998 review)
+    if merge_inflight:
+        return "skip", "a merge is in flight; waiting for it to end"
     if server_start_ts >= webhook_commit_ts:
         return "skip", "server is current"
     if not merge_ending and now - webhook_commit_ts < SETTLE_SECONDS:
@@ -60,15 +63,25 @@ def _mtime(path: Path):
         return None
 
 
-def _merge_inflight() -> bool:
-    """Check if a merge is currently in flight by reading merge-inflight.json."""
+def _merge_inflight(now: float | None = None) -> bool:
+    """Is a merge in flight? merge-inflight.json lists one entry per running merge (merge_progress.js); only an entry
+    younger than MERGE_INFLIGHT_STALE_SECONDS counts (by its startedAt, in ms, or else the file's mtime), so a
+    leftover entry can never block restarts forever."""
+    now = time.time() if now is None else now
     try:
         if not MERGE_INFLIGHT_FILE.exists():
             return False
         content = MERGE_INFLIGHT_FILE.read_text()
         data = json.loads(content) if content else {}
-        # If the file has any entries (non-empty dict), a merge is inflight
-        return bool(data)
+        if not isinstance(data, dict):
+            return False
+        file_ts = MERGE_INFLIGHT_FILE.stat().st_mtime
+        for entry in data.values():
+            started = entry.get("startedAt") if isinstance(entry, dict) else None
+            ts = started / 1000 if isinstance(started, (int, float)) and started > 0 else file_ts
+            if now - ts < MERGE_INFLIGHT_STALE_SECONDS:
+                return True
+        return False
     except (OSError, json.JSONDecodeError, ValueError):
         return False
 

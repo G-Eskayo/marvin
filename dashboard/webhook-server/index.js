@@ -2,7 +2,7 @@ import { readFileSync } from 'fs'
 import os from 'os'
 import path from 'path'
 import { createServer } from 'http'
-import { mergePr, baselineFailsOnMain, mergesAhead, execWithGroupTimeout, runDiskFirstAid, memoryGuardCheck, withMergeMark, forgetQueuedMerge, readMergeReady, sweepGateClones, repoJobsDone, triggerTicketPipeline } from './merge.js'
+import { mergePr, baselineFailsOnMain, mergesAhead, execWithGroupTimeout, runDiskFirstAid, memoryGuardCheck, withMergeMark, forgetQueuedMerge, readMergeReady, sweepGateClones, repoJobsDone, repoJobsBusy, triggerTicketPipeline } from './merge.js'
 import { createMergeQueue, createQueueStore } from './merge_queue.js'
 import { createUnbuiltCache, createFixTicketsCache, createQueueLoader, createBaseLookup, createFollowUpRequester, readMainHealth, readRepairFailures } from './merge_facts.js'
 import { pendingCheckHeads } from '../electron/main/mr_repos.js'
@@ -37,7 +37,7 @@ import { createPortfolio } from '../electron/main/portfolio.js'
 import { handlePortfolioRequest } from '../electron/main/portfolio_remote.js'
 import { resolveServiceDefaults } from '../electron/main/device_identity.js'
 import { createRebuildCheckTrigger } from './rebuild_check.js'
-import { createWebhookRestartCheckTrigger } from './webhook_restart_check.js'
+import { createWebhookRestartCheckTrigger, restartAfterRun } from './webhook_restart_check.js'
 import { supportRepos, createSupportSync } from './support_sync.js'
 import { handleSafetyRequest, SAFETY_MAX_BODY } from './safety_labels.js'
 
@@ -336,7 +336,11 @@ function announceThisMac(why) {
 }
 
 const rebuildCheck = createRebuildCheckTrigger()
-const webhookRestartCheck = createWebhookRestartCheckTrigger()
+// #998: a merge's end restarts this server (when its code changed) only once it is idle: no merge or post-merge job in
+// any repo, no merge in the in-flight record, nothing the queue runner is merging. Read when the quiet window ends.
+const webhookRestartCheck = createWebhookRestartCheckTrigger({
+  busy: () => repoJobsBusy() || Object.keys(inflight.read()).length > 0 || Object.values(mergeQueue.snapshot() || {}).some((r) => r.running)
+})
 
 // marvin#568: which Mac runs the merges (shown on the card), and the in-flight record a restart reads.
 const machineId = resolveDeviceId()
@@ -445,7 +449,8 @@ const mergeQueue = createMergeQueue({
   },
   // The merge's after-steps run in the repo's job line (stacked PRs moved onto main, the others conflict-checked):
   // the next decision waits for them, so a stacked PR is seen on main, not as an orphan.
-  afterRun: (repo) => repoJobsDone(repo),
+  // #998: then a merge-ending webhook-restart check (restartAfterRun), which waits until nothing is merging.
+  afterRun: restartAfterRun((repo) => repoJobsDone(repo), webhookRestartCheck),
   onWaiting: (repo, pr, entry) => {
     if (entry.unbuilt) requestFollowUp(repo, pr.number)
     // A conflict goes to the #230 resolver, which the ticket scan runs (conflict_repair.py): started once per commit.

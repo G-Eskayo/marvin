@@ -108,71 +108,18 @@ describe('kickMemoryGuard', () => {
   })
 })
 
-describe('withMergeMark webhook restart', () => {
-  it('calls webhookRestart in the finally block after the merge completes', async () => {
-    const webhookRestart = vi.fn()
+// #998 review: withMergeMark's finally runs before index.js clears the merge's in-flight record and before its
+// post-merge jobs, so it must not start the webhook-restart check (the queue's afterRun does, restartAfterRun).
+describe('withMergeMark and the webhook restart', () => {
+  it('does not start a restart check when a merge ends', async () => {
+    const spawned = []
+    const { withMergeMark } = await import('../webhook-server/merge.js')
     const hold = vi.fn(async () => ({ release: vi.fn() }))
-    const kick = vi.fn()
-    const { withMergeMark } = await import('../webhook-server/merge.js')
-    await withMergeMark(async () => 'done', { webhookRestart, hold, kick })
-    expect(webhookRestart).toHaveBeenCalled()
-    expect(hold).toHaveBeenCalled()
-    expect(kick).toHaveBeenCalled()
+    await withMergeMark(async () => 'done', { hold, kick: () => spawned.push('kick') })
+    expect(spawned).toEqual(['kick'])
   })
-
-  it('calls webhookRestart even when the merge throws', async () => {
-    const webhookRestart = vi.fn()
-    const hold = vi.fn(async () => ({ release: vi.fn() }))
-    const kick = vi.fn()
-    const { withMergeMark } = await import('../webhook-server/merge.js')
-    await expect(withMergeMark(async () => { throw new Error('merge failed') }, { webhookRestart, hold, kick })).rejects.toThrow('merge failed')
-    expect(webhookRestart).toHaveBeenCalled()
-    expect(hold).toHaveBeenCalled()
-    expect(kick).toHaveBeenCalled()
-  })
-
-  it('releases the mark before calling kick and webhookRestart (test 22)', async () => {
-    const callOrder = []
-    const release = vi.fn(() => callOrder.push('release'))
-    const hold = vi.fn(async () => ({ release }))
-    const kick = vi.fn(() => callOrder.push('kick'))
-    const webhookRestart = vi.fn(() => callOrder.push('webhookRestart'))
-    const { withMergeMark } = await import('../webhook-server/merge.js')
-    await withMergeMark(async () => 'done', { webhookRestart, hold, kick })
-    expect(callOrder).toEqual(['release', 'kick', 'webhookRestart'])
-  })
-
-  it('does not spawn real processes when fakes are injected (test 23)', async () => {
-    const webhookRestart = vi.fn()
-    const hold = vi.fn(async () => ({ release: vi.fn() }))
-    const kick = vi.fn()
-    const { withMergeMark } = await import('../webhook-server/merge.js')
-    await withMergeMark(async () => 'done', { webhookRestart, hold, kick })
-    expect(webhookRestart).toHaveBeenCalledOnce()
-    expect(kick).toHaveBeenCalledOnce()
-    expect(hold).toHaveBeenCalledOnce()
-  })
-
-  it('passes true (merge_ending=true) to webhookRestart to skip settle window', async () => {
-    const webhookRestart = vi.fn()
-    const hold = vi.fn(async () => ({ release: vi.fn() }))
-    const kick = vi.fn()
-    const { withMergeMark } = await import('../webhook-server/merge.js')
-    await withMergeMark(async () => 'done', { webhookRestart, hold, kick })
-    expect(webhookRestart).toHaveBeenCalledWith(true)
-  })
-
-  it('webhookRestart is called after mark release, allowing the inflight entry to be cleared', async () => {
-    // The test verifies that the calling context (index.js) can clear the merge-inflight entry
-    // between mark release and the follow-up check that the webhookRestart trigger schedules.
-    const callOrder = []
-    const release = vi.fn(() => callOrder.push('release'))
-    const hold = vi.fn(async () => ({ release }))
-    const kick = vi.fn(() => callOrder.push('kick'))
-    const webhookRestart = vi.fn(() => callOrder.push('webhookRestart'))
-    const { withMergeMark } = await import('../webhook-server/merge.js')
-    await withMergeMark(async () => 'done', { webhookRestart, hold, kick })
-    // Verify the order: release first, then webhookRestart (kick is in between)
-    expect(callOrder).toEqual(['release', 'kick', 'webhookRestart'])
+  it('repoJobsBusy: false when no merge or post-merge job is queued or running', async () => {
+    const { repoJobsBusy } = await import('../webhook-server/merge.js')
+    expect(repoJobsBusy()).toBe(false)
   })
 })
