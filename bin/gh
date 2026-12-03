@@ -42,6 +42,9 @@ FALLBACKS = ("/opt/homebrew/bin/gh", "/usr/local/bin/gh")
 
 # ── pure decisions ──────────────────────────────────────────────────────────
 
+NOT_MODIFIED_RE = re.compile(r"^gh: HTTP 304\s*$", re.MULTILINE)  # what gh says on a 304 (an ETag read, gh_etag_cache)
+
+
 def classify_refusal(stderr: str) -> str | None:
     s = (stderr or "").lower()
     if "secondary rate limit" in s or "abuse detection" in s or "429" in s and "too many" in s:
@@ -425,6 +428,8 @@ def main(argv: list[str]) -> int:
             slot.close()
     ms = int((time.time() - t0) * 1000)
     kind = classify_refusal(err) if rc else None
+    # marvin#1501: gh exits 1 on a 304 ("gh: HTTP 304"), but it is GitHub saying "unchanged" for free, not a failure.
+    not_modified = bool(rc) and not kind and NOT_MODIFIED_RE.search(err) is not None
     with _State() as st:
         if kind:
             reset = None
@@ -435,12 +440,12 @@ def main(argv: list[str]) -> int:
                 if not reset:
                     kind = "burst"
             st.update(after_refusal(st, kind, time.time(), reset))
-        elif rc == 0:
+        elif rc == 0 or not_modified:
             st.update(after_success(st))
     where = {"cwd": os.getcwd().replace(os.environ.get("HOME", "~"), "~")[-80:]}
     if os.environ.get("PYTEST_CURRENT_TEST"):  # a test reaching real GitHub is a bug: say which one
         where["test"] = os.environ["PYTEST_CURRENT_TEST"][:160]
-    log_entry = {"t": now, "caller": caller, "priority": prio, "cmd": cmd, "rc": rc, "ms": ms, **where, **({"refused": kind, "said": err.strip()[-200:]} if kind else {})}
+    log_entry = {"t": now, "caller": caller, "priority": prio, "cmd": cmd, "rc": rc, "ms": ms, **where, **({"refused": kind, "said": err.strip()[-200:]} if kind else {}), **({"status": 304} if not_modified else {})}
     # Budget tracking: warn if caller exceeded share this minute (plug-in fails open, same as other gates)
     try:
         import gh_budget
