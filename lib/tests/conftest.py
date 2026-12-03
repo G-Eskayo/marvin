@@ -307,6 +307,14 @@ def _isolate_github_usage(tmp_path_factory, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _isolate_gh_etag_cache(tmp_path_factory, monkeypatch):
+    # marvin#1501: issue-list pages are saved with their ETags; each test gets its own empty cache, never the real one
+    # and never a page another test saved.
+    import gh_etag_cache
+    monkeypatch.setattr(gh_etag_cache, "CACHE_DIR", tmp_path_factory.mktemp("gh-etag"))
+
+
+@pytest.fixture(autouse=True)
 def _isolate_node_modules_cache(tmp_path_factory, monkeypatch):
     # #687: worktree creation and the install sites seed node_modules from ~/.cache/marvin/node_modules. Never the real
     # cache from a test (and never a real `node --version` per call).
