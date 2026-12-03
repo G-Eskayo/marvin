@@ -904,6 +904,7 @@ unbounded: any chat, either machine, raw `gh`, the GitHub UI). Polling stays onl
   the next read sends `If-None-Match` and a 304 (free) reuses the saved page. Unlike the change-detector this caches
   bodies, so a 200 always replaces the copy and any failure raises (never the saved copy as if unchanged). gh exits 1
   on a 304; the gate logs it as `"status": 304` in gh-calls.jsonl. The dashboard's issue and PR lists are not on it yet.
+  Since marvin#1499 the queue and rework checker reach it only as the fallback under the shared GitHub state.
 - **Merge progress** (marvin#568, 2026-10-21; replaces MR Review's 2 s `mergeState` re-read): the merge gate reports
   each stage (queued, fetching, rebasing, installing, tests with a live count, merging, after-merge checks, done) and
   the webhook pushes it on the Approve request's own response, streamed (it reaches the dashboard on whichever Mac
@@ -2106,6 +2107,14 @@ runs no merge or test of its own and its memory is normal).
   when it is stale or the Mini unreachable, said as such on screen. Memory and the feed are compared by time, newer
   wins, so a `fresh` read after a merge or a local write is never undone by an older feed copy. Writes are unchanged.
   The pull-only box still reads its local copy (10 min stale threshold).
+- **Shared GitHub state, Python readers** (marvin#1499): `ticket_queue.py` and `rework_status.py` read open issues and
+  open PRs from the same `github-feed.json` (`lib/shared_github_state.py`), not GitHub. A standby whose copy is stale
+  fetches the producer's file over ssh once (`brief_fallback.read_remote`; the HTTP copy route caps at 2 MiB) and keeps
+  it as a mirror. When nothing fresh answers (producer offline, repo not in the feed, merged PRs, which the feed never
+  carries), one direct read per (repo, list) under a flock, logged to `~/.claude/logs/shared-state-reads.jsonl` and
+  written back for 3 min (merged PRs 10 min); a failure is written back for 60 s so the callers behind it don't retry.
+  Unreadable raises `SharedStateError` (a `GhListError`): the queue lists it under `unreadable`, never as empty. The
+  hourly scan's own dispatch still reads GitHub directly.
 
 ## Loops (ADR 0083, marvin#1123, 2026-11-04)
 

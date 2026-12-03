@@ -249,7 +249,7 @@ def _no_real_conflict_repair(monkeypatch):
 def _isolate_ticket_evidence(monkeypatch):
     # The pre-dispatch "does work already exist" guard shells out to gh/git; tests opt in explicitly.
     import ticket_pipeline
-    monkeypatch.setattr(ticket_pipeline, "_evidence_facts", lambda repo: None)
+    monkeypatch.setattr(ticket_pipeline, "_evidence_facts", lambda repo, list_prs=None: None)
     monkeypatch.setattr(ticket_pipeline, "_requeue_all", lambda repos: [])
     monkeypatch.setattr(ticket_pipeline, "_background_checks", lambda: None)  # no background test runs from tests  # no real gh calls from the scan
     monkeypatch.setattr(ticket_pipeline, "_retry_not_before", lambda repo, ticket, now=None: None)  # reads comments (gh)
@@ -312,6 +312,22 @@ def _isolate_gh_etag_cache(tmp_path_factory, monkeypatch):
     # and never a page another test saved.
     import gh_etag_cache
     monkeypatch.setattr(gh_etag_cache, "CACHE_DIR", tmp_path_factory.mktemp("gh-etag"))
+
+
+@pytest.fixture(autouse=True)
+def _isolate_shared_github_state(tmp_path_factory, monkeypatch):
+    # marvin#1499: the queue and the rework checker read github-feed.json, a mirror of the producer's copy fetched over
+    # ssh, and write-back records. Each test gets its own empty folder, a standby identity no registry knows, and a
+    # peer fetch that answers nothing: never the real feed, never a real ssh.
+    import shared_github_state as sgs
+    d = tmp_path_factory.mktemp("shared-gh-state")
+    monkeypatch.setattr(sgs, "FEED_PATH", d / "logs" / "github-feed.json")
+    monkeypatch.setattr(sgs, "STATE_DIR", d / "state")
+    monkeypatch.setattr(sgs, "LOG_PATH", d / "logs" / "shared-state-reads.jsonl")
+    monkeypatch.setattr(sgs, "_peer_feed_text", lambda: None)
+    monkeypatch.setattr(sgs, "_who_am_i", lambda: "test-mac")
+    monkeypatch.setattr(sgs, "_registry", lambda: {})
+    sgs._parsed.clear()
 
 
 @pytest.fixture(autouse=True)

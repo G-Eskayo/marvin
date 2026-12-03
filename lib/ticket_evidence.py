@@ -83,17 +83,29 @@ def _sh(args, cwd=None) -> str:
     return p.stdout if p.returncode == 0 else ""
 
 
-def gather(repo: str, clone: str | None, base: str = "origin/main") -> dict | None:
+def gather(repo: str, clone: str | None, base: str = "origin/main", list_prs=None) -> dict | None:
     """Facts for one repo, or None when they can't be read (callers then fall back to dispatching
-    as before rather than stalling the whole pipeline on a gh/git hiccup)."""
-    prs_raw = _sh(["gh", "pr", "list", "-R", repo, "--state", "open", "--limit", "200",
-                   "--json", "number,body,headRefName"])
-    if not prs_raw:
-        return None
-    merged_raw = _sh(["gh", "pr", "list", "-R", repo, "--state", "merged", "--limit", "200",
-                      "--json", "number,body,headRefName"])
-    facts: dict = {"prs": json.loads(prs_raw), "merged": json.loads(merged_raw or "[]"),
-                   "branches": [], "rescue": [], "commits": []}
+    as before rather than stalling the whole pipeline on a gh/git hiccup). `list_prs(repo, state)` answers the two PR
+    lists instead of gh (the queue and the rework checker pass shared_github_state.prs, marvin#1499); it raises when it
+    can't, which reads the same as a failed gh call."""
+    if list_prs is not None:
+        try:
+            open_prs = list_prs(repo, "open")
+        except Exception:  # noqa: BLE001
+            return None
+        try:
+            merged = list_prs(repo, "merged")
+        except Exception:  # noqa: BLE001
+            merged = []
+    else:
+        prs_raw = _sh(["gh", "pr", "list", "-R", repo, "--state", "open", "--limit", "200",
+                       "--json", "number,body,headRefName"])
+        if not prs_raw:
+            return None
+        merged_raw = _sh(["gh", "pr", "list", "-R", repo, "--state", "merged", "--limit", "200",
+                          "--json", "number,body,headRefName"])
+        open_prs, merged = json.loads(prs_raw), json.loads(merged_raw or "[]")
+    facts: dict = {"prs": open_prs, "merged": merged, "branches": [], "rescue": [], "commits": []}
     if clone:
         subprocess.run(["git", "fetch", "-q", "origin"], cwd=clone, capture_output=True, timeout=TIMEOUT)
         facts["branches"] = [b.strip() for b in _sh(["git", "branch", "-r", "--list", "origin/pipeline/*"], clone).splitlines()]
