@@ -207,11 +207,14 @@ def test_only_test_and_bench_may_fall_back():
 
 
 def test_general_work_is_untouched_by_the_amendment(world):
+    # Both available Macs for general work hang; general work doesn't fall back (no fell_back_from).
+    # With Mini-wins-ties rule, mac-mini-1 (desktop) is tried first, then macbook-pro-1.
+    world.behaviour["mac-mini-1"] = hangs("mac-mini-1")
     world.behaviour["mac-mini-2012"] = hangs("mac-mini-2012")
     world.behaviour["macbook-pro-1"] = hangs("macbook-pro-1")
     r = td.dispatch("echo hi", timeout=30)
     assert not r.ok and r.fell_back_from is None
-    assert [d for d, _ in world.ran] == ["macbook-pro-1"]
+    assert [d for d, _ in world.ran] == ["mac-mini-1"]
 
 
 def test_a_caller_can_turn_the_fallback_off(world):

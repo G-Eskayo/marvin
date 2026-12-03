@@ -1899,6 +1899,118 @@ def _cold_drive_check() -> dict | None:
     return cold_drive.check()
 
 
+def _machine_health_check(reach: dict[str, str] | None = None) -> list[dict]:
+    """Per-machine health from machine_resources samples: thermal throttling, high CPU/GPU load.
+    Reads latest samples for each reachable Mac; reports severity based on thermal_level and utilization.
+    Never reports 0% utilization (not measured is None, never zero)."""
+    import machine_resources as mr
+    reach = reach or {}
+    results = []
+    devices = machine_profile.remote_devices()
+    self_id = machine_profile.registry_id()
+
+    # Check each machine: local first, then remotes
+    all_devices = [(self_id, None)] + [(d, devices.get(d)) for d in devices]
+
+    for device_id, info in all_devices:
+        is_self = (device_id == self_id)
+        machine_reach_id = f"machine:{device_id}"
+
+        # Skip unreachable machines (from reachability check)
+        if machine_reach_id in reach and reach[machine_reach_id] in ("red", "unknown"):
+            # Still report the machine, but mark as unreachable
+            results.append(_result(
+                f"health:machine:{device_id}",
+                f"Machine health: {info.get('label', device_id) if info else device_id}",
+                "gray",  # asleep/unreachable, shown as gray in UI
+                "Machine is offline or asleep",
+                value=None
+            ))
+            continue
+
+        # Read machine_resources sample
+        samples = []
+        if is_self:
+            samples = mr.read_samples(device_id=device_id)
+        else:
+            # Read from synced ~/.claude/logs on remote's side, via the existing sync layer
+            # (no new SSH call needed, the sync brings the peer's file)
+            samples = mr.read_samples(device_id=device_id)
+
+        if not samples:
+            results.append(_result(
+                f"health:machine:{device_id}",
+                f"Machine health: {info.get('label', device_id) if info else device_id}",
+                "yellow",
+                "No recent resource samples",
+                value=None
+            ))
+            continue
+
+        latest = samples[-1]
+
+        # Check staleness (no sample in 2+ intervals)
+        if mr.is_stale(samples):
+            results.append(_result(
+                f"health:machine:{device_id}",
+                f"Machine health: {info.get('label', device_id) if info else device_id}",
+                "gray",
+                "Resource data is stale (not sampling)",
+                value=None
+            ))
+            continue
+
+        # Determine severity based on thermal_level and utilization
+        severity = "green"
+        detail_parts = []
+
+        thermal_level = latest.get("thermal_level")
+        if thermal_level is not None:
+            if thermal_level >= 2:
+                severity = "red"
+                detail_parts.append(f"thermal throttling level {thermal_level}")
+            elif thermal_level == 1:
+                severity = "yellow"
+                detail_parts.append(f"thermal level {thermal_level} (caution)")
+
+        cpu_pct = latest.get("cpu_pct")
+        gpu_pct = latest.get("gpu_pct")
+
+        # Never show 0% as a real measurement (it's "not measured")
+        if cpu_pct is not None and cpu_pct > 0:
+            detail_parts.append(f"CPU {cpu_pct:.0f}%")
+            if cpu_pct >= 85:
+                severity = "red"
+            elif cpu_pct >= 70 and severity != "red":
+                severity = "yellow"
+
+        if gpu_pct is not None and gpu_pct > 0:
+            detail_parts.append(f"GPU {gpu_pct:.0f}%")
+            if gpu_pct >= 85:
+                severity = "red"
+            elif gpu_pct >= 70 and severity != "red":
+                severity = "yellow"
+
+        if not detail_parts:
+            detail_parts.append("idle")
+
+        detail = ", ".join(detail_parts)
+        results.append(_result(
+            f"health:machine:{device_id}",
+            f"Machine health: {info.get('label', device_id) if info else device_id}",
+            severity,
+            detail,
+            value={
+                "thermal_level": thermal_level,
+                "cpu_pct": cpu_pct,
+                "gpu_pct": gpu_pct,
+                "timestamp": latest.get("timestamp")
+            }
+        ))
+
+    return results
+
+
 def _mirror_health():
     import mirror_health  # lib/mirror_health.py: the pull-only node's mirror, read from this Mac (marvin#910)
     return mirror_health
@@ -1941,6 +2053,7 @@ def default_checks(reach: dict[str, str] | None = None, reach_results: list[dict
         ("merge:service", "Merge service reachable", check_merge_service, CROSS_MACHINE_BUDGET_S),
         ("cron", "Cron job logs", _cron_job_logs, CHECK_BUDGET_S),
         ("machine", "Machine reachability", lambda: list(reach_results or []), CHECK_BUDGET_S),
+        ("machine:health", "Machine health (CPU, GPU, thermal)", lambda: _machine_health_check(reach), CROSS_MACHINE_BUDGET_S),
         ("repo:sync", "Repo sync", lambda: check_repo_sync_everywhere(reach), CROSS_MACHINE_BUDGET_S),
         ("mirror:sync", "Mirror sync on pull-only nodes", lambda: _mirror_health().check_mirror_sync_everywhere(reach),
          CROSS_MACHINE_BUDGET_S),

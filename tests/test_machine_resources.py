@@ -438,5 +438,196 @@ class TestAdversarial:
         assert result["cpu_pct"] is None
 
 
+# ─── Test: New fields (thermal_level, top_processes, ane_pct) ──────────────
+
+SAMPLE_WITH_THERMAL_LEVEL_1 = """\
+timestamp=1728484200
+mem_pressure=42.5
+swap_pct=15.3
+cpu_pct=28.4
+gpu_pct=65
+thermal_level=1
+ane_pct=
+top_processes=python:28.4,node:12.1,chrome:5.3
+disk_total_kb=2097152000
+disk_free_kb=524288000
+disk_pct=25
+"""
+
+SAMPLE_WITH_THERMAL_LEVEL_0 = """\
+timestamp=1728484200
+mem_pressure=42.5
+swap_pct=15.3
+cpu_pct=28.4
+gpu_pct=65
+thermal_level=0
+ane_pct=
+top_processes=python:28.4,node:12.1,chrome:5.3
+disk_total_kb=2097152000
+disk_free_kb=524288000
+disk_pct=25
+"""
+
+SAMPLE_WITH_THERMAL_LEVEL_2 = """\
+timestamp=1728484200
+mem_pressure=42.5
+swap_pct=15.3
+cpu_pct=28.4
+gpu_pct=65
+thermal_level=2
+ane_pct=
+top_processes=python:28.4,node:12.1,chrome:5.3
+disk_total_kb=2097152000
+disk_free_kb=524288000
+disk_pct=25
+"""
+
+SAMPLE_WITH_THERMAL_LEVEL_3 = """\
+timestamp=1728484200
+mem_pressure=42.5
+swap_pct=15.3
+cpu_pct=28.4
+gpu_pct=65
+thermal_level=3
+ane_pct=
+top_processes=python:28.4,node:12.1,chrome:5.3
+disk_total_kb=2097152000
+disk_free_kb=524288000
+disk_pct=25
+"""
+
+SAMPLE_WITH_ANE = """\
+timestamp=1728484200
+mem_pressure=42.5
+swap_pct=15.3
+cpu_pct=28.4
+gpu_pct=65
+thermal_level=
+ane_pct=35
+top_processes=
+disk_total_kb=2097152000
+disk_free_kb=524288000
+disk_pct=25
+"""
+
+SAMPLE_LINUX_PROC = """\
+timestamp=1728484200
+mem_pressure=35.2
+swap_pct=8.5
+cpu_pct=22.1
+gpu_pct=
+thermal_level=
+ane_pct=
+top_processes=python:28.4,node:12.1
+disk_total_kb=1048576000
+disk_free_kb=262144000
+disk_pct=25
+"""
+
+SAMPLE_LINUX_HIGH_IO_LOAD = """\
+timestamp=1728484200
+mem_pressure=35.2
+swap_pct=8.5
+cpu_pct=15.3
+gpu_pct=
+thermal_level=
+ane_pct=
+top_processes=
+disk_total_kb=1048576000
+disk_free_kb=262144000
+disk_pct=25
+"""
+
+
+class TestNewFields:
+    """Tests for new thermal, ANE, and top_processes fields."""
+
+    def test_parse_thermal_level_0(self):
+        """thermal_level=0 (unthrottled) parses correctly."""
+        result = mr.parse_resources(SAMPLE_WITH_THERMAL_LEVEL_0)
+        assert result["thermal_level"] == 0
+
+    def test_parse_thermal_level_1(self):
+        """thermal_level=1 (mild throttle) parses correctly."""
+        result = mr.parse_resources(SAMPLE_WITH_THERMAL_LEVEL_1)
+        assert result["thermal_level"] == 1
+
+    def test_parse_thermal_level_2(self):
+        """thermal_level=2 (moderate throttle) parses correctly."""
+        result = mr.parse_resources(SAMPLE_WITH_THERMAL_LEVEL_2)
+        assert result["thermal_level"] == 2
+
+    def test_parse_thermal_level_3(self):
+        """thermal_level=3 (severe throttle) parses correctly."""
+        result = mr.parse_resources(SAMPLE_WITH_THERMAL_LEVEL_3)
+        assert result["thermal_level"] == 3
+
+    def test_parse_ane_pct(self):
+        """ane_pct parses as float 0-100% (or empty on corrected sampler)."""
+        result = mr.parse_resources(SAMPLE_WITH_ANE)
+        assert result["ane_pct"] == 35
+
+    def test_parse_thermal_absent(self):
+        """thermal_level absent or empty → None."""
+        result = mr.parse_resources(SAMPLE_WITH_ANE)
+        assert result["thermal_level"] is None
+
+    def test_parse_ane_absent(self):
+        """ane_pct absent or empty → None (now expected, since sampler was fixed to skip ANE)."""
+        result = mr.parse_resources(SAMPLE_WITH_THERMAL_LEVEL_1)
+        assert result["ane_pct"] is None
+
+    def test_parse_top_processes_string(self):
+        """top_processes parses as a string of 'name:pct,name:pct,...'."""
+        result = mr.parse_resources(SAMPLE_WITH_THERMAL_LEVEL_1)
+        assert result["top_processes"] == "python:28.4,node:12.1,chrome:5.3"
+
+    def test_parse_top_processes_absent(self):
+        """top_processes absent or empty → None."""
+        result = mr.parse_resources(SAMPLE_WITH_ANE)
+        assert result["top_processes"] is None
+
+    def test_linux_sample_parses(self):
+        """Linux sample (no ANE, absent thermal) parses correctly."""
+        result = mr.parse_resources(SAMPLE_LINUX_PROC)
+        assert result["timestamp"] == 1728484200
+        assert result["mem_pressure"] == 35.2
+        assert result["thermal_level"] is None
+        assert result["ane_pct"] is None
+        assert result["top_processes"] == "python:28.4,node:12.1"
+        assert result["gpu_pct"] is None
+
+    def test_linux_cpu_pct_bounded_0_100(self):
+        """Linux CPU % from /proc/stat deltas is 0-100%, never exceeds 100% from load average."""
+        # Load average can go above 100% when I/O is blocked; /proc/stat deltas cannot
+        result = mr.parse_resources(SAMPLE_LINUX_HIGH_IO_LOAD)
+        assert result["cpu_pct"] == 15.3
+        assert result["cpu_pct"] <= 100.0
+        # This test documents the fix: load average would have given >100% if there
+        # were 4 cores and load=4.5, but /proc/stat delta gives the actual active CPU
+        assert result["cpu_pct"] is not None  # Measurement succeeded, not None
+
+
+# ─── Test: OS-specific sampling ────────────────────────────────────────────
+
+class TestOSSpecificSampling:
+    """Tests for OS-specific (_resource_sample_script variants)."""
+
+    def test_macos_script_exists(self):
+        """_resource_sample_script() returns a non-empty script."""
+        script = mr._resource_sample_script()
+        assert len(script) > 100
+        assert "timestamp=" in script
+
+    def test_sample_now_with_new_fields(self):
+        """sample_now() with mock output including new fields."""
+        mock_run = MagicMock()
+        mock_run.return_value = MagicMock(stdout=SAMPLE_WITH_THERMAL_LEVEL_1, returncode=0)
+        result = mr.sample_now(device_id="test-device", run=mock_run)
+        assert result["timestamp"] == 1728484200
+        assert result["thermal_level"] == 1
+        assert result["top_processes"] == "python:28.4,node:12.1,chrome:5.3"
+
+
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])

@@ -21,6 +21,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import machine_profile  # noqa: E402
+import host_os  # noqa: E402
 
 HOME = Path.home()
 RESOURCES_LOG_DIR = HOME / ".claude" / "logs"
@@ -41,7 +42,15 @@ def _resource_sample_script() -> str:
 
     Outputs key=value lines. Used by parse_resources() to extract metrics.
     All paths absolute (launchd PATHs omit homebrew /opt/homebrew/bin).
+    Includes OS-specific branches for macOS and Linux.
     """
+    if host_os.os_name() == "linux":
+        return _resource_sample_script_linux()
+    return _resource_sample_script_macos()
+
+
+def _resource_sample_script_macos() -> str:
+    """macOS-specific resource sampling: uses ioreg, top, sysctl, pmset."""
     return r'''
 # Timestamp
 echo "timestamp=$(date -u +%s)"
@@ -76,8 +85,6 @@ else
 fi
 
 # GPU: ioreg -r for AGXAccelerator (Apple Silicon GPU) or other GPU classes.
-# The entry looks like: | | +-o ACIO@0  <class ACIO>
-# Try to extract GPU utilization; if not available, report None.
 GPU_UTIL=$(/usr/sbin/ioreg -r -l -d 1 -c AGXAccelerator 2>/dev/null | /usr/bin/grep -i "utilization" | /usr/bin/grep -oE '[0-9]+' | /usr/bin/tail -1)
 if [ -n "$GPU_UTIL" ]; then
   echo "gpu_pct=$GPU_UTIL"
@@ -85,8 +92,112 @@ else
   echo "gpu_pct="
 fi
 
+# Thermal level: 0-3 mapped from CPU_Speed_Limit percentage
+# pmset -g therm outputs "CPU_Speed_Limit = 100%" (percentage, not a level)
+# Map: 100% = 0 (no throttle), 75-99% = 1 (mild), 25-74% = 2 (moderate), 0-24% = 3 (severe)
+# Line is often absent on Apple Silicon, leaving thermal_level empty
+THERMAL_PCT=$(/usr/bin/pmset -g therm 2>/dev/null | /usr/bin/grep "CPU_Speed_Limit" | /usr/bin/grep -oE '[0-9]+' | /usr/bin/head -1)
+if [ -n "$THERMAL_PCT" ] && [ "$THERMAL_PCT" -ge 0 ] && [ "$THERMAL_PCT" -le 100 ]; then
+  if [ "$THERMAL_PCT" -eq 100 ]; then
+    echo "thermal_level=0"
+  elif [ "$THERMAL_PCT" -ge 75 ]; then
+    echo "thermal_level=1"
+  elif [ "$THERMAL_PCT" -ge 25 ]; then
+    echo "thermal_level=2"
+  else
+    echo "thermal_level=3"
+  fi
+else
+  echo "thermal_level="
+fi
+
+# ANE (Neural Engine) utilization: not directly available from standard tools
+# powermetrics -n 1 defaults to 5-second sampling, too slow for 30s intervals
+# "ANE Power" output is in mW, not utilization percent, so parsing it as a percent is wrong
+# Skip ANE measurement; it's only relevant for live Seal Speak inference, not dashboard
+echo "ane_pct="
+
+# Top processes by CPU: ps aux, sorted by CPU %, top 3
+TOP_PROCS=$(ps aux 2>/dev/null | /usr/bin/tail -n +2 | /usr/bin/sort -rn -k3 | /usr/bin/head -n 3 | /usr/bin/awk '{printf "%s:%.1f,", $11, $3}' | /usr/bin/sed 's/,$//')
+if [ -n "$TOP_PROCS" ]; then
+  echo "top_processes=$TOP_PROCS"
+else
+  echo "top_processes="
+fi
+
 # Disk free/total
 /bin/df -k "$HOME" | /usr/bin/awk 'NR==2 {
+  total=$2; free=$4
+  printf "disk_total_kb=%d\n", total
+  printf "disk_free_kb=%d\n", free
+  if (total > 0) printf "disk_pct=%.0f\n", 100.0 * free / total
+}'
+'''
+
+
+def _resource_sample_script_linux() -> str:
+    """Linux-specific resource sampling: uses /proc, ps."""
+    return r'''
+# Timestamp
+echo "timestamp=$(date -u +%s)"
+
+# Memory pressure from /proc/meminfo
+if [ -r /proc/meminfo ]; then
+  MEM_TOTAL=$(grep "MemTotal:" /proc/meminfo | awk '{print $2}')
+  MEM_AVAILABLE=$(grep "MemAvailable:" /proc/meminfo | awk '{print $2}')
+  if [ -n "$MEM_TOTAL" ] && [ "$MEM_TOTAL" -gt 0 ]; then
+    MEM_USED=$((MEM_TOTAL - MEM_AVAILABLE))
+    echo "mem_pressure=$(awk "BEGIN {printf \"%.1f\", 100.0 * $MEM_USED / $MEM_TOTAL}")"
+  else
+    echo "mem_pressure="
+  fi
+else
+  echo "mem_pressure="
+fi
+
+# Swap usage from /proc/meminfo
+if [ -r /proc/meminfo ]; then
+  SWAP_TOTAL=$(grep "SwapTotal:" /proc/meminfo | awk '{print $2}')
+  SWAP_FREE=$(grep "SwapFree:" /proc/meminfo | awk '{print $2}')
+  if [ -n "$SWAP_TOTAL" ] && [ "$SWAP_TOTAL" -gt 0 ]; then
+    SWAP_USED=$((SWAP_TOTAL - SWAP_FREE))
+    echo "swap_pct=$(awk "BEGIN {printf \"%.1f\", 100.0 * $SWAP_USED / $SWAP_TOTAL}")"
+  else
+    echo "swap_pct=0"
+  fi
+else
+  echo "swap_pct="
+fi
+
+# CPU usage: top -b -n 1 gives CPU % on the first line, like macOS
+# Parse "Cpu(s):" line for us/sy/ni/id/wa/hi/si, compute active% = 100 - idle%
+CPU_IDLE=$(top -b -n 1 2>/dev/null | grep "^%Cpu" | awk -F',' '{print $NF}' | awk '{print $1}')
+if [ -n "$CPU_IDLE" ]; then
+  # CPU_IDLE is "id" (idle %), so active CPU = 100 - idle
+  echo "cpu_pct=$(awk "BEGIN {printf \"%.1f\", 100.0 - $CPU_IDLE}")"
+else
+  echo "cpu_pct="
+fi
+
+# GPU percentage: not available on Linux without specific hardware/drivers
+echo "gpu_pct="
+
+# Thermal level: not available on Linux without specific hardware
+echo "thermal_level="
+
+# ANE percent: not available on Linux (Apple Neural Engine specific)
+echo "ane_pct="
+
+# Top processes by CPU: ps aux, sorted by CPU %, top 3
+TOP_PROCS=$(ps aux 2>/dev/null | tail -n +2 | sort -rn -k3 | head -n 3 | awk '{printf "%s:%.1f,", $11, $3}' | sed 's/,$//')
+if [ -n "$TOP_PROCS" ]; then
+  echo "top_processes=$TOP_PROCS"
+else
+  echo "top_processes="
+fi
+
+# Disk free/total
+df -k "$HOME" 2>/dev/null | awk 'NR==2 {
   total=$2; free=$4
   printf "disk_total_kb=%d\n", total
   printf "disk_free_kb=%d\n", free
@@ -106,10 +217,14 @@ def parse_resources(text: str, tz: timezone | None = None) -> dict:
 
     Returns: {
       'timestamp': int (epoch seconds) or None,
+      'timestamp_iso': str (ISO format) or None,
       'mem_pressure': float (0-100%) or None,
       'swap_pct': float (0-100%) or None,
       'cpu_pct': float (0-100%) or None,
       'gpu_pct': float (0-100%) or None,
+      'thermal_level': int (0-3) or None,
+      'ane_pct': float (0-100%) or None,
+      'top_processes': str ('name:pct,name:pct,...') or None,
       'disk_free_kb': int or None,
       'disk_total_kb': int or None,
       'disk_pct': float (0-100%) or None,
@@ -140,6 +255,10 @@ def parse_resources(text: str, tz: timezone | None = None) -> dict:
         except ValueError:
             return None
 
+    def string_or_none(key):
+        v = raw.get(key, "").strip()
+        return v if v else None
+
     ts = int_or_none("timestamp")
     return {
         "timestamp": ts,
@@ -148,6 +267,9 @@ def parse_resources(text: str, tz: timezone | None = None) -> dict:
         "swap_pct": float_or_none("swap_pct"),
         "cpu_pct": float_or_none("cpu_pct"),
         "gpu_pct": float_or_none("gpu_pct"),
+        "thermal_level": int_or_none("thermal_level"),
+        "ane_pct": float_or_none("ane_pct"),
+        "top_processes": string_or_none("top_processes"),
         "disk_free_kb": int_or_none("disk_free_kb"),
         "disk_total_kb": int_or_none("disk_total_kb"),
         "disk_pct": float_or_none("disk_pct"),
@@ -173,6 +295,9 @@ def sample_now(device_id: str | None = None, run=subprocess.run) -> dict:
             "swap_pct": None,
             "cpu_pct": None,
             "gpu_pct": None,
+            "thermal_level": None,
+            "ane_pct": None,
+            "top_processes": None,
             "disk_free_kb": None,
             "disk_total_kb": None,
             "disk_pct": None,
@@ -210,6 +335,9 @@ def append_sample(sample: dict, device_id: str | None = None, path: Path | None 
         "swap_pct": sample.get("swap_pct"),
         "cpu_pct": sample.get("cpu_pct"),
         "gpu_pct": sample.get("gpu_pct"),
+        "thermal_level": sample.get("thermal_level"),
+        "ane_pct": sample.get("ane_pct"),
+        "top_processes": sample.get("top_processes"),
         "disk_free_kb": sample.get("disk_free_kb"),
         "disk_total_kb": sample.get("disk_total_kb"),
         "disk_pct": sample.get("disk_pct"),

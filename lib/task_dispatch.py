@@ -179,23 +179,53 @@ def select_machine(explicit_target: str | None = None, need: str | None = None) 
         return explicit_target, info
 
     online = _tailscale_online_hosts()
-    # Prefer self first (no SSH round-trip needed), then remotes in registry order.
+    # Find candidates not busy and reachable, rank by machine load
     self_id = registry_id()
-    ordered_ids = [d for d in [self_id] if d in devices] + [d for d in devices if d != self_id]
-    for device_id in ordered_ids:
-        info = devices[device_id]
-        if info["is_self"]:
-            state = _read_local_dispatch_state()
-            if not state.get("busy"):
-                return device_id, info
+    candidates = {}
+
+    # Check local machine first (no SSH needed)
+    if self_id in devices:
+        state = _read_local_dispatch_state()
+        if not state.get("busy"):
+            candidates[self_id] = devices[self_id]
+
+    # Check remote machines
+    for device_id in devices:
+        if device_id == self_id or device_id in candidates:
             continue
+        info = devices[device_id]
         if info["tailscale_hostname"] not in online:
             continue
         state = _read_remote_dispatch_state(info["tailscale_hostname"])
         if not state.get("busy"):
-            return device_id, info
+            candidates[device_id] = info
 
-    return None
+    if not candidates:
+        return None
+
+    # Rank by load score; prefer local if tied (Mini wins in tie)
+    scores = {d: load_score(machine_load(d, info)) for d, info in candidates.items()}
+
+    # Filter out machines with unreadable load
+    readable = {d: s for d, s in scores.items() if s is not None}
+    if not readable:
+        # Fallback to local if readable, else first in original order
+        if self_id in candidates:
+            return self_id, devices[self_id]
+        for d in [self_id] + [x for x in devices if x != self_id]:
+            if d in candidates:
+                return d, devices[d]
+        return None
+
+    # Pick machine with lowest load, Mini wins ties (reusing pick_fallback_mac's rule)
+    best = min(readable, key=readable.get)
+    tied = [d for d, s in readable.items() if s - readable[best] < TIE_MARGIN]
+    # Pick first "desktop" (mini) in tied list, else the best-scoring one
+    for d in tied:
+        if devices[d].get("kind") == "desktop":
+            return d, devices[d]
+    # Otherwise pick the best-scoring one
+    return best, devices[best]
 
 
 def machine_load(device_id: str, info: dict) -> tuple[float, int, int] | None:
@@ -232,7 +262,7 @@ def _live_task_count(tasks_dir: Path) -> int:
 
 def load_score(reading: tuple[float, int, int] | None) -> float | None:
     """Busy-ness of a Mac: 1-minute load per core, plus one per run already taken there. None when unknown."""
-    if not reading:
+    if reading is None:
         return None
     load1, cores, runs = reading
     if not cores or cores <= 0:

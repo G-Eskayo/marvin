@@ -1891,3 +1891,118 @@ def test_check_model_availability_untagged_model_match(tmp_path, monkeypatch):
     result = hc.check_model_availability()
     assert result["severity"] == "green"
     assert "all 1 ollama models present" in result["detail"]
+
+
+# ── machine health (CPU, GPU, thermal) ───────────────────────────────────
+
+def test_machine_health_check_green_when_idle(tmp_path, monkeypatch):
+    """Machine with idle CPU/GPU and no thermal throttling is green."""
+    import machine_resources as mr_module
+
+    # Mock machine_profile functions
+    monkeypatch.setattr(hc.machine_profile, "registry_id", lambda: "macbook-m3")
+    monkeypatch.setattr(hc.machine_profile, "remote_devices", lambda: {})
+
+    # Mock machine_resources to return idle sample
+    sample = {
+        "timestamp": int(datetime.now(timezone.utc).timestamp()),
+        "cpu_pct": 15.0,
+        "gpu_pct": 5.0,
+        "thermal_level": 0,
+    }
+    monkeypatch.setattr(mr_module, "read_samples", lambda device_id=None: [sample])
+    monkeypatch.setattr(mr_module, "is_stale", lambda samples: False)
+
+    results = hc._machine_health_check(reach={"machine:macbook-m3": "green"})
+    assert len(results) == 1
+    assert results[0]["severity"] == "green"
+    assert "CPU 15%" in results[0]["detail"]
+
+
+def test_machine_health_check_yellow_when_thermal_caution(tmp_path, monkeypatch):
+    """Machine with thermal level 1 is yellow."""
+    import machine_resources as mr_module
+
+    monkeypatch.setattr(hc.machine_profile, "registry_id", lambda: "macbook-m3")
+    monkeypatch.setattr(hc.machine_profile, "remote_devices", lambda: {})
+
+    sample = {
+        "timestamp": int(datetime.now(timezone.utc).timestamp()),
+        "cpu_pct": 50.0,
+        "gpu_pct": 10.0,
+        "thermal_level": 1,
+    }
+    monkeypatch.setattr(mr_module, "read_samples", lambda device_id=None: [sample])
+    monkeypatch.setattr(mr_module, "is_stale", lambda samples: False)
+
+    results = hc._machine_health_check(reach={"machine:macbook-m3": "green"})
+    assert len(results) == 1
+    assert results[0]["severity"] == "yellow"
+    assert "thermal level 1" in results[0]["detail"]
+
+
+def test_machine_health_check_red_when_thermal_throttling(tmp_path, monkeypatch):
+    """Machine with thermal level ≥2 is red."""
+    import machine_resources as mr_module
+
+    monkeypatch.setattr(hc.machine_profile, "registry_id", lambda: "macbook-m3")
+    monkeypatch.setattr(hc.machine_profile, "remote_devices", lambda: {})
+
+    sample = {
+        "timestamp": int(datetime.now(timezone.utc).timestamp()),
+        "cpu_pct": 85.0,
+        "gpu_pct": 50.0,
+        "thermal_level": 2,
+    }
+    monkeypatch.setattr(mr_module, "read_samples", lambda device_id=None: [sample])
+    monkeypatch.setattr(mr_module, "is_stale", lambda samples: False)
+
+    results = hc._machine_health_check(reach={"machine:macbook-m3": "green"})
+    assert len(results) == 1
+    assert results[0]["severity"] == "red"
+    assert "thermal throttling level 2" in results[0]["detail"]
+
+
+def test_machine_health_check_red_on_high_cpu(tmp_path, monkeypatch):
+    """Machine with CPU ≥85% is red."""
+    import machine_resources as mr_module
+
+    monkeypatch.setattr(hc.machine_profile, "registry_id", lambda: "macbook-m3")
+    monkeypatch.setattr(hc.machine_profile, "remote_devices", lambda: {})
+
+    sample = {
+        "timestamp": int(datetime.now(timezone.utc).timestamp()),
+        "cpu_pct": 90.0,
+        "gpu_pct": 10.0,
+        "thermal_level": 0,
+    }
+    monkeypatch.setattr(mr_module, "read_samples", lambda device_id=None: [sample])
+    monkeypatch.setattr(mr_module, "is_stale", lambda samples: False)
+
+    results = hc._machine_health_check(reach={"machine:macbook-m3": "green"})
+    assert len(results) == 1
+    assert results[0]["severity"] == "red"
+    assert "CPU 90%" in results[0]["detail"]
+
+
+def test_machine_health_check_never_reports_zero_pct(tmp_path, monkeypatch):
+    """Zero percent CPU/GPU is not shown (never report 0% utilization)."""
+    import machine_resources as mr_module
+
+    monkeypatch.setattr(hc.machine_profile, "registry_id", lambda: "macbook-m3")
+    monkeypatch.setattr(hc.machine_profile, "remote_devices", lambda: {})
+
+    sample = {
+        "timestamp": int(datetime.now(timezone.utc).timestamp()),
+        "cpu_pct": 0.0,
+        "gpu_pct": 0.0,
+        "thermal_level": 0,
+    }
+    monkeypatch.setattr(mr_module, "read_samples", lambda device_id=None: [sample])
+    monkeypatch.setattr(mr_module, "is_stale", lambda samples: False)
+
+    results = hc._machine_health_check(reach={"machine:macbook-m3": "green"})
+    assert len(results) == 1
+    assert "CPU" not in results[0]["detail"]  # 0% not reported
+    assert "GPU" not in results[0]["detail"]  # 0% not reported
+    assert "idle" in results[0]["detail"]  # Shows as idle instead

@@ -127,6 +127,71 @@ def test_online_hosts_reads_peers_when_tailscale_answers(monkeypatch):
     assert td.tailscale_online_hosts_or_none() == {"gils-mac-mini", "mbp"}
 
 
+# ── dispatch load-based selection ───────────────────────────────────────────
+
+def test_select_machine_ranks_by_load_when_no_explicit_target(monkeypatch):
+    """When no target is explicit, select_machine picks the least-loaded online machine."""
+    import task_dispatch as td
+
+    def mock_candidates():
+        return {
+            "macbook": {"is_self": True},
+            "mini": {"is_self": False, "tailscale_hostname": "mini.local", "kind": "desktop"},
+        }
+
+    def mock_local_state():
+        return {"busy": False}
+
+    def mock_remote_state(host):
+        return {"busy": False}
+
+    def mock_load(device_id, info):
+        # mini is less loaded (1.5) than macbook (3.0)
+        return (1.5, 8, 1) if device_id == "mini" else (3.0, 8, 2)
+
+    monkeypatch.setattr(td, "_candidates", mock_candidates)
+    monkeypatch.setattr(td, "registry_id", lambda: "macbook")
+    monkeypatch.setattr(td, "_read_local_dispatch_state", mock_local_state)
+    monkeypatch.setattr(td, "_read_remote_dispatch_state", mock_remote_state)
+    monkeypatch.setattr(td, "_tailscale_online_hosts", lambda: {"mini.local"})
+    monkeypatch.setattr(td, "machine_load", mock_load)
+
+    result = td.select_machine()
+    assert result is not None
+    assert result[0] == "mini"  # Less loaded machine is selected
+
+
+def test_select_machine_ties_go_to_mini(monkeypatch):
+    """When machines have equal load, Mini wins the tie (not local)."""
+    import task_dispatch as td
+
+    def mock_candidates():
+        return {
+            "macbook": {"is_self": True},
+            "mini": {"is_self": False, "tailscale_hostname": "mini.local", "kind": "desktop"},
+        }
+
+    def mock_local_state():
+        return {"busy": False}
+
+    def mock_remote_state(host):
+        return {"busy": False}
+
+    def mock_load(device_id, info):
+        return (2.0, 8, 1)  # Same load for both
+
+    monkeypatch.setattr(td, "_candidates", mock_candidates)
+    monkeypatch.setattr(td, "registry_id", lambda: "macbook")
+    monkeypatch.setattr(td, "_read_local_dispatch_state", mock_local_state)
+    monkeypatch.setattr(td, "_read_remote_dispatch_state", mock_remote_state)
+    monkeypatch.setattr(td, "_tailscale_online_hosts", lambda: {"mini.local"})
+    monkeypatch.setattr(td, "machine_load", mock_load)
+
+    result = td.select_machine()
+    assert result is not None
+    assert result[0] == "mini"  # Mini wins tie (reused from pick_fallback_mac)
+
+
 # ── error logging for hook failures ──────────────────────────────────────────────────────────────────────
 
 from unittest.mock import Mock, patch
@@ -340,3 +405,58 @@ def test_machine_load_local_oserror_no_logging(hook_errors_log, monkeypatch):
 	assert result is None
 	logs = hook_errors_log.read_text() if hook_errors_log.exists() else ""
 	assert "machine_load" not in logs
+
+
+# ── load_score handling of unreadable loads ──────────────────────────────────
+
+def test_load_score_handles_none():
+	"""load_score(None) returns None, not crash."""
+	import task_dispatch as td
+	assert td.load_score(None) is None
+
+
+def test_load_score_handles_zero_cores():
+	"""load_score with zero or negative cores returns None."""
+	import task_dispatch as td
+	assert td.load_score((2.0, 0, 1)) is None
+	assert td.load_score((2.0, -1, 1)) is None
+
+
+def test_load_score_computes_valid_reading():
+	"""load_score with valid input computes load per core plus runs."""
+	import task_dispatch as td
+	# 2.0 load / 4 cores = 0.5, plus 2 runs = 2.5
+	assert td.load_score((2.0, 4, 2)) == 2.5
+
+
+def test_select_machine_unreadable_loads_handled(monkeypatch):
+	"""When some machines have unreadable loads, they're handled gracefully."""
+	import task_dispatch as td
+
+	def mock_candidates():
+		return {
+			"macbook": {"is_self": True},
+			"mini": {"is_self": False, "tailscale_hostname": "mini.local", "kind": "desktop"},
+		}
+
+	def mock_local_state():
+		return {"busy": False}
+
+	def mock_remote_state(host):
+		return {"busy": False}
+
+	def mock_load(device_id, info):
+		# Mini returns None (unreadable), macbook returns a valid load
+		return None if device_id == "mini" else (2.0, 8, 1)
+
+	monkeypatch.setattr(td, "_candidates", mock_candidates)
+	monkeypatch.setattr(td, "registry_id", lambda: "macbook")
+	monkeypatch.setattr(td, "_read_local_dispatch_state", mock_local_state)
+	monkeypatch.setattr(td, "_read_remote_dispatch_state", mock_remote_state)
+	monkeypatch.setattr(td, "_tailscale_online_hosts", lambda: {"mini.local"})
+	monkeypatch.setattr(td, "machine_load", mock_load)
+
+	result = td.select_machine()
+	assert result is not None
+	# Should pick the one with readable load (macbook) even though mini is not tied/compared
+	assert result[0] == "macbook"
