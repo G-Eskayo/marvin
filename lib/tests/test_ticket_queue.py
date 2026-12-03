@@ -119,8 +119,9 @@ def test_all_duplicate_tickets_across_multiple_identical_repos():
 
 # --- _fetch_open integration with gh_etag_cache ---
 
-def test_fetch_open_uses_cache(monkeypatch, tmp_path):
-    """_fetch_open calls gh_etag_cache.cached_issue_list with correct parameters."""
+def test_fetch_open_with_no_shared_state_falls_back_to_the_etag_list(monkeypatch, tmp_path):
+    """No shared GitHub state on this Mac (marvin#1499): _fetch_open's one direct read is part 2's ETag list, the same
+    full list (1000) the queue's open-issue read uses, so the running list and the queue share it."""
     import gh_etag_cache
 
     monkeypatch.setattr(gh_etag_cache, "CACHE_DIR", tmp_path / "cache")
@@ -136,7 +137,7 @@ def test_fetch_open_uses_cache(monkeypatch, tmp_path):
     result = tq._fetch_open("o/test")
 
     assert len(called) == 1
-    assert called[0] == ("o/test", "open", 200)
+    assert called[0] == ("o/test", "open", 1000)
     assert result == [{"number": 42, "title": "cached issue", "createdAt": "2026-10-01T00:00:00Z"}]
 
 

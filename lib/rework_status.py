@@ -110,16 +110,27 @@ def collect(repos: list[str] | None = None) -> dict:
     import ticket_policy
     import ticket_stages as ts
 
+    import shared_github_state as sgs
+
     now = datetime.now(timezone.utc)
-    repos = repos or [tp.REPO, *pp.dispatchable_repos()]
+    repos = repos or _repos()
     # The same order the scan uses: every eligible ticket across projects, by priority, then urgency, then age.
-    # One read of each project's open tickets answers both the queue and which tickets were sent back (#324).
-    open_by_repo = {r: tp._open_issues(r) for r in repos}
+    # One read of each project's open tickets answers both the queue and which tickets were sent back (#324), and it
+    # comes from the shared GitHub state, not GitHub (marvin#1499). A project that can't be read is left out.
+    open_by_repo = {}
+    for r in repos:
+        try:
+            open_by_repo[r] = sgs.open_issues(r)
+        except sgs.SharedStateError as e:
+            print(f"[rework-status] {r} unreadable: {e}", file=sys.stderr)
+            open_by_repo[r] = None
+    if repos and all(v is None for v in open_by_repo.values()):
+        raise sgs.SharedStateError(f"couldn't read any project's tickets ({', '.join(repos)})")
     eligible = []
     for r in repos:
         if open_by_repo[r] is None:
             continue
-        for t in tp._unclaimed_ready_tickets(repo=r, issues=open_by_repo[r]):
+        for t in tp._unclaimed_ready_tickets(repo=r, issues=open_by_repo[r], list_prs=sgs.prs):
             eligible.append((r, t))
     eligible.sort(key=lambda rt: tp._order_key(rt[1]))
     queue = [f"{r}#{t['number']}" for r, t in eligible]
@@ -147,10 +158,21 @@ def collect(repos: list[str] | None = None) -> dict:
     return out
 
 
+def _repos() -> list[str]:
+    import project_profile as pp
+    import ticket_pipeline as tp
+    return [tp.REPO, *pp.dispatchable_repos()]
+
+
 def main() -> None:
+    import shared_github_state as sgs
     if len(sys.argv) != 2 or sys.argv[1] != "report":
         sys.exit("usage: rework_status.py report")
-    print(json.dumps(collect()))
+    try:
+        out = collect()
+    except sgs.SharedStateError as e:  # unknown, not "nothing sent back"
+        sys.exit(f"[rework-status] {e}")
+    print(json.dumps(out))
 
 
 if __name__ == "__main__":
