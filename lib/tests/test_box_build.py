@@ -774,3 +774,25 @@ def test_active_tickets_is_the_union_of_live_builds_and_queued_settles():
 
 def test_nothing_running_and_nothing_queued_is_empty():
     assert bb.active_tickets(running_func=lambda d: []) == {}
+
+
+# ── owner decisions reply text in box_build for marvin#1481 ──
+
+def test_classify_carries_owner_decisions_reply_text_through_json_roundtrip():
+    """The owner_decisions_reply_text key survives box build JSON serialization."""
+    import json
+    reply_text = "test reply with `backticks` and markdown\n## Heading"
+    result = {
+        "outcome": {
+            "raised": True,
+            "pr_url": "https://github.com/G-Eskayo/marvin/pull/123",
+            "reason": None,
+            "owner_decisions_reply_text": reply_text,
+        },
+        "findings": [],
+    }
+    # format as the box would return it (stdout with RESULT_PREFIX)
+    stdout = bb.RESULT_PREFIX + json.dumps(result)
+    outcome, findings, kind, _ = bb.classify(0, stdout)
+    assert outcome["owner_decisions_reply_text"] == reply_text
+    assert kind is None

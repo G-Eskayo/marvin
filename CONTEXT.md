@@ -2221,3 +2221,22 @@ machine), power cycle once a smart plug is listed in `config/peer_care.json` und
    ~/.agents/bin/marvin-peer-unlock-setup <peer> <user>@<lan-ip>`). It installs the unlock script, adds
    a sudoers rule, and stores the peer's FileVault password in the System keychain. The locked fix then has what it
    needs to send the unlock command.
+
+## Owner-decisions reply validation and file-based posting (ADR 0082, decided 2026-12-02, marvin#1481)
+
+When an owner submits Decisions on a PR, the agent's reply to those decisions is now validated before posting.
+
+**Flow**: The agent writes its full reply (including the addressed marker and earlier-answers section) to 
+`.marvin-owner-decisions-reply.md` in its worktree and never commits it. Once the build finishes, `lib/run_ticket.py`'s 
+`settle()` function reads the file, validates it (checking marker presence, path matches, and character limits), and posts 
+it via `gh pr comment`. If validation fails, the ticket is redispatched with the reason. If the PR is already addressed or 
+the follow-up was filed for stale decisions, the ticket is marked done without posting a duplicate reply.
+
+**Why**: The fix closes a feedback loop — agents can now be validated before posting (marvin#1404 / #1481 / #577). 
+Agents write to a worktree file (never git-committed, never posted themselves) instead of directly calling `gh`, respecting 
+the same wall that keeps all GitHub writes in `run_ticket.py`/`mr_raiser.py` after the build completes. The validation 
+itself is cheap (path extraction and set comparison against the ticket comment) and fails fast, producing actionable 
+redispatch reasons.
+
+Code: `lib/owner_decisions.py` (`earlier_answer_paths()`, `reply_mismatch()`), `lib/run_ticket.py` (`_owner_decisions_status()`, 
+`settle()` branching), `docs/agents/decisions-format.md`.

@@ -304,7 +304,7 @@ def classify(returncode: int | None, stdout: str, ssh_timed_out: bool = False) -
     if isinstance(outcome, dict) and isinstance(outcome.get("raised"), bool):
         findings = [str(f) for f in outcome.get("findings") or []][:50]
         clean = {k: outcome[k] for k in ("raised", "pr_url", "reason", "env_missing", "timed_out", "model_unavailable",
-                                          "too_vague") if k in outcome}
+                                          "too_vague", "owner_decisions_reply_text") if k in outcome}
         clean.setdefault("pr_url", None)
         clean.setdefault("reason", None)
         if clean["raised"] and not (isinstance(clean["pr_url"], str) and clean["pr_url"].startswith("https://github.com/")):

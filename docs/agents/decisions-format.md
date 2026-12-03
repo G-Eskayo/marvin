@@ -65,8 +65,16 @@ A PR whose latest *Decisions from the owner* comment has no commit after it, no 
 `<!-- marvin:decisions-addressed -->`, and no completed follow-up ticket, is **waiting on MARVIN**, never on the owner.
 After 4 hours (`MARVIN_DECISIONS_GRACE_HOURS`) the hourly ticket scan files one follow-up ticket *Act on owner decisions
 on PR #N* (`ready-for-agent`, `owner-decisions`), flagged when the notes ask a question, and closes it once the PR is
-addressed or closes. It shows at the top of the dashboard's ranked attention list. Whoever acts replies on the PR with
-the marker. Code: `lib/owner_decisions.py`.
+addressed or closes. It shows at the top of the dashboard's ranked attention list.
+
+The agent writes its full reply to `.marvin-owner-decisions-reply.md` in its worktree and never posts it itself. The reply
+includes the addressed marker (`<!-- marvin:decisions-addressed -->`) and, if the ticket lists earlier answers to the same
+questions, the same `## Earlier answers to the same question` section with the same paths. The agent never commits this file.
+
+Once the build finishes, `lib/run_ticket.py`'s `settle()` function validates the reply (checking that it matches the ticket's
+decisions comment and contains the addressed marker) and posts it to the PR via `gh pr comment`. If validation fails, the
+ticket is redispatched with the reason. If the PR has already been addressed or is now gone, the ticket is marked done and
+the follow-up is closed. Code: `lib/owner_decisions.py`, `lib/run_ticket.py`.
 
 ## Merge-time and merged-PR re-checks (marvin#1261)
 

@@ -25,6 +25,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 HOME = Path.home()
+HEADING = "## Earlier answers to the same question"
 _FENCE = re.compile(r"```.*?```|~~~.*?~~~", re.S)
 _HISTORY = re.compile(r"\b(history|historical|superseded|amendment|no longer stands)\b", re.I)
 _LINKING = re.compile(r"\b(closes|closed|fixes|resolves|part of)\b", re.I)
@@ -130,7 +131,7 @@ def earlier_answers(pr_body: str, *, roots=None, repo: str, exclude=frozenset(),
 
 def section(hits: list[dict] | None, home: Path = HOME / ".agents", today: str | None = None) -> str:
     """The follow-up's "Earlier answers" section: one checkbox per hit, amend or keep."""
-    title = "## Earlier answers to the same question"
+    title = HEADING
     if hits is None:
         return (f"{title}\n\nCouldn't look for them (the decisions parser didn't run here). Check the plans, ADRs, CONTEXT "
                 f"and memory for earlier answers by hand (marvin#1226).\n")

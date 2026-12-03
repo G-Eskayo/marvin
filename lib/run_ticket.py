@@ -19,6 +19,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import functools  # noqa: E402
 import machine_profile  # noqa: E402
+import owner_decisions  # noqa: E402
 import project_profile as pp  # noqa: E402
 from build_type_measure import PairedMeasure, _suite_label, suite_timeout, test_command_for  # noqa: E402
 from evidence_capture import capture_dev_evidence, capture_test_results, ticket_touches_ui, TestTimedOut  # noqa: E402
@@ -36,6 +37,7 @@ REPO = "G-Eskayo/marvin"
 FAILURE_MARKER = "Automated implementation did not pass verification"
 TIMEOUT_MARKER = "Automated verification timed out"
 MODEL_MARKER = "The model service was unavailable"
+OWNER_DECISIONS_REPLY_KEY = "owner_decisions_reply_text"
 MAX_CONSECUTIVE_FAILURES = 3
 MAX_CONSECUTIVE_RETRIES = 5   # failures and verify timeouts together: a timeout is no strike, but retries still end
 
@@ -213,6 +215,97 @@ def _trigger_redispatch() -> None:
     redispatch_trigger.request_scan()
 
 
+def _read_owner_decisions_reply(worktree_path) -> str | None:
+    """Best-effort read of the reply file from the worktree. Never raises; returns None on failure."""
+    if worktree_path is None:
+        return None
+    try:
+        reply_path = Path(worktree_path) / owner_decisions.REPLY_FILENAME
+        if reply_path.is_file():
+            return reply_path.read_text(encoding="utf-8")
+    except Exception:
+        pass
+    return None
+
+
+def _issue_body(issue_number: int, repo: str = REPO) -> str | None:
+    """The ticket's body, or None when unreadable. Mirrors _issue_comments()."""
+    try:
+        proc = subprocess.run(
+            ["gh", "issue", "view", str(issue_number), "--repo", repo, "--json", "body"],
+            capture_output=True, text=True, timeout=30, check=False,
+        )
+        if proc.returncode != 0:
+            return None
+        body = json.loads(proc.stdout).get("body")
+    except Exception:
+        return None
+    return body if isinstance(body, str) else None
+
+
+def _owner_decisions_status(issue_number: int, repo: str, reply_text: str | None) -> dict:
+    """Validate and optionally post an owner-decisions reply. Returns {status, detail, pr, comment_id?}."""
+    if reply_text is None:
+        return {"status": "not-applicable", "detail": "no reply file"}
+    if owner_decisions.ADDRESSED_MARKER not in reply_text:
+        return {"status": "not-applicable", "detail": "reply has no addressed marker"}
+
+    # Read ticket body to extract the marker details
+    ticket_body = _issue_body(issue_number, repo)
+    if ticket_body is None:
+        return {"status": "unknown", "detail": "could not read ticket body"}
+
+    marker_m = re.search(r"<!-- marvin:owner-decisions pr=(\d+) comment=(\d+)", ticket_body or "")
+    if not marker_m:
+        return {"status": "not-applicable", "detail": "ticket has no owner-decisions marker"}
+
+    pr_number = int(marker_m.group(1))
+    expected_comment_id = int(marker_m.group(2))
+
+    # Fetch the PR to validate
+    try:
+        pr = owner_decisions.fetch_pr(repo, pr_number)
+    except owner_decisions.GitHubError:
+        return {"status": "unknown", "detail": "could not fetch PR"}
+
+    if pr is None:
+        return {"status": "pr_gone", "detail": f"PR #{pr_number} no longer exists"}
+
+    # Check if PR has decisions comment
+    fresh_status = owner_decisions._fresh_status(pr, datetime.now(timezone.utc), frozenset())
+    if fresh_status is None:
+        return {"status": "no_decisions", "detail": f"PR #{pr_number} has no owner-decisions comment"}
+
+    # Check if already addressed
+    if fresh_status["addressed_by"] in ("reply", "as-built", "follow-up"):
+        return {"status": "already", "detail": f"PR already addressed ({fresh_status['addressed_by']})"}
+
+    # Check if stale (comment ID changed)
+    if fresh_status["comment_id"] != expected_comment_id:
+        return {"status": "stale", "detail": f"decisions comment was updated after this ticket was filed"}
+
+    # Validate reply format
+    if len(reply_text) > owner_decisions.MAX_REPLY_CHARS:
+        return {"status": "invalid", "detail": f"reply exceeds {owner_decisions.MAX_REPLY_CHARS} characters"}
+
+    # Check for earlier-answers mismatch
+    mismatch_msg = owner_decisions.reply_mismatch(ticket_body, reply_text)
+    if mismatch_msg:
+        return {"status": "mismatch", "detail": mismatch_msg}
+
+    # Post the reply
+    result = subprocess.run(
+        ["gh", "pr", "comment", str(pr_number), "--repo", repo, "--body", reply_text],
+        capture_output=True, text=True, timeout=30, check=False,
+    )
+    if result.returncode != 0:
+        if "refused" in result.stderr.lower() or result.returncode == 1:
+            return {"status": "refused", "detail": f"gh pr comment failed: {result.stderr[:200]}"}
+        return {"status": "refused", "detail": f"gh pr comment failed with code {result.returncode}"}
+
+    return {"status": "posted", "detail": f"reply posted to PR #{pr_number}"}
+
+
 def _load_catalog() -> dict:
     try:
         import project_catalog
@@ -274,6 +367,7 @@ def _retire_worktree(worktree_path) -> None:
 BREAKER_EXEMPT = {
     "env_missing": "a machine lacking a tool hands the ticket to a capable machine, whose success proves the environment",
     "too_vague": "the planner judged this ticket's text (P6, 2026-10-21): it goes to a person, it is the ticket, not the system",
+    "owner_decisions_reply_failed": "a failed reply validation is retried with the reason given, not a system-wide strike",
 }
 
 
@@ -344,6 +438,11 @@ def build(issue_number: int, repo: str = REPO) -> tuple[dict, list[str]]:
                         test_results["notes"] = measurer.pr_note()
 
             outcome = raise_mr(ticket_ref, result, test_results=test_results, dev_evidence=dev_evidence)
+
+        # Read owner-decisions reply if present
+        reply_text = _read_owner_decisions_reply(worktree_path)
+        if reply_text is not None:
+            outcome[OWNER_DECISIONS_REPLY_KEY] = reply_text
     except pp.EnvMissing as exc:
         # This machine lacks a tool the project's required check needs. That is about the machine, not the
         # ticket: no comment, no strike, no breaker entry; the claim goes back so a capable machine can take it.
@@ -387,6 +486,31 @@ def settle(issue_number: int, outcome: dict, findings: list[str] | tuple = (), r
     kw = {"repo": repo} if other else {}
     lab = {"label": claim_label} if claim_label else {}
     findings = list(findings or [])
+
+    # Handle owner-decisions reply if present
+    reply_text = outcome.get(OWNER_DECISIONS_REPLY_KEY)
+    # Check if this is an owner-decisions ticket (has the marker)
+    ticket_body = None
+    if reply_text or not outcome.get("raised"):  # Only read body if reply exists OR on failure (might be OD ticket)
+        ticket_body = _issue_body(issue_number, repo)
+        has_od_marker = ticket_body and owner_decisions._MARKER_RE.search(ticket_body)
+        if has_od_marker and not reply_text:
+            # Owner-decisions ticket but no reply file - this is an error
+            outcome = {**outcome, "raised": False, "reason": "Owner-decisions reply file was not created by the agent", "owner_decisions_reply_failed": True}
+            # fall through to failure handling below
+
+    if reply_text:
+        status_info = _owner_decisions_status(issue_number, repo, reply_text)
+        if status_info["status"] in ("already", "posted", "pr_gone", "no_decisions"):
+            _release_claim(issue_number, **kw, **lab, run_id=run_id)
+            if outcome.get("raised"):
+                failure_breaker.record_success(issue_number, **({"project": repo} if other else {}))
+            ts.record_stage(issue_number, "done", "passed", f"owner-decisions handled: {status_info['status']}", **kw)
+            _trigger_redispatch()
+            return outcome
+        elif status_info["status"] in ("missing", "invalid", "mismatch", "stale", "unknown", "refused", "not-applicable"):
+            outcome = {**outcome, "raised": False, "reason": status_info["detail"], "owner_decisions_reply_failed": True}
+            # fall through to failure handling below
 
     if not outcome["raised"]:
         if outcome.get("env_missing"):
@@ -438,7 +562,8 @@ def settle(issue_number: int, outcome: dict, findings: list[str] | tuple = (), r
         _comment_failure(issue_number, outcome["reason"], **kw, **({} if parking else {"retry": _retry_line(prior_streak + 1)}))
         # Feed the cross-ticket breaker (failure_breaker.py): the SAME failure across
         # different tickets means the system is broken, not the tickets.
-        _feed_breaker(issue_number, outcome["reason"], repo)
+        if not outcome.get("owner_decisions_reply_failed"):
+            _feed_breaker(issue_number, outcome["reason"], repo)
         if prior_streak + 1 >= MAX_CONSECUTIVE_FAILURES:
             _park_stuck_ticket(issue_number, prior_streak + 1, **kw, **lab, reason=outcome["reason"], findings=findings)
             ts.record_stage(issue_number, "done", "failed", f"parked after {prior_streak + 1} consecutive failures", **kw)
@@ -465,7 +590,7 @@ BUILD_OUTCOME_PREFIX = "MARVIN_BUILD_OUTCOME "
 def build_only_line(outcome: dict, findings: list[str]) -> str:
     """The one line `--build-only` prints for box_build to read: the outcome's own keys, JSON-safe."""
     keep = {k: outcome.get(k) for k in ("raised", "pr_url", "reason", "env_missing", "timed_out", "model_unavailable",
-                                       "too_vague", "draft") if k in outcome}
+                                       "too_vague", "draft", "owner_decisions_reply_text") if k in outcome}
     reason = None if keep.get("reason") is None else str(keep["reason"])
     # Head and tail: an exception's cause is at its end (a 900 s prompt in a command line hid it, marvin #951).
     keep["reason"] = reason if reason is None or len(reason) <= 2000 else f"{reason[:600]} [...] {reason[-1390:]}"

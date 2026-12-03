@@ -48,6 +48,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 HEADING = "### Decisions from the owner"
 ADDRESSED_MARKER = "<!-- marvin:decisions-addressed -->"
 FOLLOWUP_LABEL = "owner-decisions"
+REPLY_FILENAME = ".marvin-owner-decisions-reply.md"
+MAX_REPLY_CHARS = 60000
 DEFAULT_GRACE_HOURS = 4.0
 COMMENTS_PER_PR = 30
 COMMITS_PER_PR = 20
@@ -119,6 +121,42 @@ def has_question(texts) -> bool:
         if "?" in clean or _ASK_RE.search(clean.strip()):
             return True
     return False
+
+
+def earlier_answer_paths(body: str) -> set[str]:
+    """Extract backtick-quoted paths from the 'Earlier answers' section. Returns empty set if no section."""
+    if not isinstance(body, str):
+        return set()
+    import supersession
+    fence = re.compile(r"```.*?```|~~~.*?~~~", re.S)
+    plain = fence.sub(" ", body)
+    m = re.search(rf"^{re.escape(supersession.HEADING)}", plain, re.M)
+    if not m:
+        return set()
+    start = m.start()
+    next_heading = re.search(r"^#+\s", plain[m.end():], re.M)
+    end = m.end() + next_heading.start() if next_heading else len(plain)
+    section_text = plain[start:end]
+    paths = set()
+    for match in re.finditer(r"- \[[xX ]\]\s+`([^`]+)`", section_text):
+        paths.add(match.group(1))
+    return paths
+
+
+def reply_mismatch(ticket_body: str, reply_body: str) -> str | None:
+    """None if earlier-answers paths match; else a message naming differences."""
+    ticket_paths = earlier_answer_paths(ticket_body or "")
+    reply_paths = earlier_answer_paths(reply_body or "")
+    if ticket_paths == reply_paths:
+        return None
+    missing = ticket_paths - reply_paths
+    extra = reply_paths - ticket_paths
+    parts = []
+    if missing:
+        parts.append(f"missing paths: {', '.join(sorted(missing))}")
+    if extra:
+        parts.append(f"unexpected paths: {', '.join(sorted(extra))}")
+    return "Reply earlier-answers mismatch: " + "; ".join(parts) if parts else None
 
 
 def parse_decisions_comment(body: str | None) -> dict | None:
@@ -264,13 +302,13 @@ def fetch(repos, run=subprocess.run) -> dict | None:
     return {"prs": prs, "followups": followups, "complete": complete}
 
 
-class _GitHubError(Exception):
+class GitHubError(Exception):
     """GitHub API or response error; don't treat as "PR doesn't exist"."""
     pass
 
 
 def fetch_pr(repo: str, number: int, run=subprocess.run) -> dict | None:
-    """One PR's decisions data, or None if the PR does not exist. Raises _GitHubError on API failure."""
+    """One PR's decisions data, or None if the PR does not exist. Raises GitHubError on API failure."""
     if not repo or "/" not in repo:
         return None
     try:
@@ -281,14 +319,14 @@ def fetch_pr(repo: str, number: int, run=subprocess.run) -> dict | None:
             "-F", f"number={number}"]
     out = _gh(args, run)
     if out.returncode != 0:
-        raise _GitHubError(f"gh command failed: {out.stderr[:100]}")
+        raise GitHubError(f"gh command failed: {out.stderr[:100]}")
     try:
         response = json.loads(out.stdout)
         if "errors" in response:
-            raise _GitHubError(f"GraphQL error: {response.get('errors')}")
+            raise GitHubError(f"GraphQL error: {response.get('errors')}")
         data = response.get("data")
         if data is None:
-            raise _GitHubError("GraphQL returned null data")
+            raise GitHubError("GraphQL returned null data")
         repository = data.get("repository")
         if repository is None:
             return None  # Repository not found: PR doesn't exist, not an API error
@@ -302,7 +340,7 @@ def fetch_pr(repo: str, number: int, run=subprocess.run) -> dict | None:
                 "last_work_at": last_work_at(commits),
                 "comments": (pr.get("comments") or {}).get("nodes") or []}
     except (ValueError, KeyError, TypeError) as e:
-        raise _GitHubError(f"Failed to parse GitHub response: {e}") from e
+        raise GitHubError(f"Failed to parse GitHub response: {e}") from e
 
 
 def last_work_at(commit_nodes) -> str | None:
@@ -370,16 +408,19 @@ ago. {state} {ask}Record: {s['comment_url']}
 {quoted}
 
 Read the whole Decisions comment and the PR. Carry out the chosen options on the PR's branch (`{s['branch']}`) where you
-can; if the work belongs in a new PR, link PR #{s['number']} from it. Answer every question the owner asked in a PR
-comment that contains `{ADDRESSED_MARKER}`. The reply says what changed (with the commit), and whether the screenshots
-were retaken and pinned to that commit, or why not (for example "the look didn't change, so the images stand"). If the
-answer needs the owner to choose again, give him a Decisions section (docs/agents/decisions-format.md), never a question
-in prose.
+can; if the work belongs in a new PR, link PR #{s['number']} from it.
+
+Write your full reply to `{REPLY_FILENAME}` in this worktree. Include `{ADDRESSED_MARKER}` to mark the reply as an answer to the
+owner's decisions. The reply says what changed (with the commit), and whether the screenshots were retaken and pinned to
+that commit, or why not (for example "the look didn't change, so the images stand"). If the answer needs the owner to choose
+again, include a Decisions section (docs/agents/decisions-format.md), never a question in prose. If the ticket lists earlier
+answers, include the same `## Earlier answers to the same question` heading with the same paths. Never commit the reply file,
+and never post it yourself — the pipeline posts it once the build finishes.
 
 {s.get("earlier_section") or ""}{"" if not s.get("earlier_section") else chr(10)}## Acceptance criteria
 
 - [ ] Every chosen option is carried out or, if it can't be, the reply says why.{earlier_ac}
-- [ ] Every owner question is answered in a reply on PR #{s['number']} carrying the addressed marker.
+- [ ] Your reply is written to `{REPLY_FILENAME}` in this worktree, never committed, and answers every owner question with the addressed marker.
 - [ ] The reply says what changed and whether the screenshots were retaken and pinned to the new commit, or why not.
 
 ## How we'll try to break it
@@ -490,7 +531,7 @@ def sync(repos, now: datetime | None = None, run=subprocess.run, dry_run: bool =
                         fresh_status = pr_built_status(fresh, now, _completed_comments(data.get("followups")))
                         if fresh_status and fresh_status["addressed_by"] in ("reply", "as-built", "follow-up"):
                             why = f"PR #{pr} was addressed (a {fresh_status['addressed_by']} after the decisions)."
-                except _GitHubError:
+                except GitHubError:
                     # Transient API error: don't close the follow-up, might succeed next scan
                     pass
             # else: list was truncated, don't close (might not have all info)
@@ -571,7 +612,7 @@ def main(argv=None) -> int:
             return 2
         try:
             pr = fetch_pr(repo, number)
-        except _GitHubError:
+        except GitHubError:
             print(json.dumps({"error": "could not fetch PR"}))
             return 1
         if pr is None:

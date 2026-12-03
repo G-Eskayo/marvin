@@ -348,7 +348,7 @@ def test_sync_does_not_close_on_api_error_during_fresh_check():
     # PR is now missing from the list, fresh check fails with API error
     gh.prs = []
     orig_fetch = od.fetch_pr
-    od.fetch_pr = lambda repo, num, run=None: (_ for _ in ()).throw(od._GitHubError("transient error"))
+    od.fetch_pr = lambda repo, num, run=None: (_ for _ in ()).throw(od.GitHubError("transient error"))
     try:
         r = od.sync([REPO], now=LATE, run=gh, grace=4)
         assert gh.open_followups() != []  # Not closed: API error, not PR gone
@@ -464,7 +464,7 @@ def test_fetch_pr_raises_on_github_error():
         def __call__(self, cmd, **kw):
             return subprocess.CompletedProcess(cmd, 1, "", "error")
     import pytest
-    with pytest.raises(od._GitHubError):
+    with pytest.raises(od.GitHubError):
         od.fetch_pr(REPO, 577, FailingGitHub())
     # Bad repo format returns None (input validation, not API call)
     assert od.fetch_pr("badrepo", 577, FailingGitHub()) is None  # no "/" in repo
@@ -625,3 +625,99 @@ def test_an_as_built_pr_files_no_follow_up_and_closes_an_open_one():
     finally:
         od._as_built = real
     assert gh.open_followups() == [] and r["closed"]
+
+
+# ── reply validation tests for marvin#1481 ──
+
+def test_earlier_answer_paths_empty_body():
+    assert od.earlier_answer_paths("") == set()
+
+
+def test_earlier_answer_paths_no_heading():
+    assert od.earlier_answer_paths("# Some doc\nNo earlier answers here") == set()
+
+
+def test_earlier_answer_paths_single_path():
+    import supersession
+    body = f"""{supersession.HEADING}
+
+- [ ] `docs/adr/0001.md`:42 some reason
+"""
+    assert od.earlier_answer_paths(body) == {"docs/adr/0001.md"}
+
+
+def test_earlier_answer_paths_multiple_paths():
+    import supersession
+    body = f"""{supersession.HEADING}
+
+- [x] `docs/adr/0001.md`:1 first
+- [ ] `docs/plans/x.md`:10 second
+- [X] `CONTEXT.md`:50 third
+"""
+    assert od.earlier_answer_paths(body) == {"docs/adr/0001.md", "docs/plans/x.md", "CONTEXT.md"}
+
+
+def test_earlier_answer_paths_stops_at_next_heading():
+    import supersession
+    body = f"""{supersession.HEADING}
+
+- [ ] `docs/adr/0001.md`:1
+
+## Other section
+
+- [ ] `docs/should-not-appear.md`:1
+"""
+    assert od.earlier_answer_paths(body) == {"docs/adr/0001.md"}
+
+
+def test_reply_mismatch_no_mismatch_both_empty():
+    assert od.reply_mismatch("", "") is None
+
+
+def test_reply_mismatch_same_paths():
+    import supersession
+    ticket = f"""{supersession.HEADING}
+
+- [ ] `docs/adr/0001.md`:1
+- [ ] `docs/adr/0002.md`:10
+"""
+    reply = f"""{supersession.HEADING}
+
+- [ ] `docs/adr/0002.md`:10
+- [x] `docs/adr/0001.md`:1
+"""
+    assert od.reply_mismatch(ticket, reply) is None
+
+
+def test_reply_mismatch_missing_path():
+    import supersession
+    ticket = f"""{supersession.HEADING}
+
+- [ ] `docs/adr/0001.md`:1
+- [ ] `docs/adr/0002.md`:10
+"""
+    reply = f"""{supersession.HEADING}
+
+- [ ] `docs/adr/0001.md`:1
+"""
+    msg = od.reply_mismatch(ticket, reply)
+    assert msg is not None
+    assert "missing" in msg.lower()
+    assert "docs/adr/0002.md" in msg
+
+
+def test_reply_mismatch_extra_path():
+    import supersession
+    ticket = f"""{supersession.HEADING}
+
+- [ ] `docs/adr/0001.md`:1
+"""
+    reply = f"""{supersession.HEADING}
+
+- [ ] `docs/adr/0001.md`:1
+- [ ] `docs/adr/0002.md`:10
+"""
+    msg = od.reply_mismatch(ticket, reply)
+    assert msg is not None
+    assert "unexpected" in msg.lower()
+    assert "docs/adr/0002.md" in msg

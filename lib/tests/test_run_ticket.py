@@ -1274,7 +1274,7 @@ def test_every_non_success_outcome_feeds_the_breaker_unless_it_is_a_named_except
 
 
 def test_the_exemptions_are_named_with_a_reason_and_only_env_missing():
-    assert set(rt.BREAKER_EXEMPT) == {"env_missing", "too_vague"}
+    assert set(rt.BREAKER_EXEMPT) == {"env_missing", "too_vague", "owner_decisions_reply_failed"}
     assert all(isinstance(why, str) and len(why) > 20 for why in rt.BREAKER_EXEMPT.values())
 
 
@@ -1385,3 +1385,36 @@ def test_a_draft_is_not_a_failure_strike_and_not_a_breaker_success(monkeypatch):
 def test_build_only_line_carries_the_draft_flag():
     line = rt.build_only_line({"raised": True, "pr_url": "u", "reason": None, "draft": True}, [])
     assert '"draft": true' in line
+
+
+# ── owner decisions reply tests for marvin#1481 ──
+
+def test_read_owner_decisions_reply_missing_file(tmp_path):
+    assert rt._read_owner_decisions_reply(tmp_path) is None
+
+
+def test_read_owner_decisions_reply_file_missing(tmp_path):
+    assert rt._read_owner_decisions_reply(str(tmp_path / "nonexistent")) is None
+
+
+def test_read_owner_decisions_reply_success(tmp_path):
+    reply_file = tmp_path / rt.owner_decisions.REPLY_FILENAME
+    reply_file.write_text("test reply")
+    assert rt._read_owner_decisions_reply(tmp_path) == "test reply"
+
+
+def test_read_owner_decisions_reply_none_path():
+    assert rt._read_owner_decisions_reply(None) is None
+
+
+def test_build_only_line_carries_owner_decisions_reply_text():
+    line = rt.build_only_line(
+        {"raised": False, "pr_url": None, "reason": "test", "owner_decisions_reply_text": "my reply"},
+        []
+    )
+    assert '"owner_decisions_reply_text": "my reply"' in line
+
+
+def test_breaker_exempt_includes_owner_decisions_reply_failed():
+    assert "owner_decisions_reply_failed" in rt.BREAKER_EXEMPT
+    assert len(rt.BREAKER_EXEMPT["owner_decisions_reply_failed"]) > 20
