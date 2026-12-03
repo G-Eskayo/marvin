@@ -565,33 +565,38 @@ def test_select_for_profile_parallel_mode_with_exclude(monkeypatch):
 # ── "busy" must mean a ticket is actually running, not merely that a flag file says so ─
 
 def test_local_busy_is_true_when_a_ticket_process_is_alive_even_if_the_flag_was_cleared(monkeypatch):
-    # The dispatch-state flag is one shared boolean: the first of two overlapping runs to finish resets it while the
-    # other is still going, so the next scan saw "idle" and started a third (found live 2026-10-05).
+    # dispatch_concurrency.slots_in_use returns live task records. If there are any, the machine is busy.
     import importlib
-    real = importlib.reload(tp)  # undo the suite-wide stub of _local_busy for this test
-    monkeypatch.setattr(real, "_flag_busy", lambda: False)
-    monkeypatch.setattr(real, "_ticket_process_alive", lambda: True)
+    real = importlib.reload(tp)
+    monkeypatch.setattr(real.dispatch_concurrency, "slots_in_use",
+                       lambda machine: [{"task_id": "t1", "pid": 123}])  # one task running
     assert real._local_busy() is True
 
 
 def test_local_busy_is_false_when_neither_the_flag_nor_a_process_says_so(monkeypatch):
     import importlib
     real = importlib.reload(tp)
-    monkeypatch.setattr(real, "_flag_busy", lambda: False)
-    monkeypatch.setattr(real, "_ticket_process_alive", lambda: False)
+    monkeypatch.setattr(real.dispatch_concurrency, "slots_in_use",
+                       lambda machine: [])  # no tasks running
     assert real._local_busy() is False
 
 
-def test_the_process_check_looks_for_run_ticket_and_treats_an_error_as_busy(monkeypatch):
+def test_local_slots_used_counts_running_tasks(monkeypatch):
+    # _local_slots_used returns the count of running tasks from dispatch_concurrency
     import importlib
     real = importlib.reload(tp)
-    seen = []
-    monkeypatch.setattr(real.subprocess, "run", lambda cmd, **kw: seen.append(cmd) or SimpleNamespace(returncode=0, stdout="123\n"))
-    assert real._ticket_process_alive() is True and "run_ticket.py" in " ".join(seen[0])
-    monkeypatch.setattr(real.subprocess, "run", lambda cmd, **kw: SimpleNamespace(returncode=1, stdout=""))
-    assert real._ticket_process_alive() is False
-    monkeypatch.setattr(real.subprocess, "run", lambda cmd, **kw: (_ for _ in ()).throw(OSError("no pgrep")))
-    assert real._ticket_process_alive() is True  # cannot tell -> assume busy
+    monkeypatch.setattr(real.dispatch_concurrency, "slots_in_use",
+                       lambda machine: [{"task_id": "t1"}, {"task_id": "t2"}])  # two tasks
+    assert real._local_slots_used() == 2
+
+
+def test_local_slots_used_handles_errors_gracefully(monkeypatch):
+    # _local_slots_used returns 999 (fail busy) when dispatch_concurrency fails
+    import importlib
+    real = importlib.reload(tp)
+    monkeypatch.setattr(real.dispatch_concurrency, "slots_in_use",
+                       lambda machine: (_ for _ in ()).throw(RuntimeError("error")))  # error case
+    assert real._local_slots_used() == 999  # on error, returns 999 (fail busy: a missed scan is cheap, double run is not)
 
 
 def test_unclaimed_ready_skips_tickets_that_already_have_work(monkeypatch):

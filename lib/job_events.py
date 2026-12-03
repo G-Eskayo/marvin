@@ -47,7 +47,7 @@ class _Run:
         self._job = job
         self._label = label
         self.record = {"id": uuid.uuid4().hex[:8], "status": "running", "started_at": _now().isoformat(),
-                       "finished_at": None, "steps": [], "summary": "", "error": ""}
+                       "finished_at": None, "steps": [], "summary": "", "error": "", "pid": None}
         self._ok = True
         self._failed = ""
 
@@ -91,6 +91,10 @@ class _Run:
 
     def summary(self, text: str) -> None:
         self._mutate(lambda r: r.update(summary=text))
+
+    def pid(self, n: int) -> None:
+        """Record the process ID for this run (e.g., from subprocess.Popen)."""
+        self._mutate(lambda r: r.update(pid=n))
 
     def _finish(self, status: str, error: str = "") -> None:
         self._mutate(lambda r: r.update(status=status, finished_at=_now().isoformat(), error=error))
@@ -162,6 +166,24 @@ def reported(default_name: str, label: str | None = None):
                     _CURRENT.pop()
         return wrapper
     return deco
+
+
+def median_duration(doc: dict) -> float | None:
+    """Median duration of completed runs (in seconds); None if fewer than 3 runs or none completed."""
+    runs = doc.get("runs") or []
+    completed = []
+    for r in runs:
+        if r.get("status") in ("passed", "failed", "crashed"):
+            start = _parse(r.get("started_at"))
+            end = _parse(r.get("finished_at"))
+            if start and end:
+                dur = (end - start).total_seconds()
+                if dur >= 0:
+                    completed.append(dur)
+    if len(completed) < 3:
+        return None
+    completed.sort()
+    return completed[len(completed) // 2]
 
 
 def status_of(doc: dict, now: datetime | None = None) -> str:

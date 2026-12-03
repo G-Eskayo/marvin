@@ -10,10 +10,12 @@ dispatch-state summary for the UI (AC 0193).
 """
 from __future__ import annotations
 
+import fcntl
 import json
 import os
 import subprocess
 import tempfile
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -321,10 +323,19 @@ def _read_task_records(tasks_dir: Path | None = None) -> list[dict]:
 
 
 def _reap(dead: list[dict], tasks_dir: Path | None = None) -> None:
-    """Unlink dead task record files."""
+    """Unlink dead task record files; record stage events for tickets whose builders died."""
     tasks_dir = tasks_dir or TASKS_DIR
     for rec in dead:
         task_id = rec.get("task_id")
+        ticket = rec.get("ticket")
+        repo = rec.get("repo")
+        if ticket and repo:
+            try:
+                import ticket_stages
+                ticket_stages.record_stage(int(ticket), stage="builder", status="failed",
+                                          detail="builder process ended without finishing", repo=repo)
+            except Exception:
+                pass
         if task_id:
             (tasks_dir / f"{task_id}.json").unlink(missing_ok=True)
 
@@ -361,6 +372,82 @@ def slots_in_use_remote(host: str, machine: str, run=None) -> list[dict] | None:
         return json.loads(proc.stdout)
     except Exception:
         return None
+
+
+def progress_check(task_id: str, tasks_dir: Path | None = None) -> None:
+    """Check a task's progress and update resets_used if it's stalled.
+
+    Read the task record, check last progress from ticket_stages, and increment resets_used
+    if the task appears stalled (process busy and no stage events recently). Updates atomically."""
+    tasks_dir = tasks_dir or TASKS_DIR
+    task_file = tasks_dir / f"{task_id}.json"
+    lock_file = tasks_dir / f".{task_id}.lock"
+
+    try:
+        tasks_dir.mkdir(parents=True, exist_ok=True)
+        lock_file.parent.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        return
+
+    try:
+        with lock_file.open("a") as lock_fd:
+            fcntl.flock(lock_fd, fcntl.LOCK_EX)
+            try:
+                rec = json.loads(task_file.read_text())
+            except (OSError, ValueError):
+                return
+
+            ticket = rec.get("ticket")
+            repo = rec.get("repo")
+            if not (ticket and repo):
+                return
+
+            try:
+                import ticket_stages
+                import worker_vitals
+
+                pid = rec.get("pid")
+                busy = worker_vitals.pid_busy(pid) if pid else None
+
+                stages = ticket_stages.read_stages({(repo, int(ticket))})[0]
+                events = stages.get((repo, int(ticket)), [])
+                last_event_at = None
+                if events:
+                    last = events[-1]
+                    ts = last.get("timestamp")
+                    if isinstance(ts, str):
+                        try:
+                            last_event_at = datetime.fromisoformat(ts.replace("Z", "+00:00")).timestamp()
+                        except (ValueError, TypeError):
+                            pass
+
+                now = time.time()
+                if last_event_at:
+                    age_s = now - last_event_at
+                else:
+                    try:
+                        started_at = datetime.fromisoformat(rec.get("started_at", "").replace("Z", "+00:00")).timestamp()
+                        age_s = now - started_at
+                    except (ValueError, TypeError):
+                        age_s = 999999
+
+                resets = rec.get("resets_used", 0)
+                s = worker_vitals.severity(
+                    "builder",
+                    dead=False,
+                    reachable=True,
+                    age_s=age_s,
+                    resets_used=resets,
+                )
+                if s["severity"] in ("red", "amber") and resets < 2 and busy is True:
+                    rec["resets_used"] = resets + 1
+                    tmp = task_file.with_name(f".{task_file.name}.{os.getpid()}.tmp")
+                    tmp.write_text(json.dumps(rec) + "\n")
+                    os.replace(tmp, task_file)
+            except Exception:
+                pass
+    except (OSError, BlockingIOError):
+        pass
 
 
 def refresh_dispatch_state_summary(tasks_dir: Path | None = None) -> None:

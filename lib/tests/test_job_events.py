@@ -148,6 +148,52 @@ def test_reported_records_failures_and_reraises(tmp_path, monkeypatch):
     assert json.loads((tmp_path / "boom-job.json").read_text())["runs"][-1]["status"] == "failed"
 
 
+def test_pid_method_records_process_id(tmp_path):
+    with je.job_run("demo", directory=tmp_path) as run:
+        run.pid(12345)
+    last = read(tmp_path)["runs"][-1]
+    assert last["pid"] == 12345
+
+
+def test_median_duration_needs_at_least_three_runs(tmp_path):
+    doc = {
+        "job": "test",
+        "runs": [
+            {
+                "status": "passed",
+                "started_at": (T0 - timedelta(seconds=60)).isoformat(),
+                "finished_at": T0.isoformat(),
+            }
+        ]
+    }
+    assert je.median_duration(doc) is None  # only 1 run
+
+
+def test_median_duration_calculates_from_completed_runs(tmp_path):
+    doc = {
+        "job": "test",
+        "runs": [
+            {
+                "status": "passed",
+                "started_at": (T0 - timedelta(seconds=100)).isoformat(),
+                "finished_at": (T0 - timedelta(seconds=50)).isoformat(),
+            },
+            {
+                "status": "passed",
+                "started_at": (T0 - timedelta(seconds=150)).isoformat(),
+                "finished_at": (T0 - timedelta(seconds=100)).isoformat(),
+            },
+            {
+                "status": "passed",
+                "started_at": (T0 - timedelta(seconds=200)).isoformat(),
+                "finished_at": (T0 - timedelta(seconds=150)).isoformat(),
+            },
+        ]
+    }
+    # Durations: 50, 50, 50 → median is 50
+    assert je.median_duration(doc) == 50
+
+
 def test_a_clean_sys_exit_is_a_pass_and_a_nonzero_exit_is_a_failure(tmp_path, monkeypatch):
     monkeypatch.setattr(je, "JOBS_DIR", tmp_path)
     monkeypatch.delenv("XPC_SERVICE_NAME", raising=False)

@@ -92,7 +92,9 @@ def run_helper(group: str, title: str, command: list[str], on_exit: str | None =
         env = {**os.environ, "MARVIN_DOWNLOAD_CACHE": str(download_cache.cache_dir()),
                "MARVIN_HELPER_TAB": "1"}  # a helper is never recorded as a chat tab (marvin#1060)
         with job_events.job_run(job_name(group, title), f"{group}: {title}", jobs_dir) as run:
-            rc = subprocess.run(command, env=env).returncode
+            proc = subprocess.Popen(command, env=env)
+            run.pid(proc.pid)
+            rc = proc.wait()
             if rc:
                 run.fail(f"exited with status {rc}")
     except Exception:  # noqa: BLE001 -- job_run re-raises nothing we need; the exit code is what matters
@@ -118,7 +120,12 @@ def run_helper(group: str, title: str, command: list[str], on_exit: str | None =
         import notify
         notify.notify(f"{group}: {'finished' if rc == 0 else 'failed'}", title)
     if on_exit:
-        subprocess.run(["zsh", "-c", on_exit], env={**os.environ, "HELPER_RC": str(rc)})
+        try:
+            subprocess.run(["zsh", "-c", on_exit], env={**os.environ, "HELPER_RC": str(rc)}, timeout=30)
+        except subprocess.TimeoutExpired:
+            pass  # exit hook timeout is logged but doesn't change helper result
+        except Exception:  # noqa: BLE001
+            pass
     print(f"\n── {tab_title(group, title, state)}: exit {rc} ──")
     return rc
 

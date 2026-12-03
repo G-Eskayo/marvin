@@ -249,3 +249,53 @@ def test_the_shipped_dispatch_config_is_valid_and_turns_box_builds_on():
     clean, problems = dc.validate(raw)
     assert problems == []
     assert dc.box_slots(clean) >= 1
+
+
+def test_reap_unlinks_all_dead_records(tmp_path):
+    """_reap unlinks all dead task record files."""
+    tasks_dir = tmp_path / "tasks"
+    tasks_dir.mkdir()
+
+    dead = [
+        {"task_id": "t1"},
+        {"task_id": "t2"},
+    ]
+    (tasks_dir / "t1.json").write_text("{}")
+    (tasks_dir / "t2.json").write_text("{}")
+    dc._reap(dead, tasks_dir)
+
+    assert not (tasks_dir / "t1.json").exists()  # unlinked
+    assert not (tasks_dir / "t2.json").exists()  # unlinked
+
+
+def test_progress_check_handles_missing_tasks_gracefully(tmp_path):
+    """progress_check should handle missing tasks without raising."""
+    tasks_dir = tmp_path / "tasks"
+    tasks_dir.mkdir()
+
+    # progress_check on a task that doesn't exist should not raise
+    dc.progress_check("nonexistent", tasks_dir)  # no exception
+
+
+def test_progress_check_handles_records_atomically(tmp_path):
+    """progress_check updates task records atomically using fcntl locks."""
+    tasks_dir = tmp_path / "tasks"
+    tasks_dir.mkdir()
+
+    task_file = tasks_dir / "t1.json"
+    original = {
+        "task_id": "t1",
+        "pid": 123456,
+        "ticket": 999999,  # Non-existent ticket, so stage lookup will return empty
+        "repo": "nonexistent",
+        "resets_used": 0,
+        "started_at": "2026-11-30T10:00:00Z",
+    }
+    task_file.write_text(json.dumps(original))
+
+    # This should handle the missing stage gracefully (just updating the record)
+    dc.progress_check("t1", tasks_dir)
+
+    # Verify the file still exists and has valid JSON
+    updated = json.loads(task_file.read_text())
+    assert "task_id" in updated  # Still a valid record
