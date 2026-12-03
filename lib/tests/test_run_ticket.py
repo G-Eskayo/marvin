@@ -1240,6 +1240,7 @@ def _outcome_kinds():
         "too_vague": lambda: (_ for _ in ()).throw(TaskListTooVague("the ticket says nothing", needs_person=True)),
         "too_vague_no_task_list": lambda: (_ for _ in ()).throw(TaskListTooVague("no task list in the plan")),
         "unhandled_exception": lambda: (_ for _ in ()).throw(RuntimeError("worktree creation failed")),
+        "disk_full_mid_build": lambda: (_ for _ in ()).throw(OSError(28, "No space left on device")),
         "failed_build": lambda: _failing_result(),
         "env_missing": lambda: (_ for _ in ()).throw(pp.EnvMissing("core", ["xcode"])),
     }
@@ -1257,6 +1258,7 @@ def _quiet_run(monkeypatch, execute, streak=0):
     monkeypatch.setattr(rt, "_trailing_model_failures", lambda *a, **k: 0)
     monkeypatch.setattr(rt.subprocess, "run", lambda *a, **k: None)
     monkeypatch.setattr(rt, "drop_build_output", lambda *a, **k: [])
+    monkeypatch.setattr(rt.disk_triggers, "preflight", lambda what: {"ok": True})
 
 
 @pytest.mark.parametrize("kind", sorted(_outcome_kinds()))
@@ -1273,9 +1275,71 @@ def test_every_non_success_outcome_feeds_the_breaker_unless_it_is_a_named_except
         assert len(recorded) == 1 and recorded[0][0] == 20, f"{kind} skipped the cross-ticket breaker"
 
 
-def test_the_exemptions_are_named_with_a_reason_and_only_env_missing():
+def test_the_exemptions_are_named_with_a_reason_and_only_env_missing_and_too_vague():
     assert set(rt.BREAKER_EXEMPT) == {"env_missing", "too_vague"}
     assert all(isinstance(why, str) and len(why) > 20 for why in rt.BREAKER_EXEMPT.values())
+
+
+# ── disk-full handling ──────────────────────────────────────────────────────────
+
+def test_preflight_disk_check_refuses_when_disk_is_full(monkeypatch):
+    """When disk_triggers.preflight returns ok=False, build() should return early with disk_full: True."""
+    _quiet_run(monkeypatch, _passing_result)
+    monkeypatch.setattr(rt.disk_triggers, "preflight",
+                       lambda what: {"ok": False, "message": "Not starting: disk is low"})
+    monkeypatch.setattr(rt, "_trigger_redispatch", lambda: None)
+    out, findings = rt.build(20)
+    assert out["raised"] is False
+    assert out["disk_full"] is True
+    assert out["reason"] == "Not starting: disk is low"
+
+
+def test_settle_disk_full_releases_claim_and_posts_comment(monkeypatch):
+    """settle() should release the claim and post a comment for disk_full outcomes."""
+    released = []
+    commented = []
+    monkeypatch.setattr(rt, "_release_claim", lambda n, **k: released.append(n))
+    monkeypatch.setattr(rt.subprocess, "run", lambda cmd, **kw: (
+        commented.append(cmd) if "issue" in str(cmd) else None))
+    monkeypatch.setattr(rt, "_feed_breaker", lambda n, r, repo, **k: None)
+    monkeypatch.setattr(rt, "_trigger_redispatch", lambda: None)
+    monkeypatch.setattr(rt, "_trailing_streaks", lambda n, **k: (0, 0))
+    monkeypatch.setattr(rt, "_park_stuck_ticket", lambda n, tries, **k: None)
+    outcome = {"raised": False, "pr_url": None, "reason": "No space left on device", "disk_full": True}
+    rt.settle(20, outcome)
+    assert released == [20]
+    assert any(rt.DISK_MARKER in str(c) for c in commented)
+
+
+def test_settle_disk_full_does_not_retry(monkeypatch):
+    """settle() disk_full should not go through the retry logic like timed_out does."""
+    commented = []
+    monkeypatch.setattr(rt, "_release_claim", lambda n, **k: None)
+    monkeypatch.setattr(rt.subprocess, "run", lambda cmd, **kw: commented.append(cmd))
+    monkeypatch.setattr(rt, "_feed_breaker", lambda n, r, repo, **k: None)
+    monkeypatch.setattr(rt, "_trigger_redispatch", lambda: None)
+    monkeypatch.setattr(rt, "_trailing_streaks", lambda n, **k: (0, 0))
+    monkeypatch.setattr(rt, "_park_stuck_ticket", lambda n, tries, **k: None)
+    outcome = {"raised": False, "pr_url": None, "reason": "ENOSPC", "disk_full": True}
+    rt.settle(20, outcome)
+    # Check that only one comment was posted (no retry marker)
+    issue_comments = [c for c in commented if isinstance(c, list) and "issue" in str(c)]
+    assert len(issue_comments) == 1
+    assert "machine fault" in str(issue_comments[0])
+
+
+def test_three_disk_full_failures_trip_the_breaker(monkeypatch, tmp_path):
+    """Three disk-full failures across different tickets should trip the breaker."""
+    monkeypatch.setattr(rt.failure_breaker, "LOG_PATH", tmp_path / "pipeline-failures.jsonl")
+    for ticket in (100, 101, 102):
+        _quiet_run(monkeypatch, _passing_result)
+        monkeypatch.setattr(rt.disk_triggers, "preflight",
+                           lambda what: {"ok": False, "message": "OSError: [Errno 28] No space left on device"})
+        monkeypatch.setattr(rt, "_trigger_redispatch", lambda: None)
+        rt.run(ticket)
+    trips = rt.failure_breaker.tripped()
+    assert [t["signature"] for t in trips] == ["disk-full"]
+    assert trips[0]["tickets"] == [100, 101, 102]
 
 
 def test_three_tickets_timing_out_trip_the_real_breaker_and_one_ticket_three_times_does_not(monkeypatch, tmp_path):

@@ -112,19 +112,34 @@ def _read_local_dispatch_state() -> dict:
 
 def _read_remote_dispatch_state(host: str) -> dict:
     try:
+        MARKER = "===DISK_FREE_START==="
         proc = subprocess.run(
-            ["ssh", *SSH_OPTS, host, f"cat {SHELL_STATE_PATH}"],
+            ["ssh", *SSH_OPTS, host, f"cat {SHELL_STATE_PATH}; echo '{MARKER}'; df -k \"$HOME\" || true"],
             capture_output=True, text=True, timeout=10,
         )
         if proc.returncode != 0:
             _log_hook_error_safe("_read_remote_dispatch_state", RuntimeError(f"ssh to {host} exited {proc.returncode}: {proc.stderr[:300]}"))
-            return {"busy": False}
+            return {"busy": False, "disk_free_gb": None}
         if not proc.stdout.strip():
-            return {"busy": False}
-        return json.loads(proc.stdout)
+            return {"busy": False, "disk_free_gb": None}
+        parts = proc.stdout.split(MARKER, 1)
+        state = json.loads(parts[0]) if parts[0].strip() else {"busy": False}
+        disk_free_gb = None
+        if len(parts) > 1:
+            try:
+                lines = parts[1].strip().splitlines()
+                if len(lines) >= 2:
+                    fields = lines[1].split()
+                    if len(fields) >= 4:
+                        available_kb = int(fields[3])
+                        disk_free_gb = available_kb / 1024 / 1024
+            except (ValueError, IndexError):
+                pass
+        state["disk_free_gb"] = disk_free_gb
+        return state
     except Exception as exc:
         _log_hook_error_safe("_read_remote_dispatch_state", exc)
-        return {"busy": False}
+        return {"busy": False, "disk_free_gb": None}
 
 
 def _candidates() -> dict:

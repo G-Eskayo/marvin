@@ -48,6 +48,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import gh_env  # noqa: E402  (mark_background under __main__, marvin#1463)
 from task_dispatch import select_machine, dispatch  # noqa: E402
+import task_dispatch  # noqa: E402
 import failure_breaker  # noqa: E402
 import ticket_stages as ts  # noqa: E402
 import board_registry  # noqa: E402
@@ -834,6 +835,21 @@ def _remote_slots_used() -> dict[str, int]:
     return out
 
 
+def _remote_disk_free_gb() -> dict[str, float | None]:
+    """Free disk space (GB) per remote Mac. A Mac that can't be read is mapped to None."""
+    out = {}
+    registry = _machine_registry()
+    for machine in _remote_macs():
+        info = registry.get(machine, {})
+        host = info.get("tailscale_hostname")
+        if not host:
+            out[machine] = None
+            continue
+        state = task_dispatch._read_remote_dispatch_state(host)
+        out[machine] = state.get("disk_free_gb")
+    return out
+
+
 def _free_disk_gb() -> float | None:
     try:
         import shutil
@@ -941,7 +957,7 @@ def _select_for_profile(profile: dict, settings: dict | None = None, taken: dict
             ok, why = dispatch_concurrency.can_start_another(
                 device, settings, slots_in_use=lambda m, used=used: used,
                 credit_ready=lambda m: settings.get("credit_ready", {}).get(m, False),
-                disk_free_gb=lambda m, s=is_self: _free_disk_gb() if s else None,
+                disk_free_gb=lambda m, s=is_self: _free_disk_gb() if s else settings.get("remote_disk_gb", {}).get(m),
                 github_budget_pct=_github_budget_pct,
                 breaker_tripped=lambda: [],   # a tripped breaker already removed that project from this scan
                 missing_tools=lambda m: [])
@@ -1094,7 +1110,7 @@ def _scan(run, dry_run: bool) -> str | None:
     inflight = _inflight_by_repo(repos) if parallel else {}
     local_base = _local_slots_used() if parallel else 0
     if parallel:
-        settings = {**settings, "remote_used": _remote_slots_used()}
+        settings = {**settings, "remote_used": _remote_slots_used(), "remote_disk_gb": _remote_disk_free_gb()}
     taken: dict[str, int] = {}
     started_by_repo: dict[str, int] = {}
     skipped: set[str] = set()

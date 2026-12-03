@@ -2389,3 +2389,104 @@ def test_the_scan_retries_queued_box_settles_and_says_what_happened(monkeypatch,
         assert tp._retry_box_settles() == "another scan is retrying them"
     monkeypatch.setattr(bb, "retry_pending_settles", lambda: 1 / 0)
     assert tp._retry_box_settles().startswith("skipped")
+
+
+# ── disk-free GB monitoring ──────────────────────────────────────────────────
+
+def test_remote_disk_free_gb_reads_from_remote_machines(monkeypatch):
+    """_remote_disk_free_gb should return a dict mapping machines to disk free in GB."""
+    import task_dispatch
+    monkeypatch.setattr(task_dispatch, "_read_remote_dispatch_state",
+                       lambda host: {"disk_free_gb": 500.5})
+    monkeypatch.setattr(tp, "_remote_macs", lambda: ["macbook-pro-1"])
+    monkeypatch.setattr(tp, "_machine_registry",
+                       lambda: {"macbook-pro-1": {"tailscale_hostname": "laptop.ts"}})
+    result = tp._remote_disk_free_gb()
+    assert result == {"macbook-pro-1": 500.5}
+
+
+def test_remote_disk_free_gb_returns_none_for_unreadable_machines(monkeypatch):
+    """When a machine can't be read, map it to None."""
+    import task_dispatch
+    monkeypatch.setattr(task_dispatch, "_read_remote_dispatch_state",
+                       lambda host: {"disk_free_gb": None})
+    monkeypatch.setattr(tp, "_remote_macs", lambda: ["macbook-pro-1"])
+    monkeypatch.setattr(tp, "_machine_registry",
+                       lambda: {"macbook-pro-1": {"tailscale_hostname": "laptop.ts"}})
+    result = tp._remote_disk_free_gb()
+    assert result == {"macbook-pro-1": None}
+
+
+def test_remote_disk_free_gb_handles_missing_hostname(monkeypatch):
+    """When a machine has no tailscale hostname, map it to None."""
+    monkeypatch.setattr(tp, "_remote_macs", lambda: ["macbook-pro-1"])
+    monkeypatch.setattr(tp, "_machine_registry",
+                       lambda: {"macbook-pro-1": {"is_self": False}})
+    result = tp._remote_disk_free_gb()
+    assert result == {"macbook-pro-1": None}
+
+
+def test_select_for_profile_parallel_refuses_low_remote_disk(monkeypatch):
+    """In parallel mode, a remote machine with low disk should be refused."""
+    monkeypatch.setattr(tp, "select_machine", lambda target=None, **_: (target, {"is_self": False}))
+    refusals = []
+    result = tp._select_for_profile(
+        {"machines": ["macbook-pro-1"]},
+        settings={
+            "parallel": True,
+            "max_total": 2,
+            "machine_slots": {"mac-mini-1": 2, "macbook-pro-1": 1},
+            "remote_disk_gb": {"macbook-pro-1": 2.0},
+            "guards": {"min_disk_gb": 15, "min_github_budget_pct": 20},
+        },
+        refusals=refusals
+    )
+    assert result is None
+    assert any("macbook-pro-1" in r and "disk" in r for r in refusals)
+
+
+def test_select_for_profile_parallel_self_unaffected_by_remote_disk(monkeypatch):
+    """When picking self in parallel mode, remote disk status doesn't matter."""
+    monkeypatch.setattr(tp, "select_machine", lambda target=None, **_: ("mac-mini-1", {"is_self": True}))
+    monkeypatch.setattr(tp, "_local_busy", lambda: False)
+    monkeypatch.setattr(tp, "_free_disk_gb", lambda: 50.0)
+    monkeypatch.setattr(tp.pp, "missing_here", lambda p: [])
+    result = tp._select_for_profile(
+        {"machines": ["mac-mini-1"]},
+        settings={
+            "parallel": True,
+            "max_total": 2,
+            "machine_slots": {"mac-mini-1": 2, "macbook-pro-1": 1},
+            "remote_disk_gb": {"macbook-pro-1": 0.5},
+            "guards": {"min_disk_gb": 15, "min_github_budget_pct": 20},
+        }
+    )
+    assert result[0] == "mac-mini-1"
+
+
+def test_select_for_profile_parallel_both_machines_low_leaves_pool_unclaimed(monkeypatch):
+    """When all machines have low disk, neither should be selected."""
+    def mock_select_machine(target=None, **_):
+        if target == "mac-mini-1":
+            return (target, {"is_self": True})
+        elif target == "macbook-pro-1":
+            return (target, {"is_self": False, "tailscale_hostname": "laptop.ts"})
+        return None
+
+    monkeypatch.setattr(tp, "select_machine", mock_select_machine)
+    monkeypatch.setattr(tp, "_local_busy", lambda: False)
+    monkeypatch.setattr(tp, "_free_disk_gb", lambda: 10.0)
+    monkeypatch.setattr(tp.pp, "missing_here", lambda p: [])
+
+    result = tp._select_for_profile(
+        {"machines": ["mac-mini-1", "macbook-pro-1"]},
+        settings={
+            "parallel": True,
+            "max_total": 2,
+            "machine_slots": {"mac-mini-1": 2, "macbook-pro-1": 1},
+            "remote_disk_gb": {"macbook-pro-1": 1.0},
+            "guards": {"min_disk_gb": 15, "min_github_budget_pct": 20},
+        },
+        refusals=[]
+    )
+    assert result is None

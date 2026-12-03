@@ -49,10 +49,19 @@ def _now() -> datetime:
     return datetime.now(timezone.utc)
 
 
+def is_disk_full(reason: str) -> bool:
+    """Whether the reason mentions running out of disk space."""
+    r = reason or ""
+    low = r.lower()
+    return bool(re.search(r"no space left on device|enospc", low))
+
+
 def signature(reason: str) -> str:
     """Collapse the many spellings of one failure into a stable key."""
     r = reason or ""
     low = r.lower()
+    if is_disk_full(reason):
+        return "disk-full"
     m = re.search(r"(vitest|pytest) produced no test summary", low)
     if m:
         return f"measure:{m.group(1)}-no-summary"
