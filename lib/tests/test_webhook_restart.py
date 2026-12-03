@@ -19,7 +19,7 @@ NOW = 1_800_000_000
 
 def d(**kw):
     base = dict(server_start_ts=NOW - 10 * H, webhook_commit_ts=NOW - 6 * H,
-                last_attempt_ts=None, now=NOW)
+                last_attempt_ts=None, merge_inflight=False, now=NOW)
     base.update(kw)
     return wr.decide(**base)
 
@@ -64,3 +64,62 @@ def test_only_webhook_and_electron_main_changes_count():
     paths = " ".join(wr.WEBHOOK_SOURCE_PATHS)
     assert "dashboard/webhook-server" in paths and "dashboard/electron/main" in paths
     assert "dashboard/electron/preload" not in paths and "dashboard/src" not in paths
+
+
+def test_skips_when_a_merge_is_inflight():
+    """Do not restart the webhook server while a merge is in progress."""
+    # Normal conditions but merge_inflight=True
+    assert d(merge_inflight=True)[0] == "skip"
+    assert "merge is in flight" in d(merge_inflight=True)[1]
+
+
+def test_checks_merge_inflight_before_other_conditions():
+    """The merge_inflight check takes precedence over all other decision logic."""
+    # Even if the server is behind, skip if merge is inflight
+    assert d(server_start_ts=NOW - 20 * H, webhook_commit_ts=NOW - 1 * H, merge_inflight=True)[0] == "skip"
+
+
+def test_merge_inflight_false_allows_normal_decision():
+    """When merge_inflight=False, normal logic applies."""
+    assert d(merge_inflight=False, server_start_ts=NOW - 10 * H, webhook_commit_ts=NOW - 6 * H)[0] == "restart"
+
+
+def test_merge_inflight_does_not_affect_other_skip_conditions():
+    """Other skip conditions still work when merge_inflight=False."""
+    # Server is current
+    assert d(merge_inflight=False, server_start_ts=NOW - 1 * H, webhook_commit_ts=NOW - 3 * H)[0] == "skip"
+    # No webhook commit
+    assert d(merge_inflight=False, webhook_commit_ts=None)[0] == "skip"
+
+
+def test_merge_ending_skips_the_settle_window():
+    """When triggered by a merge ending, skip the settle window (code is known fresh)."""
+    # A fresh change normally waits for settle
+    assert d(server_start_ts=NOW - 10 * H, webhook_commit_ts=NOW - 30)[0] == "skip"
+    # But with merge_ending=True, restart immediately
+    base = dict(server_start_ts=NOW - 10 * H, webhook_commit_ts=NOW - 30,
+                last_attempt_ts=None, merge_inflight=False, now=NOW)
+    assert wr.decide(**base, merge_ending=True)[0] == "restart"
+
+
+def test_merge_ending_respects_other_skip_conditions():
+    """Even with merge_ending=True, other conditions (backoff, current, inflight) still apply."""
+    # Backoff still applies
+    base = dict(server_start_ts=NOW - 10 * H, webhook_commit_ts=NOW - 30,
+                last_attempt_ts=NOW - 1 * H, merge_inflight=False, now=NOW)
+    assert wr.decide(**base, merge_ending=True)[0] == "skip"
+    # merge_inflight still applies
+    base = dict(server_start_ts=NOW - 10 * H, webhook_commit_ts=NOW - 30,
+                last_attempt_ts=None, merge_inflight=True, now=NOW)
+    assert wr.decide(**base, merge_ending=True)[0] == "skip"
+    # Server is current still applies
+    base = dict(server_start_ts=NOW - 1 * H, webhook_commit_ts=NOW - 3 * H,
+                last_attempt_ts=None, merge_inflight=False, now=NOW)
+    assert wr.decide(**base, merge_ending=True)[0] == "skip"
+
+
+def test_merge_ending_false_respects_settle_window():
+    """With merge_ending=False (default), settle window still applies."""
+    base = dict(server_start_ts=NOW - 10 * H, webhook_commit_ts=NOW - 30,
+                last_attempt_ts=None, merge_inflight=False, now=NOW)
+    assert wr.decide(**base, merge_ending=False)[0] == "skip"

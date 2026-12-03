@@ -12,6 +12,8 @@ Conservative on purpose: waits for a fresh change to settle, backs off after an
 attempt so a failed restart can't loop. `decide` is pure; `main` gathers facts.
 """
 from __future__ import annotations
+import fcntl
+import json
 import os
 import subprocess
 import sys
@@ -22,6 +24,8 @@ HOME = Path.home()
 LAUNCHD_LABEL = "com.marvin.dashboard-webhook"
 ATTEMPT_FILE = HOME / ".claude" / "logs" / "webhook-restart-attempt"
 LOG_FILE = HOME / ".claude" / "logs" / "webhook-restart.log"
+MERGE_INFLIGHT_FILE = HOME / ".claude" / "logs" / "merge-inflight.json"
+LOCK_FILE = HOME / ".claude" / "logs" / "webhook-restart.lock"
 
 # Only these go into the webhook server's concerns. dashboard/src and
 # dashboard/electron/preload are for the Electron app only.
@@ -31,8 +35,10 @@ SETTLE_SECONDS = 60              # let a fresh change settle before restarting
 BACKOFF_SECONDS = 6 * 3600       # minimum gap between attempts
 
 
-def decide(*, server_start_ts, webhook_commit_ts, last_attempt_ts, now) -> tuple[str, str]:
+def decide(*, server_start_ts, webhook_commit_ts, last_attempt_ts, merge_inflight, merge_ending=False, now) -> tuple[str, str]:
     """('restart' | 'skip', reason)."""
+    if merge_inflight:
+        return "skip", "a merge is in flight; waiting for it to end"
     if webhook_commit_ts is None:
         return "skip", "no webhook commit to compare against"
     if last_attempt_ts is not None and now - last_attempt_ts < BACKOFF_SECONDS:
@@ -41,7 +47,7 @@ def decide(*, server_start_ts, webhook_commit_ts, last_attempt_ts, now) -> tuple
         return "restart", "webhook server is not running"
     if server_start_ts >= webhook_commit_ts:
         return "skip", "server is current"
-    if now - webhook_commit_ts < SETTLE_SECONDS:
+    if not merge_ending and now - webhook_commit_ts < SETTLE_SECONDS:
         return "skip", "latest webhook change is too fresh -- letting it settle"
     behind = now - server_start_ts
     return "restart", f"server started {behind / 3600:.0f}h ago, {(webhook_commit_ts - server_start_ts) / 3600:.0f}h behind the latest code change"
@@ -52,6 +58,19 @@ def _mtime(path: Path):
         return int(path.stat().st_mtime)
     except OSError:
         return None
+
+
+def _merge_inflight() -> bool:
+    """Check if a merge is currently in flight by reading merge-inflight.json."""
+    try:
+        if not MERGE_INFLIGHT_FILE.exists():
+            return False
+        content = MERGE_INFLIGHT_FILE.read_text()
+        data = json.loads(content) if content else {}
+        # If the file has any entries (non-empty dict), a merge is inflight
+        return bool(data)
+    except (OSError, json.JSONDecodeError, ValueError):
+        return False
 
 
 def _facts(now: int) -> dict:
@@ -79,28 +98,80 @@ def _facts(now: int) -> dict:
         pass
 
     return dict(server_start_ts=server_start_ts, webhook_commit_ts=int(newest) if newest.isdigit() else None,
-                last_attempt_ts=_mtime(ATTEMPT_FILE), now=now)
+                last_attempt_ts=_mtime(ATTEMPT_FILE), merge_inflight=_merge_inflight(), now=now)
 
 
 def main() -> None:
-    import job_events
-    with job_events.job_run("webhook-restart", "Webhook server restart check") as run:
+    import argparse
+    import code_sync
+
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--status-json", action="store_true", help="Output JSON status for Health checks")
+    parser.add_argument("--merge-ending", action="store_true", help="Triggered by a merge ending (skip settle window)")
+    args = parser.parse_args()
+
+    if args.status_json:
+        # Status-json mode: gather facts about the server and merge-inflight state
+        # for Health monitoring, without taking any action
         now = int(time.time())
-        run.step("Checking", "is the webhook server behind the code?")
-        action, reason = decide(**_facts(now))
-        print(f"[webhook-restart] {action}: {reason}", file=sys.stderr)
-        run.step("Decision", f"{action}: {reason}")
-        run.summary(f"{action}: {reason}")
-        if action != "restart":
+        facts = _facts(now)
+        output = {
+            "server_start_ts": facts["server_start_ts"],
+            "webhook_commit_ts": facts["webhook_commit_ts"],
+            "merge_inflight": facts["merge_inflight"],
+            "now": now
+        }
+        print(json.dumps(output))
+        return
+
+    # Normal operation: check and potentially restart
+    lock_fd = None
+    try:
+        LOCK_FILE.parent.mkdir(parents=True, exist_ok=True)
+        lock_fd = os.open(str(LOCK_FILE), os.O_RDWR | os.O_CREAT, 0o644)
+        try:
+            fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            print("[webhook-restart] skipped — another check is already running", file=sys.stderr)
             return
-        ATTEMPT_FILE.parent.mkdir(parents=True, exist_ok=True)
-        ATTEMPT_FILE.write_text(str(now))  # recorded BEFORE restarting so a failure still backs off
-        uid = os.getuid()
-        run.step("Restarting", f"launchctl kickstart -k gui/{uid}/{LAUNCHD_LABEL}")
-        LOG_FILE.parent.mkdir(parents=True, exist_ok=True)
-        with LOG_FILE.open("a") as log:
-            subprocess.run(["launchctl", "kickstart", "-k", f"gui/{uid}/{LAUNCHD_LABEL}"],
-                          stdout=log, stderr=log)
+
+        import job_events
+        with job_events.job_run("webhook-restart", "Webhook server restart check") as run:
+            now = int(time.time())
+            run.step("Checking", "is the webhook server behind the code?")
+
+            # Pull fresh code first, wrapped narrowly so decide() always runs
+            try:
+                run.step("Syncing", "pulling fresh code from ~/.agents")
+                code_sync.pull(HOME / ".agents")
+            except Exception as e:
+                run.step("Sync warning", f"pull failed: {type(e).__name__}: {e}; proceeding anyway")
+
+            facts = _facts(now)
+            action, reason = decide(**facts, merge_ending=args.merge_ending)
+            print(f"[webhook-restart] {action}: {reason}", file=sys.stderr)
+            run.step("Decision", f"{action}: {reason}")
+            run.summary(f"{action}: {reason}")
+            if action != "restart":
+                return
+            ATTEMPT_FILE.parent.mkdir(parents=True, exist_ok=True)
+            ATTEMPT_FILE.write_text(str(now))  # recorded BEFORE restarting so a failure still backs off
+            uid = os.getuid()
+            run.step("Restarting", f"launchctl kickstart -k gui/{uid}/{LAUNCHD_LABEL}")
+            LOG_FILE.parent.mkdir(parents=True, exist_ok=True)
+            with LOG_FILE.open("a") as log:
+                subprocess.run(["launchctl", "kickstart", "-k", f"gui/{uid}/{LAUNCHD_LABEL}"],
+                              stdout=log, stderr=log)
+    finally:
+        if lock_fd is not None:
+            try:
+                fcntl.flock(lock_fd, fcntl.LOCK_UN)
+            except Exception:
+                pass
+            try:
+                os.close(lock_fd)
+            except Exception:
+                pass
 
 
 if __name__ == "__main__":

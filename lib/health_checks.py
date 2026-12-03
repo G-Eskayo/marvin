@@ -1943,6 +1943,69 @@ def check_merge_service() -> dict:
     return merge_service_result(merge_machines(), waiting_approvals())
 
 
+def _run_webhook_version(target: str | None = None) -> dict:
+    """Run webhook_restart.py --status-json locally (target=None) or on a remote machine (target=hostname).
+    Returns the JSON output as a dict. Raises on any failure."""
+    if target is None:
+        cmd = ["bash", "-c", "$HOME/.agents/venv/bin/python $HOME/.agents/lib/webhook_restart.py --status-json"]
+    else:
+        cmd = ["ssh", *SSH_OPTS, target, "$HOME/.agents/venv/bin/python $HOME/.agents/lib/webhook_restart.py --status-json"]
+    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=20)
+    if proc.returncode != 0:
+        raise OSError((proc.stderr or proc.stdout).strip()[:200] or f"exit {proc.returncode}")
+    return json.loads(proc.stdout or "{}")
+
+
+def merge_server_version_result(machines: list[dict], runner=_run_webhook_version) -> dict:
+    """Check webhook-server version on each machine. Pure; testable. Reports when server is behind its code."""
+    cid, label = "merge:server-version", "Webhook server code currency"
+    def name(m):
+        return f"this {m['label']}" if m.get("here") else f"the {m['label']}"
+
+    stale = []
+    errors = []
+    unverifiable = []
+    for m in machines:
+        try:
+            target = None if m.get("here") else m["host"]
+            result = runner(target)
+            server_start_ts = result.get("server_start_ts")
+            webhook_commit_ts = result.get("webhook_commit_ts")
+            merge_inflight = result.get("merge_inflight", False)
+
+            if merge_inflight:
+                # Merge in flight; server can't restart safely now
+                continue
+            if webhook_commit_ts is None or server_start_ts is None:
+                unverifiable.append(m)
+                continue
+            if server_start_ts < webhook_commit_ts:
+                stale.append((m, server_start_ts, webhook_commit_ts))
+        except Exception as exc:
+            errors.append((m, str(exc)[:100]))
+
+    if errors:
+        who = ", ".join(f"{name(m)}" for m, _ in errors)
+        return _result(cid, label, "yellow", f"Couldn't check on {who} (network or timeout); restart may be delayed there")
+
+    if unverifiable:
+        who = ", ".join(f"{name(m)}" for m in unverifiable)
+        return _result(cid, label, "yellow", f"Can't verify webhook server currency on {who} (couldn't read timestamps); restart status is unknown")
+
+    if stale:
+        machines_str = ", ".join(f"{name(m)}" for m, _, _ in stale)
+        behind_hours = max((wct - sst) / 3600 for _, sst, wct in stale)
+        return _result(cid, label, "yellow",
+                       f"{machines_str} webhook server is {behind_hours:.0f}h behind its code; restart is pending",
+                       value=[(m["id"], wct - sst) for m, sst, wct in stale])
+
+    return _result(cid, label, "green", "All webhook servers are current with their code")
+
+
+def check_merge_server_version() -> dict:
+    return merge_server_version_result(merge_machines())
+
+
 def _cold_drive_check() -> dict | None:
     import cold_drive  # lib/cold_drive.py: the external cold-storage drive (marvin#1420); None on a Mac without one
     return cold_drive.check()
@@ -1989,6 +2052,7 @@ def default_checks(reach: dict[str, str] | None = None, reach_results: list[dict
         ("seal:beta-ingest", "Seal Speak beta reports are picked up", check_seal_beta_ingest, CHECK_BUDGET_S),
         ("brief:builder", "Morning brief builder", check_brief_builder, CHECK_BUDGET_S),
         ("merge:service", "Merge service reachable", check_merge_service, CROSS_MACHINE_BUDGET_S),
+        ("merge:server-version", "Webhook server code currency", check_merge_server_version, CROSS_MACHINE_BUDGET_S),
         ("cron", "Cron job logs", _cron_job_logs, CHECK_BUDGET_S),
         ("machine", "Machine reachability", lambda: list(reach_results or []), CHECK_BUDGET_S),
         ("repo:sync", "Repo sync", lambda: check_repo_sync_everywhere(reach), CROSS_MACHINE_BUDGET_S),
