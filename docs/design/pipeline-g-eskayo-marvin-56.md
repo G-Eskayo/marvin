@@ -20,7 +20,7 @@
 This ticket is documentation-only; there is no code path to unit-test, and the issue has no "How we'll try to break it" section. The checks below are the adversarial equivalent, applied to the research doc and the Decisions block:
 
 1. **Fabricated/stale evidence** — every claim must cite a real file+line re-read *this pass* (not trusted from memory). Memory's own prior citation (`docs/research/personal-voice-profile-2026-12-02.md` "within the ticket worktree") is already proven stale — that file doesn't exist in this fresh worktree. Doc must not repeat that citation as if verified.
-2. **Unreachable dependency** — the private instance repo (where real samples live, per ADR 0071) isn't checked out in this engine-repo worktree. Doc must name which sample paths (e.g. the Anduril cover letter) it could **not** directly verify, rather than asserting them as confirmed fact.
+2. **Unreachable dependency** — the private instance repo (where real samples live, per ADR 0071) isn't checked out in this engine-repo worktree. Doc must name which sample paths (e.g. a private cover-letter sample) it could **not** directly verify, rather than asserting them as confirmed fact.
 3. **Conflicting samples** — casual vs. formal register diverge on purpose (sign-off, sentence length). Doc calls this out explicitly as two registers, not averaged into one.
 4. **Empty corpus** — if a register has no real samples on file, doc marks that finding "Unknown," never invents one.
 5. **Malformed/huge future input** — a new writing sample that's oversized or mixed-language: doc notes that manual-only ingestion (already the current design) sidesteps needing an auto-parser for this, as a stated limitation, not a silent assumption.

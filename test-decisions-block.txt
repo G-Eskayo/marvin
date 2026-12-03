@@ -1,6 +1,0 @@
-## Decisions
-<!-- marvin:decisions -->
-### scope: Which scope should this research spike recommend?
-- [ ] A: Document only — the two-register split is already adequate as written; no follow-up ticket
-- [ ] B: Document + file one follow-up ticket to add a single pointer sentence in `resume-tailor/SKILL.md` Phase 6 to `writing-style/SKILL.md`'s "Portfolio register: sell it" section (recommended)
-- [ ] C: Document + file one follow-up ticket for a fuller redesign (register-as-parameter, explicit formal/casual section split, frontmatter validation)
