@@ -307,12 +307,14 @@ def build(issue_number: int, repo: str = REPO) -> tuple[dict, list[str]]:
     worktree_path = None
     findings: list[str] = []  # the last must-fix review findings, for the park comment
 
-    preflight = disk_triggers.preflight(f"ticket {ticket_ref}")
-    if not preflight["ok"]:
-        return {"raised": False, "pr_url": None, "reason": preflight["message"], "disk_full": True}, []
-
     try:
-        if other and profile is None:
+        # Inside the try (#960 review): a preflight that raises (its reclaim shells out and touches the disk) is an
+        # outcome settle can release, never a crash that leaves the ticket claimed.
+        preflight = disk_triggers.preflight(f"ticket {ticket_ref}")
+        if not preflight.get("ok", True):
+            reason = preflight.get("message") or f"Not starting ticket {ticket_ref}: the disk is below the free-space floor"
+            outcome = {"raised": False, "pr_url": None, "reason": reason, "disk_full": True}
+        elif other and profile is None:
             outcome = {"raised": False, "pr_url": None, "reason": f"{repo} has no execution profile (config/projects/), so the pipeline cannot run its tickets"}
         else:
             if profile is None:

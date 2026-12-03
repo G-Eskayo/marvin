@@ -86,3 +86,48 @@ def test_an_unreadable_box_queue_is_couldnt_look_not_nothing_running(monkeypatch
     unreadable = []
     assert rtk.box_running(unreadable) == [] and unreadable == ["mac-mini-2012"]
     assert rtk.box_running() == []   # old callers: still never a crash
+
+
+# ── #960 review: the scan reads each remote Mac's tickets AND free disk in ONE ssh, never a second round-trip ──
+
+DF = """Filesystem     1024-blocks      Used Available Capacity  Mounted on
+/dev/disk3s5    971350180 400000000 52428800    89%    /System/Volumes/Data
+"""
+
+
+def test_parse_df_free_gb_reads_available_column():
+    assert rt.parse_df_free_gb(DF) == 50.0
+    assert rt.parse_df_free_gb("") is None
+    assert rt.parse_df_free_gb("Filesystem 1024-blocks\nnonsense here\n") is None
+
+
+def test_remote_read_with_disk_is_one_ssh_that_returns_both(monkeypatch):
+    import subprocess as sp
+    calls = []
+
+    def fake_run(cmd, **kw):
+        calls.append(cmd)
+        return sp.CompletedProcess(cmd, 0, f"x run_ticket.py 7\n{rt.DF_MARKER}\n{DF}", "")
+    monkeypatch.setattr(rt.subprocess, "run", fake_run)
+    ps, gb = rt._remote_ps_and_disk("mbp-host")
+    assert len(calls) == 1 and "ps -axo command" in calls[0][-1] and "df -k" in calls[0][-1]
+    assert rt.parse(ps, "o/m") == [("o/m", 7)]
+    assert gb == 50.0
+
+
+def test_remote_read_without_df_output_still_reads_tickets(monkeypatch):
+    import subprocess as sp
+    monkeypatch.setattr(rt.subprocess, "run", lambda cmd, **kw: sp.CompletedProcess(cmd, 0, "x run_ticket.py 7\n", ""))
+    ps, gb = rt._remote_ps_and_disk("mbp-host")
+    assert rt.parse(ps, "o/m") == [("o/m", 7)] and gb is None
+
+
+def test_all_running_fills_disk_per_machine_from_the_same_read():
+    disk = {}
+    got = rt.all_running(
+        machines={"mac-mini-1": None, "macbook-pro-1": "mbp-host", "macbook-air-1": "air-host"},
+        local_ps=lambda: "",
+        remote_ps=lambda h: ("x run_ticket.py 9\n", 42.0) if h == "mbp-host" else (_ for _ in ()).throw(OSError("asleep")),
+        marvin="o/m", unreadable=[], disk=disk)
+    assert got == [{"machine": "macbook-pro-1", "repo": "o/m", "number": 9}]
+    assert disk == {"macbook-pro-1": 42.0}   # an unreachable Mac has no entry: the selector reads None

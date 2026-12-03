@@ -198,7 +198,7 @@ def test_read_remote_ssh_non_zero_is_logged(hook_errors_log, monkeypatch):
 	import task_dispatch as td
 	with patch.object(td.subprocess, "run", return_value=sp.CompletedProcess(["cmd"], 255, "", "ssh: could not resolve hostname")):
 		result = td._read_remote_dispatch_state("box.ts")
-	assert result == {"busy": False, "disk_free_gb": None}
+	assert result == {"busy": False}
 	assert hook_errors_log.exists()
 	logs = hook_errors_log.read_text()
 	assert "[task_dispatch]" in logs
@@ -214,7 +214,7 @@ def test_read_remote_ssh_non_zero_truncates_stderr(hook_errors_log, monkeypatch)
 	long_err = "x" * 500
 	with patch.object(td.subprocess, "run", return_value=sp.CompletedProcess(["cmd"], 1, "", long_err)):
 		result = td._read_remote_dispatch_state("box.ts")
-	assert result == {"busy": False, "disk_free_gb": None}
+	assert result == {"busy": False}
 	assert hook_errors_log.exists()
 	logs = hook_errors_log.read_text()
 	assert logs.count("x") <= 320, "stderr truncated to at most 300 chars plus some formatting"
@@ -227,7 +227,7 @@ def test_read_remote_empty_stdout_not_logged(hook_errors_log, monkeypatch):
 	import task_dispatch as td
 	with patch.object(td.subprocess, "run", return_value=sp.CompletedProcess(["cmd"], 0, "", "")):
 		result = td._read_remote_dispatch_state("box.ts")
-	assert result == {"busy": False, "disk_free_gb": None}
+	assert result == {"busy": False}
 	logs = hook_errors_log.read_text() if hook_errors_log.exists() else ""
 	assert "_read_remote_dispatch_state" not in logs
 
@@ -238,7 +238,7 @@ def test_read_remote_subprocess_exception_is_logged(hook_errors_log, monkeypatch
 	import task_dispatch as td
 	with patch.object(td.subprocess, "run", side_effect=TimeoutError("ssh timed out")):
 		result = td._read_remote_dispatch_state("box.ts")
-	assert result == {"busy": False, "disk_free_gb": None}
+	assert result == {"busy": False}
 	assert hook_errors_log.exists()
 	logs = hook_errors_log.read_text()
 	assert "TimeoutError" in logs
@@ -251,7 +251,7 @@ def test_read_remote_json_decode_exception_is_logged(hook_errors_log, monkeypatc
 	import task_dispatch as td
 	with patch.object(td.subprocess, "run", return_value=sp.CompletedProcess(["cmd"], 0, "not valid json", "")):
 		result = td._read_remote_dispatch_state("box.ts")
-	assert result == {"busy": False, "disk_free_gb": None}
+	assert result == {"busy": False}
 	assert hook_errors_log.exists()
 	logs = hook_errors_log.read_text()
 	assert "_read_remote_dispatch_state" in logs
@@ -263,7 +263,7 @@ def test_read_remote_success_path_no_logging(hook_errors_log, monkeypatch):
 	import task_dispatch as td
 	with patch.object(td.subprocess, "run", return_value=sp.CompletedProcess(["cmd"], 0, '{"busy": true}', "")):
 		result = td._read_remote_dispatch_state("box.ts")
-	assert result == {"busy": True, "disk_free_gb": None}
+	assert result == {"busy": True}
 	logs = hook_errors_log.read_text() if hook_errors_log.exists() else ""
 	assert "_read_remote_dispatch_state" not in logs
 
@@ -365,47 +365,3 @@ def test_dispatch_hands_ignore_busy_to_the_machine_check(monkeypatch):
     assert not td.dispatch("true", target="macbook-pro-1", mode="async", ignore_busy=True).ok
     assert not td.dispatch("true", target="macbook-pro-1", mode="async").ok
     assert seen == [True, False]
-
-
-def test_read_remote_dispatch_state_parses_disk_free_gb():
-    import subprocess
-    seen = {}
-
-    def fake_run(cmd, **kw):
-        seen["cmd"] = cmd
-        out = '{"busy": false}\n===DISK_FREE_START===\nFilesystem     1024-blocks      Used Available Use%\n/dev/disk0s1    1000000000    400000000    600000000  40%'
-        return subprocess.CompletedProcess(cmd, 0, out, "")
-
-    import task_dispatch as td
-    orig = td.subprocess.run
-    td.subprocess.run = fake_run
-    try:
-        result = td._read_remote_dispatch_state("test.ts")
-        assert result["disk_free_gb"] == 600000000 / 1024 / 1024  # 573.74 GB
-    finally:
-        td.subprocess.run = orig
-
-
-def test_read_remote_dispatch_state_handles_missing_df_output(monkeypatch):
-    import subprocess
-
-    def fake_run(cmd, **kw):
-        return subprocess.CompletedProcess(cmd, 0, '{"busy": false}', "")
-
-    import task_dispatch as td
-    monkeypatch.setattr(td.subprocess, "run", fake_run)
-    result = td._read_remote_dispatch_state("test.ts")
-    assert result["disk_free_gb"] is None
-
-
-def test_read_remote_dispatch_state_handles_ssh_timeout(hook_errors_log, monkeypatch):
-    import subprocess
-
-    def fake_run(cmd, **kw):
-        return subprocess.CompletedProcess(cmd, 255, "", "timeout")
-
-    import task_dispatch as td
-    monkeypatch.setattr(td.subprocess, "run", fake_run)
-    result = td._read_remote_dispatch_state("test.ts")
-    assert result["disk_free_gb"] is None
-    assert result["busy"] is False

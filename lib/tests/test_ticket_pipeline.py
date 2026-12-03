@@ -949,7 +949,7 @@ def _parallel(monkeypatch, marvin=(), cc=(), total=2, per_project=1, local_used=
     settings = {**tp.dispatch_concurrency.DEFAULTS, "parallel": True, "max_total": total, "max_per_project": per_project}
     monkeypatch.setattr(tp.dispatch_concurrency, "load", lambda path=None: settings)
     monkeypatch.setattr(tp, "_local_slots_used", lambda: local_used)
-    monkeypatch.setattr(tp, "_remote_slots_used", lambda: {"macbook-pro-1": 0})   # the laptop is reachable and idle
+    monkeypatch.setattr(tp, "_remote_reads", lambda: ({"macbook-pro-1": 0}, {"macbook-pro-1": float(disk)}))   # the laptop is reachable and idle
     monkeypatch.setattr(tp, "_inflight_by_repo", lambda repos: dict(inflight or {}))
     monkeypatch.setattr(tp, "_free_disk_gb", lambda: disk)
     monkeypatch.setattr(tp, "_github_budget_pct", lambda: budget)
@@ -2283,7 +2283,7 @@ def test_with_parallel_off_the_busy_flag_still_decides(monkeypatch):
 
 def test_remote_slots_used_counts_live_tickets_per_reachable_mac(monkeypatch):
     import running_tickets
-    def current(unreadable=None):
+    def current(unreadable=None, disk=None):
         unreadable.append("macbook-air-1")
         return [{"machine": "macbook-pro-1", "repo": "r", "number": 1}, {"machine": "macbook-pro-1", "repo": "r", "number": 2},
                 {"machine": "mac-mini-1", "repo": "r", "number": 3}]
@@ -2294,7 +2294,7 @@ def test_remote_slots_used_counts_live_tickets_per_reachable_mac(monkeypatch):
 
 def test_remote_slots_used_is_empty_when_nothing_can_be_read(monkeypatch):
     import running_tickets
-    def boom(unreadable=None):
+    def boom(unreadable=None, disk=None):
         raise OSError("no network")
     monkeypatch.setattr(running_tickets, "current", boom)
     monkeypatch.setattr(tp, "_remote_macs", lambda: ["macbook-pro-1"])
@@ -2393,37 +2393,32 @@ def test_the_scan_retries_queued_box_settles_and_says_what_happened(monkeypatch,
 
 # ── disk-free GB monitoring ──────────────────────────────────────────────────
 
-def test_remote_disk_free_gb_reads_from_remote_machines(monkeypatch):
-    """_remote_disk_free_gb should return a dict mapping machines to disk free in GB."""
+def test_remote_reads_gets_tickets_and_disk_from_one_read_per_mac(monkeypatch):
+    """#960 review: one ssh per remote Mac per scan gives both its live tickets and its free disk; the dispatch-state
+    read (a second ssh, 10 s timeout each when the laptop sleeps) is never made."""
+    import running_tickets
     import task_dispatch
-    monkeypatch.setattr(task_dispatch, "_read_remote_dispatch_state",
-                       lambda host: {"disk_free_gb": 500.5})
+    calls = []
+
+    def current(unreadable=None, disk=None):
+        calls.append(1)
+        unreadable.append("macbook-air-1")
+        disk["macbook-pro-1"] = 120.0
+        return [{"machine": "macbook-pro-1", "repo": "r", "number": 1}]
+    monkeypatch.setattr(running_tickets, "current", current)
+    monkeypatch.setattr(task_dispatch, "_read_remote_dispatch_state", lambda host: (_ for _ in ()).throw(AssertionError("second ssh")))
+    monkeypatch.setattr(tp, "_remote_macs", lambda: ["macbook-pro-1", "macbook-air-1"])
+    used, disk = tp._remote_reads()
+    assert calls == [1]
+    assert used == {"macbook-pro-1": 1}
+    assert disk == {"macbook-pro-1": 120.0}   # the asleep air has no entry: the selector reads None and refuses it
+
+
+def test_remote_reads_nothing_readable(monkeypatch):
+    import running_tickets
+    monkeypatch.setattr(running_tickets, "current", lambda unreadable=None, disk=None: 1 / 0)
     monkeypatch.setattr(tp, "_remote_macs", lambda: ["macbook-pro-1"])
-    monkeypatch.setattr(tp, "_machine_registry",
-                       lambda: {"macbook-pro-1": {"tailscale_hostname": "laptop.ts"}})
-    result = tp._remote_disk_free_gb()
-    assert result == {"macbook-pro-1": 500.5}
-
-
-def test_remote_disk_free_gb_returns_none_for_unreadable_machines(monkeypatch):
-    """When a machine can't be read, map it to None."""
-    import task_dispatch
-    monkeypatch.setattr(task_dispatch, "_read_remote_dispatch_state",
-                       lambda host: {"disk_free_gb": None})
-    monkeypatch.setattr(tp, "_remote_macs", lambda: ["macbook-pro-1"])
-    monkeypatch.setattr(tp, "_machine_registry",
-                       lambda: {"macbook-pro-1": {"tailscale_hostname": "laptop.ts"}})
-    result = tp._remote_disk_free_gb()
-    assert result == {"macbook-pro-1": None}
-
-
-def test_remote_disk_free_gb_handles_missing_hostname(monkeypatch):
-    """When a machine has no tailscale hostname, map it to None."""
-    monkeypatch.setattr(tp, "_remote_macs", lambda: ["macbook-pro-1"])
-    monkeypatch.setattr(tp, "_machine_registry",
-                       lambda: {"macbook-pro-1": {"is_self": False}})
-    result = tp._remote_disk_free_gb()
-    assert result == {"macbook-pro-1": None}
+    assert tp._remote_reads() == ({}, {})
 
 
 def test_select_for_profile_parallel_refuses_low_remote_disk(monkeypatch):

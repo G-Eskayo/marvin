@@ -1449,3 +1449,36 @@ def test_a_draft_is_not_a_failure_strike_and_not_a_breaker_success(monkeypatch):
 def test_build_only_line_carries_the_draft_flag():
     line = rt.build_only_line({"raised": True, "pr_url": "u", "reason": None, "draft": True}, [])
     assert '"draft": true' in line
+
+
+# ── code review (#960): the preflight itself can never crash build() before settle ─────────────────────────────
+
+def test_a_preflight_that_raises_is_an_outcome_not_a_crash(monkeypatch):
+    _quiet_run(monkeypatch, _passing_result)
+    monkeypatch.setattr(rt, "_trigger_redispatch", lambda: None)
+
+    def boom(what):
+        raise OSError(28, "No space left on device")
+    monkeypatch.setattr(rt.disk_triggers, "preflight", boom)
+    out, _ = rt.build(20)   # must return, so settle releases the claim
+    assert out["raised"] is False
+    assert out["disk_full"] is True
+    assert "No space left on device" in out["reason"]
+
+
+def test_a_preflight_that_raises_something_else_is_an_unhandled_exception_outcome(monkeypatch):
+    _quiet_run(monkeypatch, _passing_result)
+    monkeypatch.setattr(rt, "_trigger_redispatch", lambda: None)
+    monkeypatch.setattr(rt.disk_triggers, "preflight", lambda what: 1 / 0)
+    out, _ = rt.build(20)
+    assert out["raised"] is False and out["reason"].startswith("Unhandled exception")
+    assert not out.get("disk_full")
+
+
+def test_a_refusal_without_a_message_still_has_a_reason(monkeypatch):
+    _quiet_run(monkeypatch, _passing_result)
+    monkeypatch.setattr(rt, "_trigger_redispatch", lambda: None)
+    monkeypatch.setattr(rt.disk_triggers, "preflight", lambda what: {"ok": False})
+    out, _ = rt.build(20)
+    assert out["disk_full"] is True
+    assert "disk" in out["reason"].lower()
