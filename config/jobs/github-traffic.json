@@ -1,0 +1,10 @@
+{
+  "name": "github-traffic",
+  "description": "Daily GitHub repository traffic fetch: views, clones, referrers, and popular paths for configured repos (~/.agents/lib/github_traffic.py). Runs on the Mini only. Config at ~/.agents/instance/config/traffic.json.",
+  "command": ["~/.agents/venv/bin/python", "~/.agents/lib/github_traffic.py", "fetch"],
+  "schedule": {"calendar": {"hour": 2, "minute": 15}},
+  "env": {"HOME": "~", "PATH": "~/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:~/.agents/venv/bin"},
+  "low_priority": true,
+  "log": "github-traffic",
+  "os": "macos"
+}

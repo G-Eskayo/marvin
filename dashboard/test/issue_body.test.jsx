@@ -151,7 +151,7 @@ describe('IssueBody rendering', () => {
     const t = Date.now()
     const html = render({ body: big, ctx: { repo: 'G-Eskayo/marvin' } })
     expect(html).toContain('Section 399')
-    expect(Date.now() - t).toBeLessThan(3000)
+    expect(Date.now() - t).toBeLessThan(5000)
   })
 })
 

@@ -334,6 +334,43 @@ def check_ngrok(ctx: Ctx) -> dict:
     return {"state": "works", "detail": "config valid (a config check, not a live login)"}
 
 
+def check_github_traffic_access(ctx: Ctx) -> dict:
+    state_path = ctx.home / ".claude" / "logs" / "github-traffic-state.json"
+    if not state_path.exists():
+        return {"state": "not_set_up", "detail": "traffic job has not run yet"}
+    try:
+        state = json.loads(state_path.read_text())
+        last_run = parse_time(state.get("last_run"))
+        if last_run is None:
+            return {"state": "unreachable", "detail": "last run timestamp invalid"}
+
+        # Check staleness: data older than 24 hours is unreachable
+        age = ctx.now - last_run
+        if age > timedelta(hours=24):
+            return {"state": "unreachable", "detail": f"last run {last_run:%Y-%m-%d %H:%M} ({age.days}d+ ago)"}
+
+        # Check job status: must be "success" (all repos OK) or "partial" (some OK)
+        job_status = state.get("status", "")
+        if job_status == "failed":
+            failed_repos = state.get("failed_details", [])
+            detail = f"all repos failed"
+            if failed_repos and isinstance(failed_repos, list) and len(failed_repos) > 0:
+                first_error = failed_repos[0].get("error", "unknown") if isinstance(failed_repos[0], dict) else "unknown"
+                detail = f"all repos failed: {first_error[:100]}"
+            return {"state": "failed", "detail": detail}
+
+        if job_status not in ("success", "partial"):
+            return {"state": "unreachable", "detail": f"job status unknown: {job_status}"}
+
+        entries_recorded = state.get("entries_recorded", 0)
+        if entries_recorded == 0:
+            return {"state": "failed", "detail": "no data recorded"}
+
+        return {"state": "works", "detail": f"last run {last_run:%Y-%m-%d %H:%M}", "expires_at": None, "estimated": False}
+    except (OSError, ValueError):
+        return {"state": "failed", "detail": "traffic state file is damaged"}
+
+
 @dataclass(frozen=True)
 class Account:
     id: str
@@ -385,6 +422,11 @@ ACCOUNTS: tuple[Account, ...] = (
             "the Marlin tunnel's public address (not MARVIN core)",
             {"how": "command", "command": "ngrok config add-authtoken (token from dashboard.ngrok.com)", "where": "the Mac mini"},
             needed=lambda ctx: ctx.primary, optional=True, alert=False),
+    Account("github-traffic-access", "GitHub traffic fetch", check_github_traffic_access,
+            "the daily traffic job: views, clones, and referrers for tracked repos",
+            {"how": "command", "command": "the traffic job runs daily; check that it has access via bin/gh",
+             "where": "automated"},
+            optional=True, alert=False),
 )
 BY_ID = {a.id: a for a in ACCOUNTS}
 
