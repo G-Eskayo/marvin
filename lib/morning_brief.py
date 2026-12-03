@@ -204,19 +204,35 @@ def _revisited(now: datetime) -> list[dict]:
     return out
 
 
+def _calendar() -> list[dict]:
+    import calendar_feed
+    return calendar_feed.read_today()
+
+
+def _reminders() -> list[dict]:
+    import reminders_feed
+    return reminders_feed.read_today_and_overdue()
+
+
+def _weather() -> list[dict]:
+    import weather_feed
+    return weather_feed.fetch_today()
+
+
 def default_sources(now: datetime) -> dict[str, Callable]:
     return {"open_prs": _open_prs, "red_checks": _red_checks, "human_tickets": _human_tickets,
             "launches": lambda: _launches(now), "merged": lambda: _merged(now), "revisited": lambda: _revisited(now),
             "deadlines": lambda: _deadlines(now), "top_tickets": _top_tickets, "digest_idea": lambda: _digest_idea(now),
             "research_idea": lambda: _research_idea(now), "late_night": lambda: _late_night(now),
-            "auto_merge": _auto_merge_report, "regressions": lambda: _regressions(now)}
+            "auto_merge": _auto_merge_report, "regressions": lambda: _regressions(now),
+            "calendar": _calendar, "reminders": _reminders, "weather": _weather}
 
 
 _SOURCE_NAMES = {"open_prs": "open PRs", "red_checks": "Health", "human_tickets": "tickets waiting on you",
                  "launches": "the launch log", "merged": "merged PRs", "revisited": "the revisit agent",
                  "deadlines": "deadlines", "top_tickets": "top tickets", "digest_idea": "the daily digest",
                  "research_idea": "the research digest", "late_night": "last night's sessions", "auto_merge": "auto-merge's shadow report",
-                 "regressions": "the incident ladder"}
+                 "regressions": "the incident ladder", "calendar": "Calendar", "reminders": "Reminders", "weather": "weather"}
 
 
 def gather(now: datetime, sources: dict[str, Callable] | None = None) -> dict:
@@ -274,6 +290,33 @@ def render(brief: dict, now: datetime) -> str:
         days = _days_until(d["date"], now)
         today.append(f"- {d['project']}: {days} days ({d['date']}{', hard deadline' if d['hard'] else ''})")
     today += [f"- {t['priority']}: {_ref(t)}" for t in brief.get("top_tickets") or []]
+
+    # Add calendar events (bounded, up to 3)
+    calendar = brief.get("calendar") or []
+    for event in calendar[:3]:
+        title = event.get("title", "")
+        start = event.get("start", "")
+        location = event.get("location", "")
+        loc_str = f" ({location})" if location else ""
+        today.append(f"- 📅 {title}{loc_str}")
+
+    # Add reminders (bounded, up to 2)
+    reminders = brief.get("reminders") or []
+    for reminder in reminders[:2]:
+        title = reminder.get("title", "")
+        due = reminder.get("due_date", "")
+        today.append(f"- ✓ {title}")
+
+    # Add weather summary (current only)
+    weather = brief.get("weather") or []
+    if weather and weather[0].get("type") == "current":
+        temp = weather[0].get("temperature", "")
+        condition = weather[0].get("condition", "")
+        temp_str = f"{temp}°" if temp is not None else ""
+        weather_str = f"{temp_str} {condition}".strip()
+        if weather_str:
+            today.append(f"- 🌤 {weather_str}")
+
     lines += ["## Today", "", *(today or ["- No deadlines close and nothing marked p0/p1."]), ""]
 
     ideas = [f"- **Compounding move:** {brief['digest_idea']}"] if brief.get("digest_idea") else []
@@ -363,11 +406,75 @@ def builder_of(day: str) -> str | None:
         return None
 
 
+def speakable_text(brief: dict, now: datetime) -> str:
+    """Short, Markdown-free text for `say` command: line-first, top-three-then-stop.
+
+    Returns one sentence per line, no URLs or raw markdown, top three items only.
+    """
+    lines = []
+
+    # Needs you (top priority)
+    prs = brief.get("open_prs") or []
+    needs_prs = [p for p in prs if not p.get("waiting_on_marvin")]
+    if needs_prs:
+        lines.append(f"Review {_ref(needs_prs[0], pr=True)}.")
+
+    checks = brief.get("red_checks") or []
+    if checks:
+        detail = checks[0].get('detail', '')
+        detail = detail.lstrip("#").strip()
+        lines.append(f"{checks[0].get('label')}: {detail}.")
+
+    tickets = brief.get("human_tickets") or []
+    if tickets:
+        t = tickets[0]
+        ref = f"{t.get('repo', 'marvin')} ticket {t['number']} {t['title']}" if t.get('repo') and t['repo'] != "marvin" else f"ticket {t['number']} {t['title']}"
+        lines.append(f"Your task: {ref}.")
+
+    # Stop at three items
+    if len(lines) >= 3:
+        return "\n".join(lines[:3])
+
+    # Add today items if space
+    deadlines = brief.get("deadlines") or []
+    if deadlines and len(lines) < 3:
+        d = deadlines[0]
+        days = _days_until(d["date"], now)
+        lines.append(f"{d['project']} is due in {days} days.")
+
+    top_tickets = brief.get("top_tickets") or []
+    if top_tickets and len(lines) < 3:
+        t = top_tickets[0]
+        repo = f"{t['repo']} " if t.get("repo") and t["repo"] != "marvin" else ""
+        ref = f"{repo}ticket {t['number']} {t['title']}"
+        lines.append(f"Priority {t['priority']}: {ref}.")
+
+    weather = brief.get("weather") or []
+    if weather and len(lines) < 3 and weather[0].get("type") == "current":
+        temp = weather[0].get("temperature", "")
+        condition = weather[0].get("condition", "")
+        temp_str = f"{temp} degrees" if temp is not None else ""
+        weather_str = f"{temp_str} {condition}".strip()
+        if weather_str:
+            lines.append(f"It is {weather_str}.")
+
+    return "\n".join(lines[:3])
+
+
 if __name__ == "__main__":
     if sys.argv[1:] == ["build"]:
         path = build()
         print(path)
     elif sys.argv[1:] == ["show"]:
         print(show_today() or "No brief for today yet.")
+    elif sys.argv[1:] == ["speak"]:
+        brief_text = show_today()
+        if not brief_text:
+            print("No brief for today yet.")
+            sys.exit(1)
+        now = datetime.now(timezone.utc)
+        brief = gather(now)
+        text = speakable_text(brief, now)
+        subprocess.run(["say", text])
     else:
-        sys.exit("usage: morning_brief.py build | show")
+        sys.exit("usage: morning_brief.py build | show | speak")

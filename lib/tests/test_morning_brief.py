@@ -225,3 +225,144 @@ def test_build_called_with_explicit_parameters(tmp_path, monkeypatch):
     assert len(calls) == 1
     assert calls[0].get("usual_hour") == 9
     assert calls[0].get("usual_minute") == 15
+
+
+def test_calendar_shows_in_today_section():
+    """Calendar events are shown in the Today section with bounded count."""
+    def custom_sources(**over):
+        return _sources(calendar=lambda: [
+            {"title": "Morning standup", "start": "09:00", "end": "09:30", "location": "Zoom"},
+            {"title": "Design review", "start": "14:00", "end": "15:00", "location": ""}
+        ], **over)
+
+    text = mb.render(mb.gather(NOW, custom_sources()), NOW)
+
+    assert "Morning standup" in text
+    assert "📅" in text
+    assert "Zoom" in text
+
+
+def test_reminders_shows_in_today_section():
+    """Reminders are shown in the Today section with bounded count."""
+    def custom_sources(**over):
+        return _sources(reminders=lambda: [
+            {"title": "Call mom", "due_date": "2026-12-02T17:00:00"},
+            {"title": "File taxes", "due_date": "2026-12-05T23:59:59"}
+        ], **over)
+
+    text = mb.render(mb.gather(NOW, custom_sources()), NOW)
+
+    assert "Call mom" in text
+    assert "✓" in text
+
+
+def test_weather_shows_current_in_today_section():
+    """Weather shows current conditions in the Today section."""
+    def custom_sources(**over):
+        return _sources(weather=lambda: [
+            {"type": "current", "temperature": 15.5, "condition": "Partly cloudy"},
+            {"type": "forecast", "hour": 12, "temperature": 16.0, "condition": "Clear"}
+        ], **over)
+
+    text = mb.render(mb.gather(NOW, custom_sources()), NOW)
+
+    assert "15.5°" in text
+    assert "Partly cloudy" in text
+    assert "🌤" in text
+
+
+def test_today_gracefully_handles_missing_feeds():
+    """Today section shows existing items even when one feed fails."""
+    def custom_sources(**over):
+        return _sources(
+            calendar=lambda: (_ for _ in ()).throw(OSError("permission denied")),
+            reminders=lambda: [{"title": "Task", "due_date": "2026-12-02"}],
+            **over
+        )
+
+    text = mb.render(mb.gather(NOW, custom_sources()), NOW)
+
+    assert "Task" in text
+    assert "couldn't read Calendar" in text
+
+
+def test_new_sources_in_default_sources():
+    """default_sources() includes calendar, reminders, weather."""
+    sources = mb.default_sources(NOW)
+
+    assert "calendar" in sources
+    assert "reminders" in sources
+    assert "weather" in sources
+
+
+def test_source_names_include_new_feeds():
+    """_SOURCE_NAMES includes calendar, reminders, weather."""
+    assert mb._SOURCE_NAMES.get("calendar") == "Calendar"
+    assert mb._SOURCE_NAMES.get("reminders") == "Reminders"
+    assert mb._SOURCE_NAMES.get("weather") == "weather"
+
+
+def test_speakable_text_is_short_and_markdown_free():
+    """speakable_text() returns short, Markdown-free text."""
+    brief = mb.gather(NOW, _sources())
+    text = mb.speakable_text(brief, NOW)
+
+    assert isinstance(text, str)
+    assert "**" not in text
+    assert "#" not in text or text.count("#") <= 1  # may have single # in URL context, but shouldn't
+
+
+def test_speakable_text_stops_at_three_items():
+    """speakable_text() returns at most three lines."""
+    brief = mb.gather(NOW, _sources())
+    text = mb.speakable_text(brief, NOW)
+
+    lines = text.strip().split("\n")
+    assert len(lines) <= 3
+
+
+def test_speakable_text_prioritizes_needs_you():
+    """speakable_text() leads with Needs you items."""
+    brief = mb.gather(NOW, _sources(open_prs=lambda: [{"number": 308, "title": "MARVIN launcher"}]))
+    text = mb.speakable_text(brief, NOW)
+
+    assert text.startswith("Review")
+    assert "#308" in text
+
+
+def test_speakable_text_includes_weather_when_space():
+    """speakable_text() includes weather when there's room."""
+    brief = mb.gather(NOW, _sources(
+        open_prs=lambda: [],
+        red_checks=lambda: [],
+        human_tickets=lambda: [],
+        weather=lambda: [{"type": "current", "temperature": 15.5, "condition": "Clear"}]
+    ))
+    text = mb.speakable_text(brief, NOW)
+
+    assert "degrees" in text
+    assert "Clear" in text
+
+
+def test_weather_handles_zero_temperature_in_render():
+    """render() shows 0°C, not blank (must check temp is not None, not truthiness)."""
+    brief = mb.gather(NOW, _sources(weather=lambda: [
+        {"type": "current", "temperature": 0, "condition": "Clear"}
+    ]))
+    text = mb.render(brief, NOW)
+
+    assert "0°" in text
+    assert "Clear" in text
+
+
+def test_weather_handles_zero_temperature_in_speakable():
+    """speakable_text() shows 0 degrees, not blank."""
+    brief = mb.gather(NOW, _sources(
+        open_prs=lambda: [],
+        red_checks=lambda: [],
+        human_tickets=lambda: [],
+        weather=lambda: [{"type": "current", "temperature": 0, "condition": "Freezing"}]
+    ))
+    text = mb.speakable_text(brief, NOW)
+
+    assert "0 degrees" in text

@@ -1945,6 +1945,12 @@ MARVIN-as-OS north star).
   projects). "More on 3" answers from layer 2 instantly; "put 3 on the Surface" shows layer 3.
 - **Open in this design** (as of 2026-10-15): the voice conversation style (waits on the Voice surface); identifying
   the God's Eye and Pegasus feeds; how endpoints register and receive content (after the content is solid).
+- **Today feed** (marvin#673, built 2026-12-02): Calendar.app events, Reminders.app overdue items, and current weather
+  now appear in the "Today" section of the morning brief. This is the first personalization of the brief feed from
+  MARVIN's own native macOS integrations (not yet published to other endpoints; Siri/HomePod delivery blocked on
+  #462/#670/#671/#672). The brief renders the "Your day" section from the brief design decision (2026-10-15) but
+  still at the existing flat-section level (not the five-item cap or ranking system; those await the endpoint unification
+  work).
 
 ## Third node: mac-mini-2012 (in design, 2026-10-16)
 
