@@ -250,6 +250,9 @@ export function buildNow(sources = {}, now = Date.now()) {
       covered.add(key)
       continue
     }
+    // A PRD parent tracks its tickets and carries no triage label by design (triage-labels.md): not a row of its own,
+    // unless it asks the owner something or the pipeline has it.
+    if (/^\s*PRD:/i.test(t.title || '') && !pendingAsks(t) && !live.has(key) && !queued.has(key)) continue
     items.push({ type: 'ticket', key, repo: t.repo, number: t.number, title: t.title, url: t.url, ticket: t, covers: [key],
       priority: priorityOf(t.labels), since: ms(t.createdAt), worker: workerOf(key), events: events.get(key) || [],
       position: queued.get(key) ?? null })
