@@ -127,34 +127,35 @@ LIST_WAIT_CAP_S = 200
 _UNREADABLE: dict[str, str] = {}   # repo -> why its tickets couldn't be read this scan
 
 
-def _rate_deferred(proc) -> bool:
-    return proc.returncode == GH_DEFERRED_RC or "rate limit" in (proc.stderr or "").lower()
+def _rate_deferred(error_msg: str) -> bool:
+    """Check if an error message indicates rate limiting that should be retried."""
+    return "rate limit" in error_msg.lower() or "api rate limit" in error_msg.lower()
 
 
 def _open_issues(repo: str = REPO) -> list[dict] | None:
     """Every open ticket in `repo`, in one call (None when GitHub can't be read, with the reason in _UNREADABLE)."""
+    import gh_etag_cache
+
     waited = 0
     for attempt in range(LIST_RETRIES + 1):
-        proc = subprocess.run(
-            ["gh", "issue", "list", "--repo", repo, "--state", "open", "--limit", "1000",
-             "--json", "number,title,labels,createdAt,updatedAt,body"],
-            capture_output=True, text=True, timeout=30,
-        )
-        if proc.returncode == 0:
+        try:
+            issues = gh_etag_cache.cached_issue_list(repo, state="open", limit=1000)
             _UNREADABLE.pop(repo, None)
-            return json.loads(proc.stdout)
-        if not _rate_deferred(proc) or attempt == LIST_RETRIES:
-            break
-        pause = min(LIST_WAIT_S * (attempt + 1), LIST_WAIT_CAP_S - waited)
-        if pause <= 0:
-            break
-        print(f"{LOG_PREFIX} {repo}: GitHub paused (rate limit), waiting {pause}s to read its tickets", file=sys.stderr)
-        time.sleep(pause)
-        waited += pause
-    why = (proc.stderr or "").strip().splitlines()[-1:] or [f"exit {proc.returncode}"]
-    _UNREADABLE[repo] = why[0][:200]
-    print(f"{LOG_PREFIX} gh issue list failed: {proc.stderr[:300]}", file=sys.stderr)
-    return None
+            return issues
+        except Exception as exc:  # noqa: BLE001
+            error_msg = str(exc)
+            if not _rate_deferred(error_msg) or attempt == LIST_RETRIES:
+                # Not rate-limited or final attempt: record and return None
+                _UNREADABLE[repo] = error_msg[:200]
+                print(f"{LOG_PREFIX} gh issue list failed: {error_msg[:300]}", file=sys.stderr)
+                return None
+            # Rate-limited: retry after waiting
+            pause = min(LIST_WAIT_S * (attempt + 1), LIST_WAIT_CAP_S - waited)
+            if pause <= 0:
+                break
+            print(f"{LOG_PREFIX} {repo}: GitHub paused (rate limit), waiting {pause}s to read its tickets", file=sys.stderr)
+            time.sleep(pause)
+            waited += pause
 
 
 def queue_summary(pools: dict, unreadable: dict) -> str:

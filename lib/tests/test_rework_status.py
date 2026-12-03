@@ -110,21 +110,18 @@ def test_diagnosis_is_omitted_when_not_logged(monkeypatch, tmp_path):
 
 def test_collect_reads_each_projects_open_issues_once(monkeypatch):
     # #324: the queue and the sent-back tickets come from one issue list per project, not two.
-    import json as _json
-    import subprocess as _sp
     import ticket_pipeline as tp
     import rework_status as rs
+    import gh_etag_cache
     calls = []
     issues = [{"number": 5, "title": "Sent back", "labels": [{"name": "needs-reengagement"}], "body": "", "createdAt": "2026-10-01T00:00:00Z"},
               {"number": 6, "title": "Ready", "labels": [{"name": "ready-for-agent"}], "body": "", "createdAt": "2026-10-02T00:00:00Z"}]
 
-    def fake_run(cmd, **kw):
-        if cmd[:3] == ["gh", "issue", "list"]:
-            calls.append(cmd)
-            return _sp.CompletedProcess(cmd, 0, _json.dumps(issues), "")
-        return _sp.CompletedProcess(cmd, 0, "", "")
+    def fake_cached_issue_list(repo, **kw):
+        calls.append(repo)
+        return issues
 
-    monkeypatch.setattr(_sp, "run", fake_run)
+    monkeypatch.setattr(gh_etag_cache, "cached_issue_list", fake_cached_issue_list)
     monkeypatch.setattr(tp, "_attempts", lambda repo, n: 0)
     out = rs.collect(repos=["G-Eskayo/marvin", "G-Eskayo/clarity-captions"])
     assert len(calls) == 2

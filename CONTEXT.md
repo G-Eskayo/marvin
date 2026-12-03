@@ -919,6 +919,12 @@ unbounded: any chat, either machine, raw `gh`, the GitHub UI). Polling stays onl
   docs and refs (`docs`), the outbox (`outbox`, #570), and one conditional request when a GitHub-only project is
   opened (#565).
 
+- **Issue list ETag cache** (marvin#1501, 2026-12-03): The pipeline's `ticket_pipeline._open_issues` and
+  `ticket_queue._fetch_open` make conditional requests (If-None-Match header + 304 Not Modified response = free)
+  against the issue list for every project, cached at `~/.claude/cache/gh-etag/` keyed by REST path SHA1.
+  Distinct from the single-item change probe (`gh_watch.js`'s per-issue ETag watch). PR lists and dashboard PRs
+  are out of scope (the GitHub REST API lacks the fields needed); they are tracked separately (#1499, #1500).
+  
 - **Owner decisions waiting on MARVIN** (marvin#607, 2026-10-22): "nothing happened for N hours" needs a clock, and
   the hourly ticket scan already is one, so there is no new loop. One GraphQL search per scan reads every registered
   repo's open PRs (last commit, last 30 comments) and the follow-up tickets (2 points). An unanswered owner Decisions
