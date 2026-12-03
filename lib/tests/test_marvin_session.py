@@ -409,3 +409,64 @@ def test_the_main_answer_says_it_focused_an_existing_chat(ticket_dir, monkeypatc
     assert ms.main(["open", "--ticket", "1063"]) == 0
     out = json.loads(capsys.readouterr().out)
     assert out["ok"] and out["focused"] is True and out["pane"] == 16
+
+
+# ── focus subcommand (marvin#1067): focus an existing chat by its ID ─────────────────────
+
+def test_focus_requires_an_id(capsys):
+    assert ms.main(["focus"]) == 1
+    out = json.loads(capsys.readouterr().out)
+    assert not out["ok"] and "id" in out["why"]
+
+
+def test_focus_finds_the_chat_by_id_on_this_mac(monkeypatch, capsys):
+    import session_work as sw
+    chat_id = "a" * 16
+    mock_chat = _chat()
+    mock_chat["id"] = chat_id
+    monkeypatch.setattr(sw, "_mac", lambda: "macbook-pro")
+    monkeypatch.setattr(sw, "list_chats", lambda: [mock_chat])
+    monkeypatch.setattr(ms, "focus_chat", lambda c: None)
+    assert ms.main(["focus", "--id", chat_id]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["ok"] is True
+
+
+def test_focus_refuses_a_chat_not_on_this_mac(monkeypatch, capsys):
+    import session_work as sw
+    chat_id = "a" * 16
+    mock_chat = _chat(mac="other-mac")
+    mock_chat["id"] = chat_id
+    monkeypatch.setattr(sw, "_mac", lambda: "macbook-pro")
+    monkeypatch.setattr(sw, "list_chats", lambda: [mock_chat])
+    assert ms.main(["focus", "--id", chat_id]) == 1
+    out = json.loads(capsys.readouterr().out)
+    assert not out["ok"] and "not found" in out["why"]
+
+
+def test_focus_propagates_wezterm_errors(monkeypatch, capsys):
+    import session_work as sw
+    chat_id = "a" * 16
+    mock_chat = _chat()
+    mock_chat["id"] = chat_id
+    monkeypatch.setattr(sw, "_mac", lambda: "macbook-pro")
+    monkeypatch.setattr(sw, "list_chats", lambda: [mock_chat])
+    def raise_error(_):
+        raise wz.WeztermError("socket not found")
+    monkeypatch.setattr(ms, "focus_chat", raise_error)
+    assert ms.main(["focus", "--id", chat_id]) == 1
+    out = json.loads(capsys.readouterr().out)
+    assert not out["ok"] and "socket not found" in out["why"]
+
+
+def test_focus_success_has_no_why_field(monkeypatch, capsys):
+    import session_work as sw
+    chat_id = "a" * 16
+    mock_chat = _chat()
+    mock_chat["id"] = chat_id
+    monkeypatch.setattr(sw, "_mac", lambda: "macbook-pro")
+    monkeypatch.setattr(sw, "list_chats", lambda: [mock_chat])
+    monkeypatch.setattr(ms, "focus_chat", lambda c: None)
+    assert ms.main(["focus", "--id", chat_id]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["ok"] is True and "why" not in out

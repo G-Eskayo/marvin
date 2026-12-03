@@ -298,13 +298,41 @@ def open_session(ticket: int | None, repo: str = "G-Eskayo/marvin", proposal: st
     return _open(ticket, repo, proposal, chats, focus)[0]
 
 
+def _focus(chat_id: str) -> tuple[bool, str | None]:
+    """Focus a chat by its ID. Returns (ok, error_message)."""
+    import session_work
+    here = session_work._mac()
+    chats = session_work.list_chats()
+    this_mac_chats = [c for c in chats if c.get("mac") == here]
+
+    chat = next((c for c in this_mac_chats if c.get("id") == chat_id), None)
+    if chat is None:
+        return False, f"chat '{chat_id}' not found on this Mac"
+
+    try:
+        focus_chat(chat)
+        return True, None
+    except (wezterm_cli.WeztermError, ValueError, KeyError) as exc:
+        return False, str(exc)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("command", choices=["open"])
+    parser.add_argument("command", choices=["open", "focus"])
     parser.add_argument("--ticket", type=int)
     parser.add_argument("--repo", default="G-Eskayo/marvin")
     parser.add_argument("--proposal")
+    parser.add_argument("--id")
     args = parser.parse_args(argv)
+
+    if args.command == "focus":
+        if not args.id:
+            print(json.dumps({"ok": False, "why": "focus requires --id"}))
+            return 1
+        ok, error = _focus(args.id)
+        print(json.dumps({"ok": ok, "why": error} if error else {"ok": ok}))
+        return 0 if ok else 1
+
     try:
         directory, chat = _open(args.ticket, args.repo, args.proposal, None, None)
     except (SessionError, subprocess.TimeoutExpired) as exc:

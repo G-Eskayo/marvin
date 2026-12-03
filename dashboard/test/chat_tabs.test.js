@@ -158,3 +158,153 @@ describe('sending into a chat (marvin#1067)', async () => {
     expect((await send(MAIN, { id: ID, text: 'x' })).ok).toBe(false)
   })
 })
+
+describe('focusing a chat (marvin#1067)', async () => {
+  const { createChatFocuser } = await import('../electron/main/chat_tabs.js')
+  const MAIN = { id: 'main' }
+  const SHOW = { id: 'show-window' }
+  const ID = 'a'.repeat(16)
+  const macs = (over = {}) => async () => ({ macs: [
+    { id: 'this-mac', here: true, status: 'ok', chats: [{ id: ID, pane: 16, canFocus: true, ...over }] },
+    { id: 'mini', here: false, status: 'ok', chats: [{ id: 'b'.repeat(16), pane: 3, canFocus: false }] }
+  ] })
+  const fakeRun = (answer, seen) => (cmd, args, opts, cb) => {
+    seen.cmd = cmd
+    seen.args = args
+    setTimeout(() => cb(null, answer), 0)
+  }
+
+  it('the main window can focus a chat on this Mac', async () => {
+    const seen = {}
+    const focus = createChatFocuser({ isMainWindow: (s) => s === MAIN, readChats: macs(), run: fakeRun('{"ok": true}', seen) })
+    expect(await focus(MAIN, ID)).toEqual({ ok: true })
+    expect(seen.args).toContain('focus')
+    expect(seen.args).toContain('--id')
+    expect(seen.args).toContain(ID)
+  })
+
+  it('any other window is refused before anything runs', async () => {
+    const focus = createChatFocuser({ isMainWindow: (s) => s === MAIN, readChats: macs(), run: () => { throw new Error('must not run') } })
+    expect((await focus(SHOW, ID)).ok).toBe(false)
+  })
+
+  it('the other Mac, an unknown id and a chat that can\'t focus are refused', async () => {
+    const focus = createChatFocuser({ isMainWindow: () => true, readChats: macs({ canFocus: false }), run: () => { throw new Error('must not run') } })
+    expect((await focus(MAIN, 'b'.repeat(16))).ok).toBe(false)
+    expect((await focus(MAIN, 'nope')).ok).toBe(false)
+    expect((await focus(MAIN, ID)).ok).toBe(false)
+  })
+
+  it('malformed ids are refused', async () => {
+    const focus = createChatFocuser({ isMainWindow: () => true, readChats: macs(), run: () => { throw new Error('must not run') } })
+    for (const id of [null, '', 'xyz', ID.slice(0, 15), 'z'.repeat(16)]) expect((await focus(MAIN, id)).ok).toBe(false)
+  })
+
+  it('a focuser that dies or answers garbage is a refusal, not a crash', async () => {
+    const focus = createChatFocuser({ isMainWindow: () => true, readChats: macs(), run: fakeRun('garbage', {}) })
+    expect((await focus(MAIN, ID)).ok).toBe(false)
+  })
+
+  it('the focus response includes why on failure, not error', async () => {
+    const focus = createChatFocuser({ isMainWindow: () => true, readChats: macs(), run: fakeRun('{"ok": false, "why": "pane is gone"}', {}) })
+    const result = await focus(MAIN, ID)
+    expect(result).toEqual({ ok: false, why: 'pane is gone' })
+    expect(result.error).toBeUndefined()
+  })
+})
+
+describe('SessionsPanelView and SessionRow (marvin#1067)', async () => {
+  const test_code = await import('../src/components/SessionsPanel.jsx')
+  const { renderToStaticMarkup } = await import('react-dom/server')
+
+  it('never returns null for data with Macs', async () => {
+    const { SessionsPanelView } = test_code
+    const data = {
+      macs: [
+        { id: 'mac1', here: true, status: 'ok', chats: [{ id: 'a'.repeat(16), pane: 1, state: 'working', title: 'Chat 1', canFocus: true }] }
+      ]
+    }
+    expect(SessionsPanelView({ data, onFocus: () => {}, onOpenTicket: () => {} })).not.toBeNull()
+  })
+
+  it('shows Macs with error status even if they have no chats', async () => {
+    const { SessionsPanelView } = test_code
+    const data = {
+      macs: [
+        { id: 'mac1', here: true, status: 'ok', chats: [] },
+        { id: 'mini', here: false, status: 'unreachable', chats: [] }
+      ]
+    }
+    const result = SessionsPanelView({ data, onFocus: () => {}, onOpenTicket: () => {} })
+    expect(result).not.toBeNull()
+    const html = renderToStaticMarkup(result)
+    expect(html).toContain('mac1')
+    expect(html).toContain('mini')
+    expect(html).toContain('unreachable')
+  })
+
+  it('renders an error message when data is null or macs is null', async () => {
+    const { SessionsPanelView } = test_code
+    const result1 = SessionsPanelView({ data: null, onFocus: () => {}, onOpenTicket: () => {} })
+    expect(result1).not.toBeNull()
+    const html1 = renderToStaticMarkup(result1)
+    expect(html1).toContain('Unable to load chat sessions')
+
+    const result2 = SessionsPanelView({ data: { macs: null }, onFocus: () => {}, onOpenTicket: () => {} })
+    expect(result2).not.toBeNull()
+    const html2 = renderToStaticMarkup(result2)
+    expect(html2).toContain('Unable to load chat sessions')
+  })
+
+  it('renders an empty state message when macs array is empty', async () => {
+    const { SessionsPanelView } = test_code
+    const result = SessionsPanelView({ data: { macs: [] }, onFocus: () => {}, onOpenTicket: () => {} })
+    expect(result).not.toBeNull()
+    const html = renderToStaticMarkup(result)
+    expect(html).toContain('No machines found')
+  })
+
+  it('renders an error Mac with no chats and shows its status', async () => {
+    const { SessionsPanelView } = test_code
+    const data = {
+      macs: [
+        { id: 'mini', here: false, status: 'error', chats: [] }
+      ]
+    }
+    const result = SessionsPanelView({ data, onFocus: () => {}, onOpenTicket: () => {} })
+    expect(result).not.toBeNull()
+    const html = renderToStaticMarkup(result)
+    expect(html).toContain('mini')
+    expect(html).toContain('error')
+  })
+
+  it('renders all Macs when no chats exist on any Mac', async () => {
+    const { SessionsPanelView } = test_code
+    const data = {
+      macs: [
+        { id: 'macbook', here: true, status: 'ok', chats: [] },
+        { id: 'mini', here: false, status: 'unreachable', chats: [] }
+      ]
+    }
+    const result = SessionsPanelView({ data, onFocus: () => {}, onOpenTicket: () => {} })
+    expect(result).not.toBeNull()
+    const html = renderToStaticMarkup(result)
+    expect(html).toContain('mini')
+    expect(html).toContain('macbook')
+  })
+
+  it('renders all Macs with chats plus any error Macs', async () => {
+    const { SessionsPanelView } = test_code
+    const data = {
+      macs: [
+        { id: 'macbook', here: true, status: 'ok', chats: [{ id: 'a'.repeat(16), pane: 1, state: 'working', title: 'Chat', canFocus: true }] },
+        { id: 'mini', here: false, status: 'unreachable', chats: [] }
+      ]
+    }
+    const result = SessionsPanelView({ data, onFocus: () => {}, onOpenTicket: () => {} })
+    expect(result).not.toBeNull()
+    const html = renderToStaticMarkup(result)
+    expect(html).toContain('macbook')
+    expect(html).toContain('mini')
+  })
+})

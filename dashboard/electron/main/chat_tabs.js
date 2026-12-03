@@ -146,3 +146,27 @@ export function createChatSender({ isMainWindow, readChats, run = execFile } = {
     })
   }
 }
+
+// Focusing a chat (marvin#1067): only the main dashboard window may ask, only for a chat on this Mac the list
+// says can take it. lib/marvin_session.py focus re-checks the chat exists on this Mac.
+const SESSION_FOCUS = path.join(homedir(), '.agents', 'lib', 'marvin_session.py')
+
+export function createChatFocuser({ isMainWindow, readChats, run = execFile } = {}) {
+  return async function focusChat(sender, id) {
+    if (!isMainWindow(sender)) return { ok: false, why: 'only the main dashboard window can focus a chat' }
+    if (typeof id !== 'string' || !/^[0-9a-f]{16}$/.test(id)) return { ok: false, why: 'invalid chat id' }
+    const { macs } = await readChats()
+    const chat = macs.filter((m) => m.here).flatMap((m) => m.chats).find((c) => c.id === id)
+    if (!chat) return { ok: false, why: 'that chat isn\'t open on this Mac' }
+    if (!chat.canFocus) return { ok: false, why: 'that chat can\'t be focused right now' }
+    return new Promise((resolve) => {
+      run(PY, [SESSION_FOCUS, 'focus', '--id', id], { timeout: 10000, maxBuffer: MAX_BYTES }, (err, stdout) => {
+        try {
+          resolve(JSON.parse(String(stdout).trim().split('\n').pop()))
+        } catch {
+          resolve({ ok: false, why: String(err?.message || 'the focuser gave no answer').slice(0, 200) })
+        }
+      })
+    })
+  }
+}
