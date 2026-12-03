@@ -94,4 +94,11 @@ function livenessCalls(status, registry, last) {
   return { calls, last: next }
 }
 
-module.exports = { call, newLines, linesAfter, activityCalls, demoCalls, treeCall, workCall, livenessCalls }
+// stage-view.json { "on": bool } -> setStageView(bool), or null when it doesn't parse or has invalid content.
+function stageCall(text) {
+  const o = parse(text)
+  if (!o || typeof o !== 'object' || typeof o.on !== 'boolean') return null
+  return call('setStageView', o.on)
+}
+
+module.exports = { call, newLines, linesAfter, activityCalls, demoCalls, treeCall, workCall, livenessCalls, stageCall }

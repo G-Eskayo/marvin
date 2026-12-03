@@ -57,3 +57,11 @@ func treeCall(text: String) -> String? {
     let synStr = String(data: syn, encoding: .utf8) ?? "[]"
     return "if (window.updateTreeData) window.updateTreeData(\(treeStr), \(synStr), \(workStr));"
 }
+
+/// Stage view flag ("true" or "false") to `window.setStageView(bool)`. nil for invalid input.
+func stageCall(text: String) -> String? {
+    let trimmed = text.trimmingCharacters(in: .whitespaces)
+    guard trimmed == "true" || trimmed == "false" else { return nil }
+    let boolValue = trimmed == "true"
+    return "if (window.setStageView) window.setStageView(\(boolValue));"
+}

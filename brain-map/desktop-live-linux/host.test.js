@@ -119,3 +119,9 @@ test('a helper id on an activity line reaches the page, so the wallpaper lights 
   assert.deepStrictEqual(h.activityCalls([JSON.stringify({ skill: 'MARVIN', agent: 'a1', extra: 1 })]).flatMap(runOnPage),
     [['triggerActivity', { skill: 'MARVIN', agent: 'a1' }]])
 })
+
+test('stage view flag reaches the page as one setStageView call, and junk reaches nothing', () => {
+  assert.deepStrictEqual(runOnPage(h.stageCall('{"on": true}')), [['setStageView', true]])
+  assert.deepStrictEqual(runOnPage(h.stageCall('{"on": false}')), [['setStageView', false]])
+  for (const bad of ['', '{', '[]', '{"on": "yes"}', 'null', '{"other": true}']) assert.strictEqual(h.stageCall(bad), null, bad)
+})

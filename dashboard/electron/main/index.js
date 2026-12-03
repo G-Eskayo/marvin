@@ -34,6 +34,7 @@ import { createApprovalRetry } from './approval_retry.js'
 import { createApproveFlow } from './approve_flow.js'
 import { mergeMachines, askReady, askForget } from './merge_failover.js'
 import { readPrefs } from './prefs.js'
+import { readStageView, writeStageView } from './stage_view.js'
 import { guardApprove } from './approve_guard.js'
 import { recordRefusal } from '../../webhook-server/refusal_log.js'
 import { sendBackForOptions } from './decisions_submit.js'
@@ -454,6 +455,15 @@ function registerSessionHandlers() {
   // The Portfolio tab's "Open dev site" button (marvin#377): reuses the dev site's Chrome tab if one is open. The
   // renderer sends no URL; only the dev site can be opened this way.
   ipcMain.handle('portfolio:openDevSite', () => openDevSite())
+}
+
+function registerStageViewHandlers() {
+  const stageViewFile = join(homedir(), '.claude', 'stage-view.json')
+  ipcMain.handle('stageView:get', () => readStageView(stageViewFile).on)
+  ipcMain.handle('stageView:set', (_event, on) => {
+    const written = writeStageView(stageViewFile, { on })
+    return written.on
+  })
 }
 
 function registerInstanceHandlers() {
@@ -1372,6 +1382,7 @@ app.whenReady().then(() => {
   registerHealthHandlers()
   registerSessionHandlers()
   registerInstanceHandlers()
+  registerStageViewHandlers()
   registerDocsHandlers()
   registerActivityHandlers()
   const showWindows = registerShowHandlers()

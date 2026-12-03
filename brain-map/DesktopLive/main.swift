@@ -79,6 +79,8 @@ let workURL = readAccessDir.appendingPathComponent("work.json") // the Body and 
 // generate.py regeneration cycle, so a disconnect shows up within one poll
 // interval instead of waiting for the next full graph rebuild (see ADR 0020).
 let networkURL = URL(fileURLWithPath: NSHomeDirectory() + "/.claude/marvin-network.json")
+// Stage view flag for demos/screen shares: controls whether the map shows real names or generic labels.
+let stageViewURL = URL(fileURLWithPath: NSHomeDirectory() + "/.claude/stage-view.json")
 let tailscaleBinary = "/Applications/Tailscale.app/Contents/MacOS/Tailscale"
 
 // How long a page may go without drawing a new frame before it's reloaded (#176).
@@ -94,6 +96,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate {
     var lastScreenSet = ""
     var lastMTime: Date?
     var lastWorkMTime: Date?
+    var lastStageViewMTime: Date?
     var reloadTimer: Timer?
     var activityTimer: Timer?
     var demoTimer: Timer?
@@ -119,6 +122,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate {
         lastMTime = mtime()
         lastActivityLine = currentLines(activityURL).last
         lastDemoLineCount = currentLines(demoEventsURL).count
+        lastStageViewMTime = stageViewMTime()
         // Cheap poll (a single stat() call), not continuous work — a real
         // update pushes fresh tree/synapses data in place (see
         // checkForUpdate) instead of reloading the page, so a real skill
@@ -134,6 +138,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate {
         activityTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
             self?.checkForActivity()
             self?.checkForWork()
+            self?.checkForStageView()
         }
         demoTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
             self?.checkForDemoEvents()
@@ -344,6 +349,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate {
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         eventLog.write("page-loaded", "screen", webView.window?.screen?.localizedName ?? "none")
         lastWorkMTime = nil
+        lastStageViewMTime = nil
     }
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
@@ -391,6 +397,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate {
         guard let m = m, m != lastWorkMTime else { return }
         lastWorkMTime = m
         guard let text = try? String(contentsOf: workURL, encoding: .utf8), let js = workCall(text: text) else { return }
+        for webView in webViews { webView.evaluateJavaScript(js, completionHandler: nil) }
+    }
+
+    func stageViewMTime() -> Date? {
+        (try? FileManager.default.attributesOfItem(atPath: stageViewURL.path))?[.modificationDate] as? Date
+    }
+
+    func checkForStageView() {
+        let m = stageViewMTime()
+        guard let m = m, m != lastStageViewMTime else { return }
+        lastStageViewMTime = m
+        guard let text = try? String(contentsOf: stageViewURL, encoding: .utf8), let js = stageCall(text: text) else { return }
         for webView in webViews { webView.evaluateJavaScript(js, completionHandler: nil) }
     }
 

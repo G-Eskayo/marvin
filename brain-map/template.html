@@ -281,6 +281,9 @@
   function isFullscreen() { return !!(document.fullscreenElement || document.webkitFullscreenElement); }
   // ?modal=1 is the copy inside the page's popup: it never asks to expand again.
   var MODAL = /[?&]modal=1\b/.test(location.search);
+  // ?stage=1 — stage view for demos: redact ticket/file names, show only shapes and activity
+  var STAGE = /[?&]stage=1\b/.test(location.search);
+  window.setStageView = function (v) { STAGE = !!v; };
   // Gil, 2026-10-08: the map should pop up in a box on the same page, not leave it. Inside a frame, ask the page
   // (it shows the popup and answers "marvin-map:expand-ack"); a page that doesn't answer gets full screen as before.
   function expandMap() {
@@ -645,6 +648,27 @@
   }
   function isSkillCall(ev, node) { return ev.tool === "Skill" || (ev.tool === undefined && node !== tree && !ev.file); }
 
+  // Stage view redaction: hide ticket/file names, show only shapes and colors.
+  var redactionCounters = {}; // category -> count
+  function redactLabel(name, category, visibility) {
+    if (!STAGE) return name;
+    if (category === "projects" && visibility === "PUBLIC") return name;
+    var key = category;
+    var count = (redactionCounters[key] = (redactionCounters[key] || 0) + 1);
+    var GENERIC_LABELS = { "memory": "Skill", "quality": "Quality", "research": "Research",
+      "creation": "Creation", "continuity": "Continuity", "projects": "Project", "agents": "Agent",
+      "infra": "Infrastructure", "cross-machine": "Device", "ticket": "Ticket", "file": "File" };
+    var label = GENERIC_LABELS[category] || "Item";
+    return label + (count > 1 ? " " + count : "");
+  }
+  function buildTrayLabel(node, filename) {
+    if (!STAGE) return (node.name || node.id) + (filename ? " · " + filename.split("/").pop() : "");
+    return redactLabel(node.name || node.id, node.cat, node.visibility);
+  }
+  function buildEdgeLabel(filename) {
+    return STAGE ? "File touched" : "touched " + filename;
+  }
+
   function traffic(from, to, now) {
     (synByPair[pairKey(from.id, to.id)] || []).forEach(function (s) {
       var k = linkKey(s);
@@ -682,7 +706,7 @@
         sessions[sid] = { node: node.id, ts: ts };
       }
     }
-    trayItems.push({ id: node.id, label: (node.name || node.id) + (f ? " · " + f.split("/").pop() : ""), at: now });
+    trayItems.push({ id: node.id, label: buildTrayLabel(node, f), at: now });
     if (trayItems.length > 5000) trayItems.splice(0, trayItems.length - 5000);
     trayDirty = true;
     return true;
@@ -820,7 +844,7 @@
     if (owner) {
       var k = pairKey(worker.id, owner.id);
       if (!(synByPair[k] || []).some(function (s) { return s.type === "touches"; })) {
-        var s = { a: worker.id, b: owner.id, type: "touches", label: "touched " + f };
+        var s = { a: worker.id, b: owner.id, type: "touches", label: buildEdgeLabel(f) };
         synapses.push(s); (synByPair[k] = synByPair[k] || []).push(s);
         synapseDegree[s.a] = (synapseDegree[s.a] || 0) + 1; synapseDegree[s.b] = (synapseDegree[s.b] || 0) + 1;
       }
@@ -1379,10 +1403,10 @@
         (expandHint ? '<div class="edges" style="border-top:none;padding-top:0;margin-top:2px;font-style:italic;"></div>' : "") +
         (openHint ? '<div class="edges" style="border-top:none;padding-top:0;margin-top:2px;font-style:italic;"></div>' : "");
       var parts = tooltip.querySelectorAll(".name, .cat, .desc, .edges");
-      tooltip.querySelector(".name").textContent = hovered.name || hovered.id;
+      tooltip.querySelector(".name").textContent = STAGE ? redactLabel(hovered.name || hovered.id, hovered.cat, hovered.visibility) : (hovered.name || hovered.id);
       tooltip.querySelector(".cat").textContent = mode === "brain" ? catInfo.brain : catInfo.label;
-      if (hovered.plain) tooltip.querySelector(".plain").textContent = hovered.plain;
-      if (descText) tooltip.querySelector(".desc").textContent = descText;
+      if (hovered.plain && !STAGE) tooltip.querySelector(".plain").textContent = hovered.plain;
+      if (descText && !STAGE) tooltip.querySelector(".desc").textContent = descText;
       var edgeEls = tooltip.querySelectorAll(".edges");
       var idx = 0;
       if (syns.length) {
@@ -1398,9 +1422,11 @@
       tooltip.innerHTML = '<div class="name mono"></div><div class="cat"></div><div class="desc"></div>';
       // node NAMES, not ids: the public snapshot anonymises machines by name and keeps their ids
       var synA = byId[hoveredSynapse.a], synB = byId[hoveredSynapse.b];
-      tooltip.querySelector(".name").textContent = ((synA && synA.name) || hoveredSynapse.a) + " → " + ((synB && synB.name) || hoveredSynapse.b);
+      var aName = STAGE && synA ? redactLabel(synA.name || hoveredSynapse.a, synA.cat, synA.visibility) : ((synA && synA.name) || hoveredSynapse.a);
+      var bName = STAGE && synB ? redactLabel(synB.name || hoveredSynapse.b, synB.cat, synB.visibility) : ((synB && synB.name) || hoveredSynapse.b);
+      tooltip.querySelector(".name").textContent = aName + " → " + bName;
       tooltip.querySelector(".cat").textContent = synapseKind(hoveredSynapse).title;
-      tooltip.querySelector(".desc").textContent = hoveredSynapse.label;
+      tooltip.querySelector(".desc").textContent = STAGE ? buildEdgeLabel(hoveredSynapse.label) : hoveredSynapse.label;
     } else {
       tooltip.style.display = "none";
     }
@@ -1994,7 +2020,12 @@
         }
       }
       return null;
-    }
+    },
+    // Stage view test hooks
+    stageViewEnabled: function () { return STAGE; },
+    redactLabel: redactLabel,
+    buildTrayLabel: buildTrayLabel,
+    buildEdgeLabel: buildEdgeLabel
   };
 
   // Body and Work shapes (Gil, 2026-10-30, for review): body parts circles, projects diamonds, workers by kind (chat

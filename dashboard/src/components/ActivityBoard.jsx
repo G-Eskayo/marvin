@@ -7,6 +7,7 @@ import DeviceColumns from './DeviceColumns.jsx'
 import ChatHelpers from './ChatHelpers.jsx'
 import NextUpQueue from './NextUpQueue.jsx'
 import ParallelToggle from './ParallelToggle.jsx'
+import StageViewToggle from './StageViewToggle.jsx'
 import ProjectsProgressView from './ProjectGoals.jsx'
 
 // The Activity tab is the project boards. What used to sit beside them lives where it belongs now:
@@ -28,6 +29,7 @@ export default function ActivityBoard({ onOpenMr, onOpenDocs, onOpenTicket, onOp
       <DeviceColumns />
       <ChatHelpers onOpenTicket={onOpenTicket} onOpenMr={onOpenMr} />
       <ParallelToggle />
+      <StageViewToggle />
       <NextUpQueue onOpenTicket={onOpenTicket} />
       {view === 'home' ? (
         <>

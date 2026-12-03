@@ -277,5 +277,9 @@ contextBridge.exposeInMainWorld('api', {
     input: (repo, number, body) => ipcRenderer.invoke('boards:input', repo, number, body),
     summary: (repo) => ipcRenderer.invoke('boards:summary', repo),
     completed: (repo) => ipcRenderer.invoke('boards:completed', repo)
+  },
+  stageView: {
+    get: () => ipcRenderer.invoke('stageView:get'),
+    set: (on) => ipcRenderer.invoke('stageView:set', on)
   }
 })
