@@ -135,6 +135,63 @@ def _launch(kind: str, prompt: str, *, ticket_ref: str, **kwargs) -> tuple[str, 
     retried: its limit is the credit's."""
     base = kwargs.pop("env", None)
     base = dict(base if base is not None else os.environ)
+
+    # Wire routed cache paths: npm, pip, uv, HF (ADR 0071 / marvin#1485)
+    try:
+        import build_cache_root
+
+        # Temp directory (pytest, evidence capture, etc.)
+        tmpdir = build_cache_root.root_for(
+            "pytest-basetemp",
+            "temp",
+            Path.home() / ".tmp" / "pytest",
+            replacement_cost="disposable",
+            say=lambda m: None,  # silent in headless context
+        )
+        base["TMPDIR"] = str(tmpdir)
+
+        # npm cache
+        npm_cache = build_cache_root.root_for(
+            "npm-cache",
+            "cache",
+            Path.home() / ".npm" / "_cacache",
+            replacement_cost="disposable",
+            say=lambda m: None,
+        )
+        base["npm_config_cache"] = str(npm_cache)
+
+        # pip cache
+        pip_cache = build_cache_root.root_for(
+            "pip-cache",
+            "cache",
+            Path.home() / ".cache" / "pip",
+            replacement_cost="disposable",
+            say=lambda m: None,
+        )
+        base["PIP_CACHE_DIR"] = str(pip_cache)
+
+        # uv cache
+        uv_cache = build_cache_root.root_for(
+            "uv-cache",
+            "cache",
+            Path.home() / ".cache" / "uv",
+            replacement_cost="disposable",
+            say=lambda m: None,
+        )
+        base["UV_CACHE_DIR"] = str(uv_cache)
+
+        # Hugging Face cache (for model downloads)
+        hf_cache = build_cache_root.root_for(
+            "huggingface-cache",
+            "cache",
+            Path.home() / ".cache" / "huggingface",
+            replacement_cost="disposable",
+            say=lambda m: None,
+        )
+        base["HF_HOME"] = str(hf_cache)
+    except (ImportError, Exception):
+        pass  # Cache routing unavailable; use defaults
+
     on_credit, switched = bool(base.get("ANTHROPIC_API_KEY")), False
     if not on_credit and dispatch_concurrency.plan_limited():
         credit = dispatch_concurrency.credit_env(base=base)

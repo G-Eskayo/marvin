@@ -93,12 +93,38 @@ def _get_size_kb(path: Path) -> int:
 
 
 def _trim_npm():
-    """Remove npm cache."""
+    """Remove npm cache (routed path or default ~/.npm/_cacache).
+
+    Tries routed path first (if cache was moved to drive), falls back to SSD.
+    Raises if deletion fails (don't silently skip under-pressure cleanup).
+    """
+    kb = 0
+
+    # Check if npm cache has been routed to the drive
+    try:
+        import build_cache_root
+        routed = build_cache_root.current_path("npm-cache")
+        if routed and routed.exists():
+            kb = _get_size_kb(routed)
+            shutil.rmtree(routed)
+            return kb
+    except ImportError:
+        pass  # build_cache_root not available; try SSD default
+    except (OSError, FileNotFoundError) as e:
+        # routed path exists but can't be deleted (might be in use)
+        pass  # Fall back to SSD path; if that also fails, we'll raise
+
+    # Fall back to default SSD path
     p = HOME / ".npm" / "_cacache"
     if p.exists():
         kb = _get_size_kb(p)
-        shutil.rmtree(p)
+        try:
+            shutil.rmtree(p)
+        except (OSError, FileNotFoundError) as e:
+            raise RuntimeError(f"failed to trim npm cache at {p}: {e}") from e
         return kb
+
+    return 0
 
 
 def _trim_pnpm():
@@ -111,12 +137,38 @@ def _trim_pnpm():
 
 
 def _trim_pip():
-    """Remove pip cache."""
+    """Remove pip cache (routed path or default ~/.cache/pip).
+
+    Tries routed path first (if cache was moved to drive), falls back to SSD.
+    Raises if deletion fails (don't silently skip under-pressure cleanup).
+    """
+    kb = 0
+
+    # Check if pip cache has been routed to the drive
+    try:
+        import build_cache_root
+        routed = build_cache_root.current_path("pip-cache")
+        if routed and routed.exists():
+            kb = _get_size_kb(routed)
+            shutil.rmtree(routed)
+            return kb
+    except ImportError:
+        pass  # build_cache_root not available; try SSD default
+    except (OSError, FileNotFoundError) as e:
+        # routed path exists but can't be deleted (might be in use)
+        pass  # Fall back to SSD path; if that also fails, we'll raise
+
+    # Fall back to default SSD path
     p = HOME / ".cache" / "pip"
     if p.exists():
         kb = _get_size_kb(p)
-        shutil.rmtree(p)
+        try:
+            shutil.rmtree(p)
+        except (OSError, FileNotFoundError) as e:
+            raise RuntimeError(f"failed to trim pip cache at {p}: {e}") from e
         return kb
+
+    return 0
 
 
 def _trim_brew():

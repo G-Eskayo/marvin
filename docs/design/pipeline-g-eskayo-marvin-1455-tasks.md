@@ -1,0 +1,8 @@
+1. Write the tests in `lib/tests/test_build_cache_root.py` (items 1-16 above) against a not-yet-written `lib/build_cache_root.py` (red).
+2. Implement `lib/build_cache_root.py`: `root_for()`, `current_path()`, `_benchmark_ok()`, catalog read/write via `cold_store.default_drive()` / `locations.Catalog`.
+3. Wire `cleanup_sweep.disposable_basetemp()` to `root_for()`; extend `trim_pytest_temps()` (generalised helper) to also sweep the drive-side "build-tmp" roots; add the matching tests to `lib/tests/test_pytest_basetemp_hygiene.py` / `test_cleanup_sweep.py`.
+4. Wire `evidence_capture._with_build_folder()`'s `tempfile.mkdtemp` to the routed "xcode-derived-data" root; extend `lib/tests/test_ios_evidence.py` / `test_macos_evidence.py` to assert the `-derivedDataPath` lands under the routed root (SSD-default and drive-eligible cases).
+5. Wire `sandbox_orchestration._launch()`'s `base` dict to the routed `TMPDIR`/`npm_config_cache`/`PIP_CACHE_DIR`/`UV_CACHE_DIR`/`HF_HOME`; extend its existing launcher tests to assert these keys are present and point at the expected root in both the SSD-default and drive-eligible cases.
+6. Extend `cold_store.Drive.reconcile()` for `build-cache/*` orphans; extend `lib/tests/test_cold_drive_mover.py` with the orphan case.
+7. Point `disk_trim._trim_npm`/`_trim_pip` at `build_cache_root.current_path()`; extend `lib/tests/test_disk_triggers.py`/the disk-trim tests for the "cache has moved" case.
+8. Post the Decision on the PR; if Gil answers B or C, add the `node_modules_seed.npm_install()` env injection (item 5 above) as a small follow-up commit before merge.

@@ -395,14 +395,20 @@ def trim_pytest_temps(roots: list[Path] | None = None, open_paths: set[str] | No
             kept.append({"name": d.name, "reason": "a process has a file open inside it"})
             continue
         size = _tree_bytes(d)
-        shutil.rmtree(d, ignore_errors=True)   # rmtree removes links, never what they point at
+        shutil.rmtree(d, ignore_errors=True)
         if d.exists():
             kept.append({"name": d.name, "reason": "could not remove all of it"})
             continue
         removed.append(d.name)
         freed += size
-    return {"removed": removed, "kept": kept, "freed_bytes": freed,
-            "detail": f"removed {len(removed)} pytest temp folder(s), {freed // 2**20} MiB"}
+    if not removed:
+        return {"removed": [], "kept": kept, "freed_bytes": 0, "detail": "no old pytest temp folders to remove"}
+    return {
+        "removed": removed,
+        "kept": kept,
+        "freed_bytes": freed,
+        "detail": f"removed {len(removed)} temp folder(s), {freed // 2**20} MiB",
+    }
 
 
 def drop_build_output(worktree: Path, rel_paths: list[str]) -> list[str]:

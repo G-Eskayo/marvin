@@ -1114,9 +1114,10 @@ class Drive:
     def reconcile(self) -> dict:
         """The catalog against the drive: rebuild a lost catalog from the drive's copy (M15), remove half-written
         temp files (M14), mark archives deleted by hand as missing (M6), list archives with no record (never
-        deleted: they aren't ours to judge)."""
+        deleted: they aren't ours to judge). Also lists orphan directories under build-cache/ (live build/cache roots
+        with no catalog entry)."""
         self._connected()
-        out = {"rebuilt": 0, "temp_removed": [], "missing": [], "orphans": []}
+        out = {"rebuilt": 0, "temp_removed": [], "missing": [], "orphans": [], "build_cache_orphans": []}
         for p in sorted(self.root.rglob("*.partial")):
             if ".marvin" not in p.relative_to(self.root).parts:
                 p.unlink()
@@ -1128,8 +1129,26 @@ class Drive:
                 self.catalog.put({**rec, "tier": "missing"})
                 out["missing"].append(rec["id"])
         known = {r["location"] for r in records}
+
+        # Check for orphan tar.zst archives
         out["orphans"] = sorted(str(p.relative_to(self.root)) for p in self.root.rglob("*.tar.zst")
                                 if str(p.relative_to(self.root)) not in known)
+
+        # Check for orphan directories under build-cache/ (live build/cache roots with no catalog entry)
+        build_cache_dir = self.root / "build-cache"
+        if build_cache_dir.is_dir():
+            # Build a set of known locations (absolute paths as strings, like root_for() stores them)
+            known_locations = {r["location"] for r in records if r.get("location")}
+            try:
+                for entry in build_cache_dir.iterdir():
+                    if entry.is_dir() and not entry.is_symlink():
+                        # Check if this entry's absolute path is in the catalog
+                        entry_abs = str(entry.resolve())
+                        if entry_abs not in known_locations:
+                            out["build_cache_orphans"].append(str(entry.relative_to(self.root)))
+            except OSError:
+                pass
+
         self.catalog.copy_to(self.drive_catalog.path)
         return out
 
