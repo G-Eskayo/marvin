@@ -277,5 +277,17 @@ contextBridge.exposeInMainWorld('api', {
     input: (repo, number, body) => ipcRenderer.invoke('boards:input', repo, number, body),
     summary: (repo) => ipcRenderer.invoke('boards:summary', repo),
     completed: (repo) => ipcRenderer.invoke('boards:completed', repo)
+  },
+  sbirRegistration: {
+    get: () => ipcRenderer.invoke('sbirRegistration:get'),
+    setStep: (stepName, state) => ipcRenderer.invoke('sbirRegistration:setStep', stepName, state),
+    submitDecisions: (answers) => ipcRenderer.invoke('sbirRegistration:submitDecisions', answers),
+    onTrigger: (callback) => {
+      const listener = (_event, trigger) => {
+        if (trigger.topic === 'sbir') callback(trigger)
+      }
+      ipcRenderer.on('trigger', listener)
+      return () => ipcRenderer.removeListener('trigger', listener)
+    }
   }
 })
