@@ -275,6 +275,30 @@ describe('a draft is not the owner\'s move (marvin#1214)', () => {
   })
 })
 
+// A PRD parent ("PRD: ..." title) carries no triage label by design (docs/agents/triage-labels.md): its tickets are the
+// work. It used to sit in Waiting as "Not triaged" forever (11 of them on 2026-12-03), so Waiting could never reach 0.
+describe('a PRD parent is not a row in Now (its tickets are)', () => {
+  const src = (tickets) => ({ prs: [], tickets, projects, running: [], queue: [], proposals: [], events: new Map() })
+  const all = (s) => Object.values(s).flat().map((i) => i.key)
+
+  it('"PRD: ..." with no triage label is left out; its child ticket still shows', () => {
+    const { sections } = buildNow(src([ticket(1, [], { title: 'PRD: MARVIN Mobile' }), ticket(2, ['ready-for-agent'])]), NOW)
+    expect(all(sections)).toEqual([`${REPO}#2`])
+  })
+  it('case and spacing don\'t matter, but "PRD" mid-title is an ordinary ticket', () => {
+    const { sections } = buildNow(src([ticket(3, [], { title: 'prd:  storage tiers' }), ticket(4, [], { title: 'Write the PRD for search' })]), NOW)
+    expect(all(sections)).toEqual([`${REPO}#4`])
+  })
+  it('a PRD someone asked a Decision on still asks: a pending question is never hidden', () => {
+    const { sections } = buildNow(src([ticket(5, ['needs-info'], { title: 'PRD: billing' })]), NOW)
+    expect(sections.yours.map((i) => i.key)).toEqual([`${REPO}#5`])
+  })
+  it('a PRD running or queued in the pipeline still shows (something is working on it)', () => {
+    const { sections } = buildNow({ ...src([ticket(6, ['ready-for-agent'], { title: 'PRD: odd but queued' })]), queue: [{ position: 1, repo: REPO, number: 6, title: 'PRD: odd but queued' }] }, NOW)
+    expect(all(sections)).toContain(`${REPO}#6`)
+  })
+})
+
 describe('a PR\'s own blockers in the merge queue\'s order (seen on real data)', () => {
   it('Decisions waiting beat a conflict: the owner\'s move, and the line doesn\'t repeat the verb', () => {
     const p = pr(70, { conflicts: true, decisions: { pending: ['a', 'b'], problems: [] }, mergeQueue: { reason: '2 Decisions are waiting for you' } })
