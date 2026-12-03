@@ -59,7 +59,18 @@ launchctl bootstrap "gui/$(id -u)" "$PLIST_DEST"
 # The old daily 4 a.m. kill (com.marvin.desktoplive-restart) is gone: the app
 # now reloads a page that stops drawing by itself (#176). Remove it wherever
 # an earlier install left it.
-launchctl bootout "gui/$(id -u)/com.marvin.desktoplive-restart" 2>/dev/null || true
+# Only suppress "not loaded" (normal when the old job was never installed or already removed).
+# Real failures (permissions, etc.) should be visible.
+out=$(launchctl bootout "gui/$(id -u)/com.marvin.desktoplive-restart" 2>&1)
+rc=$?
+# Exit code 0: successfully unloaded.
+# Non-zero: either not loaded (expected) or a real error. Check if it's just "not loaded".
+if [ $rc -ne 0 ] && ! echo "$out" | grep -qE "(No such process|Could not find service|not in a loaded state)"; then
+    # It's a real error, not just "not loaded"
+    echo "ERROR: Failed to unload com.marvin.desktoplive-restart (a real error, not just 'not loaded')"
+    echo "$out"
+    exit 1
+fi
 rm -f "$OLD_RESTART_PLIST"
 
 echo "✓ com.marvin.desktoplive installed."
