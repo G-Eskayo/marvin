@@ -246,10 +246,11 @@ def _checks_green(rollup) -> bool:
 
 
 def _main_green() -> bool:
-    import main_health
+    import pr_ticket_check
     try:
-        return json.loads(main_health.STATE.read_text()).get("ok") is True
-    except (OSError, ValueError, AttributeError):
+        tickets = pr_ticket_check._gh('search', 'issues', '--state', 'open', '--label', 'main-red', '--limit', '1')
+        return not tickets
+    except Exception:  # noqa: BLE001 -- gh error: conservative, assume not green
         return False
 
 

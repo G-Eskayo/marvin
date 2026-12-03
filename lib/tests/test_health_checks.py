@@ -834,8 +834,8 @@ def test_main_is_red_and_names_the_failing_tests(tmp_path):
     p = tmp_path / "m.json"
     p.write_text(json.dumps({"sha": "def5678", "ok": False, "failed": ["tests/test_a.py::test_x"], "summary": "1 failed", "checked_at": hc._now().isoformat()}))
     r = hc.check_main_health(path=p)
-    assert r["severity"] == "red"
-    assert "tests/test_a.py::test_x" in r["detail"] and "merges" in r["detail"].lower()
+    assert r["severity"] == "yellow"
+    assert "fails only on" in r["detail"] and "tests/test_a.py::test_x" in r["detail"]
 
 
 def test_main_health_is_yellow_when_never_checked_or_stale(tmp_path):

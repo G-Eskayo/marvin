@@ -58,13 +58,19 @@ export function healthCountsFor(health, headSha) {
   return a.length >= 7 && (b.startsWith(a) || a.startsWith(b))
 }
 
-export function mainStateFrom({ issues = [], health = null, base = 'main', headSha = null } = {}) {
+export function mainStateFrom({ issues = [], health = null, base = 'main', headSha = null, mainCi = null } = {}) {
   const open = (issues || []).filter((i) => i && (!i.state || String(i.state).toUpperCase() === 'OPEN'))
   const byNumber = (a, b) => a - b
   const redTickets = open.filter(isRedTicket).map((i) => i.number).sort(byNumber)
   const fixTickets = open.filter(isFixTicket).map((i) => i.number).sort(byNumber)
   const healthRed = healthCountsFor(health, headSha) && health.ok === false
-  return { base, red: redTickets.length > 0 || healthRed, redTickets, fixTickets, healthRed, headSha: headSha || null }
+  const ciState = String(mainCi || '')
+  const ciRed = ciState === 'failing'
+  const ciPending = ciState === 'pending' || ciState === 'none' || mainCi === 'unreachable'
+  // GitHub CI is authoritative; local health counts only when CI is reachable (not explicitly unreachable).
+  // When GitHub is unreachable, health is ignored to avoid stale local checks holding the queue.
+  const red = redTickets.length > 0 || ciRed || (mainCi !== 'unreachable' && healthRed)
+  return { base, red, pending: ciPending, redTickets, fixTickets, healthRed, mainCi, headSha: headSha || null }
 }
 
 // The facts mergeOrder reads off each PR, from what each side already has. One implementation for both.
@@ -111,13 +117,13 @@ const short = (s, max = 80) => {
 //   checks: its checks (a check finishing changes the digest) · head: its head commit · main: main's commit
 //   later: nothing to watch (the machine, a blip): tried again on a later trigger, after a back-off
 export const HOLD_UNTIL = {
-  CI_PENDING: 'checks', MAIN_RED: 'main', NO_UI_EVIDENCE: 'head', IMAGES_STALE: 'head', IMAGES_UNPINNED: 'head',
+  CI_PENDING: 'checks', MAIN_RED: 'main', MAIN_CI_PENDING: 'main-ci', MAIN_CI_UNREACHABLE: 'main-ci', NO_UI_EVIDENCE: 'head', IMAGES_STALE: 'head', IMAGES_UNPINNED: 'head',
   GATE_INFRA: 'later', UI_EVIDENCE_UNCHECKED: 'later', DECISIONS_UNCHECKED: 'later', OWNER_DECISIONS_UNCHECKED: 'later', OWNER_DECISIONS_UNBUILT: 'later',
   // marvin#1184: GitHub or the network failing for a while (failure.js's retryable codes): try again later, bounded
   RATE_LIMITED: 'later', GITHUB_OUTAGE: 'later', TRANSIENT_NETWORK: 'later', BASE_MOVED: 'later'
 }   // MEMORY_PRESSURE has its own resume: the memory queue re-approves when pressure is normal (#940)
 const HOLD_TEXT = { checks: 'waits for its checks to change', head: 'waits for a new commit', main: 'waits for main to change',
-  later: 'tries again shortly' }
+  'main-ci': "waits for main's CI", later: 'tries again shortly' }
 
 export function ciDigest(rollup) {
   return JSON.stringify((rollup || []).filter(Boolean).map((c) => [c.name || c.context || '', c.status || c.state || '', c.conclusion || '']).sort())
@@ -127,6 +133,7 @@ export function holdKey(until, pr, main) {
   if (until === 'head') return pr?.headRefOid || null
   if (until === 'checks') return `${pr?.headRefOid || ''}|${ciDigest(pr?.statusCheckRollup)}`
   if (until === 'main') return main?.headSha || null
+  if (until === 'main-ci') return `${main?.headSha || ''}|${main?.mainCi || ''}` || null
   return null
 }
 
@@ -244,6 +251,10 @@ export function mergeOrder(openPrs, mainState, queue) {
       const up = parent.get(p.url)
       waitsFor = up.number
       why = failed[up.url] ? { reason: `waits for #${up.number} (it failed: ${short(failed[up.url].reason, 60)})` } : { reason: `waits for #${up.number} (it's built on it)` }
+    }
+    if (!why && main.pending) {
+      const reason = main.mainCi === 'unreachable' ? "can't reach GitHub to check main" : "CI is still checking main"
+      why = { reason }
     }
     if (!why && main.red && !isFix(p)) {
       waitsFor = redWaitsFor

@@ -238,7 +238,7 @@ def _refresh_main_health() -> None:
 
 
 def _background_checks() -> None:
-    _refresh_main_health()
+    pass
 
 
 def _owner_decisions() -> str:

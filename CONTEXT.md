@@ -1606,6 +1606,9 @@ Mac has no push channel. Gil applies the hooks on each Mac with `marvin_hooks.py
 - **One card, both states** (owner, 2026-11-02): a queued PR's card reads "Approved: in the merge queue" with its queue
   line; when its turn comes the same card becomes the merge pipeline (the stage strip), on every Mac, whichever device
   approved it, and a Mac that opens mid-merge catches up to where the merge is.
+- **GitHub CI is the one judge of main (2026-12-02, marvin#1094):** "While main is red, only a PR that fixes main goes"
+  now means GitHub's check-run status on main's current head is authoritative. The local `main_health.py` suite run
+  (nightly and on-demand, display-only) does not hold merges. See ADR 0061, ADR 0064, ADR 0078.
 
 ## clarity-captions app-build check is now required (2026-10-05)
 

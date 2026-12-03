@@ -60,3 +60,9 @@ holds. The rules live in `config/auto_merge.json` (`known_incident_regressions`)
   the morning brief carries the report. It switches on with this ADR's own switch, only when Gil says yes. Until then
   rung-3 PRs wait for his Approve like any core change.
 - **Telling Gil:** a brief line and a phone notification when MARVIN fixed a regression itself, and when it couldn't.
+
+## Amendment (2026-12-02): GitHub CI is the one judge of main's health, not local test runs
+
+The "green main" condition this ADR enforces is now read from GitHub's check-run status directly, not from
+`main_health.json` (a local, nightly-or-on-demand full test run on the Mini or MacBook). GitHub's CI is authoritative
+and immediate; `main_health` is display-only and does not hold merges. See ADR 0061 and ADR 0078.

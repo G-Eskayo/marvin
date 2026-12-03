@@ -3,7 +3,7 @@ import os from 'os'
 import path from 'path'
 import { fileURLToPath } from 'url'
 import { enrichForOrder, mainStateFrom } from './merge_order.js'
-import { gateCheckNames } from './ci_status.js'
+import { gateCheckNames, ciState } from './ci_status.js'
 import { readRebaseStatus } from './rebase_status.js'
 import { engineRepo, owner } from '../electron/main/instance.js'
 
@@ -30,6 +30,21 @@ export const readRepairFailures = () => {
   const out = {}
   for (const [k, v] of Object.entries(all && typeof all === 'object' ? all : {})) if (v?.failed_sha) out[k] = v.failed_sha
   return out
+}
+
+// Fetch main's CI status from GitHub check-runs REST API and map to ciState() format.
+export async function fetchMainCiStatus(exec, repo, headSha) {
+  if (!headSha) return null
+  try {
+    const { stdout } = await exec('gh', ['api', `repos/${repo}/commits/${headSha}/check-runs`, '--paginate', '--jq', '.check_runs | map({name, status, conclusion})'], { timeout: 30_000 })
+    const runs = JSON.parse(String(stdout || '[]'))
+    if (!Array.isArray(runs)) return null
+    // Map REST format to GraphQL-like format for ciState()
+    const rollup = runs.map((r) => ({ __typename: 'CheckRun', name: r.name, status: String(r.status || '').toUpperCase(), conclusion: String(r.conclusion || '').toUpperCase() }))
+    return { rollup, state: ciState(rollup).state }
+  } catch {
+    return null
+  }
 }
 
 // owner_decisions.py rows that are MARVIN's move: the owner answered, nothing replied, and no work commit came after.
@@ -133,14 +148,21 @@ export function createQueueLoader({ exec, unbuilt, baseOf, health = readMainHeal
     // main's current commit, so an old local health check can't hold the queue (healthCountsFor). Unreadable: the
     // local check is ignored and CI's main-red ticket alone says red.
     let headSha = null
+    let mainCi = null
     if (repo === engineRepo()) {
       try {
         headSha = String((await exec('gh', ['api', `repos/${repo}/commits/${base}`, '--jq', '.sha']))?.stdout || '').trim() || null
       } catch { headSha = null }
+      try {
+        const ciStatus = await fetchMainCiStatus(exec, repo, headSha)
+        mainCi = ciStatus?.state || null
+      } catch {
+        mainCi = 'unreachable'
+      }
     }
     return {
       openPrs: enrichForOrder(prs.filter((p) => !p.isCrossRepository).map((p) => ({ ...p, repo })), { repo, issues, unbuilt: unbuilt(), repairFailed: repairs(), rebaseStatus: rebase(), gateCovers: repo === engineRepo() ? covers() : null }),
-      mainState: mainStateFrom({ issues, health: repo === engineRepo() ? health() : null, base, headSha })
+      mainState: mainStateFrom({ issues, health: repo === engineRepo() ? health() : null, base, headSha, mainCi })
     }
   }
 }
