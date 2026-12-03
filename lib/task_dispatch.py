@@ -50,6 +50,7 @@ TAILSCALE_BIN = host_os.tailscale_bin_or_default()
 # called "Tailscale", so no peer ever looked reachable.
 TAILSCALE_ENV = {**os.environ, "TERM": "dumb"}
 SSH_OPTS = ["-o", "ConnectTimeout=5", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=accept-new"]
+RETRY_SSH_OPTS = ["-o", "ConnectTimeout=15", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=accept-new"]
 
 
 @dataclass
@@ -446,6 +447,12 @@ trap '_marvin_end 143' TERM
 trap '_marvin_end 130' INT
 trap '_marvin_end 129' HUP
 (
+# Lower the job's priority (ADR 0078): taskpolicy -b on macOS (best-effort background), renice fallback on Linux.
+# The job and its children run at reduced priority, freeing CPU cycles for other work on the machine.
+# If neither tool is available, run the job at normal priority (|| true guard prevents abort on missing tools).
+# Use sh -c to get the subshell's PID: $BASHPID doesn't exist in macOS bash 3.2, so we capture it via $PPID.
+job_pid=$(sh -c 'echo $PPID')
+taskpolicy -b -p "$job_pid" 2>/dev/null || renice -n 10 -p "$job_pid" 2>/dev/null || true
 {command}
 ) <&0 &
 wait "$!"
@@ -529,17 +536,30 @@ def _run_local(script: str, mode: str, timeout: int, stdin: str | None = None) -
         return DispatchResult(ok=False, device_id=self_id, error=str(exc))
 
 
+def _write_remote_script(host: str, remote_path: str, script: str) -> tuple[bool, int, str]:
+    """Write script to remote_path, with one retry on SSH connection failure (exit code 255).
+    Returns (success, return_code, stderr)."""
+    write_proc = subprocess.run(
+        ["ssh", *SSH_OPTS, host, f"cat > {remote_path} && chmod +x {remote_path}"],
+        input=script, capture_output=True, text=True, timeout=10,
+    )
+    if write_proc.returncode != 255:
+        return write_proc.returncode == 0, write_proc.returncode, write_proc.stderr
+    write_proc = subprocess.run(
+        ["ssh", *RETRY_SSH_OPTS, host, f"cat > {remote_path} && chmod +x {remote_path}"],
+        input=script, capture_output=True, text=True, timeout=20,
+    )
+    return write_proc.returncode == 0, write_proc.returncode, write_proc.stderr
+
+
 def _run_remote(host: str, script: str, mode: str, timeout: int, device_id: str,
                 remote_os: str = "macos", stdin: str | None = None) -> DispatchResult:
     remote_path = f"/tmp/dispatch-{uuid.uuid4().hex[:8]}.sh"
     try:
-        write_proc = subprocess.run(
-            ["ssh", *SSH_OPTS, host, f"cat > {remote_path} && chmod +x {remote_path}"],
-            input=script, capture_output=True, text=True, timeout=10,
-        )
-        if write_proc.returncode != 0:
-            return DispatchResult(ok=False, device_id=device_id, unreachable=write_proc.returncode == 255,
-                                  error=f"failed to write script to {host}: {write_proc.stderr[:300]}")
+        success, rc, stderr = _write_remote_script(host, remote_path, script)
+        if not success:
+            return DispatchResult(ok=False, device_id=device_id, unreachable=rc == 255,
+                                  error=f"failed to write script to {host}: {stderr[:300]}")
 
         if mode == "async":
             subprocess.run(

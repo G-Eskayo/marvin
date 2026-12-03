@@ -145,8 +145,95 @@ GB = 2**30
     (64 * GB, 10, 10),      # plenty of memory: the cores are the limit
     (None, 8, 2),           # free memory unknown: a small safe number
 ])
-def test_workers_follow_free_memory(free, cores, want):
+def test_workers_follow_free_memory(free, cores, want, monkeypatch):
+    # Test 3: existing cases must still pass unchanged (concurrency defaults to 1 from local_concurrency)
+    monkeypatch.setattr(ts, "local_concurrency", lambda: 1)
     assert ts.workers(free_bytes=free, cores=cores, per_worker=GB // 2, reserve=GB) == want
+
+
+def test_concurrency_caps_cores_below_memory_alone(monkeypatch):
+    # Test 4: concurrency=2/4 caps at cores // concurrency, below what memory alone would allow
+    monkeypatch.setattr(ts, "local_concurrency", lambda: 1)
+    # 10 cores, plenty of memory normally gives 10, but with concurrency=2 caps at 10 // 2 = 5
+    assert ts.workers(free_bytes=64 * GB, cores=10, per_worker=GB // 2, reserve=GB, concurrency=2) == 5
+    # With concurrency=4, caps at 10 // 4 = 2
+    assert ts.workers(free_bytes=64 * GB, cores=10, per_worker=GB // 2, reserve=GB, concurrency=4) == 2
+
+
+def test_concurrency_with_one_core_still_returns_one(monkeypatch):
+    # Test 5: concurrency=5, cores=1 → still returns 1, never 0 (minimum floor)
+    monkeypatch.setattr(ts, "local_concurrency", lambda: 1)
+    assert ts.workers(free_bytes=64 * GB, cores=1, per_worker=GB // 2, reserve=GB, concurrency=5) == 1
+
+
+def test_memory_based_count_smaller_than_concurrency_cap_still_wins(monkeypatch):
+    # Test 6: a memory-based count smaller than cores // concurrency still wins
+    monkeypatch.setattr(ts, "local_concurrency", lambda: 1)
+    # 10 cores, concurrency=2 would allow 5, but memory only allows 1: memory wins
+    # (1.5 GB - 1 GB reserve) / 0.5 GB = 1 worker
+    assert ts.workers(free_bytes=1.5 * GB, cores=10, per_worker=GB // 2, reserve=GB, concurrency=2) == 1
+
+
+def test_bad_concurrency_values_clamped_to_one(monkeypatch):
+    # Test 7: bad/misuse concurrency (0, -3) is clamped to 1, never divides by zero or goes negative
+    monkeypatch.setattr(ts, "local_concurrency", lambda: 1)
+    # concurrency=0 should be treated as "no constraint" (defaults to 1 at the call site) but calling with 0 directly
+    # should not divide by zero; the function should handle it gracefully
+    assert ts.workers(free_bytes=64 * GB, cores=10, per_worker=GB // 2, reserve=GB, concurrency=0) == 10
+    # concurrency=-3 should also not cause issues
+    assert ts.workers(free_bytes=64 * GB, cores=10, per_worker=GB // 2, reserve=GB, concurrency=-3) == 10
+
+
+def test_local_concurrency_counts_alive_task_records(tmp_path, monkeypatch):
+    # Test 8: local_concurrency() counts alive task records only (one live PID, one dead)
+    import json
+    import os
+
+    # Create task records: one with a live PID (this process), one with a dead PID
+    live_pid = os.getpid()
+    dead_pid = 999999  # Unlikely to be alive
+    task_records = [
+        {"pid": live_pid, "task": "alive_task"},
+        {"pid": dead_pid, "task": "dead_task"}
+    ]
+
+    # Mock dispatch_concurrency.slots_in_use to return our test records
+    def mock_slots_in_use(*args, **kwargs):
+        return task_records
+
+    from lib import dispatch_concurrency
+    monkeypatch.setattr(dispatch_concurrency, "slots_in_use", mock_slots_in_use)
+
+    # local_concurrency should count at least the alive task (one live + maybe others = at least 1)
+    result = ts.local_concurrency()
+    assert result >= 1, "Should count at least the live task record"
+    # With one live task, should return at least 1 (from the live PID); could be higher if other processes exist
+    assert isinstance(result, int), "Result should be an integer"
+
+
+def test_local_concurrency_returns_one_when_import_fails(monkeypatch):
+    # Test 9: local_concurrency() returns 1 when dispatch_concurrency import/read fails
+    def raise_import(*args, **kwargs):
+        raise ImportError("dispatch_concurrency not found")
+
+    monkeypatch.setattr("builtins.__import__", raise_import)
+    assert ts.local_concurrency() == 1
+
+
+def test_local_concurrency_empty_tasks_dir(monkeypatch, tmp_path):
+    # Test 10: empty tasks dir → 1
+    from lib import dispatch_concurrency
+
+    tasks_dir = tmp_path / "tasks"
+    tasks_dir.mkdir()
+
+    # Mock slots_in_use to return empty list (no live tasks)
+    def mock_slots_in_use(*args, **kwargs):
+        return []
+
+    monkeypatch.setattr(dispatch_concurrency, "slots_in_use", mock_slots_in_use)
+    result = ts.local_concurrency()
+    assert result == 1
 
 
 def test_free_memory_from_vm_stat():

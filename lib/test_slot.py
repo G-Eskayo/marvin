@@ -183,11 +183,33 @@ def free_memory() -> int | None:
         return None
 
 
+def local_concurrency() -> int:
+    """Active task records on this machine, floored to 1. If `dispatch_concurrency` can't be read or imported,
+    returns 1 (assume no contention)."""
+    try:
+        # Resolve import relative to this file: works both as pytest lib/tests/... and python lib/test_slot.py
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("dispatch_concurrency",
+                                                        Path(__file__).resolve().parent / "dispatch_concurrency.py")
+        if spec is None or spec.loader is None:
+            return 1
+        dispatch_concurrency = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(dispatch_concurrency)
+        tasks = dispatch_concurrency.slots_in_use()
+        return max(1, len(tasks)) if tasks else 1
+    except Exception:
+        return 1
+
+
 def workers(free_bytes: int | None = -1, cores: int | None = None, per_worker: int | None = None,
-            reserve: int = RESERVE) -> int:
+            reserve: int = RESERVE, concurrency: int | None = None) -> int:
     """How many test workers fit: (free - reserve) / per worker, at least 1, at most the cores. Unknown free memory
-    gives a small safe number."""
+    gives a small safe number. If concurrency is given (or read from live dispatch state), caps cores at cores//concurrency."""
     cores = cores or os.cpu_count() or 1
+    if concurrency is None:
+        concurrency = local_concurrency()
+    if concurrency > 1:
+        cores = max(1, cores // concurrency)
     if per_worker is None:
         try:
             per_worker = int(os.environ.get(WORKER_MB_ENV, "")) * 2**20

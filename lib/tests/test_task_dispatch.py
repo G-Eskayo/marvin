@@ -365,3 +365,95 @@ def test_dispatch_hands_ignore_busy_to_the_machine_check(monkeypatch):
     assert not td.dispatch("true", target="macbook-pro-1", mode="async", ignore_busy=True).ok
     assert not td.dispatch("true", target="macbook-pro-1", mode="async").ok
     assert seen == [True, False]
+
+
+# ── SSH retry tests (marvin #930 / #1456) ─────────────────────────────────────────────────────────────────────
+
+def test_write_remote_script_succeeds_on_first_try(monkeypatch):
+    # Test 11: first write attempt succeeds → exactly one ssh call, no retry
+    import subprocess
+    calls = []
+
+    def fake_run(cmd, **kw):
+        calls.append(cmd)
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setattr(td.subprocess, "run", fake_run)
+    success, rc, stderr = td._write_remote_script("host.ts", "/tmp/script.sh", "echo hi")
+    assert success is True and rc == 0
+    assert len(calls) == 1
+
+
+def test_write_remote_script_retries_on_255_then_succeeds(monkeypatch):
+    # Test 12: first attempt is connection failure (255), second succeeds → two calls, second has longer timeout
+    import subprocess
+    calls = []
+
+    def fake_run(cmd, **kw):
+        calls.append(cmd)
+        if len(calls) == 1:
+            return subprocess.CompletedProcess(cmd, 255, "", "ssh: network unreachable")
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setattr(td.subprocess, "run", fake_run)
+    success, rc, stderr = td._write_remote_script("host.ts", "/tmp/script.sh", "echo hi")
+    assert success is True and rc == 0
+    assert len(calls) == 2
+    # Second call should have RETRY_SSH_OPTS (ConnectTimeout=15)
+    assert "15" in str(calls[1])
+
+
+def test_write_remote_script_both_fail_with_255(monkeypatch):
+    # Test 13: both attempts fail with 255 → unreachable=True, exactly two calls
+    import subprocess
+    calls = []
+
+    def fake_run(cmd, **kw):
+        calls.append(cmd)
+        return subprocess.CompletedProcess(cmd, 255, "", "ssh: network unreachable")
+
+    monkeypatch.setattr(td.subprocess, "run", fake_run)
+    success, rc, stderr = td._write_remote_script("host.ts", "/tmp/script.sh", "echo hi")
+    assert success is False and rc == 255
+    assert len(calls) == 2
+
+
+def test_write_remote_script_non_255_failure_no_retry(monkeypatch):
+    # Test 14: non-connection failure (rc=1, permission denied) → exactly one call, no retry
+    import subprocess
+    calls = []
+
+    def fake_run(cmd, **kw):
+        calls.append(cmd)
+        return subprocess.CompletedProcess(cmd, 1, "", "permission denied")
+
+    monkeypatch.setattr(td.subprocess, "run", fake_run)
+    success, rc, stderr = td._write_remote_script("host.ts", "/tmp/script.sh", "echo hi")
+    assert success is False and rc == 1
+    assert len(calls) == 1
+
+
+def test_run_remote_script_write_retry_recovery_e2e(monkeypatch):
+    # Test 15: end-to-end through _run_remote: slow banner first try fails, second succeeds → ok=True
+    import subprocess
+    calls = []
+    call_count = [0]
+
+    def fake_run(cmd, **kw):
+        call_count[0] += 1
+        calls.append((cmd, kw.get("timeout")))
+        # First ssh call (write script) fails with 255
+        if call_count[0] == 1:
+            return subprocess.CompletedProcess(cmd, 255, "", "ssh: network unreachable")
+        # Second ssh call (retry write) succeeds
+        if call_count[0] == 2:
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+        # Third ssh call (run script) succeeds
+        if call_count[0] == 3:
+            return subprocess.CompletedProcess(cmd, 0, "test output\n", "")
+        return subprocess.CompletedProcess(cmd, 1, "", "unexpected")
+
+    monkeypatch.setattr(td.subprocess, "run", fake_run)
+    result = td._run_remote("host.ts", "echo test", "sync", 300, "device-id", "macos")
+    assert result.ok is True
+    assert result.output == "test output\n"
