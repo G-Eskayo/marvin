@@ -246,7 +246,9 @@ def check_improvement_queue() -> str | None:
     f = CLAUDE_DIR / "improvement-queue.md"
     if not f.exists():
         return None
-    n = len(re.findall(r"^- \*\*\[", f.read_text(), re.MULTILINE))
+    # Count as the inbox will (#1565): one per finding, a drifted "at line N" folded, handled (marked) ones left out.
+    text = re.sub(r" at line \d+\b", "", f.read_text())
+    n = sum(1 for item in inbox.parse_queue(text) if item["status"]["state"] == "open")
     if n == 0:
         return None
     return f"{n} item(s) queued in improvement-queue.md"
