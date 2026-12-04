@@ -18,6 +18,7 @@ subprocess calls) -- same testability seam as sandbox_orchestration's
 committed) is testable without hitting the real GitHub API.
 """
 from __future__ import annotations
+import json
 import re
 import os
 import subprocess
@@ -321,6 +322,138 @@ def _default_comment_draft_on_ticket(ticket_ref: str, pr_url: str, findings: lis
         capture_output=True,
     )
     _add_label(["issue", "edit", issue_number], REVIEW_FINDINGS_LABEL, repo)
+
+
+def parse_open_findings(pr_body: str) -> list[str] | None:
+    """Extract the must-fix findings from a draft PR body formatted by _format_open_findings.
+    Returns [] / None if the format is not recognized (unparseable signal)."""
+    if not isinstance(pr_body, str):
+        return None
+    # Look for the Code Review section with the "⚠ **Not ready" marker
+    if "⚠ **Not ready to merge: code review left must-fix findings" not in pr_body:
+        return None
+    # Extract findings between the marker and the next section
+    lines = pr_body.split("\n")
+    findings = []
+    in_findings = False
+    for line in lines:
+        if "⚠ **Not ready to merge: code review left must-fix findings" in line:
+            in_findings = True
+            continue
+        if in_findings:
+            if line.startswith("- "):
+                finding = line[2:].strip()
+                if finding:
+                    findings.append(finding)
+            elif line.startswith("#") or line.startswith("##"):
+                break
+    return findings if findings else None
+
+
+def finish_draft_pr(pr_url: str, ticket_ref: str, comparison: dict,
+                   test_results: dict | None = None, dev_evidence: dict | None = None,
+                   base_branch: str = "main") -> None:
+    """Finalize a draft PR: swap 'Part of' to 'Closes', rewrite body, convert to ready,
+    remove review-findings label, and merge."""
+    repo = _repo_of(ticket_ref)
+    repo_args = ["--repo", repo] if repo else []
+
+    # Get the branch name from the PR (we need this for the body which includes branch info)
+    branch_proc = subprocess.run(
+        ["gh", "pr", "view", pr_url, *repo_args, "--json", "headRefName", "-q", ".headRefName"],
+        capture_output=True, text=True, check=True
+    )
+    branch = branch_proc.stdout.strip()
+
+    # Rewrite PR body: "Part of" -> "Closes" and replace findings section with normal code review
+    body = _pr_body(f"Closes {ticket_ref}", "Autonomously implemented and verified by the MR pipeline.", ticket_ref,
+                   branch, comparison, test_results, dev_evidence, _format_code_review(comparison.get("code_review")))
+
+    # Edit PR with new body (still draft)
+    edit_result = subprocess.run(
+        ["gh", "pr", "edit", pr_url, *repo_args, "--body", body],
+        capture_output=True, text=True
+    )
+    if edit_result.returncode != 0:
+        raise RuntimeError(f"Failed to edit PR body: {edit_result.stderr}")
+
+    # Convert to ready (undo draft)
+    ready_result = subprocess.run(
+        ["gh", "pr", "ready", pr_url],
+        capture_output=True, text=True
+    )
+    if ready_result.returncode != 0:
+        raise RuntimeError(f"Failed to mark PR ready: {ready_result.stderr}")
+
+    # Remove the review-findings label
+    label_result = subprocess.run(
+        ["gh", "pr", "edit", pr_url, *repo_args, "--remove-label", REVIEW_FINDINGS_LABEL],
+        capture_output=True, text=True
+    )
+    if label_result.returncode != 0:
+        raise RuntimeError(f"Failed to remove review-findings label: {label_result.stderr}")
+
+    # Post a comment about completion
+    subprocess.run(
+        ["gh", "pr", "comment", pr_url, "--body",
+         "Findings fixed and verified. Merging now."],
+        capture_output=True, text=True
+    )
+
+    # Merge the PR
+    merge_result = subprocess.run(
+        ["gh", "pr", "merge", pr_url, "--auto", "--squash"],
+        capture_output=True, text=True
+    )
+    if merge_result.returncode != 0:
+        raise RuntimeError(f"Failed to merge PR: {merge_result.stderr}")
+
+
+def update_draft_findings(pr_url: str, ticket_ref: str, findings: list[str]) -> None:
+    """Update a draft PR with new findings, keeping it in draft status and preserving the full PR body."""
+    repo = _repo_of(ticket_ref)
+    repo_args = ["--repo", repo] if repo else []
+
+    # Fetch the full PR body first so we can preserve everything except the findings section
+    pr_data_result = subprocess.run(
+        ["gh", "pr", "view", pr_url, *repo_args, "--json", "body,headRefName", "-q", "."],
+        capture_output=True, text=True, check=True
+    )
+    pr_data = json.loads(pr_data_result.stdout)
+    old_body = pr_data.get("body", "")
+
+    # Find and replace the findings section while preserving everything else
+    # The findings section starts with "⚠ **Not ready to merge" and goes until the next ## header or end
+    import re
+    findings_pattern = r"⚠ \*\*Not ready to merge[^#]*(?:##|$)"
+    findings_text = _format_open_findings(findings)
+
+    # If old body has findings section, replace it; otherwise append
+    if re.search(findings_pattern, old_body):
+        new_body = re.sub(findings_pattern, findings_text + "\n\n", old_body)
+    else:
+        # Insert before ## Code Review or at the end
+        if "\n## Code Review" in old_body:
+            new_body = old_body.replace("\n## Code Review", "\n" + findings_text + "\n\n## Code Review")
+        else:
+            new_body = old_body.rstrip() + "\n\n" + findings_text
+
+    # Edit PR to update findings section (stays draft, preserves rest of body)
+    result = subprocess.run(
+        ["gh", "pr", "edit", pr_url, *repo_args, "--body", new_body],
+        capture_output=True, text=True
+    )
+    if result.returncode != 0:
+        raise RuntimeError(f"Failed to update PR findings: {result.stderr}")
+
+    # Post comment about remaining work
+    subprocess.run(
+        ["gh", "pr", "comment", pr_url, "--body",
+         f"Re-verified with {len(findings)} remaining finding(s) to fix."],
+        capture_output=True, text=True
+    )
+
+    # Keep review-findings label (don't remove it - still a draft)
 
 
 def _default_comment_on_ticket(ticket_ref: str, pr_url: str) -> None:

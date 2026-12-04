@@ -431,6 +431,48 @@ def _preflight_worktree(worktree_path: Path, ticket_ref: str) -> None:
         raise RuntimeError(f"preflight: {resolved} is on branch {head.stdout.strip() or '(detached)'}, expected {want}")
 
 
+def _checkout_existing_branch(repo_path: Path, branch: str, base_branch: str = "main") -> Path:
+    """Check out an existing branch into a deterministic worktree path, for resuming work on a draft PR.
+    Unlike _create_worktree, this does not preserve prior attempts or discard anything -- it simply
+    fetches the branch and checks it out into the standard location."""
+    WORKTREES_ROOT.mkdir(parents=True, exist_ok=True)
+    # Same deterministic path as _create_worktree would use
+    worktree_path = WORKTREES_ROOT / branch.replace("/", "-").replace("#", "-")
+
+    # Fetch the branch and base from origin
+    _fetch_base(repo_path, branch, attempts=1)
+    _fetch_base(repo_path, base_branch, attempts=1)
+
+    # Clean up any stale worktree or branch before creating the new one
+    # First, remove any existing worktree at this path
+    if worktree_path.exists():
+        subprocess.run(["git", "worktree", "remove", "--force", str(worktree_path)], cwd=repo_path, capture_output=True)
+
+    # Then, remove the local branch if it exists (may be checked out elsewhere or stale)
+    subprocess.run(["git", "branch", "-D", branch], cwd=repo_path, capture_output=True)
+
+    # Create worktree for the existing branch (fetch it into a local branch first)
+    # Use origin/<branch> as the starting point but DON'T use -B flag, which would force-recreate
+    # a local branch that might be checked out in another worktree
+    proc = subprocess.run(
+        ["git", "worktree", "add", str(worktree_path), f"origin/{branch}"],
+        cwd=repo_path, capture_output=True, text=True,
+    )
+    if proc.returncode != 0:
+        raise RuntimeError(f"git worktree add for {branch} failed (exit {proc.returncode}): {(proc.stderr or '').strip()[-400:]}")
+
+    # Seed node_modules
+    import node_modules_seed
+    node_modules_seed.seed_tree(worktree_path)
+    return worktree_path
+
+
+def _seed_node_modules(worktree_path: Path) -> None:
+    """Seed node_modules into the worktree."""
+    import node_modules_seed
+    node_modules_seed.seed_tree(worktree_path)
+
+
 def _create_worktree(repo_path: Path, ticket_ref: str, base_branch: str = "main", branch: str | None = None) -> Path:
     """`branch` overrides the ticket's pipeline/<ref> branch for a non-ticket job that wants the same isolation (the
     daily auto-fix batch, auto-fix/<date>); everything below applies to it unchanged.
@@ -513,15 +555,24 @@ def execute_ticket(
     max_iterations: int = 3,
     base_branch: str = "main",
     reviewer: Callable[[Path, str], dict] | None = None,
+    resume_branch: str | None = None,
+    seed_feedback: dict | None = None,
 ) -> dict:
     """Drive `ticket_ref` through an isolated worktree and a tune-and-compare
     loop. Returns {"passing", "worktree_path", "iterations", "final_comparison",
-    "explanation"}."""
+    "explanation"}.
+
+    When resume_branch is set, check out that existing branch instead of creating a new one,
+    and seed_feedback is passed to the first executor call to provide context about prior attempts."""
     executor = executor or _default_executor
     repo_path = repo_path or (Path.home() / ".agents")
     ticket_number = _parse_ticket_number(ticket_ref)
 
-    worktree_path = _create_worktree(repo_path, ticket_ref, base_branch)
+    # Checkout existing branch if resuming, otherwise create a new worktree
+    if resume_branch:
+        worktree_path = _checkout_existing_branch(repo_path, resume_branch, base_branch)
+    else:
+        worktree_path = _create_worktree(repo_path, ticket_ref, base_branch)
 
     if state_setup is not None:
         state_setup(worktree_path)
@@ -535,7 +586,8 @@ def execute_ticket(
     if paired is None:
         mr.record(subsystem, baseline)
 
-    feedback = None
+    # When resuming from a draft, seed feedback with prior findings for the executor
+    feedback = seed_feedback if resume_branch and seed_feedback else None
     comparison = None
     for iteration in range(1, max_iterations + 1):
         # One event per phase, not per iteration sub-step -- `executor()`

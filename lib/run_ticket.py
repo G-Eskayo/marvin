@@ -292,6 +292,29 @@ def run(issue_number: int, repo: str = REPO) -> dict:
     return settle(issue_number, outcome, findings, repo=repo, run_id=os.environ.get("MARVIN_RUN_ID"))
 
 
+def _get_open_draft_pr(issue_number: int, branch: str, repo: str = REPO) -> tuple[str | None, str | None, bool]:
+    """Check for an open draft PR on the given branch. Returns (pr_url, pr_body, has_review_findings_label) or (None, None, False).
+    Uses gh pr view --json labels to check for review-findings label instead of parsing body text."""
+    try:
+        repo_args = ["--repo", repo] if repo else []
+        proc = subprocess.run(
+            ["gh", "pr", "view", branch, *repo_args, "--json", "isDraft,state,body,url,labels", "-q", "."],
+            capture_output=True, text=True, timeout=30, check=False,
+        )
+        if proc is None or proc.returncode != 0:
+            return None, None, False
+        pr_data = json.loads(proc.stdout)
+        if pr_data.get("isDraft") and pr_data.get("state") == "OPEN":
+            has_review_findings = any(
+                label.get("name") == "review-findings"
+                for label in pr_data.get("labels", [])
+            )
+            return pr_data.get("url"), pr_data.get("body"), has_review_findings
+    except (subprocess.CalledProcessError, json.JSONDecodeError, OSError, AttributeError, TypeError):
+        pass
+    return None, None, False
+
+
 def build(issue_number: int, repo: str = REPO) -> tuple[dict, list[str]]:
     """execute_ticket -> raise_mr, never raising: (outcome, the last must-fix findings). The outcome is
     {raised, pr_url, reason} plus at most one kind flag (env_missing, timed_out, model_unavailable, too_vague) that
@@ -305,6 +328,22 @@ def build(issue_number: int, repo: str = REPO) -> tuple[dict, list[str]]:
     worktree_path = None
     findings: list[str] = []  # the last must-fix review findings, for the park comment
 
+    # Check for an open review-findings draft on the deterministic branch before starting a new build
+    from mr_raiser import REVIEW_FINDINGS_LABEL, parse_open_findings
+    from sandbox_orchestration import _branch_for
+    deterministic_branch = _branch_for(ticket_ref)
+    draft_pr_url, draft_pr_body, has_review_findings = _get_open_draft_pr(issue_number, deterministic_branch, repo)
+    resume_branch = None
+    seed_feedback = None
+
+    if draft_pr_url and draft_pr_body and has_review_findings:
+        # Found an open review-findings draft - parse findings and prepare to resume
+        resume_branch = deterministic_branch
+        parsed_findings = parse_open_findings(draft_pr_body)
+        if parsed_findings:
+            seed_feedback = {"fix_these": parsed_findings, "verdict": "code review found issues"}
+            findings = parsed_findings
+
     try:
         if other and profile is None:
             outcome = {"raised": False, "pr_url": None, "reason": f"{repo} has no execution profile (config/projects/), so the pipeline cannot run its tickets"}
@@ -312,7 +351,9 @@ def build(issue_number: int, repo: str = REPO) -> tuple[dict, list[str]]:
             if profile is None:
                 # marvin#1152: the tests the change can affect, the same set on the base and on the change
                 marvin_measure = PairedMeasure()
-                result = execute_ticket(ticket_ref, subsystem, marvin_measure)
+                # Resume from draft if one exists, otherwise create new
+                result = execute_ticket(ticket_ref, subsystem, marvin_measure,
+                                       resume_branch=resume_branch, seed_feedback=seed_feedback)
             else:
                 clone = pp.resolve_clone(profile, _load_catalog(), ensure=True)
                 if clone is None:
@@ -322,6 +363,7 @@ def build(issue_number: int, repo: str = REPO) -> tuple[dict, list[str]]:
                     ticket_ref, subsystem, measurer,
                     executor=functools.partial(_default_executor, profile=profile, clone=clone, env=measurer.env),
                     repo_path=clone, base_branch=profile["base_branch"],
+                    resume_branch=resume_branch, seed_feedback=seed_feedback,
                 )
 
             worktree_path = result.get("worktree_path")
@@ -344,6 +386,32 @@ def build(issue_number: int, repo: str = REPO) -> tuple[dict, list[str]]:
                         test_results["notes"] = measurer.pr_note()
 
             outcome = raise_mr(ticket_ref, result, test_results=test_results, dev_evidence=dev_evidence)
+
+            # If we resumed from a draft, finalize it instead of raising a new MR
+            if resume_branch and draft_pr_url and outcome.get("raised"):
+                new_findings = list((result.get("final_comparison") or {}).get("fix_these") or [])
+                if not new_findings:
+                    # Findings are fixed - merge the PR
+                    try:
+                        from mr_raiser import finish_draft_pr
+                        finish_draft_pr(draft_pr_url, ticket_ref, result.get("final_comparison") or {},
+                                       test_results=test_results, dev_evidence=dev_evidence)
+                        # Update outcome to reflect successful merge
+                        outcome["draft"] = False
+                    except Exception as e:
+                        print(f"Warning: failed to finalize draft PR {draft_pr_url}: {e}", file=sys.stderr)
+                        # Keep the outcome as is - the PR is still there, just not merged
+                        outcome["draft"] = True
+                else:
+                    # Findings remain - update the PR with new findings
+                    try:
+                        from mr_raiser import update_draft_findings
+                        update_draft_findings(draft_pr_url, ticket_ref, new_findings)
+                        outcome["draft"] = True
+                        findings = new_findings
+                    except Exception as e:
+                        print(f"Warning: failed to update draft PR findings {draft_pr_url}: {e}", file=sys.stderr)
+                        outcome["draft"] = True
     except pp.EnvMissing as exc:
         # This machine lacks a tool the project's required check needs. That is about the machine, not the
         # ticket: no comment, no strike, no breaker entry; the claim goes back so a capable machine can take it.

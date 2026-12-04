@@ -189,8 +189,28 @@ def _unclaimed_ready_tickets(repo: str = REPO, issues: list[dict] | None = None)
         kept = []
         for i in ready:
             ev = ticket_evidence.evidence_for(i["number"], facts)
-            sent_back = "needs-reengagement" in ticket_policy.label_names(i)
-            if sent_back:
+            names = ticket_policy.label_names(i)
+            sent_back = "needs-reengagement" in names
+            has_review_findings = "review-findings" in names
+
+            if has_review_findings:
+                # Ticket with review-findings label: its open draft PR is a finishing opportunity, not blocking work.
+                # Filter evidence to only count commits and merged PRs (work that landed), not the open draft.
+                ev = [e for e in ev if e["kind"] in ("commit", "merged-pr")]
+                # For draft resumes, count both original PR raises and resume attempts
+                from sandbox_orchestration import _branch_for
+                branch = _branch_for(f"{repo}#{i['number']}")
+                stages = ts.read_stages(i["number"], None if repo == REPO else repo)
+                # Count "PR raised" events (original and reworks) plus "executing" events on this branch (draft resumes)
+                pr_raised = sum(1 for e in stages if e.get("stage") == "done" and e.get("status") == "passed"
+                               and str(e.get("detail", "")).startswith("PR raised"))
+                draft_resumes = sum(1 for e in stages if e.get("stage") == "executing" and e.get("status") == "passed"
+                                   and "review-findings" in str(e.get("detail", "")))
+                total_attempts = pr_raised + draft_resumes
+                if not ev and total_attempts >= MAX_REENGAGE_ATTEMPTS:
+                    print(f"{LOG_PREFIX} skip {repo}#{i['number']}: review-findings after {total_attempts} attempts (PRs + resumes), needs a person", file=sys.stderr)
+                    continue
+            elif sent_back:
                 # Its open PR / branch / rescue ref ARE the first attempt, which is what a rework replaces
                 # (mr_raiser force-with-lease, the old work kept under refs/rescue). Commits already on the
                 # base branch still mean the work landed, and a ticket that keeps bouncing goes to a person.

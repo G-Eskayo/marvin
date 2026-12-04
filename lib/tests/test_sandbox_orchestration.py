@@ -1837,3 +1837,122 @@ def test_other_executor_errors_still_end_the_run(git_repo, metrics_dir):
 def test_the_limits_clear_the_slowest_runs_measured():
     # 2026-11-09, launches.jsonl on both Macs since 10-25: slowest successful planner 814 s, executor 864 s.
     assert so.PLAN_TIMEOUT_S >= 1.5 * 814 and so.EXEC_TIMEOUT_S >= 1.5 * 864
+
+
+# ── _checkout_existing_branch: resume work on an existing branch ───────────
+
+def test_checkout_existing_branch_fetches_and_creates_worktree(git_repo, metrics_dir):
+    """_checkout_existing_branch should fetch the branch and create a worktree at the deterministic path."""
+    # Create a branch on origin first
+    subprocess.run(["git", "checkout", "-q", "-b", "pipeline/test-123"], cwd=git_repo, check=True)
+    (git_repo / "feature.txt").write_text("feature\n")
+    subprocess.run(["git", "add", "."], cwd=git_repo, check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "feature"], cwd=git_repo, check=True)
+    subprocess.run(["git", "push", "-q", "-u", "origin", "pipeline/test-123"], cwd=git_repo, check=True)
+    subprocess.run(["git", "checkout", "-q", "main"], cwd=git_repo, check=True)
+
+    # Now checkout via the new function
+    worktree_path = so._checkout_existing_branch(git_repo, "pipeline/test-123", "main")
+    assert worktree_path.exists()
+    assert (worktree_path / "feature.txt").read_text() == "feature\n"
+    assert (worktree_path / "README.md").read_text() == "hello\n"
+
+
+def test_checkout_existing_branch_uses_deterministic_path(git_repo, metrics_dir):
+    """The worktree path should be predictable (not random)."""
+    subprocess.run(["git", "checkout", "-q", "-b", "pipeline/ticket-99"], cwd=git_repo, check=True)
+    (git_repo / "work.txt").write_text("work\n")
+    subprocess.run(["git", "add", "."], cwd=git_repo, check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "work"], cwd=git_repo, check=True)
+    subprocess.run(["git", "push", "-q", "-u", "origin", "pipeline/ticket-99"], cwd=git_repo, check=True)
+    subprocess.run(["git", "checkout", "-q", "main"], cwd=git_repo, check=True)
+
+    path1 = so._checkout_existing_branch(git_repo, "pipeline/ticket-99", "main")
+    # Clean up the worktree
+    subprocess.run(["git", "worktree", "remove", str(path1)], cwd=git_repo, check=True)
+    path2 = so._checkout_existing_branch(git_repo, "pipeline/ticket-99", "main")
+    # Both calls should use the same deterministic path
+    assert path1 == path2
+
+
+def test_checkout_existing_branch_seeds_node_modules(git_repo, metrics_dir, monkeypatch):
+    """The worktree should have node_modules seeded if it exists."""
+    subprocess.run(["git", "checkout", "-q", "-b", "pipeline/test-seed"], cwd=git_repo, check=True)
+    subprocess.run(["git", "push", "-q", "-u", "origin", "pipeline/test-seed"], cwd=git_repo, check=True)
+    subprocess.run(["git", "checkout", "-q", "main"], cwd=git_repo, check=True)
+
+    seeded = []
+    def mock_seed(path):
+        seeded.append(path)
+
+    # Import node_modules_seed to properly patch it
+    import node_modules_seed
+    monkeypatch.setattr(node_modules_seed, "seed_tree", mock_seed)
+
+    # Clean up any existing branch
+    subprocess.run(["git", "branch", "-D", "pipeline/test-seed"], cwd=git_repo, capture_output=True)
+
+    # Create the branch first by pushing to origin
+    subprocess.run(["git", "checkout", "-b", "pipeline/test-seed"], cwd=git_repo, check=True)
+    (git_repo / "test-file.txt").write_text("test\n")
+    subprocess.run(["git", "add", "."], cwd=git_repo, check=True)
+    subprocess.run(["git", "commit", "-m", "test commit"], cwd=git_repo, check=True)
+    subprocess.run(["git", "push", "-u", "origin", "pipeline/test-seed"], cwd=git_repo, check=True)
+
+    # Switch back to main before calling _checkout_existing_branch
+    subprocess.run(["git", "checkout", "main"], cwd=git_repo, check=True)
+
+    worktree_path = so._checkout_existing_branch(git_repo, "pipeline/test-seed", "main")
+    # Seeding should have been attempted on the new worktree
+    assert len(seeded) > 0, "node_modules_seed.seed_tree should be called with the worktree path"
+    assert any(str(worktree_path) in str(p) for p in seeded), f"Expected {worktree_path} in seeded paths, got {seeded}"
+
+
+# ── execute_ticket with resume_branch: re-dispatch a draft PR ───────────────
+
+def test_execute_ticket_accepts_resume_branch_param(git_repo, metrics_dir):
+    """execute_ticket should accept resume_branch parameter to reuse existing branch."""
+    # Create initial branch
+    subprocess.run(["git", "checkout", "-q", "-b", "pipeline/ticket-10"], cwd=git_repo, check=True)
+    (git_repo / "initial.txt").write_text("initial\n")
+    subprocess.run(["git", "add", "."], cwd=git_repo, check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "initial work"], cwd=git_repo, check=True)
+    subprocess.run(["git", "push", "-q", "-u", "origin", "pipeline/ticket-10"], cwd=git_repo, check=True)
+    subprocess.run(["git", "checkout", "-q", "main"], cwd=git_repo, check=True)
+
+    calls = []
+    def measure(worktree_path):
+        calls.append(("measure", worktree_path))
+        return {"accuracy": _metric(0.9)}
+
+    # Resume with feedback about previous findings
+    result = so.execute_ticket(
+        "G-Eskayo/marvin#10", "test-subsystem", measure=measure, executor=_noop_executor,
+        repo_path=git_repo, resume_branch="pipeline/ticket-10",
+        seed_feedback={"fix_these": ["Finding 1", "Finding 2"]}
+    )
+    # Should have used the existing branch, not created a new one
+    assert result["worktree_path"].exists()
+    assert (result["worktree_path"] / "initial.txt").exists()
+
+
+def test_execute_ticket_uses_seed_feedback_on_resume(git_repo, metrics_dir, monkeypatch):
+    """When resume_branch is used, seed_feedback should be passed to executor feedback."""
+    subprocess.run(["git", "checkout", "-q", "-b", "pipeline/ticket-11"], cwd=git_repo, check=True)
+    subprocess.run(["git", "push", "-q", "-u", "origin", "pipeline/ticket-11"], cwd=git_repo, check=True)
+    subprocess.run(["git", "checkout", "-q", "main"], cwd=git_repo, check=True)
+
+    executor_calls = []
+    def capture_executor(wt, ref, feedback):
+        executor_calls.append(feedback)
+
+    monkeypatch.setattr(so, "_launch", lambda *args, **kw: ("plan", 0.01))
+    result = so.execute_ticket(
+        "G-Eskayo/marvin#11", "test-subsystem", measure=lambda wt: {"accuracy": _metric(0.9)},
+        executor=capture_executor, repo_path=git_repo,
+        resume_branch="pipeline/ticket-11",
+        seed_feedback={"fix_these": ["Finding 1"], "verdict": "code review found issues"}
+    )
+    # Executor should have been called with the seed feedback (after reuse check)
+    # The first call might be None (for plan), second should have the feedback
+    assert any(fb and fb.get("fix_these") for fb in executor_calls)

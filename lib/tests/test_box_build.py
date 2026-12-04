@@ -774,3 +774,63 @@ def test_active_tickets_is_the_union_of_live_builds_and_queued_settles():
 
 def test_nothing_running_and_nothing_queued_is_empty():
     assert bb.active_tickets(running_func=lambda d: []) == {}
+
+
+# ── classify: outcome dict field preservation for draft flag ───────────────
+
+def test_classify_preserves_draft_flag_from_outcome(isolated):
+    """The draft flag in the VM's outcome should be preserved in classify()."""
+    result = {
+        "outcome": {
+            "raised": True,
+            "pr_url": "https://github.com/G-Eskayo/marvin/pull/5",
+            "reason": None,
+            "draft": True,
+            "findings": ["Finding 1", "Finding 2"],
+        }
+    }
+    stdout = bb.RESULT_PREFIX + json.dumps(result)
+    outcome, findings, kind, _ = bb.classify(0, stdout)
+
+    assert outcome.get("draft") is True
+    assert outcome.get("raised") is True
+    assert findings == ["Finding 1", "Finding 2"]
+
+
+def test_classify_preserves_all_outcome_dict_keys(isolated):
+    """classify() should preserve all standard outcome keys in the dict."""
+    result = {
+        "outcome": {
+            "raised": True,
+            "pr_url": "https://github.com/G-Eskayo/marvin/pull/10",
+            "reason": None,
+            "draft": False,
+            "env_missing": False,
+            "timed_out": False,
+            "model_unavailable": False,
+            "too_vague": False,
+        }
+    }
+    stdout = bb.RESULT_PREFIX + json.dumps(result)
+    outcome, findings, kind, _ = bb.classify(0, stdout)
+
+    # All keys should be present in the outcome
+    for key in ("raised", "pr_url", "reason", "draft", "env_missing", "timed_out", "model_unavailable", "too_vague"):
+        assert key in outcome
+
+
+def test_classify_outcome_dict_missing_draft_defaults_false(isolated):
+    """If the VM's outcome lacks a draft flag, it should default to False."""
+    result = {
+        "outcome": {
+            "raised": True,
+            "pr_url": "https://github.com/G-Eskayo/marvin/pull/5",
+            "reason": None,
+        }
+    }
+    stdout = bb.RESULT_PREFIX + json.dumps(result)
+    outcome, findings, kind, _ = bb.classify(0, stdout)
+
+    # draft should default to False when missing
+    assert outcome.get("raised") is True
+    assert outcome.get("draft") is False, "draft flag should default to False when missing from outcome"

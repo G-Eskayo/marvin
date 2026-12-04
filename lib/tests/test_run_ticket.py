@@ -5,6 +5,7 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 from subprocess import TimeoutExpired
+from types import SimpleNamespace
 
 import pytest
 
@@ -44,7 +45,7 @@ def _failing_result():
 def test_run_calls_execute_ticket_with_the_right_ticket_ref_and_subsystem(monkeypatch):
     captured = {}
 
-    def fake_execute_ticket(ticket_ref, subsystem, measure_fn):
+    def fake_execute_ticket(ticket_ref, subsystem, measure_fn, **kwargs):
         captured["ticket_ref"] = ticket_ref
         captured["subsystem"] = subsystem
         captured["measure_fn"] = measure_fn
@@ -68,7 +69,7 @@ def test_run_calls_execute_ticket_with_the_right_ticket_ref_and_subsystem(monkey
 
 def test_each_run_gets_its_own_paired_measure(monkeypatch):
     seen = []
-    monkeypatch.setattr(rt, "execute_ticket", lambda ref, sub, m: seen.append(m) or _passing_result())
+    monkeypatch.setattr(rt, "execute_ticket", lambda ref, sub, m, **k: seen.append(m) or _passing_result())
     monkeypatch.setattr(rt, "test_command_for", lambda wt: ["pytest", "-q"])
     monkeypatch.setattr(rt, "capture_test_results", lambda wt, cmd, **kw: {"suite": "pytest", "passed": 1, "failed": 0, "total": 1})
     monkeypatch.setattr(rt, "ticket_touches_ui", lambda wt: False)
@@ -86,7 +87,7 @@ def test_the_pr_reports_the_verify_reading_instead_of_running_the_whole_suite_ag
             return {"suite": "pytest (3 test files)", "passed": 7, "failed": 0, "total": 7}
 
     monkeypatch.setattr(rt, "PairedMeasure", Measured)
-    monkeypatch.setattr(rt, "execute_ticket", lambda *a: _passing_result())
+    monkeypatch.setattr(rt, "execute_ticket", lambda *a, **k: _passing_result())
     ran = []
     monkeypatch.setattr(rt, "capture_test_results", lambda wt, cmd, **kw: ran.append(cmd) or {})
     monkeypatch.setattr(rt, "ticket_touches_ui", lambda wt: False)
@@ -101,7 +102,7 @@ def test_the_pr_reports_the_verify_reading_instead_of_running_the_whole_suite_ag
 
 
 def test_run_captures_test_results_and_dev_evidence_on_a_passing_result(monkeypatch):
-    monkeypatch.setattr(rt, "execute_ticket", lambda *a: _passing_result())
+    monkeypatch.setattr(rt, "execute_ticket", lambda *a, **k: _passing_result())
     monkeypatch.setattr(rt, "test_command_for", lambda wt: ["pytest", "-q"])
     monkeypatch.setattr(rt, "capture_test_results", lambda wt, cmd, **kw: {"suite": "pytest", "passed": 11, "failed": 0, "total": 11})
     monkeypatch.setattr(rt, "ticket_touches_ui", lambda wt: False)
@@ -124,7 +125,7 @@ def test_run_captures_test_results_and_dev_evidence_on_a_passing_result(monkeypa
 
 
 def test_run_skips_evidence_capture_on_a_failing_result(monkeypatch):
-    monkeypatch.setattr(rt, "execute_ticket", lambda *a: _failing_result())
+    monkeypatch.setattr(rt, "execute_ticket", lambda *a, **k: _failing_result())
     capture_calls = []
     monkeypatch.setattr(rt, "capture_test_results", lambda wt, cmd, **kw: capture_calls.append("test_results") or {})
     monkeypatch.setattr(rt, "capture_dev_evidence", lambda wt, touches_ui: capture_calls.append("dev_evidence") or {})
@@ -148,10 +149,10 @@ def test_run_skips_evidence_capture_on_a_failing_result(monkeypatch):
 
 
 def test_run_comments_the_failure_reason_when_not_raised(monkeypatch):
-    monkeypatch.setattr(rt, "execute_ticket", lambda *a: _failing_result())
+    monkeypatch.setattr(rt, "execute_ticket", lambda *a, **k: _failing_result())
     monkeypatch.setattr(rt, "raise_mr", lambda *a, **kw: {"raised": False, "pr_url": None, "reason": "3 iterations exhausted"})
     monkeypatch.setattr(rt, "_release_claim", lambda *a, **kw: None)
-    monkeypatch.setattr(rt, "_consecutive_failure_streak", lambda *a: 0)
+    monkeypatch.setattr(rt, "_consecutive_failure_streak", lambda *a, **k: 0)
 
     comments = []
     monkeypatch.setattr(rt, "_comment_failure", lambda issue_number, reason, **k: comments.append((issue_number, reason)))
@@ -183,7 +184,7 @@ def test_run_releases_the_claim_when_not_raised(monkeypatch):
 
 
 def test_run_does_not_release_a_claim_on_a_successful_raise(monkeypatch):
-    monkeypatch.setattr(rt, "execute_ticket", lambda *a: _passing_result())
+    monkeypatch.setattr(rt, "execute_ticket", lambda *a, **k: _passing_result())
     monkeypatch.setattr(rt, "test_command_for", lambda wt: ["pytest", "-q"])
     monkeypatch.setattr(rt, "capture_test_results", lambda wt, cmd, **kw: {})
     monkeypatch.setattr(rt, "ticket_touches_ui", lambda wt: False)
@@ -211,7 +212,7 @@ def test_release_claim_removes_the_label_for_this_machine(monkeypatch):
 
 
 def test_run_does_not_comment_on_a_successful_raise(monkeypatch):
-    monkeypatch.setattr(rt, "execute_ticket", lambda *a: _passing_result())
+    monkeypatch.setattr(rt, "execute_ticket", lambda *a, **k: _passing_result())
     monkeypatch.setattr(rt, "test_command_for", lambda wt: ["pytest", "-q"])
     monkeypatch.setattr(rt, "capture_test_results", lambda wt, cmd, **kw: {})
     monkeypatch.setattr(rt, "ticket_touches_ui", lambda wt: False)
@@ -470,7 +471,7 @@ def test_run_passes_the_cause_and_the_last_must_fix_findings_to_park(monkeypatch
     res["final_comparison"] = {**res["final_comparison"], "verdict": "code review found must-fix issues",
                                "fix_these": ["lib/a.py:3 — crashes on None"]}
     res["explanation"] = "Did not reach a passing comparison after 3 iterations. Final verdict: code review found must-fix issues."
-    monkeypatch.setattr(rt, "execute_ticket", lambda *a: res)
+    monkeypatch.setattr(rt, "execute_ticket", lambda *a, **k: res)
     # A review-blocked build gathers evidence for its draft; here the draft couldn't be raised, so it still parks
     monkeypatch.setattr(rt, "test_command_for", lambda wt: ["pytest", "-q"])
     monkeypatch.setattr(rt, "capture_test_results", lambda wt, cmd, **kw: {})
@@ -487,7 +488,7 @@ def test_run_passes_the_cause_and_the_last_must_fix_findings_to_park(monkeypatch
 
 
 def test_a_crash_before_any_result_still_parks_with_the_crash_as_the_cause(monkeypatch):
-    def boom(*a):
+    def boom(*a, **k):
         raise RuntimeError("planner timed out")
     monkeypatch.setattr(rt, "execute_ticket", boom)
     monkeypatch.setattr(rt, "_consecutive_failure_streak", lambda issue_number: rt.MAX_CONSECUTIVE_FAILURES - 1)
@@ -500,7 +501,7 @@ def test_a_crash_before_any_result_still_parks_with_the_crash_as_the_cause(monke
 
 
 def test_run_recovers_when_raise_mr_itself_raises_unexpectedly(monkeypatch):
-    monkeypatch.setattr(rt, "execute_ticket", lambda *a: _passing_result())
+    monkeypatch.setattr(rt, "execute_ticket", lambda *a, **k: _passing_result())
     monkeypatch.setattr(rt, "test_command_for", lambda wt: ["pytest", "-q"])
     monkeypatch.setattr(rt, "capture_test_results", lambda wt, cmd, **kw: {})
     monkeypatch.setattr(rt, "ticket_touches_ui", lambda wt: False)
@@ -710,7 +711,7 @@ def _capture_drops(monkeypatch):
 
 def test_build_output_dropped_after_a_raised_pr(monkeypatch):
     drops = _capture_drops(monkeypatch)
-    monkeypatch.setattr(rt, "execute_ticket", lambda *a: _passing_result())
+    monkeypatch.setattr(rt, "execute_ticket", lambda *a, **k: _passing_result())
     monkeypatch.setattr(rt, "test_command_for", lambda wt: ["pytest", "-q"])
     monkeypatch.setattr(rt, "capture_test_results", lambda wt, cmd, **kw: {"suite": "pytest", "passed": 1, "failed": 0, "total": 1})
     monkeypatch.setattr(rt, "ticket_touches_ui", lambda wt: False)
@@ -722,7 +723,7 @@ def test_build_output_dropped_after_a_raised_pr(monkeypatch):
 
 def test_build_output_dropped_after_a_failed_run(monkeypatch):
     drops = _capture_drops(monkeypatch)
-    monkeypatch.setattr(rt, "execute_ticket", lambda *a: _failing_result())
+    monkeypatch.setattr(rt, "execute_ticket", lambda *a, **k: _failing_result())
     monkeypatch.setattr(rt, "raise_mr", lambda *a, **kw: {"raised": False, "pr_url": None, "reason": "no"})
     monkeypatch.setattr(rt, "_consecutive_failure_streak", lambda n, **kw: 0)
     monkeypatch.setattr(rt, "_comment_failure", lambda *a, **kw: None)
@@ -1385,3 +1386,121 @@ def test_a_draft_is_not_a_failure_strike_and_not_a_breaker_success(monkeypatch):
 def test_build_only_line_carries_the_draft_flag():
     line = rt.build_only_line({"raised": True, "pr_url": "u", "reason": None, "draft": True}, [])
     assert '"draft": true' in line
+
+
+# ── Resuming review-findings drafts ─────────────────────────────────────────
+
+def test_build_detects_open_review_findings_draft_on_deterministic_branch(monkeypatch, tmp_path):
+    """build() should detect an open review-findings draft PR on the ticket's deterministic branch by querying labels."""
+    from sandbox_orchestration import _branch_for
+
+    # Verify the branch name is correct
+    branch = _branch_for("G-Eskayo/marvin#1")
+    assert branch == "pipeline/g-eskayo/marvin#1"
+
+    draft_body = (
+        "Part of G-Eskayo/marvin#1\n\n"
+        "Built by pipeline...\n"
+        "⚠ **Not ready to merge: code review left must-fix findings...**\n"
+        "- Fix bounds check"
+    )
+
+    # Mock _get_open_draft_pr to return a draft with review-findings label
+    monkeypatch.setattr(rt, "_get_open_draft_pr",
+                       lambda *a, **kw: ("https://github.com/G-Eskayo/marvin/pull/5", draft_body, True))
+
+    # Create the worktree directory first
+    wt_path = tmp_path / "wt"
+    wt_path.mkdir(parents=True, exist_ok=True)
+
+    # Mock execute_ticket and raise_mr to track if resume_branch is used
+    execute_ticket_calls = []
+    def fake_execute_ticket(*a, **kw):
+        execute_ticket_calls.append((a, kw))
+        return {"passing": True, "worktree_path": wt_path, "final_comparison": {"fix_these": []}}
+
+    monkeypatch.setattr(rt, "execute_ticket", fake_execute_ticket)
+    monkeypatch.setattr(rt, "raise_mr", lambda *a, **kw: {"raised": True, "pr_url": "http://fake"})
+    monkeypatch.setattr(rt, "settle", lambda *a, **kw: {"raised": True})
+    monkeypatch.setattr(rt.pp, "load_profile", lambda *a, **kw: None)
+    monkeypatch.setattr(rt, "_drop_build_output", lambda *a, **kw: None)
+    monkeypatch.setattr(rt, "_retire_worktree", lambda *a, **kw: None)
+
+    # Mock mr_raiser functions
+    import mr_raiser
+    monkeypatch.setattr(mr_raiser, "finish_draft_pr", lambda *a, **kw: None)
+    monkeypatch.setattr(mr_raiser, "update_draft_findings", lambda *a, **kw: None)
+
+    # Call build - it should detect the draft and pass resume_branch to execute_ticket
+    outcome, findings = rt.build(1, "G-Eskayo/marvin")
+
+    # Verify execute_ticket was called with resume_branch set
+    assert len(execute_ticket_calls) > 0, "execute_ticket should have been called"
+    kw = execute_ticket_calls[0][1]
+    assert kw.get("resume_branch") == branch, f"Expected resume_branch={branch}, got {kw.get('resume_branch')}"
+    # The build should have passed, outcome should be raised=True
+    assert outcome.get("raised") is True, f"Expected outcome['raised']=True, got {outcome}"
+
+
+def test_build_outcome_includes_draft_flag_when_draft_created(monkeypatch, tmp_path):
+    """When build() creates a draft PR, the outcome dict should include draft: True."""
+    monkeypatch.setattr(rt.pp, "load_profile", lambda repo: None)
+
+    # Create a mock worktree
+    wt_path = tmp_path / "wt"
+    wt_path.mkdir(parents=True, exist_ok=True)
+
+    # Mock execute_ticket to return review-blocked findings
+    exec_result = {
+        "passing": False,
+        "worktree_path": wt_path,
+        "iterations": 1,
+        "final_comparison": {
+            "subsystem": "test",
+            "verdict": "code review found must-fix issues",
+            "passing": False,
+            "fix_these": ["Fix X", "Fix Y"],
+        }
+    }
+
+    # Mock the parts that get called
+    monkeypatch.setattr(rt, "execute_ticket", lambda *a, **kw: exec_result)
+    monkeypatch.setattr(rt, "review_blocked_findings", lambda r: ["Fix X", "Fix Y"])
+    monkeypatch.setattr(rt, "raise_mr", lambda *a, **kw: {"raised": True, "pr_url": "http://pr", "reason": None, "draft": True, "findings": ["Fix X", "Fix Y"]})
+    monkeypatch.setattr(rt, "_load_catalog", lambda: None)
+    monkeypatch.setattr(rt, "_drop_build_output", lambda *a, **kw: None)
+    monkeypatch.setattr(rt, "_retire_worktree", lambda *a, **kw: None)
+
+    outcome, findings = rt.build(1)
+    # Outcome should indicate it's a draft
+    assert outcome.get("draft") is True
+
+
+def test_settle_handles_draft_outcome_without_comment_or_strike(monkeypatch):
+    """When outcome has draft: True, settle() should not post a failure comment or strike."""
+    comment_calls = []
+    park_calls = []
+    breaker_calls = []
+
+    def track_comment(*a, **k):
+        comment_calls.append((a, k))
+    def track_park(*a, **k):
+        park_calls.append((a, k))
+    def track_breaker(*a, **k):
+        breaker_calls.append((a, k))
+
+    monkeypatch.setattr(rt, "_comment_failure", track_comment)
+    monkeypatch.setattr(rt, "_park_stuck_ticket", track_park)
+    monkeypatch.setattr(rt, "_feed_breaker", track_breaker)
+    monkeypatch.setattr(rt, "_release_claim", lambda *a, **k: None)
+    monkeypatch.setattr(rt, "_trigger_redispatch", lambda *a, **k: None)
+
+    # Draft outcome - raised is True (PR was created as draft)
+    outcome = {"raised": True, "pr_url": "http://pr/5", "reason": None, "draft": True}
+    result = rt.settle(50, outcome, ["Finding 1"])
+
+    # Should not comment failure, park, or feed breaker for a draft
+    assert len(comment_calls) == 0, "Should not comment failure for draft PR"
+    assert len(park_calls) == 0, "Should not park for draft PR"
+    assert len(breaker_calls) == 0, "Should not feed breaker for draft PR"
+    assert result["raised"] is True

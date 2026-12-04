@@ -910,3 +910,168 @@ def test_an_existing_pr_on_the_branch_is_turned_back_into_a_draft(monkeypatch):
     url = mrr._default_open_draft_pr("G-Eskayo/marvin#7", "pipeline/b", comparison, ["x"], None, None)
     assert url == "http://pr/3"
     assert any(c[:4] == ["gh", "pr", "ready", "http://pr/3"] and "--undo" in c for c in calls)
+
+
+# ── parse_open_findings: extracting findings from draft PR bodies ────────────
+
+def test_parse_open_findings_extracts_findings_from_draft_body(monkeypatch):
+    body = (
+        "Part of G-Eskayo/marvin#1\n\n"
+        "Built by the MR pipeline...\n\n"
+        "## Code Review\n\n"
+        "⚠ **Not ready to merge: code review left must-fix findings...**\n"
+        "- Fix the bounds check in line 42\n"
+        "- Add error handling for null input"
+    )
+    findings = mrr.parse_open_findings(body)
+    assert findings == ["Fix the bounds check in line 42", "Add error handling for null input"]
+
+
+def test_parse_open_findings_returns_empty_list_on_unrecognized_format(monkeypatch):
+    body = "Some unrecognized body format with no findings"
+    findings = mrr.parse_open_findings(body)
+    assert findings == [] or findings is None
+
+
+def test_parse_open_findings_handles_no_findings_marker(monkeypatch):
+    body = "Part of G-Eskayo/marvin#1\n\nBuilt by the pipeline..."
+    findings = mrr.parse_open_findings(body)
+    assert findings == [] or findings is None
+
+
+# ── finish_draft_pr: convert draft to ready and finalize ────────────────────
+
+def test_finish_draft_pr_converts_draft_to_ready(monkeypatch, repo_with_worktree):
+    calls = []
+
+    def fake_run(cmd, **kw):
+        calls.append(cmd)
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setattr(mrr.subprocess, "run", fake_run)
+    mrr.finish_draft_pr(
+        "http://github.com/G-Eskayo/marvin/pull/5",
+        "G-Eskayo/marvin#1",
+        {"subsystem": "test", "verdict": "improved", "metrics": {}, "code_review": {"clean": True}},
+        {"suite": "pytest", "passed": 10, "failed": 0, "total": 10},
+        {"na": True, "reason": "no UI"},
+    )
+    # Should have called gh pr ready to convert to ready (not draft)
+    assert any(c[:4] == ["gh", "pr", "ready", "http://github.com/G-Eskayo/marvin/pull/5"] for c in calls)
+
+
+def test_finish_draft_pr_updates_body_to_closes_instead_of_part_of(monkeypatch, repo_with_worktree):
+    calls = []
+
+    def fake_run(cmd, **kw):
+        calls.append(cmd)
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setattr(mrr.subprocess, "run", fake_run)
+    mrr.finish_draft_pr(
+        "http://github.com/G-Eskayo/marvin/pull/5",
+        "G-Eskayo/marvin#1",
+        {"subsystem": "test", "verdict": "improved", "metrics": {}, "code_review": {"clean": True}},
+    )
+    # Should have called gh pr edit with a body containing "Closes"
+    edit_calls = [c for c in calls if c[:4] == ["gh", "pr", "edit", "http://github.com/G-Eskayo/marvin/pull/5"]]
+    assert edit_calls
+    for call in edit_calls:
+        body_idx = call.index("--body") + 1 if "--body" in call else -1
+        if body_idx > 0:
+            assert "Closes G-Eskayo/marvin#1" in call[body_idx]
+
+
+def test_finish_draft_pr_removes_review_findings_label(monkeypatch, repo_with_worktree):
+    calls = []
+
+    def fake_run(cmd, **kw):
+        calls.append(cmd)
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setattr(mrr.subprocess, "run", fake_run)
+    mrr.finish_draft_pr(
+        "http://github.com/G-Eskayo/marvin/pull/5",
+        "G-Eskayo/marvin#1",
+        {"subsystem": "test", "verdict": "improved", "metrics": {}, "code_review": {"clean": True}},
+    )
+    # Should remove the review-findings label
+    assert any("remove-label" in str(c).lower() and "review-findings" in str(c).lower() for c in calls)
+
+
+def test_finish_draft_pr_posts_comment(monkeypatch, repo_with_worktree):
+    calls = []
+
+    def fake_run(cmd, **kw):
+        calls.append(cmd)
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setattr(mrr.subprocess, "run", fake_run)
+    mrr.finish_draft_pr(
+        "http://github.com/G-Eskayo/marvin/pull/5",
+        "G-Eskayo/marvin#1",
+        {"subsystem": "test", "verdict": "improved", "metrics": {}, "code_review": {"clean": True}},
+    )
+    # Should post a comment
+    assert any("pr" in c and "comment" in c for c in calls)
+
+
+# ── update_draft_findings: update an in-flight draft with new findings ──────
+
+def test_update_draft_findings_keeps_draft_status(monkeypatch, repo_with_worktree):
+    calls = []
+
+    def fake_run(cmd, **kw):
+        calls.append(cmd)
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setattr(mrr.subprocess, "run", fake_run)
+    mrr.update_draft_findings(
+        "http://github.com/G-Eskayo/marvin/pull/5",
+        "G-Eskayo/marvin#1",
+        ["Finding 1", "Finding 2"],
+    )
+    # Should keep the PR as a draft (no call to pr ready)
+    assert not any(c[:4] == ["gh", "pr", "ready", "http://github.com/G-Eskayo/marvin/pull/5"] for c in calls)
+
+
+def test_update_draft_findings_updates_body_with_findings(monkeypatch, repo_with_worktree):
+    calls = []
+
+    def fake_run(cmd, **kw):
+        calls.append(cmd)
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setattr(mrr.subprocess, "run", fake_run)
+    findings = ["Fix X", "Fix Y"]
+    mrr.update_draft_findings(
+        "http://github.com/G-Eskayo/marvin/pull/5",
+        "G-Eskayo/marvin#1",
+        findings,
+    )
+    # Should update with the new findings
+    edit_calls = [c for c in calls if c[:4] == ["gh", "pr", "edit", "http://github.com/G-Eskayo/marvin/pull/5"]]
+    assert edit_calls
+    for call in edit_calls:
+        body_idx = call.index("--body") + 1 if "--body" in call else -1
+        if body_idx > 0:
+            assert "Fix X" in call[body_idx] and "Fix Y" in call[body_idx]
+
+
+def test_update_draft_findings_keeps_review_findings_label(monkeypatch, repo_with_worktree):
+    calls = []
+
+    def fake_run(cmd, **kw):
+        calls.append(cmd)
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setattr(mrr.subprocess, "run", fake_run)
+    mrr.update_draft_findings(
+        "http://github.com/G-Eskayo/marvin/pull/5",
+        "G-Eskayo/marvin#1",
+        ["Finding 1"],
+    )
+    # Should NOT remove the review-findings label (it's still a draft with findings)
+    # Verify by checking that no remove-label call affects review-findings
+    remove_label_calls = [c for c in calls if "remove-label" in str(c).lower()]
+    assert not any("review-findings" in str(c).lower() for c in remove_label_calls)

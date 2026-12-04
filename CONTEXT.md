@@ -2221,3 +2221,29 @@ machine), power cycle once a smart plug is listed in `config/peer_care.json` und
    ~/.agents/bin/marvin-peer-unlock-setup <peer> <user>@<lan-ip>`). It installs the unlock script, adds
    a sudoers rule, and stores the peer's FileVault password in the System keychain. The locked fix then has what it
    needs to send the unlock command.
+
+## Review-findings drafts: finish instead of rebuild (ADR 0085, marvin#1502, 2026-12-02)
+
+A build that passes tests and metrics but fails code review normally dies (16 such failures in one night, each ~6 h of machine time). This design let's them become **draft PRs with open findings**, so a person or a later pass can finish them instead of throwing the work away.
+
+**The flow**:
+
+1. **Review-blocked build** (sandbox_orchestration): tests and metrics pass, but code review finds must-fix findings. The build continues to the MR raiser instead of stopping.
+
+2. **Draft PR** (mr_raiser): the PR is opened as a draft with the findings listed. The ticket gets the `review-findings` label and the PR gets `review-findings` too. A comment goes on the ticket naming the findings.
+
+3. **Resume on redispatch** (ticket_pipeline + run_ticket): when the ticket dispatches again, the pipeline detects the `review-findings` label and filters evidence to only count commits/merged-PRs (the open draft doesn't block it). `run_ticket.build()` detects the open draft on the deterministic branch, parses the findings, and passes them as feedback to the executor so it knows what to fix.
+
+4. **Executor feedback loop** (sandbox_orchestration): the executor gets the findings as `fix_these` feedback, so it can aim straight at the must-fix defects without re-planning. If it clears them, the loop continues normally and the PR merges. If not, it becomes a fresh draft with new findings (or parks if it can't make progress).
+
+5. **Finishing the draft** (mr_raiser): once code review passes, `finish_draft_pr` swaps "Part of" → "Closes", removes the `review-findings` label, converts to ready, and merges.
+
+**Keys to the design**:
+
+- **No discard**: every hour of machine time and tokens stays in the branch; rebuild discards it and starts over.
+- **Deterministic branch**: the worktree path, PR number, and branch name are all predictable, so detection and resume are straightforward (`gh pr view <branch>`).
+- **Evidence filtering**: a ticket with `review-findings` doesn't count its own open draft as blocking work, only commits and merged PRs from prior attempts or other branches.
+- **Reusable conflict repair**: if the branch conflicts with main when resumed, the existing `conflict_repair.repair()` logic handles the cheap fixes (auto-merge paths, no-conflict ranges) before the executor runs.
+- **Early termination**: on close (a finished draft merged, or manual PR close), the ticket stops re-dispatching and the loop ends — no infinite retry if a person intentionally closed it.
+
+**Tradeoff**: a draft PR that clears and merges took longer overall (multiple cycles, each with plan + test overhead) than a single successful build would have. The choice is worth it only when the first build's investment was substantial and a quick fix is likely. If the build is flaking or deeply broken, rebuild is still the better call. The executor has discretion based on the findings; a pattern of repeated failures moves the ticket to a person instead.

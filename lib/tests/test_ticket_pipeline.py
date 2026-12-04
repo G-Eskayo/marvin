@@ -2389,3 +2389,70 @@ def test_the_scan_retries_queued_box_settles_and_says_what_happened(monkeypatch,
         assert tp._retry_box_settles() == "another scan is retrying them"
     monkeypatch.setattr(bb, "retry_pending_settles", lambda: 1 / 0)
     assert tp._retry_box_settles().startswith("skipped")
+
+
+# ── review-findings: filtering tickets with open draft PRs ─────────────────
+
+def test_unclaimed_ready_tickets_filters_review_findings_open_prs(monkeypatch):
+    """Tickets with review-findings label should only count commits/merged-PRs as evidence,
+    so their open draft PR doesn't block re-dispatch."""
+    import json
+    issues = [
+        # Ticket with review-findings: open PR should not block it
+        _issue(100, "2026-01-01T00:00:00Z", labels=["ready-for-agent", "review-findings"], body="Part of G-Eskayo/marvin#100"),
+        # Regular ticket: open PR should block it
+        _issue(101, "2026-01-02T00:00:00Z", labels=["ready-for-agent"]),
+    ]
+
+    # Mock ticket_evidence to return both a merged PR and open PR
+    monkeypatch.setattr(tp.subprocess, "run", lambda *a, **kw: SimpleNamespace(
+        returncode=0, stdout=json.dumps(issues), stderr=""))
+
+    mock_facts = {
+        (100, "merged-pr"): {"kind": "merged-pr", "ref": "main", "detail": "PR #1"},
+        (100, "open-pr"): {"kind": "open-pr", "ref": "pipeline/ticket-100", "detail": "PR #2"},
+        (101, "merged-pr"): {"kind": "merged-pr", "ref": "main", "detail": "PR #1"},
+        (101, "open-pr"): {"kind": "open-pr", "ref": "pipeline/ticket-101", "detail": "PR #3"},
+    }
+
+    monkeypatch.setattr(tp, "_evidence_facts", lambda repo: mock_facts)
+    monkeypatch.setattr(tp.ticket_evidence, "evidence_for",
+                       lambda num, facts: [mock_facts.get((num, k), {}) for k in ("merged-pr", "open-pr")])
+    monkeypatch.setattr(tp.ticket_evidence, "verdict", lambda ev: "clear" if any(e.get("kind") in ("commit", "merged-pr") for e in ev) else "unfinished")
+
+    result = tp._unclaimed_ready_tickets(issues=issues)
+    # Ticket 100 has review-findings, so its evidence is filtered to only merged PRs/commits (open draft ignored)
+    # It has a merged PR, so it should be included
+    # Ticket 101 has no review-findings, so open PR blocks it; it should be excluded
+    numbers = [i["number"] for i in result]
+    assert 100 in numbers, "Ticket 100 with review-findings and merged PR should be included"
+    assert 101 not in numbers, "Ticket 101 with no work (open PR blocks it) should be excluded"
+
+
+def test_unclaimed_ready_tickets_respects_max_reengage_attempts(monkeypatch):
+    """A ticket with review-findings that's been reworked too many times should be parked."""
+    import json
+    issues = [
+        _issue(102, "2026-01-01T00:00:00Z", labels=["ready-for-agent", "review-findings", "needs-reengagement"]),
+    ]
+
+    monkeypatch.setattr(tp.subprocess, "run", lambda *a, **kw: SimpleNamespace(
+        returncode=0, stdout=json.dumps(issues), stderr=""))
+
+    # Mock evidence to show no work landed (no commits/merged PRs)
+    mock_facts = {}
+    monkeypatch.setattr(tp, "_evidence_facts", lambda repo: mock_facts)
+    monkeypatch.setattr(tp.ticket_evidence, "evidence_for", lambda num, facts: [])
+    monkeypatch.setattr(tp, "_attempts", lambda repo, num: tp.MAX_REENGAGE_ATTEMPTS)
+
+    # Mock ts.read_stages to return MAX_REENGAGE_ATTEMPTS stages, ensuring the cap is hit
+    monkeypatch.setattr(tp.ts, "read_stages", lambda num, repo: [
+        {"stage": "executing", "status": "passed", "detail": "review-findings attempt 1"},
+        {"stage": "executing", "status": "passed", "detail": "review-findings attempt 2"},
+        {"stage": "executing", "status": "passed", "detail": "review-findings attempt 3"},
+    ])
+
+    result = tp._unclaimed_ready_tickets(issues=issues)
+    # Ticket should be filtered out (too many reworked PRs with no progress)
+    numbers = [i["number"] for i in result]
+    assert 102 not in numbers, f"Ticket 102 should be filtered out due to exceeding MAX_REENGAGE_ATTEMPTS, but got result: {numbers}"

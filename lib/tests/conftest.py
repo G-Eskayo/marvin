@@ -168,6 +168,15 @@ def _isolate_fit_check(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _stub_draft_pr_check(request, monkeypatch):
+    # _get_open_draft_pr tries to call gh pr view, which is blocked in tests. Stub it to return no draft unless
+    # the test explicitly sets up a draft (via monkeypatch.setattr).
+    if "run_ticket" in request.module.__name__:
+        import run_ticket
+        monkeypatch.setattr(run_ticket, "_get_open_draft_pr", lambda *a, **k: (None, None, False))
+
+
+@pytest.fixture(autouse=True)
 def _isolate_outcome_check(monkeypatch):
     # The daily sweep measures purpose metrics and comments on tickets; never from a test.
     import cleanup_sweep
