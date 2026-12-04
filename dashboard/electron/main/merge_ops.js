@@ -11,8 +11,9 @@ import { repoFromPrUrl } from './mr_repos.js'
 // once when it mounts, then gets every change pushed (index.js sends 'mr:mergeEvent'); nothing re-reads on a timer.
 export const INTERRUPTED_REASON = 'The merge was interrupted when the webhook restarted. Approve again.'
 const KEEP_FINISHED_MS = 24 * 3600_000
+export const DEFAULT_MAX_MERGING_MS = 45 * 60_000
 
-export function createMergeOps({ maxMergingMs = 45 * 60_000 } = {}) {
+export function createMergeOps({ maxMergingMs = DEFAULT_MAX_MERGING_MS } = {}) {
   const ops = new Map()
   // A merge that never reports back (a hung gate) must not read "Merging…" forever: past the limit since its last
   // event it is an error, and a new attempt may start. Counted from the last event, so a long gate that keeps
