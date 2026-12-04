@@ -288,8 +288,10 @@ def model_present(available: list[str], model: str) -> bool:
 
     Matching rules:
     - Exact match: a == model
-    - Tagged variant (model contains ':'): a starts with "{model}-"
-      (e.g., "qwen2.5:7b" matches "qwen2.5:7b-instruct")
+    - Available is a variant of requested (model contains ':'): a starts with "{model}-"
+      (e.g., "qwen2.5:7b" available, "qwen2.5:7b-instruct" requested should match)
+    - Requested is a variant of available (available contains ':'): model starts with "{a}-"
+      (e.g., "qwen2.5:7b" available, "qwen2.5:7b-instruct" requested should match)
     - Bare name (model has no ':'): a == "{model}:latest"
       (e.g., "nomic-embed-text" matches "nomic-embed-text:latest")
     """
@@ -298,10 +300,15 @@ def model_present(available: list[str], model: str) -> bool:
         if a == model:
             return True
 
-        # For models with a tag (contain ':'), check for tag variants
-        # e.g., model="qwen2.5:7b", a="qwen2.5:7b-instruct" should match
-        if ":" in model and a.startswith(f"{model}-"):
-            return True
+        # For models with a tag (contain ':'), check for tag variants in both directions
+        # e.g., available="qwen2.5:7b", requested="qwen2.5:7b-instruct" should match
+        if ":" in model and ":" in a:
+            # Check if available is variant of requested
+            if a.startswith(f"{model}-"):
+                return True
+            # Check if requested is variant of available
+            if model.startswith(f"{a}-"):
+                return True
 
         # For bare names (no ':'), check for :latest (Ollama convention)
         # e.g., model="nomic-embed-text", a="nomic-embed-text:latest" should match

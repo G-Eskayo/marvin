@@ -1,0 +1,9 @@
+{
+  "id": "task-020-paperdive-classify",
+  "type": "qa",
+  "prompt_file": "prompt.md",
+  "cwd": "~",
+  "timeout": 300,
+  "expect": ["empirical", "benchmark", "survey", "conceptual"],
+  "note": "Paper-dive: classify a paper by type (empirical, benchmark, survey, or conceptual)"
+}

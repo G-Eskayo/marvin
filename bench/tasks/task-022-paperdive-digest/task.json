@@ -1,0 +1,9 @@
+{
+  "id": "task-022-paperdive-digest",
+  "type": "qa",
+  "prompt_file": "prompt.md",
+  "cwd": "~",
+  "timeout": 300,
+  "expect": ["summary", "sparse attention", "efficient"],
+  "note": "Paper-dive: summarize the key contribution and implications of a paper"
+}

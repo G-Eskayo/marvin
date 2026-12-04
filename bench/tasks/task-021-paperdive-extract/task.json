@@ -1,0 +1,9 @@
+{
+  "id": "task-021-paperdive-extract",
+  "type": "qa",
+  "prompt_file": "prompt.md",
+  "cwd": "~",
+  "timeout": 300,
+  "expect": ["measures", "sparse attention", "40%"],
+  "note": "Paper-dive: extract key measurements and claims from a benchmark paper"
+}

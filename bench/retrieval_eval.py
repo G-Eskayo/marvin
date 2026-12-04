@@ -25,6 +25,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -126,7 +127,102 @@ def memory_retrieve(question: str, memory_dir: Path) -> Retrieved:
     return Retrieved(ranked, len(text) // 4)
 
 
-RETRIEVERS = {"rg": rg_retrieve, "graphify": graphify_retrieve, "memory": memory_retrieve}
+def _embed_text(text: str, model: str = "nomic-embed-text", task: str = "query", timeout: float = 10) -> list[float] | None:
+    """Embed text via Ollama. Reuses intent_classify.embed_text's query/document prefix convention."""
+    import urllib.request
+    prefix = "search_query: " if task == "query" else "search_document: "
+    try:
+        url = os.environ.get("OLLAMA_EMBED_URL", "http://localhost:11434/api/embed")
+        payload = json.dumps({"model": model, "input": f"{prefix}{text}"}).encode()
+        req = urllib.request.Request(
+            url,
+            data=payload,
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            data = json.loads(resp.read())
+            return data["embeddings"][0]
+    except Exception:
+        return None
+
+
+def _embed_cache_key(doc_path: Path, model: str) -> str:
+    """Cache key for embeddings: includes model name so cache is invalidated when model changes."""
+    import hashlib
+    return f"{model}_{hashlib.sha256(str(doc_path).encode()).hexdigest()[:16]}"
+
+
+def embed_retrieve(question: str, root: Path, model: str = "nomic-embed-text") -> Retrieved:
+    """Retrieve documents via embedding similarity.
+
+    Reuses intent_classify.embed_text's prefix convention:
+    - Queries use "search_query: " prefix
+    - Documents use "search_document: " prefix
+
+    Model name is part of the cache key, so swapping models invalidates cached vectors.
+    """
+    kws = keywords(question)
+    if not kws:
+        return Retrieved([])
+
+    # Embed the query
+    try:
+        query_vec = _embed_text(question, model=model, task="query")
+    except Exception as e:
+        return Retrieved([], 0, error=f"Could not embed query: {e}")
+    if query_vec is None:
+        return Retrieved([], 0, error=f"Could not embed query with model {model}")
+
+    # Find all markdown files and embed them
+    ranked: dict[str, float] = {}
+    cache_dir = Path(tempfile.gettempdir()) / ".marvin-embed-cache"
+    cache_dir.mkdir(parents=True, exist_ok=True)
+
+    try:
+        for doc_path in root.rglob("*.md"):
+            try:
+                doc_text = doc_path.read_text(errors="ignore")
+                if not doc_text.strip():
+                    continue
+
+                # Simple cache: store embeddings with model-specific key
+                cache_key = _embed_cache_key(doc_path, model)
+                cache_file = cache_dir / f"{cache_key}.json"
+
+                if cache_file.exists():
+                    cached = json.loads(cache_file.read_text())
+                    if cached.get("model") == model:
+                        vec = cached.get("embedding")
+                    else:
+                        vec = None
+                else:
+                    vec = None
+
+                if vec is None:
+                    vec = _embed_text(doc_text, model=model, task="document")
+                    if vec is not None:
+                        cache_file.write_text(json.dumps({"model": model, "embedding": vec}))
+
+                if vec is not None:
+                    # Cosine similarity
+                    dot_product = sum(a * b for a, b in zip(query_vec, vec))
+                    norm_q = sum(x**2 for x in query_vec)**0.5
+                    norm_v = sum(x**2 for x in vec)**0.5
+                    if norm_q > 0 and norm_v > 0:
+                        similarity = dot_product / (norm_q * norm_v)
+                        ranked[str(doc_path.relative_to(root))] = similarity
+            except (OSError, UnicodeDecodeError):
+                continue
+    except Exception as e:
+        return Retrieved([], 0, error=f"Embedding retrieval failed: {e}")
+
+    # Sort by similarity, return top K
+    sorted_docs = sorted(ranked.items(), key=lambda x: (-x[1], x[0]))[:5]
+    return Retrieved([doc for doc, _ in sorted_docs], len(question) // 4)
+
+
+RETRIEVERS = {"rg": rg_retrieve, "graphify": graphify_retrieve, "memory": memory_retrieve, "embed": embed_retrieve}
 
 
 def _dedupe(ranked: list[str]) -> list[str]:

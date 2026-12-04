@@ -1,0 +1,9 @@
+{
+  "id": "task-023-paperdive-judge",
+  "type": "qa",
+  "prompt_file": "prompt.md",
+  "cwd": "~",
+  "timeout": 300,
+  "expect": ["valid", "comparison", "sufficient", "50 datasets"],
+  "note": "Paper-dive: judge the validity of a benchmark's claims"
+}
