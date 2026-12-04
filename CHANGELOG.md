@@ -1,5 +1,7 @@
 # Changelog
 
+- Dashboard is slow across the board: measure, then fix the slowest calls ([#1557](https://github.com/G-Eskayo/marvin/pull/1557))
+
 - GitHub calls, part 2: ETag conditional reads for repeated issue and PR lists ([#1554](https://github.com/G-Eskayo/marvin/pull/1554))
 
 - Build temp and caches live on MARVIN-Cold, not the Mini's SSD ([#1545](https://github.com/G-Eskayo/marvin/pull/1545))
