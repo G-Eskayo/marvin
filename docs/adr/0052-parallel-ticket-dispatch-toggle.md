@@ -111,6 +111,10 @@ run log's scan step and surfaced in Health ("Not starting another ticket: disk 9
 - **D4. Guard rails pause new starts automatically** (disk, GitHub budget, tripped breaker, missing tools), never
   touching running tickets, and say why in Health and the scan log.
 
+## Amendment (2026-12-01)
+
+**D3 amended:** the control lives in **Workshop ▸ Now**, as the Auto throttle card (ticket 1041's answer). The slot display moves with it. *(Gil, 2026-11-09)*
+
 ## Tasks
 
 Filed 2026-10-07 as tracer-bullet slices (test-first, each shippable on its own):

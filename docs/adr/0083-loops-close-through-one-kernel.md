@@ -51,3 +51,7 @@ The machinery was duplicated too: 3–4 ways to send a notification (`notify.py`
 - The registry can drift from reality. Tests check that every loop's job is a known job and that every field parses,
   and the panel shows "not wired" instead of guessing.
 - Moving the remaining 7 piles is Phase 2 work. Until each one moves, its old file and parser stay.
+
+## Amendment (2026-12-01)
+
+**Decision 6 amended (2026-11-09):** the pipeline's loops (pipeline-breaker, decisions-act, onboarding) also show, with their fix, in the Workshop's pipeline line. The Loops view in Vitals still lists every loop.

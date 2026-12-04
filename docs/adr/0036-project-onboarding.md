@@ -121,3 +121,7 @@ Filed 2026-10-06 as tracer-bullet slices (test-first, each shippable on its own)
 8. G-Eskayo/marvin#148 Onboarding prove: run the project's checks on main and record the baseline
 9. G-Eskayo/marvin#149 Health switch-on controls for merge-from-dashboard and dispatch
 10. G-Eskayo/marvin#150 First real onboarding run on a repo that has none of it, reviewed together
+
+## Amendment (2026-12-01)
+
+The Project readiness panel is now **Workshop ▸ Projects** (2026-11-09), moved from the Health tab.

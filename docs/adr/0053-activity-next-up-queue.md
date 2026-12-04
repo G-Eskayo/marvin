@@ -30,3 +30,7 @@ own page already); Docs is a tab of its own.
 - A ticket that is ready but not in the strip is explained elsewhere (blocked, claimed, pinned, work already exists);
   the strip shows only what would run.
 - When parallel dispatch (ADR 0052) lands, the strip's "next" marker becomes "next N".
+
+## Amendment (2026-12-01)
+
+The "Next up" strip is now **Workshop ▸ Now ▸ Up next** (2026-11-09).

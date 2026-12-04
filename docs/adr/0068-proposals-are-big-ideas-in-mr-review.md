@@ -50,3 +50,7 @@ Alternatives considered: its own tab (what was built; Gil asked whether it belon
   tickets. Both answer the 30-day cut rule.
 - Every source has to write the plain Problem/Fix/Why lines, which means a model call when an idea is added rather
   than when it's viewed.
+
+## Amendment (2026-12-01)
+
+Proposals are now **Workshop ▸ Proposals** (2026-11-09), moved from MR Review.
