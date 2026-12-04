@@ -134,7 +134,7 @@ import { createSavedDocs } from './docs_saved.js'
 import { readMergeableRepos, readUiPaths, listProfiles, setDispatch, setMergeFromDashboard, readGoals, PROFILES_DIR } from './profiles.js'
 import { searchFiles, isRevealable, isLinkable, linkAction } from './files_search.js'
 import { safeExternalUrl } from '../../src/lib/pdf_nav.js'
-import { openLink, windowOpenHandler } from './external_links.js'
+import { openLink, windowOpenHandler, navigationGuard } from './external_links.js'
 import { readOutboxFile, readOutboxImage, outboxRevealPath, outboxOpenPath, outboxRoot, listOutboxDir, summarizeOutbox, outboxPreview } from './outbox.js'
 import { createDeliverables } from './deliverables.js'
 import { createThumbs } from './thumbs.js'
@@ -419,6 +419,9 @@ function createWindow() {
   })
   // Links that would open a new window go to Chrome, where Gil is signed in (external_links.js).
   mainWindow.webContents.setWindowOpenHandler(windowOpenHandler((url) => openLink(url, { openExternal: shell.openExternal })))
+  // Frame navigation to external URLs: blocked and opened in the browser instead.
+  const guard = navigationGuard((url) => openLink(url, { openExternal: shell.openExternal }))
+  mainWindow.webContents.on('will-navigate', guard)
 
   const devUrl = process.env['ELECTRON_RENDERER_URL']
   if (devUrl) {
