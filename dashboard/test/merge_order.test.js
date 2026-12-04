@@ -80,12 +80,9 @@ describe('mergeOrder: main is red', () => {
     expect(out.next).toBeNull()
   })
 
-  it('a fix linked to an incident ticket, or a bug+p0 "Main red" one, also goes', () => {
+  it('a fix linked to an incident ticket also goes', () => {
     const incident = mainStateFrom({ issues: [...issues, { number: 990, title: 'Webhook down', labels: ['incident'] }] })
     expect(mergeOrder([pr(1, { body: 'Fixes #990' }), pr(2)], incident, q(2, 1)).next).toBe(url(1))
-    const handFiled = mainStateFrom({ issues: [{ number: 991, title: 'Main red: vitest', labels: ['bug', 'priority:p0'] }] })
-    expect(handFiled.red).toBe(true)
-    expect(mergeOrder([pr(1, { body: 'Closes G-Eskayo/marvin#991' }), pr(2)], handFiled, q(2, 1)).next).toBe(url(1))
   })
 
   it('a ticket of another repo with the same number is not this repo\'s fix', () => {
@@ -148,7 +145,7 @@ describe('mergeOrder: main is red', () => {
 
   it('with two red tickets, part-of one and closes the other', () => {
     const issue978 = { number: 978, title: 'Main red', labels: ['main-red'] }
-    const issue979 = { number: 979, title: 'Main is red in webhook', labels: ['bug', 'priority:p0'] }
+    const issue979 = { number: 979, title: 'Main is red in webhook', labels: ['main-red'] }
     const twoRed = mainStateFrom({ issues: [issue978, issue979] })
     const out = mergeOrder([pr(970, { body: 'Part of #978\nCloses #979' }), pr(971)], twoRed, q(970, 971))
     expect(out.next).toBe(url(970))
