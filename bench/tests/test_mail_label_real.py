@@ -283,3 +283,38 @@ def test_newest_first_across_folders():
     recs = [{"date": d(3), "subject": "a"}, {"date": d(20), "subject": "b"}, {"date": "garbage", "subject": "c"},
             {"date": d(10), "subject": "d"}]
     assert [r["subject"] for r in lr.newest_first(recs, 3)] == ["b", "d", "a"]
+
+
+# ── 2026-12-04: the model fills in its guess, the owner corrects it (the role often isn't in the email at all) ──
+
+GUESS = {"company": "Guessco", "role": "ML Engineer II", "level": "se2", "location": None, "remote": "hybrid",
+         "pay": None, "posting_url": None, "ask": "apply", "deadline": None, "suspicious": False, "confidence": 0.8}
+
+
+def test_the_models_guess_fills_the_form_until_the_owner_answers(tmp_path, monkeypatch):
+    monkeypatch.setattr(lr, "STORE", tmp_path / "real.jsonl")
+    s = lr.Session(_recs(2), want=2, opener=lambda u: None, guesses={0: GUESS}, guessed_by="m:4b")
+    html = s.page()
+    assert "value='Guessco'" in html and "<option selected>se2</option>" in html and "m:4b" in html
+    s.post(_form("save", company="Realco", level="se2", ask="apply", remote="hybrid", role="ML Engineer II"))
+    s.post(_form("back"))
+    assert "value='Realco'" in s.page()        # the owner's answer wins over the guess
+
+
+def test_saved_row_records_the_guesser_and_which_fields_were_corrected(tmp_path, monkeypatch):
+    monkeypatch.setattr(lr, "STORE", tmp_path / "real.jsonl")
+    s = lr.Session(_recs(2), want=1, opener=lambda u: None, guesses={0: GUESS}, guessed_by="m:4b")
+    s.post(_form("save", company="Realco", role="ML Engineer II", level="", remote="hybrid", ask="apply"))
+    row = json.loads(lr.STORE.read_text().splitlines()[0])
+    assert row["prefilled_by"] == "m:4b" and sorted(row["corrected"]) == ["company", "level"]
+    assert "Guessco" not in lr.STORE.read_text()   # the guess itself isn't the answer key
+
+
+def test_guess_all_skips_emails_the_model_fails_on():
+    class Flaky:
+        def extract(self, msg):
+            if msg.subject == "subj1":
+                raise RuntimeError("boom")
+            return type("E", (), {"fields": GUESS})()
+    out = lr.guess_all(_recs(3), Flaky())
+    assert set(out) == {0, 2} and out[0]["company"] == "Guessco"

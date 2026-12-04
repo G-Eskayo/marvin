@@ -254,8 +254,10 @@ class Session:
     """The labelling state: which email is shown, and one answer per email (relabelling replaces it). Every answer
     is rewritten to STORE at once, so a crash loses nothing. `opener` opens a URL in the owner's own browser."""
 
-    def __init__(self, records: list[dict], want: int, opener=None, answers: dict | None = None, review: bool = False):
+    def __init__(self, records: list[dict], want: int, opener=None, answers: dict | None = None, review: bool = False,
+                 guesses: dict | None = None, guessed_by: str | None = None):
         self.records, self.want, self.i, self.answers, self.review = records, want, 0, dict(answers or {}), review
+        self.guesses, self.guessed_by = dict(guesses or {}), guessed_by
         self.opener = opener or (lambda url: subprocess.run(["/usr/bin/open", url], check=False))
 
     @property
@@ -272,8 +274,12 @@ class Session:
         with os.fdopen(fd, "w") as f:
             for n, (idx, exp) in enumerate(sorted(self.answers.items()), 1):
                 rec = self.records[idx]
-                f.write(json.dumps({**{k: rec[k] for k in SAVED_KEYS}, "id": f"real-{n}", "kind": "job",
-                                    "expect": exp}) + "\n")
+                row = {**{k: rec[k] for k in SAVED_KEYS}, "id": f"real-{n}", "kind": "job", "expect": exp}
+                if idx in self.guesses:             # the anchoring record: who pre-filled, what the owner changed
+                    g = self.guesses[idx]
+                    row["prefilled_by"] = self.guessed_by
+                    row["corrected"] = sorted(k for k in exp if k in g and exp[k] != g[k])
+                f.write(json.dumps(row) + "\n")
         os.replace(tmp, STORE)
 
     def post(self, form: dict) -> None:
@@ -302,12 +308,31 @@ class Session:
     def page(self) -> str:
         if self.done:
             return f"<p>Done: {len(self.answers)} labelled. You can close this window.</p>"
-        return page(self.records[self.i], self.i + 1, self.want, len(self.answers), self.answers.get(self.i))
+        guess = self.i in self.guesses and self.i not in self.answers
+        html_ = page(self.records[self.i], self.i + 1, self.want, len(self.answers),
+                     self.answers.get(self.i) or self.guesses.get(self.i))
+        if guess:
+            html_ = html_.replace("<form method=post>", f"<p style='background:#fff4c2;padding:.5em'>Pre-filled by "
+                                  f"{html.escape(self.guessed_by or 'the model')}: fix anything wrong. Answer from the email "
+                                  f"only, don't open its links; if the email doesn't say, pick or leave "
+                                  f"'not stated'.</p><form method=post>", 1)
+        return html_
 
     def formatted(self, idx: int) -> tuple[str, dict]:
         rec = self.records[idx] if 0 <= idx < len(self.records) else {}
         body = rec.get("html") or "<p>This email has no formatted version; the text above is all of it.</p>"
         return body, {"Content-Security-Policy": CSP, "Content-Type": "text/html; charset=utf-8"}
+
+
+def guess_all(records: list[dict], extractor) -> dict:
+    """The model's answer for each email, by index; an email it fails on just has no pre-fill."""
+    out = {}
+    for i, rec in enumerate(records):
+        try:
+            out[i] = extractor.extract(mx.MailInput(rec["sender"], rec["subject"], rec["body"])).fields
+        except Exception as exc:  # noqa: BLE001 - one failed guess must not stop the form
+            print(f"  no pre-fill for email {i + 1}: {type(exc).__name__}", flush=True)
+    return out
 
 
 def match_saved(records: list[dict], saved: list[dict]) -> tuple[list[dict], dict, int]:
@@ -325,8 +350,9 @@ def match_saved(records: list[dict], saved: list[dict]) -> tuple[list[dict], dic
     return kept, answers, sum(len(q) for q in by_key.values())
 
 
-def serve(records: list[dict], want: int, port: int, answers: dict | None = None, review: bool = False) -> None:
-    sess = Session(records, want, answers=answers, review=review)
+def serve(records: list[dict], want: int, port: int, answers: dict | None = None, review: bool = False,
+          guesses: dict | None = None, guessed_by: str | None = None) -> None:
+    sess = Session(records, want, answers=answers, review=review, guesses=guesses, guessed_by=guessed_by)
 
     class H(BaseHTTPRequestHandler):
         def log_message(self, *a):          # never echo request contents
@@ -370,6 +396,8 @@ def main(argv=None) -> int:
     ap.add_argument("--port", type=int, default=8765)
     ap.add_argument("--review", action="store_true", help="re-open the saved answers to correct them")
     ap.add_argument("--since", default=SINCE_DEFAULT, help="only mail on or after this date (YYYY-MM-DD)")
+    ap.add_argument("--prefill", default="qwen3.5:4b", help="local model whose guesses fill the form ('' for none)")
+    ap.add_argument("--host", default=mx.DEFAULT_HOST, help="the Ollama that runs --prefill")
     ap.add_argument("--fresh", action="store_true", help="set the saved answers aside (kept as .old) and start over")
     a = ap.parse_args(argv)
     if a.fresh and STORE.exists():
@@ -384,7 +412,12 @@ def main(argv=None) -> int:
         print(f"review: {len(kept)} saved answers found ({missing} no longer in the newest {a.scan})", flush=True)
         serve(kept, len(kept), a.port, answers, review=True)
     else:
-        serve(records, a.count, a.port)
+        guesses, by = {}, None
+        if a.prefill:
+            by = f"ollama:{a.prefill}"
+            print(f"pre-filling {len(records)} emails with {by} ...", flush=True)
+            guesses = guess_all(records, mx.OllamaExtractor(a.prefill, host=a.host))
+        serve(records, a.count, a.port, guesses=guesses, guessed_by=by)
     return 0
 
 
