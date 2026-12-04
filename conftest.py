@@ -33,6 +33,14 @@ import pytest  # noqa: E402
 # their failures instead of calling main red.
 pytest_plugins = ["tool_requirements", "outside_state"]
 
+
+# Clean up stray -version file created by FakeRun's ffmpeg mock (fixed 2026-12-04, but clean up old artifacts)
+@pytest.fixture(scope="session", autouse=True)
+def cleanup_version_artifact():
+    """Remove -version file that may exist from earlier test runs."""
+    yield
+    Path("-version").unlink(missing_ok=True)
+
 REAL_HOME = real_home_guard.real_home()
 
 # The portfolio tests (main-health only) find that repo through the real catalog under ~/.claude; resolve it once,
