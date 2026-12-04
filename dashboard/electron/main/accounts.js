@@ -32,11 +32,19 @@ const TITLES = {
   'marvin-bot-token': 'Renew MARVIN-bot token'
 }
 
+export function parseStatus(text) {
+  try {
+    const d = JSON.parse(text)
+    if (!d || !Array.isArray(d.accounts)) return { generatedAt: null, by: null, accounts: [], problem: 'unreadable' }
+    return { generatedAt: d.generated_at || null, by: d.by || null, accounts: d.accounts.filter((r) => r && typeof r.id === 'string'), problem: d.problem || null }
+  } catch (err) {
+    return { generatedAt: null, by: null, accounts: [], problem: 'unreadable' }
+  }
+}
+
 export function readAccountsStatus(file = ACCOUNTS_STATUS_PATH, read = (p) => readFileSync(p, 'utf-8')) {
   try {
-    const d = JSON.parse(read(file))
-    if (!d || !Array.isArray(d.accounts)) return { generatedAt: null, by: null, accounts: [], problem: 'unreadable' }
-    return { generatedAt: d.generated_at || null, by: d.by || null, accounts: d.accounts.filter((r) => r && typeof r.id === 'string'), problem: null }
+    return parseStatus(read(file))
   } catch (err) {
     return { generatedAt: null, by: null, accounts: [], problem: err?.code === 'ENOENT' ? 'missing' : 'unreadable' }
   }
@@ -76,6 +84,15 @@ export function createAccounts({ machine = () => null, execFile, statusPath = AC
         const { stdout } = await execFile(PY, [ACCOUNTS_PY, 'check', '--json'], { timeout: 90_000 })
         return { ...mergeLocal(saved, JSON.parse(stdout), machine()), thisMachine: machine() }
       } catch (err) {
+        if (saved.problem === 'missing') {
+          try {
+            const { stdout: statusJson } = await execFile(PY, [ACCOUNTS_PY, 'status'], { timeout: 90_000 })
+            const peer = parseStatus(statusJson)
+            if (peer.problem !== 'missing') return { ...peer, thisMachine: machine() }
+          } catch (e) {
+            // ignore peer fetch, fall back to saved
+          }
+        }
         return { ...saved, freshProblem: String(err?.message || err).split('\n')[0].slice(0, 200) }
       }
     },

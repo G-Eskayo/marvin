@@ -78,6 +78,7 @@ class Ctx:
     now: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
     pull_only: bool = False
     primary: bool = False
+    via_ssh: bool = False
     platform: str = sys.platform
     http: Callable = _http_get
     run: Callable = _run
@@ -232,6 +233,8 @@ def _github_live(ctx: Ctx, tok: str, who: str) -> dict:
         return {"state": "failed", "detail": f"{who} works but lacks the repo scope"}
     if scopes and "workflow" not in scopes:
         note = "; no workflow scope (a push touching .github/workflows fails)"
+    if not scopes:
+        note = "; repo-scope coverage can't be confirmed from headers (fine-grained token)"
     return {"state": "works", "detail": f"GitHub accepts {who}{note}", "expires_at": exp, "estimated": False}
 
 
@@ -267,6 +270,8 @@ def check_gh_login(ctx: Ctx) -> dict:
         return {"state": "unreachable", "detail": "GitHub didn't answer gh"}
     if "not logged" in out.lower():
         return {"state": "not_set_up", "detail": "gh has no login of its own (MARVIN's jobs use the shared token)"}
+    if ctx.via_ssh:
+        return {"state": "unreachable", "detail": "can't verify over SSH: the login keychain is locked in this session"}
     return {"state": "failed", "detail": "gh's own login is invalid (MARVIN's jobs use the shared token; gh typed at a terminal fails)"}
 
 
@@ -334,6 +339,22 @@ def check_ngrok(ctx: Ctx) -> dict:
     return {"state": "works", "detail": "config valid (a config check, not a live login)"}
 
 
+def check_mail_keychain(service: str) -> Callable[[Ctx], dict]:
+    """Returns a check function for a mail keychain entry. Mac-only, presence-only."""
+    def check(ctx: Ctx) -> dict:
+        if ctx.platform != "darwin":
+            return {"state": "not_set_up", "detail": f"{service} not checked on this platform"}
+        sec = "/usr/bin/security"
+        try:
+            r = ctx.run([sec, "find-generic-password", "-s", f"marvin-mail-{service}"], timeout=10)
+        except Exception as e:  # noqa: BLE001
+            return {"state": "unreachable", "detail": f"couldn't ask the keychain ({type(e).__name__})"}
+        if r.returncode != 0:
+            return {"state": "not_set_up", "detail": f"no keychain entry for {service}; run: security add-generic-password -s marvin-mail-{service} -a <address> -w"}
+        return {"state": "works", "detail": f"{service} password in keychain"}
+    return check
+
+
 @dataclass(frozen=True)
 class Account:
     id: str
@@ -344,10 +365,20 @@ class Account:
     needed: Callable[[Ctx], bool] = lambda ctx: not ctx.pull_only
     optional: bool = False   # missing = not_set_up instead of failed
     alert: bool = True
+    live: bool = True
 
 
 def _tab(account: str, title: str) -> dict:
     return {"how": "tab", "title": title, "command": f"{RENEW} {account}"}
+
+
+def _mail_needed(ctx: Ctx, name: str) -> bool:
+    """Check if a mail config file exists for this account."""
+    try:
+        import instance
+        return instance.path("config", "mail", f"{name}.json").exists()
+    except Exception:  # noqa: BLE001
+        return False
 
 
 ACCOUNTS: tuple[Account, ...] = (
@@ -384,14 +415,22 @@ ACCOUNTS: tuple[Account, ...] = (
     Account("ngrok", "ngrok tunnel (Marlin)", check_ngrok,
             "the Marlin tunnel's public address (not MARVIN core)",
             {"how": "command", "command": "ngrok config add-authtoken (token from dashboard.ngrok.com)", "where": "the Mac mini"},
-            needed=lambda ctx: ctx.primary, optional=True, alert=False),
+            needed=lambda ctx: ctx.primary, optional=True, alert=False, live=False),
+    Account("mail-gmail", "Gmail password (Mail triage)", check_mail_keychain("gmail"),
+            "email triage and sync (auto-setup via iCloud+ config)",
+            {"how": "command", "command": "security add-generic-password -s marvin-mail-gmail -a <address> -w", "where": "this machine"},
+            needed=lambda ctx: _mail_needed(ctx, "gmail"), optional=True, alert=False),
+    Account("mail-icloud", "iCloud password (Mail triage)", check_mail_keychain("icloud"),
+            "email triage and sync (auto-setup via iCloud+ config)",
+            {"how": "command", "command": "security add-generic-password -s marvin-mail-icloud -a <address> -w", "where": "this machine"},
+            needed=lambda ctx: _mail_needed(ctx, "icloud"), optional=True, alert=False),
 )
 BY_ID = {a.id: a for a in ACCOUNTS}
 
 
 def check_one(acc: Account, ctx: Ctx, machine: str) -> dict:
     row = {"id": acc.id, "machine": machine, "label": acc.label, "blocks": acc.blocks, "renew": acc.renew,
-           "alert": acc.alert, "needed": acc.needed(ctx), "checked_at": _iso(ctx.now)}
+           "alert": acc.alert, "needed": acc.needed(ctx), "checked_at": _iso(ctx.now), "live": acc.live}
     if not row["needed"]:
         return {**row, "state": "not_needed", "detail": "not needed on this machine", "expires_at": None, "estimated": False}
     try:
@@ -446,6 +485,33 @@ def machine_unreachable(machine: str, why: str, now: datetime) -> list[dict]:
     return [{"id": a.id, "machine": machine, "label": a.label, "blocks": a.blocks, "renew": a.renew, "alert": a.alert,
              "needed": None, "state": "unreachable", "detail": f"couldn't check: {why}", "expires_at": None,
              "estimated": False, "checked_at": _iso(now), "verified_at": None} for a in ACCOUNTS]
+
+
+def read_local_or_peer_status() -> dict:
+    """Local file if present; else the registry's kind=='desktop' peer via usage_report.default_ssh; else {accounts:[], problem:'missing'}."""
+    if STATUS_PATH.exists():
+        try:
+            return json.loads(STATUS_PATH.read_text())
+        except (OSError, ValueError):
+            return {"accounts": [], "problem": "unreadable"}
+    try:
+        import machine_profile
+        import usage_report
+        registry = machine_profile._load_registry()
+        for mid, info in registry.items():
+            if info.get("kind") == "desktop":
+                host = info.get("tailscale_hostname")
+                if host:
+                    try:
+                        r = _run(["ssh", *SSH_OPTS, host, "~/.agents/venv/bin/python ~/.agents/lib/accounts.py check --json"], timeout=90)
+                        if r.returncode == 0:
+                            data = json.loads(r.stdout)
+                            return {"generated_at": _iso(datetime.now(timezone.utc)), "by": mid, "accounts": data.get("accounts", []), "problem": None}
+                    except Exception:  # noqa: BLE001
+                        pass
+    except Exception:  # noqa: BLE001
+        pass
+    return {"accounts": [], "problem": "missing"}
 
 
 def check_remote(host: str, machine: str, now: datetime, run=_run) -> list[dict]:
@@ -522,10 +588,10 @@ def alert_changes(rows: list[dict], path: Path = ALERT_STATE_PATH, fire=None, to
 
 
 def sweep_and_alert() -> dict:
-    """The health-check sweep's hook (its 15-minute schedule): only on a full node, which sees every machine."""
+    """The health-check sweep's hook (its 15-minute schedule): only on the primary node, which sees every machine."""
     ctx = _ctx_here()
-    if ctx.pull_only:
-        return {}
+    if not ctx.primary:
+        return check_here(ctx)
     status = sweep(ctx)
     write_status(status)
     alert_changes(status["accounts"])
@@ -539,16 +605,24 @@ def main(argv: list[str]) -> int:
     c = sub.add_parser("check", help="this machine's accounts")
     c.add_argument("--json", action="store_true")
     c.add_argument("--only", choices=sorted(BY_ID))
+    c.add_argument("--via-ssh", action="store_true")
     s = sub.add_parser("sweep", help="every machine, written and alerted (what the health sweep runs)")
     s.add_argument("--json", action="store_true")
+    st = sub.add_parser("status", help="read local or peer status as JSON")
+    st.add_argument("--json", action="store_true", default=True)
     a = ap.parse_args(argv)
     if a.cmd == "check":
-        rows = check_here(only=a.only)
+        ctx = _ctx_here()
+        ctx.via_ssh = getattr(a, "via_ssh", False)
+        rows = check_here(ctx, only=a.only)
         out = {"checked_at": _iso(datetime.now(timezone.utc)), "accounts": rows}
+    elif a.cmd == "status":
+        out = read_local_or_peer_status()
     else:
         out = sweep_and_alert()
-        rows = out.get("accounts", [])
-    if getattr(a, "json", False):
+
+    rows = out.get("accounts", [])
+    if getattr(a, "json", False) or a.cmd == "status":
         print(json.dumps(out, indent=2))
     else:
         for r in rows:

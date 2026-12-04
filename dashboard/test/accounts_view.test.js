@@ -16,7 +16,7 @@ describe('accountsSummary', () => {
     expect(s.severity).toBe('red')
   })
   it('empty, garbage and all-good inputs', () => {
-    expect(accountsSummary(null).headline).toBe('All signed in')
+    expect(accountsSummary(null).headline).toBe('Nothing verified yet')
     expect(accountsSummary([null, 5, { id: 1 }]).groups).toEqual([])
     expect(accountsSummary([r('a', 'm', 'expiring'), r('b', 'm', 'expiring')]).headline).toBe('2 run out soon')
   })

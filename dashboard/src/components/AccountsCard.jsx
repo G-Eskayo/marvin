@@ -1,4 +1,4 @@
-import { accountsSummary, expiryText, STATE_VIEW } from '../lib/accounts_view.js'
+import { accountsSummary, expiryText, STATE_VIEW, rowView } from '../lib/accounts_view.js'
 
 // MOCK-UP for Gil's approval (marvin#640): the Vitals Accounts card. Not mounted in any tab yet; the layout and wording
 // choices are the Decisions on its PR. Same palette and card shape as the Health tab's CheckCard (HealthDashboard.jsx).
@@ -29,7 +29,7 @@ function RenewControl({ row, thisMachine, onRenew }) {
 }
 
 function AccountRow({ row, thisMachine, onRenew, now }) {
-  const view = STATE_VIEW[row.state] || STATE_VIEW.unreachable
+  const view = rowView(row)
   const c = COLOR[view.severity] || COLOR.unmonitored
   const exp = expiryText(row, now)
   return (
@@ -52,7 +52,7 @@ function AccountRow({ row, thisMachine, onRenew, now }) {
 }
 
 export function AccountsCard({ rows, thisMachine, checkedAt = null, onRenew = null, now = Date.now() }) {
-  const s = accountsSummary(rows, { thisMachine })
+  const s = accountsSummary(rows, { thisMachine, generatedAt: checkedAt, now })
   const c = COLOR[s.severity] || COLOR.unmonitored
   return (
     <section data-card="accounts" className={`rounded-lg border ${c.border} bg-neutral-950 p-4`}>

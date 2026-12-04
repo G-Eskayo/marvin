@@ -8,15 +8,7 @@ import AgentsPanel from './AgentsPanel.jsx'
 import ProjectReadinessPanel from './ProjectReadinessPanel.jsx'
 import SafetyReviews from './SafetyReviews.jsx'
 import { healthFocus } from '../lib/boot_view.js'
-
-// How long a check is trusted at full color before it starts visually
-// greying out (ADR 0033's Staleness gradient term). All v1 checks run in
-// one sweep every 15 minutes (see com.marvin.health-check), so one shared
-// tolerance is honest about what this build actually does -- true
-// per-check tolerance (a daily check staying "fresh" far longer than a
-// storm-detection check) is a real extension for whenever checks start
-// running on genuinely different schedules, not simulated here.
-const STALE_AFTER_MS = 30 * 60 * 1000
+import { STALE_AFTER_MS } from '../lib/accounts_view.js'
 
 const SEVERITY_COLOR = {
   red: { bg: 'bg-red-950', border: 'border-red-900', dot: 'bg-red-500', text: 'text-red-300' },
