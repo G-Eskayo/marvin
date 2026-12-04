@@ -2,6 +2,7 @@
 treatment too: near-miss names, nulls on both sides, forbidden strings hiding in any field, unsure vs wrong."""
 from __future__ import annotations
 
+import pytest
 import sys
 from pathlib import Path
 
@@ -139,3 +140,8 @@ def test_a_title_with_extra_words_matches_but_one_missing_words_does_not():
     assert ev.score_case(case, {"role": "Senior Staff Machine Learning Engineer II (Remote)"})["fields"]["role"]
     assert not ev.score_case(case, {"role": "Machine Learning Engineer"})["fields"]["role"]
     assert not ev.score_case(case, {"role": "Machine Learning Engineer III"})["fields"]["role"]   # II inside III? no
+
+
+def test_real_only_without_real_is_refused():
+    with pytest.raises(SystemExit):
+        ev.main(["m", "--real-only"])

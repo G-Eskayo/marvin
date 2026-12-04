@@ -149,13 +149,19 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("models", nargs="+")
     ap.add_argument("--host", default=mx.DEFAULT_HOST)
     ap.add_argument("--real", type=Path, help="local JSONL of the owner's labelled mail (aggregates only)")
+    ap.add_argument("--real-only", action="store_true", help="skip the synthetic set (needs --real)")
     ap.add_argument("--out", type=Path, default=Path.home() / "Library" / "Application Support" / "marvin" / "mail-eval" / "results")
     a = ap.parse_args(argv)
+    if a.real_only and not a.real:
+        ap.error("--real-only needs --real")
     a.out.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     report = {"run": stamp, "host": a.host, "models": []}
     for model in a.models:
-        results, s = run_model(model, CASES, a.host)
+        if a.real_only:
+            results, s = [], {"model": model}
+        else:
+            results, s = run_model(model, CASES, a.host)
         entry = {"synthetic": s, "synthetic_cases": results}
         if a.real:
             _, real = run_model(model, _load_real(a.real), a.host)
