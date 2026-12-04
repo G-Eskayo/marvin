@@ -6,6 +6,7 @@ import json
 import subprocess
 import sys
 from pathlib import Path
+from unittest import mock
 
 import pytest
 
@@ -296,7 +297,7 @@ def test_a_project_group_is_named_the_way_the_catalog_names_it(monkeypatch):
     import project_catalog
     monkeypatch.setattr(project_catalog, "display_name", lambda term, *a, **k: {"clarity-captions": "Seal Speak"}.get(term, term))
     seen = []
-    monkeypatch.setattr(ht, "launch", lambda group, title, command, cwd, on_exit=None: seen.append(group) or 0)
+    monkeypatch.setattr(ht, "launch", lambda group, title, command, cwd, on_exit=None, keep_claude_env=False: seen.append(group) or 0)
     assert ht.main(["--group", "clarity-captions", "--title", "#60", "--", "true"]) == 0
     assert ht.main(["--group", "Disk", "--title", "trim", "--", "true"]) == 0
     assert seen == ["Seal Speak", "Disk"]
@@ -309,3 +310,123 @@ def test_a_broken_catalog_never_stops_a_helper(monkeypatch):
     monkeypatch.setattr(ht, "launch", lambda group, *a, **k: seen.append(group) or 0)
     assert ht.main(["--group", "clarity-captions", "--title", "#60", "--", "true"]) == 0
     assert seen == ["clarity-captions"]
+
+
+# ── env var stripping (marvin#1209): strip CLAUDE_CODE_* by default, --keep-claude-env to preserve ─────────────
+
+def test_run_helper_strips_claude_env_vars_by_default(monkeypatch, tmp_path):
+    import download_cache
+    import job_events
+    monkeypatch.setattr(download_cache, "cache_dir", lambda: tmp_path / ".cache" / "marvin-downloads")
+    monkeypatch.setattr(job_events, "job_run", lambda *a, **k: mock.MagicMock(__enter__=lambda s: s, __exit__=lambda *a: None))
+    seen_env = []
+    real_subprocess_run = subprocess.run
+    def capture_env(*a, **k):
+        if 'env' in k:
+            seen_env.append(k['env'].copy())
+        return subprocess.CompletedProcess(a, 0)
+    monkeypatch.setattr(subprocess, "run", capture_env)
+    monkeypatch.setenv("CLAUDE_CODE_FOO", "bar")
+    monkeypatch.setenv("CLAUDECODE", "123")
+    monkeypatch.setenv("CLAUDE_EFFORT", "max")
+    monkeypatch.setenv("NORMAL_VAR", "keep")
+    monkeypatch.setenv("HELPER_TAB_QUIET", "1")
+    ht.run_helper("G", "w", ["true"], keep_claude_env=False)
+    assert len(seen_env) == 1
+    assert "CLAUDE_CODE_FOO" not in seen_env[0]
+    assert "CLAUDECODE" not in seen_env[0]
+    assert "CLAUDE_EFFORT" not in seen_env[0]
+    assert seen_env[0].get("NORMAL_VAR") == "keep"
+
+
+def test_run_helper_keeps_claude_env_vars_when_flag_set(monkeypatch, tmp_path):
+    import download_cache
+    import job_events
+    monkeypatch.setattr(download_cache, "cache_dir", lambda: tmp_path / ".cache" / "marvin-downloads")
+    monkeypatch.setattr(job_events, "job_run", lambda *a, **k: mock.MagicMock(__enter__=lambda s: s, __exit__=lambda *a: None))
+    seen_env = []
+    def capture_env(*a, **k):
+        if 'env' in k:
+            seen_env.append(k['env'].copy())
+        return subprocess.CompletedProcess(a, 0)
+    monkeypatch.setattr(subprocess, "run", capture_env)
+    monkeypatch.setenv("CLAUDE_CODE_FOO", "bar")
+    monkeypatch.setenv("CLAUDECODE", "123")
+    monkeypatch.setenv("CLAUDE_EFFORT", "max")
+    monkeypatch.setenv("NORMAL_VAR", "keep")
+    monkeypatch.setenv("HELPER_TAB_QUIET", "1")
+    ht.run_helper("G", "w", ["true"], keep_claude_env=True)
+    assert len(seen_env) == 1
+    assert seen_env[0].get("CLAUDE_CODE_FOO") == "bar"
+    assert seen_env[0].get("CLAUDECODE") == "123"
+    assert seen_env[0].get("CLAUDE_EFFORT") == "max"
+    assert seen_env[0].get("NORMAL_VAR") == "keep"
+
+
+@pytest.mark.requires_tool("zsh")
+def test_wrapper_includes_keep_claude_env_flag_in_the_script(tmp_path):
+    script = ht.wrapper_script(["true"], "G", "w", keep_claude_env=True)
+    assert "--keep-claude-env" in script
+
+
+@pytest.mark.requires_tool("zsh")
+def test_wrapper_does_not_include_flag_when_false(tmp_path):
+    script = ht.wrapper_script(["true"], "G", "w", keep_claude_env=False)
+    assert "--keep-claude-env" not in script
+
+
+def test_memory_ok_includes_keep_claude_env_flag_in_requeue_argv(monkeypatch, tmp_path):
+    import memory_guard
+    seen = []
+    monkeypatch.setattr(memory_guard, "guard",
+                        lambda what, argv, cwd, **k: seen.append(argv) or {"ok": True, "message": ""})
+    monkeypatch.setenv("HELPER_TAB_QUIET", "1")
+    ht.memory_ok("G", "w", ["true"], "/tmp", None, keep_claude_env=True)
+    assert "--keep-claude-env" in seen[0]
+
+
+def test_memory_ok_does_not_include_flag_when_false(monkeypatch, tmp_path):
+    import memory_guard
+    seen = []
+    monkeypatch.setattr(memory_guard, "guard",
+                        lambda what, argv, cwd, **k: seen.append(argv) or {"ok": True, "message": ""})
+    monkeypatch.setenv("HELPER_TAB_QUIET", "1")
+    ht.memory_ok("G", "w", ["true"], "/tmp", None, keep_claude_env=False)
+    assert "--keep-claude-env" not in seen[0]
+
+
+def test_main_accepts_keep_claude_env_flag(monkeypatch):
+    import disk_triggers
+    import memory_guard
+    monkeypatch.setattr(disk_triggers, "preflight", lambda what, **k: {"ok": True, "message": ""})
+    monkeypatch.setattr(memory_guard, "guard", lambda *a, **k: {"ok": True, "queued": False, "message": ""})
+    seen = []
+    monkeypatch.setattr(ht, "_list_panes", lambda: [pane(1, 1, 1)])
+    monkeypatch.setattr(ht.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(a, 0, stdout="9\n"))
+    # Monkeypatch launch to capture the keep_claude_env value
+    original_launch = ht.launch
+    def capture_launch(group, title, command, cwd, on_exit=None, keep_claude_env=False):
+        seen.append(keep_claude_env)
+        return 0
+    monkeypatch.setattr(ht, "launch", capture_launch)
+    monkeypatch.delenv("HELPER_TAB_SKIP_DISK_CHECK", raising=False)
+    ht.main(["--group", "G", "--title", "w", "--keep-claude-env", "--", "true"])
+    assert seen == [True]
+
+
+def test_main_defaults_keep_claude_env_to_false(monkeypatch):
+    import disk_triggers
+    import memory_guard
+    monkeypatch.setattr(disk_triggers, "preflight", lambda what, **k: {"ok": True, "message": ""})
+    monkeypatch.setattr(memory_guard, "guard", lambda *a, **k: {"ok": True, "queued": False, "message": ""})
+    seen = []
+    monkeypatch.setattr(ht, "_list_panes", lambda: [pane(1, 1, 1)])
+    monkeypatch.setattr(ht.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(a, 0, stdout="9\n"))
+    # Monkeypatch launch to capture the keep_claude_env value
+    def capture_launch(group, title, command, cwd, on_exit=None, keep_claude_env=False):
+        seen.append(keep_claude_env)
+        return 0
+    monkeypatch.setattr(ht, "launch", capture_launch)
+    monkeypatch.delenv("HELPER_TAB_SKIP_DISK_CHECK", raising=False)
+    ht.main(["--group", "G", "--title", "w", "--", "true"])
+    assert seen == [False]
