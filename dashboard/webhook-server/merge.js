@@ -701,6 +701,11 @@ function inRepoQueue(key, fn) {
   return run
 }
 
+// #998: any merge or post-merge job queued or running, in any repo (the webhook-restart check waits for none).
+export function repoJobsBusy() {
+  return queueDepth.size > 0
+}
+
 // marvin#231: resolves once every job queued so far for this repo (a merge's post-merge checks and stacked-PR moves)
 // has finished, so the merge queue decides its next step on the repo as those left it.
 export function repoJobsDone(repo) {
