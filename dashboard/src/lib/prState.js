@@ -85,23 +85,19 @@ function describeState(pr, { status = 'idle', errorMessage = null, progress = fa
       `${errorMessage || 'The merge gate rejected it.'} The ticket will be rebuilt and this PR updated.`, 'hidden', 'hidden')
   }
 
-  // marvin#231: approved and in the merge queue on the merge Mac (one queue for both Macs and the phone). It merges by
-  // itself in its turn; the line under the title says where it is or what it waits for. Deny still takes it out.
-  // A merge that just failed here says so (its failed stage on the strip), even while the list still shows it queued.
-  const mq = status === 'error' ? null : pr.mergeQueue
-  if (mq?.state === 'running') {
-    return base('merging', 'working', 'Merging…', 'You can leave this screen; it carries on.', 'hidden', 'hidden')
-  }
-  if (mq?.queued) {
-    return base('in-queue', 'working', 'Approved: in the merge queue', null, 'hidden', 'enabled')
-  }
-
   // What the post-merge rebase found (#225): {state: clean | conflict | tests_failed | error, after, files}.
   const rb = pr.rebase || null
 
-  if (pr.conflicts) {
-    const since = rb?.state === 'conflict' && rb.files?.length ? `Since #${rb.after} merged it conflicts in ${rb.files.join(', ')}. ` : ''
-    return base('conflict', 'blocked', `Conflicts with ${main}`,
+  // PR's own blockers are checked before merge queue state so they're shown first even if queued.
+  const conflicts = pr.conflicts || pr.mergeQueue?.conflict
+  if (conflicts) {
+    let since = ''
+    if (rb?.state === 'conflict' && rb.files?.length) {
+      const files = rb.files
+      const shown = files.slice(0, 3).join(', ') + (files.length > 3 ? ` and ${files.length - 3} more` : '')
+      since = `Since #${rb.after} merged it conflicts in ${shown}. `
+    }
+    return base('conflict', 'blocked', `Held: conflicts with ${main}`,
       `${since}It can't merge as it is. The hourly scan first tries to resolve it automatically (when both sides only added lines); a real conflict sends a pipeline PR's ticket back to be rebuilt on the current ${main}, and flags a hand-made PR for you.`, 'hidden', 'hidden')
   }
 
@@ -140,6 +136,17 @@ function describeState(pr, { status = 'idle', errorMessage = null, progress = fa
     return base('decisions-pending', 'wait', 'Answer the decisions first',
       `${n} decision${n === 1 ? '' : 's'} still open (${dec.pending.join(', ')}). Pick your answers in the Decisions section ` +
         'and submit; Approve becomes available once every required one is answered.', 'disabled', 'enabled')
+  }
+
+  // marvin#231: approved and in the merge queue on the merge Mac (one queue for both Macs and the phone). It merges by
+  // itself in its turn; the line under the title says where it is or what it waits for. Deny still takes it out.
+  // A merge that just failed here says so (its failed stage on the strip), even while the list still shows it queued.
+  const mq = status === 'error' ? null : pr.mergeQueue
+  if (mq?.state === 'running') {
+    return base('merging', 'working', 'Merging…', 'You can leave this screen; it carries on.', 'hidden', 'hidden')
+  }
+  if (mq?.queued) {
+    return base('in-queue', 'working', 'Approved: in the merge queue', null, 'hidden', 'enabled')
   }
 
   if (pr.baseProblem?.parent) {
@@ -208,7 +215,7 @@ const SAID_BY_HEADLINE = {
   'checks-failed': /^checks failing\b/,
   'decisions-pending': /\bDecisions? (?:is|are) waiting for you$/,
   'needs-options': /^asks you to choose without options$/,
-  conflict: /^conflicts with\b/,
+  conflict: /^Held: conflicts with\b/,
   'sent-back': /^sent back for rework$/,
   stacked: /^waits for #\d+ \(it's built on it\)$/,
   'wrong-base': /^targets\b/,

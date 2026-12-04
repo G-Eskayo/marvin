@@ -118,6 +118,43 @@ describe('describePrState: one headline, only the buttons that make sense', () =
     expect(s.kind).toBe('sent-back-now')
     expect(s.approve).toBe('hidden')
   })
+
+  // marvin#1183: conflict blockers are shown before merge queue state, even if queued
+  it('test #1: conflict shows "Held: conflicts" headline', () => {
+    const s = state({ conflicts: true })
+    expect(s.kind).toBe('conflict')
+    expect(s.headline).toBe('Held: conflicts with main')
+  })
+
+  it('test #2: conflict shown even when queued (blocker wins over queue state)', () => {
+    const s = state({ conflicts: true, mergeQueue: { queued: true, state: 'waiting', reason: 'waits for a fix' } })
+    expect(s.kind).toBe('conflict')
+    expect(s.tone).toBe('blocked')
+  })
+
+  it('test #3: conflict with files shows them truncated in detail', () => {
+    const s = state({ conflicts: true, rebase: { state: 'conflict', after: 970, files: ['a.js', 'b.js', 'c.js', 'd.js', 'e.js'] } })
+    expect(s.detail).toMatch(/Since #970 merged it conflicts/)
+    expect(s.detail).toMatch(/a\.js, b\.js, c\.js and 2 more/)
+    expect(s.detail).not.toMatch(/d\.js.*e\.js/)
+  })
+
+  it('test #4: conflict with no rebase details omits the "since" clause', () => {
+    const s = state({ conflicts: true, rebase: { state: 'clean', after: null, files: [] } })
+    expect(s.detail).toMatch(/It can't merge as it is/)
+    expect(s.detail).not.toMatch(/Since/)
+  })
+
+  it('test #8: conflict from mergeQueue.conflict is shown as PR blocker', () => {
+    const s = state({ conflicts: false, mergeQueue: { conflict: true, queued: true, state: 'waiting' } })
+    expect(s.kind).toBe('conflict')
+  })
+
+  it('test #9: conflict resolved once GitHub says it merges cleanly', () => {
+    const s = state({ conflicts: false, rebase: { state: 'clean', after: null, files: [] }, mergeQueue: { queued: true, state: 'waiting' } })
+    expect(s.kind).not.toBe('conflict')
+    expect(s.kind).toBe('in-queue')
+  })
 })
 
 import { clearSentBackLabel } from '../electron/main/mr_review.js'
