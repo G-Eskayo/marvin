@@ -232,6 +232,12 @@ const server = createServer(async (req, res) => {
     return
   }
 
+  // Merges that were interrupted (the webhook restarted) or are running but not yet in liveMerges.
+  if (req.method === 'GET' && req.url === '/inflight') {
+    res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(inflight.read()))
+    return
+  }
+
   if (req.method === 'POST' && req.url === '/merge-host-up') {
     let body = null
     try { body = await readJsonBody(req) } catch { /* the trigger is the request itself */ }

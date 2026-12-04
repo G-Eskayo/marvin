@@ -299,6 +299,7 @@ export function createMergeTracker({ url, repo = null, machineId = null, emit = 
 // The open connection is the push channel: it reaches the dashboard on whichever Mac clicked, and if this process
 // dies mid-merge the connection drops, which the dashboard reads as "interrupted" at once.
 export const NDJSON = 'application/x-ndjson'
+export const APPROVE_KEEPALIVE_MS = 10_000
 export const wantsStream = (accept) => String(accept || '').toLowerCase().includes(NDJSON)
 
 export function approveResponder(res, { streaming }) {
@@ -307,16 +308,36 @@ export function approveResponder(res, { streaming }) {
     res.on?.('error', () => {}) // the reader went away: the merge carries on
   }
   const line = (v) => JSON.stringify(v) + '\n'
+  let keepaliveTimer = null
+  let answered = false
+  const startKeepalive = () => {
+    if (!streaming || keepaliveTimer) return
+    keepaliveTimer = setInterval(() => {
+      if (!res.writableEnded && !res.destroyed) res.write(line({ type: 'ping' }))
+    }, APPROVE_KEEPALIVE_MS)
+    keepaliveTimer.unref?.()
+  }
+  const stopKeepalive = () => {
+    if (keepaliveTimer) { clearInterval(keepaliveTimer); keepaliveTimer = null }
+  }
   return {
     event(ev) {
-      if (streaming && !res.writableEnded && !res.destroyed) res.write(line({ type: 'progress', event: ev }))
+      if (streaming && !res.writableEnded && !res.destroyed) {
+        if (!keepaliveTimer) startKeepalive()
+        res.write(line({ type: 'progress', event: ev }))
+      }
     },
     result(status, body) {
+      stopKeepalive()
+      answered = true
       if (streaming) {
         if (!res.writableEnded) res.end(line({ type: 'result', status, body }))
       } else {
         res.writeHead(status, { 'Content-Type': 'application/json' }).end(JSON.stringify(body))
       }
+    },
+    close() {
+      stopKeepalive()
     }
   }
 }

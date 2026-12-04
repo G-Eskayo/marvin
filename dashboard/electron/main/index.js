@@ -1069,17 +1069,34 @@ function registerMrReviewHandlers() {
     return res.ok ? res.json() : {}
   }
   // marvin#231 follow-up: a card the queue says is merging, with no strip here (the app opened mid-merge, or this Mac
-  // was asleep for its events), reads where that merge is from the merge server once: GET /merge-progress. Run when
-  // the list is built (load, and each refresh trigger), never on a timer; one read per PR at a time.
+  // was asleep for its events), reads where that merge is from the merge server once: GET /merge-progress, then /inflight
+  // for PRs the server is tracking but this Mac hasn't heard from yet. Run when the list is built (load, and each refresh
+  // trigger), never on a timer; one read per PR at a time.
   const catchingUp = new Set()
   function catchUpMerges(list) {
     for (const pr of Array.isArray(list) ? list : []) {
       if (pr?.mergeQueue?.state !== 'running' || catchingUp.has(pr.url)) continue
       if (mergeOps.get(pr.url)?.state === 'merging') continue
       catchingUp.add(pr.url)
-      fetch(`${MR_WEBHOOK_URL.replace(/\/approve$/, '/merge-progress')}?url=${encodeURIComponent(pr.url)}`, { signal: AbortSignal.timeout(3000) })
+      const baseUrl = MR_WEBHOOK_URL.replace(/\/approve$/, '')
+      fetch(`${baseUrl}/merge-progress?url=${encodeURIComponent(pr.url)}`, { signal: AbortSignal.timeout(3000) })
         .then((res) => (res.ok ? res.json() : null))
-        .then((body) => { if (body?.merge?.progress) pushMergeOp(pr.url, mergeOps.adopt(pr.url, body.merge.progress)) })
+        .then(async (body) => {
+          if (body?.merge?.progress) {
+            pushMergeOp(pr.url, mergeOps.adopt(pr.url, body.merge.progress))
+            return
+          }
+          // No progress yet; check /inflight for interrupted or queued merges
+          try {
+            const inflightRes = await fetch(`${baseUrl}/inflight`, { signal: AbortSignal.timeout(3000) })
+            if (inflightRes.ok) {
+              const inflight = await inflightRes.json()
+              if (inflight[pr.url]) {
+                // Found in inflight; this will be adopted once the first event arrives
+              }
+            }
+          } catch { /* the next event or refresh catches it */ }
+        })
         .catch(() => { /* the next event or refresh catches it */ })
         .finally(() => catchingUp.delete(pr.url))
     }

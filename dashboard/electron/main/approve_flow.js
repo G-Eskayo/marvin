@@ -43,6 +43,8 @@ export function createApproveFlow({ mergeOps, ledger, machines, send, push = () 
     ledger.record(url, { number, head })
     const onEvent = (event) => push(url, mergeOps.event(url, event))
     const onSwitch = (notice) => push(url, mergeOps.notice(url, notice))
+    const onProgress = (progress) => push(url, mergeOps.adopt(url, progress))
+    const onLostContact = () => push(url, mergeOps.notice(url, 'Lost contact… checking…'))
 
     // A machine answered: merged or sent back (or its webhook went away mid-merge).
     const answered = ({ result, machine, note = null }) => {
@@ -91,13 +93,13 @@ export function createApproveFlow({ mergeOps, ledger, machines, send, push = () 
 
     let outcome
     try {
-      outcome = await approveOnAnyMachine(url, targets, { send: (prUrl, target) => send(prUrl, target, { onEvent }), onSwitch })
+      outcome = await approveOnAnyMachine(url, targets, { send: (prUrl, target) => send(prUrl, target, { onEvent, onProgress, onLostContact }), onSwitch })
     } catch (err) {
       const busy = err?.machine
       const later = busy && !pin && ready && forget ? targets.slice(targets.indexOf(busy) + 1) : []
       if (err?.payload?.code === 'MEMORY_PRESSURE' && err.payload.action === 'retry' && later.length) {
         try {
-          outcome = await backupForMemory(url, busy, later, { ready, forget, send: (prUrl, m) => send(prUrl, m.url, { onEvent }), onSwitch })
+          outcome = await backupForMemory(url, busy, later, { ready, forget, send: (prUrl, m) => send(prUrl, m.url, { onEvent, onProgress, onLostContact }), onSwitch })
         } catch (err2) {
           return refused(err2)
         }

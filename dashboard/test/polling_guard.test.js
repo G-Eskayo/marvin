@@ -44,8 +44,10 @@ export const ALLOWLIST = {
   // Servers.
   'webhook-server/gh_watch.js': { interval: [2, 'THE change-detector (one ETag request per repo per ~20 s, 304 is free) and the check watch beside it (#557)'] },
   'webhook-server/index.js': { interval: [3, `starts the one gh_watch change-detector tick, (marvin#231) ${CHECK_WATCH} for queued PRs only: nothing queued, no requests, and (marvin#954, primary only) ${CHECK_WATCH} over the box feed's pending PRs`] },
+  'webhook-server/merge_progress.js': { interval: [2, 'keepalive ping on the approve stream: startKeepalive creates one setInterval (line 315), called from event() (line 326); downstream uses to detect dead sockets mid-merge, cleared on result/close'] },
   'webhook-server/failure.js': { 'timeout-loop': [1, 'withRetry: bounded exponential backoff on a failed call, not a poll for change'] },
   'webhook-server/merge.js': { 'timeout-loop': [1, 'mergeableNow: GitHub computes mergeable lazily with no event; bounded 6 x 5 s'] },
+  'electron/main/approve_stream.js': { 'timeout-loop': [1, 'dead-socket watchdog: bounded wait for a webhook answer to confirm a merge was sent, gates the follow-up poll (marvin#766 workaround)'] },
   'mobile-backend/dashboard_gh_api.js': { interval: [1, `starts ${CHECK_WATCH}`] },
   'mobile-backend/pending_actions.js': { 'timeout-loop': [1, 'waits on its own local store for an approval, bounded by the hook timeout; no network'] }
 }

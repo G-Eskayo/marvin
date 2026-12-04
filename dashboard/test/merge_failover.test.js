@@ -38,14 +38,26 @@ async function closedPortUrl() {
   return `http://127.0.0.1:${port}/approve`
 }
 const merging = (calls, body = { merged: true, reengaged: false, reason: null }) => (req, res, raw) => {
-  calls.push(JSON.parse(raw).pr_url)
-  const reply = approveResponder(res, { streaming: true })
-  reply.event({ id: 'x', seq: 1, stage: 'queued', state: 'running', at: 1 })
-  reply.result(200, body)
+  if (req.method === 'GET' && req.url.startsWith('/merge-progress')) {
+    res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ merge: null }))
+    return
+  }
+  if (req.method === 'GET' && req.url === '/inflight') {
+    res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({}))
+    return
+  }
+  if (req.method === 'POST') {
+    if (raw) calls.push(JSON.parse(raw).pr_url)
+    const reply = approveResponder(res, { streaming: true })
+    reply.event({ id: 'x', seq: 1, stage: 'queued', state: 'running', at: 1 })
+    reply.result(200, body)
+  } else {
+    res.writeHead(400, { 'Content-Type': 'application/json' }).end(JSON.stringify({ error: 'invalid request' }))
+  }
 }
 const MINI = (url) => ({ id: 'mac-mini-1', label: 'Mac mini', url, here: false })
 const BOOK = (url) => ({ id: 'macbook-pro-1', label: 'MacBook Pro', url, here: true })
-const send = (prUrl, url) => approveMrStream(prUrl, url, { connectTimeoutMs: 300 })
+const send = (prUrl, url) => approveMrStream(prUrl, url, { connectTimeoutMs: 300, deadSocketMs: 100, followPollMs: 50, followProbeTimeoutMs: 100, followMaxMs: 500 })
 
 describe('approveMrStream: telling "could not reach it" from "it answered"', () => {
   it('a refused connection (webhook stopped) is marked unreachable: nothing was sent', async () => {
@@ -77,7 +89,7 @@ describe('approveMrStream: telling "could not reach it" from "it answered"', () 
 
   it('a webhook that accepted the request and then went away is interrupted, not unreachable (it may be merging)', async () => {
     const url = await serve((req, res) => { approveResponder(res, { streaming: true }).event({ id: 'x', seq: 1, stage: 'queued', state: 'running', at: 1 }); setTimeout(() => res.socket.destroy(), 10) })
-    const r = await approveMrStream(PR, url, { connectTimeoutMs: 300 })
+    const r = await approveMrStream(PR, url, { connectTimeoutMs: 300, deadSocketMs: 100, followPollMs: 50, followProbeTimeoutMs: 100, followMaxMs: 500 })
     expect(r.interrupted).toBe(true)
   })
 })
@@ -294,16 +306,28 @@ describe('acceptance: the Mini returning mid-merge does not merge twice', () => 
     const miniCalls = [], bookCalls = []
     let finishLocal
     const book = await serve((req, res, raw) => {
-      bookCalls.push(JSON.parse(raw).pr_url)
-      const reply = approveResponder(res, { streaming: true })
-      reply.event({ id: 'b', seq: 1, stage: 'tests', state: 'running', at: 1 })
-      finishLocal = () => reply.result(200, { merged: true })
+      if (req.method === 'GET' && req.url.startsWith('/merge-progress')) {
+        res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ merge: null }))
+        return
+      }
+      if (req.method === 'GET' && req.url === '/inflight') {
+        res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({}))
+        return
+      }
+      if (req.method === 'POST') {
+        if (raw) bookCalls.push(JSON.parse(raw).pr_url)
+        const reply = approveResponder(res, { streaming: true })
+        reply.event({ id: 'b', seq: 1, stage: 'tests', state: 'running', at: 1 })
+        finishLocal = () => reply.result(200, { merged: true })
+      } else {
+        res.writeHead(400, { 'Content-Type': 'application/json' }).end(JSON.stringify({ error: 'invalid request' }))
+      }
     })
     const mini = await serve(merging(miniCalls))
     const ops = createMergeOps()
     let machines = [MINI(await closedPortUrl()), BOOK(book)]
     // The real flow the IPC handler and the retry both use.
-    const approve = createApproveFlow({ mergeOps: ops, ledger, machines: () => machines, send: (u, url, o) => approveMrStream(u, url, { ...o, connectTimeoutMs: 300 }) })
+    const approve = createApproveFlow({ mergeOps: ops, ledger, machines: () => machines, send: (u, url, o) => approveMrStream(u, url, { ...o, connectTimeoutMs: 300, deadSocketMs: 100, followPollMs: 50, followProbeTimeoutMs: 100, followMaxMs: 500 }) })
     const click = approve(PR, { number: 900 })
     while (!finishLocal) await new Promise((r) => setTimeout(r, 5))
     // The Mini is back: its startup announcement fires a retry pass. The click is mid-merge on the MacBook.
@@ -377,7 +401,7 @@ describe('createApproveFlow: one approval from click to outcome', () => {
 
   it('end to end: both down, queued; the MacBook webhook comes back, its trigger merges it without a click', async () => {
     let machines = [MINI(await closedPortUrl()), BOOK(await closedPortUrl())]
-    const approve = createApproveFlow({ mergeOps: ops, ledger, machines: () => machines, send: (u, url, o) => approveMrStream(u, url, { ...o, connectTimeoutMs: 300 }) })
+    const approve = createApproveFlow({ mergeOps: ops, ledger, machines: () => machines, send: (u, url, o) => approveMrStream(u, url, { ...o, connectTimeoutMs: 300, deadSocketMs: 100, followPollMs: 50, followProbeTimeoutMs: 100, followMaxMs: 500 }) })
     expect((await approve(PR)).queued).toBe(true)
     const calls = []
     machines = [machines[0], BOOK(await serve(merging(calls)))]
@@ -398,9 +422,21 @@ describe('interrupted merges are retried by themselves (owner decision on #766),
   const flowOn = (get) => createApproveFlow({ mergeOps: ops, ledger, machines: get, send: (u, url, o) => approveMrStream(u, url, { ...o, connectTimeoutMs: 300 }) })
   // A webhook that takes the request, says it started, then goes away (restarted, crashed, slept).
   const dropping = (calls) => (req, res, raw) => {
-    calls.push(JSON.parse(raw).pr_url)
-    approveResponder(res, { streaming: true }).event({ id: 'x', seq: 1, stage: 'tests', state: 'running', at: 1 })
-    setTimeout(() => res.socket.destroy(), 10)
+    if (req.method === 'GET' && req.url.startsWith('/merge-progress')) {
+      res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ merge: null }))
+      return
+    }
+    if (req.method === 'GET' && req.url === '/inflight') {
+      res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({}))
+      return
+    }
+    if (req.method === 'POST') {
+      if (raw) calls.push(JSON.parse(raw).pr_url)
+      approveResponder(res, { streaming: true }).event({ id: 'x', seq: 1, stage: 'tests', state: 'running', at: 1 })
+      setTimeout(() => res.socket.destroy(), 10)
+    } else {
+      res.writeHead(400, { 'Content-Type': 'application/json' }).end(JSON.stringify({ error: 'invalid request' }))
+    }
   }
   const retryWith = (approve, viewPr = async () => ({ state: 'OPEN' })) => createApprovalRetry({ ledger, viewPr, approve: (url, opts) => approve(url, opts) })
 
@@ -494,13 +530,25 @@ describe('interrupted merges are retried by themselves (owner decision on #766),
     const gateRuns = []
     let finish
     const mini = await serve((req, res, raw) => {
-      const url = JSON.parse(raw).pr_url
-      const reply = approveResponder(res, { streaming: true })
-      if (!latch.take(url)) { reply.result(409, alreadyMergingBody('mac-mini-1')); return }
-      gateRuns.push(url)
-      reply.event({ id: 'm', seq: 1, stage: 'tests', state: 'running', at: 1 })
-      setTimeout(() => res.socket.destroy(), 10) // the dashboard loses the stream; the merge goes on
-      finish = () => latch.release(url)
+      if (req.method === 'GET' && req.url.startsWith('/merge-progress')) {
+        res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ merge: null }))
+        return
+      }
+      if (req.method === 'GET' && req.url === '/inflight') {
+        res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({}))
+        return
+      }
+      if (req.method === 'POST') {
+        const url = raw ? JSON.parse(raw).pr_url : null
+        const reply = approveResponder(res, { streaming: true })
+        if (!url || !latch.take(url)) { reply.result(409, alreadyMergingBody('mac-mini-1')); return }
+        gateRuns.push(url)
+        reply.event({ id: 'm', seq: 1, stage: 'tests', state: 'running', at: 1 })
+        setTimeout(() => res.socket.destroy(), 10) // the dashboard loses the stream; the merge goes on
+        finish = () => latch.release(url)
+      } else {
+        res.writeHead(400, { 'Content-Type': 'application/json' }).end(JSON.stringify({ error: 'invalid request' }))
+      }
     })
     const approve = flowOn(() => [MINI(mini)])
     expect((await approve(PR)).interrupted).toBe(true)
