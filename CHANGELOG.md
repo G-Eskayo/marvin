@@ -1,5 +1,7 @@
 # Changelog
 
+- GitHub calls, part 2: ETag conditional reads for repeated issue and PR lists ([#1554](https://github.com/G-Eskayo/marvin/pull/1554))
+
 - Build temp and caches live on MARVIN-Cold, not the Mini's SSD ([#1545](https://github.com/G-Eskayo/marvin/pull/1545))
 
 - Note zoom-out's manual-only invocation in CLAUDE.md's routing table, matching its own `disable-model-invocation`… ([#1540](https://github.com/G-Eskayo/marvin/pull/1540))
