@@ -21,7 +21,6 @@ import { prTicketRefs } from '../electron/main/ticket_refs.js'
 // said before what it waits for, since they need doing whatever merges first. Cost: O(P + Q log Q) for P open PRs and
 // Q queued ones.
 
-export const FIX_TITLE = /\bmain\s+(?:is\s+)?red\b/i
 const CLOSES_RE = /\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s+(?:([\w.-]+\/[\w.-]+))?#(\d+)/gi
 
 const labelNames = (item) => (item?.labels || []).map((l) => (typeof l === 'string' ? l : l?.name)).filter(Boolean)
@@ -37,10 +36,10 @@ export function closesRefs(body, repo = null) {
   return out
 }
 
-// A ticket saying main is red: CI's own (label main-red, lib/main_red.py), or a hand-filed bug+p0 titled "Main red".
+// A ticket saying main is red: CI's own (label main-red, lib/main_red.py), or a person's hand-filed ticket — also marked by the main-red label, never by wording.
 export function isRedTicket(issue) {
   const l = new Set(labelNames(issue))
-  return l.has('main-red') || (l.has('bug') && l.has('priority:p0') && FIX_TITLE.test(issue?.title || ''))
+  return l.has('main-red')
 }
 // A PR closing one of these may go while main is red: a main-red ticket, or an incident.
 export function isFixTicket(issue) {
