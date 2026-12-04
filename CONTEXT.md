@@ -2,6 +2,14 @@
 
 Domain terms only. No implementation details — see `docs/adr/` for decisions and rationale.
 
+## Code organization
+
+- **Pack** (static, code-import boundary): a category for runnable scripts, enforcing acyclic layering across the codebase. 
+  Six packs exist in hierarchy: `core` (foundation), `pipeline`, `fleet`, `website`, `research`, `career` (topmost).
+  Lower packs cannot import higher packs; within a pack, any import is allowed. Each command declares its pack in a 
+  leading `# marvin:` comment block. Static, resolved at catalog build time, never at runtime — distinct from 
+  **Add-on** (ADR 0071/0072), which is a runtime feature-gate. See `docs/agents/command-catalog.md`.
+
 ## Session continuity (in design, 2026-07-12)
 
 - **Session bridge**: every Claude Code session's transcript includes a `bridge-session` entry
