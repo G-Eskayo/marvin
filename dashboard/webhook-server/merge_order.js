@@ -104,6 +104,7 @@ export function enrichForOrder(prs, { repo = null, issues = [], unbuilt = new Se
       decisionsUnbuilt: unbuilt.has(p.url) && !answersAsBuilt(p.body || ''),
       conflict,
       conflictAfter: rbConflict && Number.isFinite(rb.after) ? rb.after : null,
+      conflictFiles: rbConflict ? (rb.files || []) : [],
       repairFailed: !!p.headRefOid && repairFailed?.[`${r}#${p.number}`] === p.headRefOid,
       gateCovers: covers
     }
@@ -174,7 +175,8 @@ function ownReason(pr, base) {
   if (ci.state === 'failing') return { reason: `checks failing: ${ci.failing.join(', ')}` }
   if (pr.conflict) {
     const after = pr.conflictAfter ? ` after #${pr.conflictAfter}` : ''
-    return { reason: `conflicts with ${base}${after} · ${pr.repairFailed ? 'needs a rebuild' : 'MARVIN is fixing it'}`, conflict: true }
+    const files = pr.conflictFiles?.length ? ` ${pr.conflictFiles.slice(0, 3).join(', ')}${pr.conflictFiles.length > 3 ? ` and ${pr.conflictFiles.length - 3} more` : ''}` : ''
+    return { reason: `Held: conflicts with ${base}${after}${files} · ${pr.repairFailed ? 'needs a rebuild' : 'MARVIN is fixing it'}`, conflict: true }
   }
   if (pr.sentBack) return { reason: 'sent back for rework' }
   return null
