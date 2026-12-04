@@ -3,7 +3,7 @@
 // (ADR 0063): only loopback and Tailscale addresses, only GET, only four named files, no traversal, no oversized body,
 // nothing but the file's JSON in the reply.
 import { describe, it, expect } from 'vitest'
-import { mkdtempSync, writeFileSync } from 'fs'
+import { mkdtempSync, writeFileSync, unlinkSync, existsSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
 import { copyRoute, COPY_NAMES } from '../webhook-server/copy_route.js'
@@ -69,5 +69,32 @@ describe('GET /copy/<name>', () => {
   it('leaves every other URL to the other routes', () => {
     expect(call({ url: '/approve' }).handled).toBe(false)
     expect(call({ url: '/copycat' }).handled).toBe(false)
+  })
+
+  // A1: serves github-feed to Tailscale peers
+  it('A1: serves github-feed to Tailscale peers', () => {
+    const feedData = { version: 1, host: 'mac-mini-1', alive_at: Date.now(), repos: {} }
+    writeFileSync(paths['github-feed'], JSON.stringify(feedData))
+    const r = call({ url: '/copy/github-feed' })
+    expect(r.handled).toBe(true)
+    expect(r.status).toBe(200)
+    expect(JSON.parse(r.body)).toEqual(feedData)
+  })
+
+  // A2: refuses github-feed from non-Tailscale addresses
+  it('A2: refuses github-feed from non-Tailscale addresses', () => {
+    const feedData = { version: 1, host: 'mac-mini-1', repos: {} }
+    writeFileSync(paths['github-feed'], JSON.stringify(feedData))
+    const r = call({ url: '/copy/github-feed', ip: '192.168.1.5' })
+    expect(r.status).toBe(403)
+    expect(r.body).not.toContain('mac-mini-1')
+  })
+
+  // A3: handles missing github-feed gracefully
+  it('A3: handles missing github-feed gracefully', () => {
+    if (existsSync(paths['github-feed'])) {
+      unlinkSync(paths['github-feed'])
+    }
+    expect(call({ url: '/copy/github-feed' }).status).toBe(404)
   })
 })

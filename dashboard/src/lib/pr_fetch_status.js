@@ -27,6 +27,11 @@ function miniBanner(source, errors) {
 
 export function prFetchBanner({ errors = [], projects = 0, lastGoodAt = null, source = null } = {}, now = Date.now()) {
   if (source?.from === 'mini') return miniBanner(source, errors)
+  if (source?.from === 'peer') {
+    const tone = errors.length || !source.fallback ? 'amber' : 'info'
+    const text = source.fallback ? `Showing PRs from the other Mac, ${ago(now - (lastGoodAt || now))}.` : `The other Mac's GitHub copy is unavailable; showing older list from here.`
+    return { tone, text }
+  }
   if (!errors.length) return null
   const causes = [...new Set(errors.map((e) => plainCause(e.message)))].join('; ')
   const all = projects > 0 && errors.length >= projects

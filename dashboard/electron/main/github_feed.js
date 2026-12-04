@@ -52,6 +52,18 @@ export function readNetworkRegistry(path = join(homedir(), '.claude', 'marvin-ne
 
 const isObj = (v) => v && typeof v === 'object' && !Array.isArray(v)
 
+// Extract entry data from feed, validating shape. Throws FeedError if invalid.
+// context: 'mini' | 'peer' - affects error message wording
+function parseFeedEntry(feed, repo, kind, context = 'mini') {
+  if (!isObj(feed) || !isObj(feed.repos)) throw new FeedError('Feed shape is unreadable.')
+  const e = feed.repos[repo]?.[kind]
+  if (!isObj(e) || e.value == null) {
+    const msg = context === 'mini' ? `${repo} isn't in the Mini's GitHub feed yet.` : `${repo} isn't in the feed yet.`
+    throw new FeedError(msg)
+  }
+  return e
+}
+
 // The feed, or why there is none. `copiedAt` is the copy's mtime on this machine's clock. Never throws.
 export function readFeed(path = FEED_PATH, { read = (p) => readFileSync(p, 'utf-8'), mtime = (p) => statSync(p).mtimeMs } = {}) {
   let text
@@ -124,9 +136,7 @@ export function createFeedSource({ path = FEED_PATH, now = Date.now, read, mtime
   const entry = (repo, kind) => {
     const got = current()
     if (!got.feed) throw new FeedError(feedStatus(got, now()).text)
-    const e = got.feed.repos[repo]?.[kind]
-    if (!isObj(e) || e.value == null) throw new FeedError(`${repo} isn't in the Mini's GitHub feed yet.`)
-    return e
+    return parseFeedEntry(got.feed, repo, kind, 'mini')
   }
   return {
     // `gh pr list --json ...` as the Mini read it; the light form is the same list cut to number, title, url.
@@ -146,6 +156,36 @@ export function createFeedSource({ path = FEED_PATH, now = Date.now, read, mtime
       return Number.isFinite(at) ? at : null
     },
     status: () => feedStatus(current(), now())
+  }
+}
+
+// A non-hub node's feed source: reads from the producer's copy via peer fetch. Same shape as createFeedSource.
+export function createPeerFeedSource({ peerCopies, now = Date.now, toleranceS = 300 } = {}) {
+  let lastStatus = null
+  return {
+    async openPrs(repo, { light = false } = {}) {
+      const stamped = await peerCopies.read('github-feed', FEED_PATH, { defaultToleranceS: toleranceS })
+      if (!stamped.data) throw new FeedError(`GitHub feed not available from peer: ${stamped.from === 'local' ? 'local copy is stale' : 'peer unreachable'}.`)
+      const e = parseFeedEntry(stamped.data, repo, 'prs', 'peer')
+      if (!Array.isArray(e.value)) throw new FeedError(`${repo}'s PR list is unreadable.`)
+      return light ? e.value.map((p) => Object.fromEntries(LIGHT.map((f) => [f, p?.[f]]))) : e.value
+    },
+    async board(repo) {
+      const stamped = await peerCopies.read('github-feed', FEED_PATH, { defaultToleranceS: toleranceS })
+      if (!stamped.data) throw new FeedError(`GitHub feed not available from peer: ${stamped.from === 'local' ? 'local copy is stale' : 'peer unreachable'}.`)
+      const v = parseFeedEntry(stamped.data, repo, 'board', 'peer').value
+      if (!isObj(v) || !Array.isArray(v.issues) || !Array.isArray(v.prs)) throw new FeedError(`${repo}'s board is unreadable.`)
+      return { issues: v.issues, prs: v.prs, holdComments: isObj(v.holdComments) ? v.holdComments : {} }
+    },
+    async readAt(repo, kind = 'prs') {
+      const stamped = await peerCopies.read('github-feed', FEED_PATH, { defaultToleranceS: toleranceS })
+      const at = stamped.data?.repos?.[repo]?.[kind]?.at
+      return Number.isFinite(at) ? at : null
+    },
+    status() {
+      return lastStatus || { from: 'peer', state: 'unknown', ageMs: null, text: 'Peer feed status not yet fetched.' }
+    },
+    _setStatus(s) { lastStatus = s }
   }
 }
 

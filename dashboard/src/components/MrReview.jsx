@@ -24,6 +24,7 @@ const MR_LIST_REFRESH_MS = 120000
 // collapsed (the owner's "collapse" answer on #767).
 const COLLAPSED_KEY = 'mr-groups-collapsed'
 const COLLAPSE_RULE = { rule: 'quiet' }
+const OPEN_PRS_KEY = 'mr-open-prs'
 const projectIdOfCard = (pr, projects) => projectOfPr(pr, projects).id
 
 function EmptyState() {
@@ -665,7 +666,7 @@ export function CorrectionNotice({ notice, onDismiss = null }) {
 
 function OpenPrs({ nav, onOpenDocs, onOpenBoard, onOpenTicket, onCount }) {
   const [fetchStatus, setFetchStatus] = useState(null)
-  const [prs, setPrs] = useState(null)
+  const [prs, setPrs] = useState(() => readSaved(window.localStorage, OPEN_PRS_KEY)?.value || null)
   const [error, setError] = useState(null)
   const [selected, setSelected] = useState(null)
   const [parity, setParity] = useState(null)
@@ -691,6 +692,7 @@ function OpenPrs({ nav, onOpenDocs, onOpenBoard, onOpenTicket, onCount }) {
       .list()
       .then((list) => {
         setPrs(list)
+        writeSaved(window.localStorage, OPEN_PRS_KEY, list)
         // An open detail view follows the list (a correction, finished checks); a PR gone from it keeps its last view.
         setSelected((cur) => (cur ? list.find((p) => p.key === cur.key) || cur : cur))
         onCount?.(list.length)

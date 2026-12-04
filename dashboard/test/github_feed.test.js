@@ -216,3 +216,127 @@ describe('box cards say why there is no Approve', () => {
     expect(src).toMatch(/if \(!fixturePrs && !pullOnly\) listOpenPrs\(\)\.then\(\(prs\) => stackRetarget\.check\(prs\)\)/)
   })
 })
+
+describe('createPeerFeedSource: a non-hub machine reads from peer copy', () => {
+  const now = 1_800_000_000_000
+
+  // B4: creates peer feed source that reads from peerCopies
+  it('B4: creates peer feed source that reads from peerCopies', async () => {
+    const { createPeerFeedSource } = await import('../electron/main/github_feed.js')
+    const peerCopies = {
+      read: async (name, path, opts) => ({
+        data: goodFeed(now),
+        from: 'producer',
+        ageS: 120
+      })
+    }
+    const src = createPeerFeedSource({ peerCopies, now: () => now })
+    expect(await src.openPrs(REPO)).toHaveLength(2)
+    const light = await src.openPrs(REPO, { light: true })
+    expect(light[0]).toEqual({ number: 1, title: 'PR 1', url: `https://github.com/${REPO}/pull/1` })
+  })
+
+  // B5: handles missing peer data with error
+  it('B5: handles missing peer data with error', async () => {
+    const { createPeerFeedSource } = await import('../electron/main/github_feed.js')
+    const peerCopies = {
+      read: async () => ({ data: null, from: 'local' })
+    }
+    const src = createPeerFeedSource({ peerCopies, now: () => now })
+    await expect(src.openPrs(REPO)).rejects.toThrow(FeedError)
+  })
+
+  // B6: board() reads from peer copy
+  it('B6: board() reads from peer copy', async () => {
+    const { createPeerFeedSource } = await import('../electron/main/github_feed.js')
+    const peerCopies = {
+      read: async () => ({ data: goodFeed(now), from: 'producer' })
+    }
+    const src = createPeerFeedSource({ peerCopies, now: () => now })
+    const board = await src.board(REPO)
+    expect(board.issues).toEqual([{ number: 5 }])
+    expect(board.prs).toEqual([])
+  })
+
+  // B7: readAt() returns timestamp from peer data
+  it('B7: readAt() returns timestamp from peer data', async () => {
+    const { createPeerFeedSource } = await import('../electron/main/github_feed.js')
+    const peerCopies = {
+      read: async () => ({ data: goodFeed(now), from: 'producer' })
+    }
+    const src = createPeerFeedSource({ peerCopies, now: () => now })
+    expect(await src.readAt(REPO)).toBe(now - 30 * MIN)
+  })
+
+  // B8: status() returns peer status
+  it('B8: status() returns peer status', async () => {
+    const { createPeerFeedSource } = await import('../electron/main/github_feed.js')
+    const peerCopies = { read: async () => ({ data: goodFeed(now) }) }
+    const src = createPeerFeedSource({ peerCopies, now: () => now })
+    const status = src.status()
+    expect(status.from).toBe('peer')
+  })
+
+  // B9: parseFeedEntry helper validates feed shape
+  it('B9: validates peer feed entry shape', async () => {
+    const { createPeerFeedSource } = await import('../electron/main/github_feed.js')
+    const badFeed = { version: 1, repos: { [REPO]: { prs: { value: 'not an array' } } } }
+    const peerCopies = { read: async () => ({ data: badFeed }) }
+    const src = createPeerFeedSource({ peerCopies })
+    await expect(src.openPrs(REPO)).rejects.toThrow(FeedError)
+  })
+
+  // C10: peer feed respects toleranceS parameter
+  it('C10: peer feed respects toleranceS parameter', async () => {
+    const { createPeerFeedSource } = await import('../electron/main/github_feed.js')
+    const peerCopies = {
+      read: async (name, path, opts) => {
+        expect(opts.defaultToleranceS).toBe(600)
+        return { data: goodFeed(now), from: 'producer' }
+      }
+    }
+    const src = createPeerFeedSource({ peerCopies, now: () => now, toleranceS: 600 })
+    await expect(src.openPrs(REPO)).resolves.toBeDefined()
+  })
+
+  // C11: readAt returns timestamp from peer data for timestamp accuracy
+  it('C11: readAt returns correct peer timestamp for data age calculation', async () => {
+    const { createPeerFeedSource } = await import('../electron/main/github_feed.js')
+    const peerCopies = {
+      read: async () => ({ data: goodFeed(now), from: 'producer' })
+    }
+    const src = createPeerFeedSource({ peerCopies, now: () => now })
+    const timestamp = await src.readAt(REPO)
+    expect(timestamp).toBe(now - 30 * MIN)
+    expect(timestamp).toBeGreaterThan(0)
+  })
+
+  // C12: status returns proper peer state
+  it('C12: status returns proper peer state with ageMs', async () => {
+    const { createPeerFeedSource } = await import('../electron/main/github_feed.js')
+    const peerCopies = {
+      read: async () => ({ data: goodFeed(now), from: 'producer', ageS: 120 })
+    }
+    const src = createPeerFeedSource({ peerCopies, now: () => now })
+    await src.openPrs(REPO)
+    const status = src.status()
+    expect(status.from).toBe('peer')
+    expect(status.state).toMatch(/^(unknown|fresh|stale)$/)
+  })
+
+  // C13: handles peer data missing or unreachable
+  it('C13: handles peer unreachable with proper FeedError', async () => {
+    const { createPeerFeedSource } = await import('../electron/main/github_feed.js')
+    const peerCopies = {
+      read: async () => ({ data: null, from: 'local', problem: 'stale' })
+    }
+    const src = createPeerFeedSource({ peerCopies, now: () => now })
+    try {
+      await src.openPrs(REPO)
+      expect.fail('should throw FeedError')
+    } catch (e) {
+      expect(e.name).toBe('FeedError')
+      expect(e.fromFeed).toBe(true)
+    }
+  })
+})

@@ -173,10 +173,10 @@ import { allowedRoots } from './show.js'
 import { createBoundsStore } from './show_bounds.js'
 import { readFileForView, fileFromBuffer } from './outbox.js'
 import { resolveLocalClone } from './docs_local.js'
-import { resolveServiceDefaults, resolveDeviceId, peerHosts, primaryDeviceId } from './device_identity.js'
+import { resolveServiceDefaults, resolveDeviceId, peerHosts, primaryDeviceId, isPrimaryHost } from './device_identity.js'
 import { createHelpersReader } from './chat_helpers.js'
 import { createChatsReader, createChatSender } from './chat_tabs.js'
-import { isPullOnlyNode, createFeedSource, feedOnlyGh, readNetworkRegistry, assertActsHere as assertPullOnlyActs, canMergeHere, withReadOnlyReason } from './github_feed.js'
+import { isPullOnlyNode, createFeedSource, createPeerFeedSource, feedOnlyGh, readNetworkRegistry, assertActsHere as assertPullOnlyActs, canMergeHere, withReadOnlyReason } from './github_feed.js'
 import { createAccounts } from './accounts.js'
 import { createAlerts } from './alerts.js'
 import { createLoops } from './loops.js'
@@ -197,7 +197,10 @@ const loopsView = createLoops({ execFile: execFileAsync, renew: (account) => acc
 // so nothing on it can end in gh's login prompt. Decided once at startup: the registry changes rarely and a rebuild
 // relaunches the app.
 const pullOnly = isPullOnlyNode({ deviceId: resolveDeviceId(), registry: readNetworkRegistry() })
+const isHub = isPrimaryHost()
 const githubFeed = pullOnly ? createFeedSource() : null
+// A non-hub, non-pull-only machine shows the hub's peer copy when it can't reach GitHub (marvin#1223).
+const peerFeed = (!isHub && !pullOnly) ? createPeerFeedSource({ peerCopies, toleranceS: 300 }) : null
 // Every `gh` this process runs, as its stdout.
 const ghOut = pullOnly ? feedOnlyGh : async (args, opts) => (await execFileAsync('gh', args, opts)).stdout
 
@@ -252,6 +255,7 @@ function githubChanged(source) {
 // A full listing also answers a light one. `fresh` (a merge) re-reads every repo.
 async function fetchOpenPrs(light, fresh = false) {
   if (githubFeed) return fetchOpenPrsFromMini(light)
+  if (peerFeed) return fetchOpenPrsFromPeer(light, fresh)
   const perRepo = (repo) => {
     const full = () => githubState.get('prs', repo, () => ghListOpenPrs(false)(repo), { fresh })
     if (!light) return full()
@@ -299,6 +303,54 @@ async function fetchOpenPrsFromMini(light) {
   prFetch = { errors: listed.errors, projects: repos.length, lastGoodAt: ok ? Date.now() : prFetch.lastGoodAt, source }
   return listed.prs.map((p) => ({ ...p, checkedAt: p.listedAt || null }))
 }
+// A non-hub machine shows the hub's peer copy when it can't reach GitHub; falls back to direct reads.
+async function fetchOpenPrsFromPeer(light, fresh = false) {
+  const repos = readRegistry().map((b) => b.repo)
+  // Track which repos came from peer vs which fell back to direct reads
+  const repoSources = new Map()
+  const perRepo = async (repo) => {
+    try {
+      repoSources.set(repo, { from: 'peer' })
+      return await peerFeed.openPrs(repo, { light })
+    } catch (err) {
+      repoSources.set(repo, { from: 'direct', fallback: true })
+      const full = () => githubState.get('prs', repo, () => ghListOpenPrs(false)(repo), { fresh })
+      if (!light) return full()
+      return githubState.get('prs-light', repo, () => ghListOpenPrs(true)(repo), { fresh })
+    }
+  }
+  const listed = await listOpenPrsAcrossRepos(repos, perRepo, { listedAt: (repo) => {
+    const src = repoSources.get(repo)
+    // For repos served from peer, use peer's timestamp; for direct reads, use githubState
+    if (src?.from === 'peer') {
+      return peerFeed.readAt(repo)
+    }
+    return githubState.fetchedAt(light ? 'prs-light' : 'prs', repo)
+  } })
+  const errors = listed.errors
+  const open = new Set(listed.prs.map((p) => p.url))
+  const failed = new Set(errors.map((e) => e.repo))
+  const gone = mergeOps.mergingUrls().filter((u) => !open.has(u) && !failed.has(repoFromPrUrl(u)))
+  if (gone.length) checkMergedElsewhere(null, new Set(gone))
+  const prs = listed.prs.map((p) => {
+    const probed = p.headRefOid ? checkWatch?.watcher.checkedAt(p.repo, p.headRefOid) : null
+    return { ...p, checkedAt: Math.max(p.listedAt || 0, probed || 0) || null }
+  })
+  for (const e of errors) {
+    console.error(`[mr] could not list PRs for ${e.repo}: ${e.message}`)
+    appendError({ source: 'dashboard:mr:list', message: `could not list PRs for ${e.repo}`, raw: e.message })
+  }
+  const stale = githubState.failing(light ? 'prs-light' : 'prs').filter((f) => !errors.some((e) => e.repo === f.repo))
+  const all = [...errors.map((e) => ({ repo: e.repo, message: e.message })), ...stale]
+  // `fallback: true` means "showing PRs from the other Mac" (peer feed, no fallback);
+  // `fallback: false` means "fell back to local direct reads"
+  // If any repo used fallback, the whole result is fallback=false
+  const anyFallback = Array.from(repoSources.values()).some((s) => s.fallback)
+  const ok = !all.length
+  const peerStatus = { from: 'peer', state: ok ? 'fresh' : 'partial', fallback: !anyFallback }
+  prFetch = { errors: all, projects: repos.length, lastGoodAt: ok ? Date.now() : prFetch.lastGoodAt, source: peerStatus }
+  return prs
+}
 // Check watch (marvin#555, replacing #554's 90 s re-read): while a cached PR list shows checks running, ask GitHub about
 // each such commit's checks every 20 s with an ETag (a 304 is free). A real change re-reads just that repo's list and
 // tells an open MR Review to refresh. Reads only what is already in memory to decide what to watch. Started when the
@@ -329,6 +381,7 @@ async function ghIssueView(issueNumber, repo = MARVIN_REPO) {
 // Raw tickets + PRs per repo, shared by the board view and the relation index: from memory until that repo changes.
 function getBoardData(repo, gh) {
   if (githubFeed) return Promise.resolve().then(() => githubFeed.board(repo))
+  if (peerFeed) return Promise.resolve().then(() => peerFeed.board(repo)).catch(() => githubState.get('board', repo, () => fetchBoardData(repo, gh)))
   return githubState.get('board', repo, () => fetchBoardData(repo, gh))
 }
 
