@@ -28,6 +28,20 @@ import north_stars
 
 MACHINES = ("both", "mini", "laptop", "none")
 
+
+def _validate_needs(job: str, needs: dict | None) -> str | None:
+    """Validate a needs dict (memory_bytes, cores); return error message or None."""
+    if needs is None:
+        return None
+    if not isinstance(needs, dict):
+        return f"{job}: needs must be a dict"
+    for key, val in needs.items():
+        if key not in ("memory_bytes", "cores"):
+            return f"{job}: unknown needs key '{key}' (valid: memory_bytes, cores)"
+        if not isinstance(val, (int, float)) or val <= 0:
+            return f"{job}: needs[{key!r}] must be a positive number, got {val!r}"
+    return None
+
 # docs/north-stars.md, plus the projects whose goals live in their profiles (config/projects/<repo>.json, "goal").
 GOALS = {
     **{f"ns{i}": title for i, title in enumerate(north_stars.titles(), 1)},

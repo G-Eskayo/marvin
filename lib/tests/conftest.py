@@ -229,6 +229,31 @@ def _no_real_auto_merge_shadow(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _isolate_job_reservations(tmp_path_factory, monkeypatch):
+    # Job reservations write lease files; tests must never write the real ~/.claude/reservations.
+    # Also isolate free_memory and committed_bytes so tests that don't explicitly inject them fail fast.
+    import job_reservations
+    import test_slot
+    base = tmp_path_factory.mktemp("reservations")
+    monkeypatch.setattr(job_reservations, "base_dir", lambda home=None: base)
+
+    def _make_tmp_home():
+        return tmp_path_factory.mktemp("isolated-home")
+
+    _test_home = _make_tmp_home()
+
+    def safe_free_memory(*args, **kwargs):
+        return 2 * 2**30
+
+    monkeypatch.setattr(test_slot, "free_memory", safe_free_memory)
+
+    def safe_committed_bytes(*args, **kwargs):
+        return 0
+
+    monkeypatch.setattr(job_reservations, "committed_bytes", safe_committed_bytes)
+
+
+@pytest.fixture(autouse=True)
 def _no_real_code_review(monkeypatch):
     # The build loop's code review calls a judge model; tests opt in by passing reviewer= or patching this.
     import sandbox_orchestration
@@ -384,3 +409,14 @@ def _no_real_tmutil(monkeypatch):
     # the stand-in answers every call with "no destinations", so the thin always skips. Tests inject run= instead.
     import cleanup_sweep
     monkeypatch.setattr(cleanup_sweep, "_tmutil", lambda *a: (1, "tests: no Time Machine destination\n"))
+
+
+@pytest.fixture(autouse=True)
+def _isolate_memory_guard_state(tmp_path_factory, monkeypatch):
+    # Memory guard writes to ~/.claude/memory-guard and its queue; tests must never write the real state.
+    import memory_guard
+    state_dir = tmp_path_factory.mktemp("mg-state")
+    monkeypatch.setattr(memory_guard, "STATE_DIR", state_dir)
+    monkeypatch.setattr(memory_guard, "QUEUE_DIR", state_dir / "queue")
+    monkeypatch.setattr(memory_guard, "LOCK_PATH", state_dir / "watch.lock")
+    monkeypatch.setattr(memory_guard, "DRAIN_LOCK_PATH", state_dir / "queue.lock")

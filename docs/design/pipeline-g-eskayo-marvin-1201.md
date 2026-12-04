@@ -1,0 +1,83 @@
+No existing `RUSAGE_CHILDREN` usage — confirms this is new ground for peak-memory measurement. I have everything needed to write the plan.
+
+## North-star fit
+
+**Reuses, before adding anything new:**
+- `lib/model_queue.py:_pid_alive`/`dispatch_concurrency.py:_reap` (pid-liveness reap-on-read) — the lease-reaping pattern, same idiom each of those modules already duplicates for its own store.
+- `lib/test_slot.py:free_memory()` (already cross-platform: `vm_stat` / `/proc/meminfo`) — the memory figure a lease checks against, instead of waiting on #1198's unbuilt `headroom()`.
+- `lib/memory_guard.py:guard()/_enqueue()/drain()/watch()/kick()` — the existing event-driven queue (no timer, no polling) a job that can't get a lease drops into, the same way a merge already marks itself with a `merge:<PR url>` key; a job becomes one more `job:<name>` key in the *same* queue rather than a second one.
+- `lib/job_events.py:_Run`/`job_run` — extended, not replaced, to carry `pid`, `peak_rss_bytes`, `cpu_s`, `wall_s`.
+- `lib/session_work.py`'s live-edit lease (`LIVE_S`, staleness-based liveness) — the lease vocabulary this borrows (time-boxed hold, reaped when stale).
+- `lib/health_checks.py:memory_pressure()` + `_parse_memory_guard()` + the embedded shell collector (~line 1268) — the exact template for a new `jobs:leases` Vitals card fed the same way.
+- `lib/tests/conftest.py`'s `_no_du_on_the_real_home` / `_no_real_tmutil` autouse fixtures — the template for the missing test-isolation fixture that caused the last attempt's "must-fix."
+- `lib/job_catalog.py`'s `JOBS` dict — extended with an optional `needs` override, per the owner's `needs-source` decision.
+- `lib/job_units.py`'s `low_priority` (static `Background`+`Nice 10`/systemd `Nice=10`) — rung 1 of the ladder is this same lever applied dynamically (`taskpolicy -b` / `renice`+`ionice`) rather than a new concept.
+
+**Simplest sufficient approach:** one new module (`lib/job_reservations.py`) for lease bookkeeping and needs math; everything else is an extension of an existing choke point (`job_report.py`, `job_events.py`, `memory_guard.py`, `health_checks.py`). No new queue, no new polling loop, no new cross-machine protocol.
+
+**Resources:** spends a little disk (one JSON file per job under `~/.claude/reservations/`) and a periodic poll of the running child (CPU-cheap: `os.kill(pid,0)` + `resource.getrusage`) while a lease is held; saves far more by preventing the Mini/laptop hangs this ticket exists to stop (NS1, NS5).
+
+**Phone-OS direction:** none directly — this is host-machine resource hygiene, not user-facing.
+
+**Leaves the user more capable:** yes — it removes a class of silent failure (a job starved or a Mac frozen) without the owner having to notice and intervene.
+
+**Machine:** per-machine, like `job_events`/`memory_guard`/`test_slot` today — reservations are not synced, each Mac and the box track their own leases.
+
+### Dependency gap found — corrects the ticket
+
+I checked the code, not just the ticket text. Neither of the two things #1201 says exist ("what exists to build on") actually exist yet:
+
+- **#1198** (`headroom()`, `place()`) is still OPEN. Only its north-star doc PR (#1199) merged. `grep -r "def place"` / `"headroom"` across `lib/` finds nothing resembling it.
+- **#846** (SIGSTOP/SIGCONT pause design) is still OPEN at the design stage — its only acceptance criterion, "a design doc and ADR with Decisions, approved before building," is unchecked. No `taskpolicy`/`renice`/`ionice`/`SIGSTOP` anywhere in `lib/`.
+
+This is almost certainly why 2 of the last 4 automated attempts came back "mixed" — the ticket's own "what to build" leans on machinery that isn't there. Two different gaps, two different fixes:
+
+1. **Memory headroom:** the owner-first/overrun rungs don't need #1198's richer (load-per-core, cross-machine) headroom — they only need "is there enough *free memory* for this job's `needs`," which `test_slot.free_memory()` already answers on both OSes. I'll use that directly rather than block on #1198, and leave CPU/load-based placement to #1198 when it lands.
+2. **Pause mechanism (rung 3):** the owner specified `SIGSTOP`/`SIGCONT` directly in the #1201 decision thread (2026-11-09) as part of *this* ticket's ladder — a narrower, already-decided use ("a leased job yields to the owner") than #846's broader scope ("a hanging Mac, noticing, telling the owner"). I'm treating that as the owner's explicit go-ahead to build the mechanism here, scoped only to a leased job pausing itself; #846 stays open for the broader hung-Mac design.
+3. **Rung 2 (`place()` to another machine):** this one I can't resolve by substitution — see Decision below.
+
+## Decisions
+
+<!-- marvin:decisions -->
+### rung-2-scope: Rung 2 of the owner-first ladder ("place() sends it to another machine with room") assumes a job can move to a machine other than the one its launchd/systemd schedule fired it on. Every job in `job_catalog.py` is already pinned to one machine ("mini", "laptop", or "both" = two independent per-machine instances); there's no live relocation of an already-started scheduled run, and #1198's `place()` (built for ad hoc dispatched work — helper-tab, task_dispatch, tickets) doesn't exist yet and wasn't designed for timed jobs. How should this rung be handled?
+- [x] Collapse the ladder to two rungs for timed jobs now — priority drop, then pause/resume — and skip rung 2 entirely until a real relocation mechanism exists (recommended: simplest sufficient fit; rungs 1 and 3 already cover "never overload, never kill")
+- [ ] Build a minimal stand-in for "both"-machine jobs only: skip this occurrence here and rely on the job's own schedule on the other Mac to cover it (not true relocation, and only covers jobs already declared "both")
+- [ ] Block this ticket on #1198 shipping `place()` first, then add rung 2 as a small follow-up ticket
+
+## Tests first
+
+One per entry in the ticket's "How we'll try to break it," plus the misuse the section didn't list:
+
+1. **Two same-minute jobs, each fits alone, not together** — both call `job_reservations.reserve()` under the same machine's lock; the second blocks until the first releases, never both granted at once (`test_job_reservations.py::test_concurrent_reserve_serializes`).
+2. **One huge outlier run** — `needs_for(job)` is p95 over the last N runs, capped at the machine's ceiling, so one spike doesn't poison every future reservation (`test_job_reservations.py::test_needs_p95_caps_outlier`).
+3. **Clock jump / sleep mid-lease** — expiry is wall-clock (`expires = start + p95*1.5`); a lease from before a sleep that's now "expired" but whose pid is still alive is *not* reaped (expiry alone doesn't kill it — the overrun path handles that, not reaping); a lease whose pid is dead *is* reaped regardless of its expiry time (`test_job_reservations.py::test_stale_lease_survives_clock_jump_if_pid_alive`, `::test_dead_pid_reaped_even_before_expiry`).
+4. **Corrupt / hand-edited lease file** — ignored, reported, never blocks every job behind it (fail-open, like the disk pre-flight) (`test_job_reservations.py::test_corrupt_lease_file_ignored_and_reported`).
+5. **Keep-alive service, no runs** — `needs_for()` returns the small default (no history), but `committed_bytes()` still counts its *live* RSS (via its recorded `pid`), so headroom accounts for it even though it has no completed runs (`test_job_reservations.py::test_keepalive_counts_live_rss_with_no_run_history`).
+6. **Linux (the box)** — `ru_maxrss` unit conversion (KB on Linux, bytes on macOS) normalized to bytes in storage; priority drop uses `renice`/`ionice`, not `taskpolicy` (`test_job_report.py::test_peak_rss_unit_normalized_per_platform`, `test_job_reservations.py::test_priority_drop_uses_renice_on_linux`).
+7. **Bad / empty / huge / malformed input** — a job name that fails `JOB_RE`; a `needs` override in the catalog that's negative, zero, or non-numeric (rejected, falls back to measured/default); a run history file with a corrupted/non-numeric `peak_rss_bytes` (skipped, not crashed) (`test_job_reservations.py::test_rejects_bad_job_name`, `::test_rejects_bad_needs_override`, `::test_skips_corrupt_history_entries`).
+8. **Each dependency failing** — `taskpolicy`/`renice` binary missing or erroring: escalation is skipped and reported, the job still runs (fail-open); `test_slot.free_memory()` returns `None` (unreadable): never permanently refuses, same rule as the kernel pressure level today (`test_job_reservations.py::test_priority_tool_missing_does_not_block_job`, `::test_unreadable_free_memory_never_permanently_refuses`).
+9. **Repeats and concurrency** — the *same* job started twice overlapping (manual run while the scheduled one is still in its lease): the second either waits behind the first's lease or is refused with a clear reason, never double-reserved (`test_job_reservations.py::test_same_job_rerun_while_leased`).
+10. **Wrong permissions / stale state** — the reservations directory unwritable (disk full, wrong owner): reservation is skipped and reported, the job still runs, exactly like the disk pre-flight's fail-open rule (`test_job_reservations.py::test_unwritable_reservations_dir_fails_open`).
+11. **A person's mistakes** — a lease file deleted by hand mid-run (release on exit must not raise); `job_report.py` itself killed with `SIGKILL` before its `finally` runs: the lease is still reaped on the *next* read via the pid check, not left stuck forever (`test_job_reservations.py::test_release_survives_missing_file`, `test_job_report.py::test_killed_job_report_lease_reaped_by_next_check`).
+12. **Run records carry peak memory, CPU time and wall time; needs derived from them** — `job_report.run()` records real `peak_rss_bytes`/`cpu_s`/`wall_s` on recorded runs; `needs_for()` computes p95 correctly from a fixture history (`test_job_report.py::test_records_resource_usage`, `test_job_reservations.py::test_needs_from_recorded_runs`).
+13. **No room → wait, never a timer** — `job_report.run()` refused a lease enqueues under `memory_guard`'s existing queue/watch machinery and starts only on the next lease release or `kick()`, confirmed by asserting no `time.sleep`/polling path is exercised (`test_job_report.py::test_no_room_waits_for_release_or_kick`).
+14. **Live lease refuses new work that would eat into it** — a helper/pipeline/task_dispatch call through `memory_guard.guard()` is refused and queued while a job's lease is live, even though raw pressure reads "normal" (`test_memory_guard.py::test_guard_refuses_while_job_lease_committed`).
+15. **Crashed job's lease is reaped** — a lease whose pid is dead is dropped the next time anything reads the reservations store, and the room returns (`test_job_reservations.py::test_crashed_job_lease_reaped_and_room_returns`).
+16. **Nothing is ever killed; ladder applied and undone in order** — one test per rung (priority drop applied/undone; pause/resume applied/undone) plus a full-ladder test asserting undo happens in exact reverse order, and that no code path ever sends a kill signal (`test_job_reservations.py::test_rung1_priority_applied_and_undone`, `::test_rung3_pause_applied_and_undone`, `::test_ladder_undone_in_reverse_order`, `::test_no_kill_signal_anywhere`).
+17. **Overrun** — a job whose live `peak_rss`/elapsed exceeds its lease is told once, drops to rung-1 priority for the rest of *that* run, and its *next* reservation grows to match (via the next recorded run feeding `needs_for()`) (`test_job_report.py::test_overrun_told_once_and_drops_priority`, `::test_overrun_grows_next_reservation`).
+18. **The must-fix regression itself** — `memory_guard.check()`/`guard()` called with `level="normal"` (or any explicit `level=`) never touches the real `test_slot.free_memory()` or `job_reservations.committed_bytes()`, regardless of the real machine's state; low free memory *and* over-committed reservations, both injected, refuses with the "reserved memory" message; any test that reaches the real reader fails loudly via a new autouse `conftest.py` fixture (`test_memory_guard.py::test_level_injection_never_reads_real_machine`, `test_job_reservations.py::test_default_base_dir_is_test_home_not_real_home`).
+19. **Vitals card** — `jobs:leases` renders "`<job>` holds `<size>` until `<time>`" for a live lease, and an overrun entry, from a fixture status line, mirroring `test_health_checks.py`'s existing `memory_guard` fixture tests (`test_health_checks.py::test_jobs_leases_card`).
+
+## Task List
+
+1. **`lib/job_reservations.py` (new):** lease store under `~/.claude/reservations/<job>.json` (default `base_dir` computed from `Path.home()` at call time — *not* `pwd.getpwuid()` like `test_slot.py`, so tests that redirect a module's home-derived paths actually isolate it). `reserve(job, needs, ttl) -> lease|None`, `release(job)`, `committed_bytes(exclude=None)` (sums live, pid-checked leases + known keep-alive live RSS), reap-on-read via the `model_queue.py`/`dispatch_concurrency.py` pid-liveness idiom, an `flock`-guarded lease-take (mirrors `memory_guard._queue_lock`). `needs_for(job, history)`: p95 of `peak_rss_bytes`/`wall_s` over the last N runs, capped at a machine ceiling, small default with no history, catalog override takes precedence when present and valid.
+2. **`lib/job_catalog.py`:** add optional `needs: {"memory_bytes": int, "cores": float}` to `JOBS` entries; validated (positive numbers only) wherever `JOBS` is read for needs.
+3. **`lib/job_events.py`:** extend `_Run`/record schema with `pid`, `peak_rss_bytes`, `cpu_s`, `wall_s` (nullable, backward-compatible with existing run files that lack them); add a setter the runner calls once it knows the child's pid and again when it has final usage.
+4. **`lib/job_report.py`:** wrap the existing `Popen`/pump loop with `job_reservations.reserve()`/`release()`; on refusal, enqueue through `memory_guard`'s existing queue under a `job:<name>` key and let its watcher/`kick()` start it (no new timer); after `proc.wait()`, read `resource.getrusage(RUSAGE_CHILDREN)` (normalizing `ru_maxrss` to bytes per platform) plus wall time and store them via step 3; on release, call `memory_guard.kick()` so queued work resumes.
+5. **Escalation ladder (in `job_report.py`, backed by `job_reservations.py`):** while the child runs, periodically check committed-vs-free memory (reusing `test_slot.free_memory()`); rung 1 — `taskpolicy -b -p <pid>` (macOS) / `renice`+`ionice` (Linux) on the child, told once via the existing `notify` helper memory_guard already uses; rung 2 — per the Decision above, collapsed out for now; rung 3 — `SIGSTOP`, resumed with `SIGCONT` when room returns. Undo applied in exact reverse order as room returns. Missing tool/binary never blocks the job (fail open).
+6. **Overrun handling:** compare live usage against the held lease; on first overrun, tell once, apply rung-1 priority for the rest of the run; the next `needs_for()` call naturally grows since the overrun run's real peak is now in history — no separate "grow" step needed beyond recording accurately.
+7. **`lib/memory_guard.py`:** add injectable seams `free=_READ, committed=_READ` to `check()`/`guard()` (mirroring the existing `level=`/`swap=` pattern exactly), defaulting to `test_slot.free_memory()` / `job_reservations.committed_bytes()` only when the caller passes nothing; refuse with a "reserved memory" message when free-minus-committed is short, independent of kernel pressure level.
+8. **`lib/tests/conftest.py`:** new autouse fixture (same shape as `_no_du_on_the_real_home`/`_no_real_tmutil`) that makes the real `test_slot.free_memory`/`job_reservations.committed_bytes` unreachable from any test that doesn't explicitly inject them, and points `job_reservations`'s default base dir at a per-test tmp path.
+9. **`lib/health_checks.py`:** add a `job_reservations.py status` line to the embedded per-machine shell collector (next to the existing `memory_guard=...` line), a `_parse_job_reservations()`, a `leases(state) -> (severity, detail)|None` following `memory_pressure()`'s shape, append `("jobs:leases", sev, detail)` in the checks list, add its label to `MACHINE_STATE_LABELS`.
+10. **`job_reservations.py status`** CLI subcommand (JSON line: live leases per job with size/expiry, any current overrun) for step 9 and for manual inspection, mirroring `memory_guard.py status`.
+11. Run the full suite (`lib/tests/`, including the new `conftest.py` fixture) on a machine under real memory pressure as a manual sanity check before calling this done — the exact failure mode the must-fix comment caught.

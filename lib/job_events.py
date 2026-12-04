@@ -47,7 +47,8 @@ class _Run:
         self._job = job
         self._label = label
         self.record = {"id": uuid.uuid4().hex[:8], "status": "running", "started_at": _now().isoformat(),
-                       "finished_at": None, "steps": [], "summary": "", "error": ""}
+                       "finished_at": None, "steps": [], "summary": "", "error": "",
+                       "pid": None, "peak_rss_bytes": None, "cpu_s": None, "wall_s": None}
         self._ok = True
         self._failed = ""
         self._blocked = ""
@@ -95,6 +96,19 @@ class _Run:
         that can take any). Finishes "blocked" with the reason, unless it also failed. Not an error-log entry: the stall
         health check reports it once, through the one alert path."""
         self._blocked = reason or "blocked"
+
+    def set_resource_usage(self, pid: int | None = None, peak_rss_bytes: int | None = None,
+                          cpu_s: float | None = None, wall_s: float | None = None) -> None:
+        def apply(r):
+            if pid is not None:
+                r["pid"] = pid
+            if peak_rss_bytes is not None:
+                r["peak_rss_bytes"] = peak_rss_bytes
+            if cpu_s is not None:
+                r["cpu_s"] = cpu_s
+            if wall_s is not None:
+                r["wall_s"] = wall_s
+        self._mutate(apply)
 
     def summary(self, text: str) -> None:
         self._mutate(lambda r: r.update(summary=text))

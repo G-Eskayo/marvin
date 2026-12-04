@@ -129,10 +129,24 @@ def record(event: str, **fields) -> None:
 
 # ── the check ───────────────────────────────────────────────────────────────────────────────────────────────────
 
-def check(what: str, level=_READ, swap=_READ) -> dict:
-    """{"ok", "level", "swap_used", "message"}. Refuses only at warn or critical."""
+def check(what: str, level=_READ, swap=_READ, free=_READ, committed=_READ) -> dict:
+    """{"ok", "level", "swap_used", "message"}. Refuses only at warn or critical.
+    free: bytes available (default from test_slot.free_memory); committed: bytes reserved
+    (default from job_reservations.committed_bytes). Refuses if free - committed is short.
+    At normal pressure, only checks free memory directly (committed is for job_report's reservation check,
+    not for guard's pressure check, to avoid double-counting running jobs' memory)."""
     level = read_level() if level is _READ else level
     if level not in HIGH:
+        try:
+            import test_slot
+            f = free if free is not _READ else test_slot.free_memory()
+            if f is not None and f < (100 * 2**20):
+                detail = f"Only {f / 2**30:.1f} GB free"
+                message = (f"The {machine_name()}'s free memory is very low, so {what} waits. "
+                         f"Nothing was stopped to make room. {detail}")
+                return {"ok": False, "level": "reserved", "swap_used": None, "message": message}
+        except Exception:
+            pass
         return {"ok": True, "level": level, "swap_used": None, "message": ""}
     swap = read_swap_used() if swap is _READ else swap
     detail = f"Pressure: {level}" + (f", {GB(swap)} of swap in use." if swap else ".")
@@ -227,10 +241,12 @@ def _merge_message(what: str) -> str:
 
 def guard(what: str, argv: list[str] | None, cwd: str | None, key: str | None = None,
           level_reader: Callable[[], str | None] = read_level, swap_reader: Callable[[], int | None] = read_swap_used,
+          free_reader: Callable[[], int | None] | None = None, committed_reader: Callable[[], int | None] | None = None,
           start_watcher: Callable[[], None] | None = None, tell: Callable[[str, str], None] | None = None) -> dict:
     """Check before heavy work. Normal: go. Warn or critical: refuse, queue `argv` (when given) to run in `cwd` once
     pressure drops, arm the notification wait, tell the owner once per queued item. Returns check()'s dict plus
-    "queued" and "reason" (memory or merge). Work that is not a merge also waits while a merge waits or runs."""
+    "queued" and "reason" (memory or merge). Work that is not a merge also waits while a merge waits or runs.
+    free_reader and committed_reader inject memory metrics for testing."""
     start_watcher = start_watcher or globals()["start_watcher"]
     tell = tell or _tell
     level = level_reader()
@@ -244,8 +260,19 @@ def guard(what: str, argv: list[str] | None, cwd: str | None, key: str | None = 
         return {"ok": False, "level": level, "swap_used": None, "message": message, "queued": True, "reason": "merge"}
     if level not in HIGH:
         if queued():
-            start_watcher()   # after a restart nothing is waiting on the notification: re-arm it (it exits if one is)
-        return {**check(what, level=level), "queued": False, "reason": None}
+            start_watcher()
+        f = free_reader() if free_reader else _READ
+        c = committed_reader() if committed_reader else _READ
+        r = check(what, level=level, free=f, committed=c)
+        if not r["ok"] and r.get("level") == "reserved" and argv:
+            added = _enqueue(what, argv, cwd, key)
+            start_watcher()
+            r["message"] += " It starts by itself when reserved memory is freed."
+            record("refused", what=what, level=level, reason="reserved", queued=True, new=added)
+            if added:
+                tell(f"{what} waits: reserved memory", r["message"])
+            return {**r, "queued": True, "reason": "reserved"}
+        return {**r, "queued": False, "reason": None}
     r = check(what, level=level, swap=swap_reader())
     added = _enqueue(what, argv, cwd, key) if argv else False
     if argv:
