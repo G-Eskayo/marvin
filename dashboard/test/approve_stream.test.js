@@ -12,6 +12,13 @@ afterEach(() => new Promise((r) => (server ? server.close(() => r()) : r())))
 
 function serve(handler) {
   server = createServer((req, res) => {
+    if (req.method === 'GET') {
+      // marvin#1488 follow-after-drop: serve empty endpoints so probes don't hang
+      if (req.url === '/merge-progress') res.writeHead(200).end(JSON.stringify({}))
+      else if (req.url === '/inflight') res.writeHead(200).end(JSON.stringify({}))
+      else res.writeHead(404).end()
+      return
+    }
     let raw = ''
     req.on('data', (c) => (raw += c))
     req.on('end', () => handler(req, res, raw))
@@ -54,7 +61,7 @@ describe('approveMrStream', () => {
     expect(await approveMrStream(PR, url)).toMatchObject({ reengaged: true })
   })
 
-  it('webhook restart mid-merge: the stream drops with no result -> interrupted, at once, after the events so far', async () => {
+  it('webhook restart mid-merge: the stream drops with no result -> interrupted, after checking for still-running merges', async () => {
     const url = await serve(async (req, res) => {
       const reply = approveResponder(res, { streaming: true })
       reply.event(ev(1, 'queued', 'running'))
@@ -63,8 +70,12 @@ describe('approveMrStream', () => {
     })
     const ops = createMergeOps()
     ops.start(PR, Date.now(), 'aaa')
-    const r = await approveMrStream(PR, url, { onEvent: (e) => ops.event(PR, e) })
-    expect(r).toEqual({ merged: false, interrupted: true, reason: 'The merge was interrupted when the webhook restarted. Approve again.' })
+    const r = await approveMrStream(PR, url, {
+      onEvent: (e) => ops.event(PR, e),
+      followMaxMs: 100, // short test follow window
+      sleep: (ms) => new Promise(r => setTimeout(r, 0)) // fast test sleep
+    })
+    expect(r).toEqual({ merged: false, interrupted: true, reason: 'Lost contact with the merge service and could not verify the status. Approve again.' })
     const op = ops.interrupt(PR)
     expect(op.state).toBe('interrupted')
     expect(op.progress.stages.tests.state).toBe('failed') // the card shows where it got to, and that it stopped there

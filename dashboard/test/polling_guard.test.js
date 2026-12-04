@@ -30,6 +30,7 @@ export const ALLOWLIST = {
   'src/lib/scroll_places.js': { ttl: [1, 'cutoff on a scroll restore driven by ResizeObserver events (3 s), so a late refresh never moves the page; no timer'] },
   'src/lib/cdp_capture.js': { 'timeout-loop': [4, 'bounded wait for Electron CDP port/window/boot-sequence; no events exist'] },
   // Main process.
+  'electron/main/approve_stream.js': { 'timeout-loop': [1, 'marvin#1488 followAfterDrop: bounded by merge time limit, checking /merge-progress then /inflight when stream drops'] },
   'electron/main/boards.js': { ttl: [2, 'cache bounds: cross-project 30 min safety net cleared by change pings (#318); evidence 5 min'] },
   'electron/main/chat_helpers.js': { ttl: [1, 'read-through cache bound (10 s) on the other Mac\'s GET /helpers; no timer'] },
   'electron/main/chat_tabs.js': { ttl: [1, 'read-through cache bound (10 s) on the other Mac\'s GET /chats (marvin#1064); no timer'] },
@@ -42,6 +43,7 @@ export const ALLOWLIST = {
   'electron/main/rework.js': { ttl: [1, 'read-through cache bound (60 s); index.js calls it through github_state with minInterval'] },
   'electron/main/usage_report.js': { ttl: [1, 'read-through cache bound (60 s) on a local scan + ssh; no GitHub, no timer'] },
   // Servers.
+  'webhook-server/merge_progress.js': { interval: [6, 'marvin#1488 keepalive: 10 s ping on the approve stream, started on first event, cleared on result or close'] },
   'webhook-server/gh_watch.js': { interval: [2, 'THE change-detector (one ETag request per repo per ~20 s, 304 is free) and the check watch beside it (#557)'] },
   'webhook-server/index.js': { interval: [3, `starts the one gh_watch change-detector tick, (marvin#231) ${CHECK_WATCH} for queued PRs only: nothing queued, no requests, and (marvin#954, primary only) ${CHECK_WATCH} over the box feed's pending PRs`] },
   'webhook-server/failure.js': { 'timeout-loop': [1, 'withRetry: bounded exponential backoff on a failed call, not a poll for change'] },
