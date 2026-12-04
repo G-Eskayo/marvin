@@ -117,6 +117,18 @@ HOLD_LABELS = frozenset({"pinned", "hold", "held"})  # a person's hands off: nev
 UNSCORED_RANK = 2  # a ticket the prioritizer hasn't scored yet counts as middle priority
 
 
+def _wip_cap_exempt(ticket: dict) -> bool:
+    """Is this ticket exempt from the WIP cap? Main-red, owner-decisions, bugs, and
+    finishing tickets (those already invested in) are exempt and go before the queue stalls."""
+    names = ticket_policy.label_names(ticket)
+    return (
+        "main-red" in names
+        or "owner-decisions" in names
+        or "bug" in names
+        or ticket.get("_finishing") is not None
+    )
+
+
 # marvin#1458: a scan that couldn't read a repo's tickets must say so, never report an empty queue. The gh gate
 # defers a background call (exit 75, "rate limit") while GitHub's short-window limit has every caller paused, usually
 # for 60 s (bin/gh BURST_COOLDOWN); the list waits that out and tries again, within LIST_WAIT_CAP_S.
@@ -125,6 +137,7 @@ LIST_RETRIES = 2
 LIST_WAIT_S = 65
 LIST_WAIT_CAP_S = 200
 _UNREADABLE: dict[str, str] = {}   # repo -> why its tickets couldn't be read this scan
+_SCAN_ISSUES_CACHE: dict[str, list[dict] | None] = {}  # repo -> cached issues for this scan (cleared per scan)
 
 
 def _rate_deferred(proc) -> bool:
@@ -165,16 +178,20 @@ def queue_summary(pools: dict, unreadable: dict) -> str:
     return "no unclaimed ready-for-agent tickets"
 
 
-def _unclaimed_ready_tickets(repo: str = REPO, issues: list[dict] | None = None) -> list[dict]:
+def _unclaimed_ready_tickets(repo: str = REPO, issues: list[dict] | None = None, wip_cap: int | None = None) -> list[dict]:
     """What this machine may dispatch next, in order: ready-for-agent, unclaimed, not held, not with a person, not
     a parent PRD, and with no open blocker, highest priority first and oldest first among equals. One call fetches
     every open ticket because whether a blocker is still open depends on the others; a caller that already has that
-    list passes it in (#324)."""
+    list passes it in (#324). wip_cap (default from dispatch_concurrency.load()) limits in-progress work;
+    main-red, owner-decisions, bugs, and finishing tickets (review-findings, needs-reengagement, findings-pending)
+    are exempt."""
     if issues is None:
         issues = _open_issues(repo)
         if issues is None:
             return []
     open_numbers = {i["number"] for i in issues}
+    if wip_cap is None:
+        wip_cap = dispatch_concurrency.load().get("wip_cap", 5)
 
     def eligible(i):
         names = set(ticket_policy.label_names(i))
@@ -184,8 +201,20 @@ def _unclaimed_ready_tickets(repo: str = REPO, issues: list[dict] | None = None)
 
     ready = [i for i in issues if eligible(i)]
     _score_ready(ready, issues, open_numbers, repo)
-    facts = _evidence_facts(repo) if ready else None
-    if facts is not None:  # unreadable evidence must not stall dispatch: fall back to the old behaviour
+    # Stamp _finishing on ALL issues (not just ready) so WIP cap can count them. Defect fix: use facts to
+    # determine has_open_branch for review-findings tickets, not just ready ones, so the finishing kind works.
+    facts = _evidence_facts(repo)
+    if facts is not None:
+        for i in issues:
+            ev = ticket_evidence.evidence_for(i["number"], facts)
+            has_open_branch = bool({e["kind"] for e in ev} & {"open-pr", "branch", "rescue-ref"})
+            i["_finishing"] = ticket_policy.finishing_kind(i, has_open_branch)
+    else:
+        # facts is None: stamp _finishing with has_open_branch=True (fail open) for all issues
+        for i in issues:
+            i["_finishing"] = ticket_policy.finishing_kind(i, has_open_branch=True)
+    # Now filter ready tickets: check for work already in progress
+    if facts is not None:
         kept = []
         for i in ready:
             ev = ticket_evidence.evidence_for(i["number"], facts)
@@ -209,6 +238,11 @@ def _unclaimed_ready_tickets(repo: str = REPO, issues: list[dict] | None = None)
                       f"({ticket_evidence.verdict(ev)}: {ev[0]['ref']} {ev[0]['detail'][:60]})", file=sys.stderr)
         ready = kept
     ready.sort(key=_order_key)
+    # WIP cap: count ALL finishing tickets (claimed, building, or not) to enforce the cap. Only ready tickets
+    # can be dispatched now, but finishing tickets in progress still count toward the limit.
+    wip_count = sum(1 for i in issues if i.get("_finishing") is not None)
+    if wip_count > wip_cap:
+        ready = [i for i in ready if _wip_cap_exempt(i)]
     # Research tickets (label `research`): their own lane, one at a time, next to build work (Gil 2026-12-01, #1470).
     # Until then research waited for an empty build queue, which with hundreds of builds ready meant it never ran.
     def is_research(i):
@@ -742,22 +776,20 @@ def _score_ready(ready: list[dict], issues: list[dict], open_numbers: set[int], 
 
 
 def _order_key(ticket: dict) -> tuple:
-    """A main-red ticket (lib/main_red.py) first of all, then the owner's answers to build (owner_decisions.py). Then the priority tier: the label a person (or the prioritizer) set, else the tier the ticket's own score earns
-    (priority_for, the same mapping the prioritizer labels with). Within a tier a labelled ticket goes first, then bugs
-    (#237, ADR 0054), then the
-    urgency score, deadlines weighing heavily, then age. A near hard deadline still lands a tier above a bare bug."""
+    """A main-red ticket (lib/main_red.py) first of all, then the owner's answers to build (owner_decisions.py).
+    Then finishing tickets (review-findings, needs-reengagement, findings-pending: already invested in).
+    Then by priority tier (hard deadlines, bugs, and urgency score within tier), labelled beats unlabelled, then age."""
     rank = ticket_policy.priority_rank(ticket)
     labelled = rank is not None  # a label someone set beats the same tier earned by score alone
     if rank is None:
         rank = ticket_policy.PRIORITY_LABELS.index(ticket_policy.priority_for(ticket["_score"])) if "_score" in ticket else UNSCORED_RANK
     names = ticket_policy.label_names(ticket)
     is_bug = "bug" in names
-    # A red main blocks every merge, so the ticket that fixes it goes before all others, p0s included (#826). Next come
-    # the owner's answers to build: the merge queue holds those PRs until they are built, so each one is a merge
-    # waiting (2026-11-03: nine sat behind 117 ready tickets).
+    is_finishing = ticket.get("_finishing") is not None
     answers = "owner-decisions" in names
-    return ("main-red" not in names, not answers, rank, not labelled, not is_bug, -ticket.get("_score", 0.0),
-            ticket["createdAt"])
+    # Order: main-red, owner-decisions, finishing, priority rank, bugs, labelled, urgency score, createdAt, number
+    return ("main-red" not in names, not answers, not is_finishing, rank, not is_bug, not labelled,
+            -ticket.get("_score", 0.0), ticket["createdAt"], ticket["number"])
 
 
 def _retry_not_before(repo: str, ticket: dict, now: datetime | None = None) -> datetime | None:
@@ -1008,6 +1040,9 @@ def _scan(run, dry_run: bool) -> str | None:
     summary = run.summary if hasattr(run, "summary") else (lambda *a: None)
     fail = run.fail if hasattr(run, "fail") else (lambda *a: None)
     block = run.block if hasattr(run, "block") else (lambda *a: None)
+    # Clear spec recheck verdict cache (cached per scan to avoid re-judging stale tickets)
+    import spec_recheck
+    spec_recheck.clear_cache()
 
     paused = _code_pause(step, summary)
     if paused:
@@ -1069,6 +1104,7 @@ def _scan(run, dry_run: bool) -> str | None:
     step("Scanning tickets", ", ".join(r.split("/")[-1] for r in repos) + ": ready-for-agent, unclaimed, unblocked")
     pools: dict[str, list] = {}
     _UNREADABLE.clear()
+    _SCAN_ISSUES_CACHE.clear()  # Fresh cache for this scan
     for r in repos:
         ready = _unclaimed_ready_tickets() if r == REPO else _unclaimed_ready_tickets(repo=r)
         if ready:
@@ -1114,8 +1150,8 @@ def _scan(run, dry_run: bool) -> str | None:
             break
         repo, ticket = min(candidates, key=lambda c: _order_key(c[1]))
         outcome = _dispatch_one(repo, ticket, ready_total, step, summary, fail, dry_run, settings, taken, local_base, refusals)
-        if outcome == "backoff":
-            pools[repo].pop(0)          # waiting out its retry time: the next ticket may still run, in any mode
+        if outcome in ("backoff", "superseded"):
+            pools[repo].pop(0)          # waiting/held: the next ticket may still run, in any mode
             continue
         if outcome in ("no-machine", "memory"):
             # No Mac can take this project's first ticket, but the box may take a later Linux-safe one: without this the
@@ -1165,7 +1201,7 @@ def _stall_reason(ready_total: int, refusals: list[str], repos, inflight: dict |
 
 
 def _dispatch_one(repo, ticket, ready_total, step, summary, fail, dry_run, settings, taken, local_base, refusals) -> str:
-    """Claim one ticket and dispatch it. Returns "started", "backoff", "no-machine", "memory" or "failed"."""
+    """Claim one ticket and dispatch it. Returns "started", "backoff", "no-machine", "memory", "superseded" or "failed"."""
     other = repo != REPO
     issue_number = ticket["number"]
     where = f"{repo.split('/')[-1]} " if other else ""
@@ -1173,6 +1209,40 @@ def _dispatch_one(repo, ticket, ready_total, step, summary, fail, dry_run, setti
     if not_before is not None:
         step("Scanning tickets", f"{where}#{issue_number} waits until {not_before.strftime('%H:%M UTC')} after a failed run")
         return "backoff"
+    # Pre-dispatch spec recheck: if ticket is stale, check if it's superseded (ADR 0086)
+    if not dry_run:
+        import spec_recheck
+        now = datetime.now(timezone.utc)
+        if spec_recheck.is_stale(ticket, now):
+            # Use scan-local cache to avoid re-fetching issues for this repo
+            if repo not in _SCAN_ISSUES_CACHE:
+                _SCAN_ISSUES_CACHE[repo] = _open_issues(repo)
+            candidates = _SCAN_ISSUES_CACHE[repo]
+            if candidates:
+                # Candidates: any finishing ticket that's not this one (more likely to supersede than owner-decisions only)
+                high_priority = [c for c in candidates if c["number"] != issue_number and
+                                c.get("_finishing") is not None][:10]
+                if high_priority:
+                    result = spec_recheck.check(ticket, high_priority)
+                    if result and result.get("verdict") == "supersede":
+                        # Hand to a person instead of dispatching (mirror _park_stuck_ticket)
+                        repo_part = repo if repo != REPO else ""
+                        add_labels = ["needs-info"]
+                        for lbl in add_labels:
+                            subprocess.run(["gh", "issue", "edit", str(issue_number), *(["--repo", repo_part] if repo_part else []),
+                                           "--add-label", lbl],
+                                          capture_output=True, text=True, timeout=15, check=False)
+                        subprocess.run(["gh", "issue", "edit", str(issue_number), *(["--repo", repo_part] if repo_part else []),
+                                       "--remove-label", "ready-for-agent"],
+                                      capture_output=True, text=True, timeout=15, check=False)
+                        body = (f"Spec recheck: This ticket appears to be superseded. {result.get('reason', '')} "
+                               f"To proceed with this ticket anyway, remove `needs-info` and add `ready-for-agent`. "
+                               f"{ticket_policy.HANDOFF_MARKER}")
+                        subprocess.run(["gh", "issue", "comment", str(issue_number),
+                                       *(["--repo", repo_part] if repo_part else []), "--body", body],
+                                      capture_output=True, text=True, timeout=15, check=False)
+                        step("Scanning tickets", f"{where}#{issue_number} held for review: spec may be superseded")
+                        return "superseded"
     step("Scanning tickets", f"{ready_total} ready; next is {where}#{issue_number} {ticket['title']}")
 
     box_ok, box_why = _box_route(repo, ticket, settings)

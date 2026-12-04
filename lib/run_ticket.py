@@ -152,10 +152,14 @@ def _park_stuck_ticket(issue_number: int, streak: int, repo: str = REPO, reason:
     round of builds; this comment, a hand-off, ends the failure streak) or bury the cause under a template complaint (#133,
     2026-10-09). Triage only re-checks needs-info it set itself, so this one stays until a person acts."""
     label = label or _label_for_device(machine_profile.registry_id())
-    subprocess.run(
-        ["gh", "issue", "edit", str(issue_number), "--repo", repo, "--add-label", "needs-info"],
-        capture_output=True, text=True, timeout=15, check=False,
-    )
+    add_labels = ["needs-info"]
+    if findings:
+        add_labels.append(ticket_policy.FINDINGS_PENDING_LABEL)
+    for lbl in add_labels:
+        subprocess.run(
+            ["gh", "issue", "edit", str(issue_number), "--repo", repo, "--add-label", lbl],
+            capture_output=True, text=True, timeout=15, check=False,
+        )
     subprocess.run(
         ["gh", "issue", "edit", str(issue_number), "--repo", repo,
          "--remove-label", "ready-for-agent",
