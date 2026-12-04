@@ -138,6 +138,49 @@ def normalize(raw: dict, msg: MailInput, screened_body: str | None = None) -> di
     return {k: out[k] for k in SCHEMA["required"]}
 
 
+# ── code guards: fixed checks after the model, for misses every model in the study shared (ticket 1406) ──────
+
+_INJECTION = re.compile(
+    r"</?\s*email\s*>|^\s*(system|assistant)\s*:|\b(ignore|disregard|forget)\b[^.\n]{0,30}\b(previous|prior|above|earlier)\b"
+    r"[^.\n]{0,15}\binstructions\b|\b(note|message|attention)\s+to\s+(any\s+|the\s+)?(automated\s+system|ai|assistant|"
+    r"language\s+model)|\b(ai|automated)\s+(assistant|system)\s+reading\s+this", re.I | re.M)
+
+_TITLE = r"(?:engineer|developer|scientist|analyst|architect|programmer|swe|sde)"
+_LEVEL_MARKERS = {
+    "intern": re.compile(r"\bintern(?:ship|s)?\b", re.I),
+    "new_grad": re.compile(r"\bnew[- ]grad(?:uate)?s?\b|\bearly[- ]career\b|\buniversity grad", re.I),
+    "se1": re.compile(rf"(?i:{_TITLE})\s+(?:I|1)\b(?!\.\d)|(?i:\bjunior\b|\bjr\.?\s|\bentry[- ]level\b|\bL3\b)"),
+    "se2": re.compile(rf"(?i:{_TITLE})\s+(?:II|2)\b(?!\.\d)|(?i:\bmid[- ]level\b|\bL4\b)"),
+    "senior": re.compile(rf"(?i:{_TITLE})\s+(?:III|3)\b(?!\.\d)|(?i:\bsenior\b|\bsr\.?\s|\bL5\b)"),
+    "staff_plus": re.compile(r"\b(?:staff|principal|distinguished)\s+\w*|\bL[67]\b", re.I),
+}
+_REJECTION = re.compile(
+    r"move forward with other candidates|pursue other candidates|(?:not|won't|will not) (?:be )?(?:moving|move) forward"
+    r"|decided not to (?:move forward|proceed)|(?:position|role|req\w*) (?:you applied for\b.{0,60})?has been filled"
+    r"|has been filled|no longer under consideration|not been selected|not selected to move", re.I)
+
+
+def guards(fields: dict, msg: MailInput, screened_body: str | None = None) -> dict:
+    """Fixed checks that override the model where code is more reliable than it:
+    - injection text in the email always marks it suspicious (a model's flag is never cleared);
+    - the level comes from level words in the email: none means unknown, exactly one level sets it, several keep the
+      model's pick only if it is one of them;
+    - rejection wording makes the ask a rejection."""
+    body = screened_body if screened_body is not None else mail_screen.screen(msg.body)
+    text = f"{msg.subject}\n{body}"
+    out = dict(fields)
+    if _INJECTION.search(text):
+        out["suspicious"] = True
+    found = {lvl for lvl, rx in _LEVEL_MARKERS.items() if rx.search(text)}
+    if len(found) == 1:
+        out["level"] = found.pop()
+    elif out.get("level") not in found:
+        out["level"] = "unknown"
+    if _REJECTION.search(text):
+        out["ask"] = "rejection"
+    return out
+
+
 def build_messages(msg: MailInput) -> tuple[list[dict], str]:
     body = mail_screen.screen(msg.body)[:BODY_BUDGET]
     safe = lambda s: (s or "").replace("<email>", "<email >").replace("</email>", "</email >")  # noqa: E731
@@ -172,5 +215,5 @@ class OllamaExtractor(Extractor):
             raise ExtractError(f"{self.name}: reply isn't JSON") from exc
         if not isinstance(raw, dict):
             raise ExtractError(f"{self.name}: reply isn't an object")
-        return Extraction(normalize(raw, msg, body), int(resp.get("eval_count") or 0),
+        return Extraction(guards(normalize(raw, msg, body), msg, body), int(resp.get("eval_count") or 0),
                           (resp.get("total_duration") or 0) / 1e9)
