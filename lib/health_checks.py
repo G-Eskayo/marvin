@@ -2201,7 +2201,7 @@ def react_to_accounts(sweep=None) -> str:
     except Exception as exc:  # noqa: BLE001
         return f"could not check accounts: {type(exc).__name__}: {str(exc)[:160]}"
     if not rows:
-        return "skipped (a pull-only node; the Mini checks this machine's accounts)"
+        return "skipped (not the primary; the primary checks all machines)"
     counts: dict[str, int] = {}
     for r in rows:
         counts[r.get("state", "?")] = counts.get(r.get("state", "?"), 0) + 1

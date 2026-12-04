@@ -15,8 +15,9 @@ an alert or the output. Rows carry presence, age, the live verdict and the expir
 
 States: works | expiring (amber: WARN_DAYS before a known expiry, WARN_DAYS_ESTIMATED before an estimated one) |
 failed (red: rejected, expired, damaged, or needed and missing) | unreachable (couldn't check: the provider or the
-machine didn't answer, which is NOT the same as expired) | not_set_up (optional and absent) | not_needed (e.g. the
-GitHub token on mac-mini-2012, which holds no secrets by design, ADR 0069).
+machine didn't answer, which is NOT the same as expired) | configured (a config check passed, not a live login) |
+not_set_up (optional and absent) | not_needed (e.g. the GitHub token on mac-mini-2012, which holds no secrets by
+design, ADR 0069).
 """
 from __future__ import annotations
 
@@ -39,7 +40,7 @@ WARN_DAYS_ESTIMATED = 30          # a setup-token's expiry is estimated from the
 SETUP_TOKEN_LIFE_DAYS = 365       # `claude setup-token` tokens last about a year
 CLOCK_SKEW_NOTE = timedelta(minutes=5)
 HTTP_TIMEOUT = 10
-STATES = ("works", "expiring", "failed", "unreachable", "not_set_up", "not_needed")
+STATES = ("works", "expiring", "failed", "unreachable", "configured", "not_set_up", "not_needed")
 ALERTABLE = ("expiring", "failed")
 
 HOME = Path.home()
@@ -79,6 +80,7 @@ class Ctx:
     pull_only: bool = False
     primary: bool = False
     platform: str = sys.platform
+    via_ssh: bool = False
     http: Callable = _http_get
     run: Callable = _run
     which: Callable = shutil.which
@@ -95,7 +97,8 @@ def _ctx_here() -> Ctx:
         primary = (machine_profile._load_registry().get(me) or {}).get("kind") == "desktop" and not pull_only
     except Exception:  # noqa: BLE001
         primary = False
-    return Ctx(pull_only=pull_only, primary=primary)
+    via_ssh = "SSH_CONNECTION" in os.environ
+    return Ctx(pull_only=pull_only, primary=primary, via_ssh=via_ssh)
 
 
 # ── small pure helpers ──────────────────────────────────────────────────────────────────────────────────────────────
@@ -192,6 +195,8 @@ def check_claude_login(ctx: Ctx) -> dict:
     """The interactive login (Claude Code refreshes it itself). On Linux its refresh token's expiry is plain metadata in
     ~/.claude/.credentials.json; on a Mac it lives in the keychain, checked by presence only (reading it could prompt)."""
     if ctx.platform == "darwin":
+        if ctx.via_ssh:
+            return {"state": "unreachable", "detail": "can't verify over SSH: the login keychain is locked for this session"}
         sec = "/usr/bin/security"
         try:
             r = ctx.run([sec, "find-generic-password", "-s", "Claude Code-credentials"], timeout=10)
@@ -251,6 +256,8 @@ def check_marvin_bot(ctx: Ctx) -> dict:
 
 def check_gh_login(ctx: Ctx) -> dict:
     """gh's own stored login, with MARVIN's shared token taken out of the environment so it can't hide a dead one."""
+    if ctx.platform == "darwin" and ctx.via_ssh:
+        return {"state": "unreachable", "detail": "can't verify over SSH: the login keychain is locked for this session"}
     gh = ctx.which("gh")
     if not gh:
         return {"state": "not_set_up", "detail": "gh isn't installed"}
@@ -331,7 +338,7 @@ def check_ngrok(ctx: Ctx) -> dict:
         return {"state": "unreachable", "detail": f"couldn't run ngrok ({type(e).__name__})"}
     if r.returncode != 0:
         return {"state": "failed", "detail": "ngrok's config (with its authtoken) is invalid"}
-    return {"state": "works", "detail": "config valid (a config check, not a live login)"}
+    return {"state": "configured", "detail": "config valid (a config check, not a live login)"}
 
 
 @dataclass(frozen=True)
@@ -483,6 +490,60 @@ def write_status(status: dict, path: Path = STATUS_PATH) -> None:
     os.replace(tmp, path)
 
 
+def peek(ssh_run=_run) -> dict:
+    """Read accounts status from the primary machine over SSH. For when this machine can't see it locally.
+    Returns {generated_at, by, accounts} or {problem: "..."} on failure."""
+    import machine_profile
+    try:
+        registry = machine_profile._load_registry()
+    except Exception as e:  # noqa: BLE001
+        return {"problem": f"can't load registry ({type(e).__name__})"}
+
+    # Find the primary (the one machine with kind == "desktop")
+    primary_id = None
+    primary_info = None
+    for m_id, info in (registry or {}).items():
+        if info and info.get("kind") == "desktop":
+            primary_id = m_id
+            primary_info = info
+            break
+
+    if not primary_id or not primary_info:
+        return {"problem": "no primary machine found in registry"}
+
+    # If this machine is the primary, nothing to fetch
+    try:
+        me = machine_profile.registry_id()
+        if me == primary_id:
+            return {"problem": "this machine is the primary (no remote to peek)"}
+    except Exception:  # noqa: BLE001
+        pass
+
+    # SSH into the primary and read their status file
+    host = primary_info.get("tailscale_hostname")
+    if not host:
+        return {"problem": "primary has no tailscale_hostname"}
+
+    try:
+        r = ssh_run(["ssh", *SSH_OPTS, host, f"cat {STATUS_PATH}"], timeout=15)
+    except Exception as e:  # noqa: BLE001
+        return {"problem": f"couldn't SSH to {host} ({type(e).__name__})"}
+
+    if r.returncode != 0:
+        return {"problem": f"couldn't read {STATUS_PATH} from {host} (exit {r.returncode})"}
+
+    try:
+        data = json.loads(r.stdout)
+    except (ValueError, AttributeError):
+        return {"problem": f"unreadable response from {host}"}
+
+    # Validate structure
+    if not isinstance(data, dict) or "accounts" not in data:
+        return {"problem": "invalid status structure from primary"}
+
+    return data
+
+
 # ── alerts: once per state change ───────────────────────────────────────────────────────────────────────────────────
 
 def _renew_text(renew: dict) -> str:
@@ -522,9 +583,9 @@ def alert_changes(rows: list[dict], path: Path = ALERT_STATE_PATH, fire=None, to
 
 
 def sweep_and_alert() -> dict:
-    """The health-check sweep's hook (its 15-minute schedule): only on a full node, which sees every machine."""
+    """The health-check sweep's hook (its 15-minute schedule): only on the primary, which sees every machine."""
     ctx = _ctx_here()
-    if ctx.pull_only:
+    if not ctx.primary:
         return {}
     status = sweep(ctx)
     write_status(status)
@@ -541,19 +602,27 @@ def main(argv: list[str]) -> int:
     c.add_argument("--only", choices=sorted(BY_ID))
     s = sub.add_parser("sweep", help="every machine, written and alerted (what the health sweep runs)")
     s.add_argument("--json", action="store_true")
+    p = sub.add_parser("peek", help="read the primary's accounts status over SSH")
+    p.add_argument("--json", action="store_true")
     a = ap.parse_args(argv)
     if a.cmd == "check":
         rows = check_here(only=a.only)
         out = {"checked_at": _iso(datetime.now(timezone.utc)), "accounts": rows}
-    else:
+    elif a.cmd == "sweep":
         out = sweep_and_alert()
+        rows = out.get("accounts", [])
+    else:  # peek
+        out = peek()
         rows = out.get("accounts", [])
     if getattr(a, "json", False):
         print(json.dumps(out, indent=2))
     else:
-        for r in rows:
-            exp = f"  (expires {r['expires_at'][:10]}{' est.' if r.get('estimated') else ''})" if r.get("expires_at") else ""
-            print(f"{r['state']:<12} {r['machine']:<16} {r['label']:<32} {r['detail']}{exp}")
+        if "problem" in out:
+            print(f"problem: {out['problem']}")
+        else:
+            for r in rows:
+                exp = f"  (expires {r['expires_at'][:10]}{' est.' if r.get('estimated') else ''})" if r.get("expires_at") else ""
+                print(f"{r['state']:<12} {r['machine']:<16} {r['label']:<32} {r['detail']}{exp}")
     return 0
 
 

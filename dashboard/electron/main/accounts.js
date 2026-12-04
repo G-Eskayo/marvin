@@ -67,13 +67,45 @@ export function renewPlan(row, thisMachine) {
 }
 
 export function createAccounts({ machine = () => null, execFile, statusPath = ACCOUNTS_STATUS_PATH, read } = {}) {
+  // Cache for peek() results: { peekResult, timestamp }. TTL: 60 seconds.
+  let peekCache = { peekResult: null, timestamp: 0 }
+  const PEEK_CACHE_TTL_MS = 60_000
+
   return {
     // fresh=false: the saved view at once. fresh=true: this machine checked now (a few seconds), merged in.
     async list({ fresh = false } = {}) {
       const saved = { ...readAccountsStatus(statusPath, read), thisMachine: machine() }   // the card marks "this machine"
-      if (!fresh) return saved
+      if (!fresh) {
+        // When the local file is missing/unreadable, try to peek at the primary's status over SSH
+        if (saved.problem) {
+          try {
+            // Check cache: only peek if cache is expired
+            const now = Date.now()
+            let peeked = null
+            if (peekCache.peekResult && now - peekCache.timestamp < PEEK_CACHE_TTL_MS) {
+              // Cache hit: reuse result without re-running SSH
+              peeked = peekCache.peekResult
+            } else {
+              // Cache miss or expired: run peek
+              const { stdout } = await execFile(PY, [ACCOUNTS_PY, 'peek', '--json'], { timeout: 15_000 })
+              peeked = JSON.parse(stdout)
+              // Cache the result for future calls
+              peekCache = { peekResult: peeked, timestamp: now }
+            }
+            if (!peeked.problem) {
+              // Peek succeeded; merge the remote accounts with local metadata
+              return { ...saved, generatedAt: peeked.generated_at || null, by: peeked.by || null, accounts: peeked.accounts || [], problem: null, thisMachine: machine() }
+            }
+          } catch (err) {
+            // Peek failed; keep the original problem but don't set freshProblem
+          }
+        }
+        return saved
+      }
       try {
         const { stdout } = await execFile(PY, [ACCOUNTS_PY, 'check', '--json'], { timeout: 90_000 })
+        // Fresh check succeeded; invalidate the peek cache since we have live data
+        peekCache = { peekResult: null, timestamp: 0 }
         return { ...mergeLocal(saved, JSON.parse(stdout), machine()), thisMachine: machine() }
       } catch (err) {
         return { ...saved, freshProblem: String(err?.message || err).split('\n')[0].slice(0, 200) }

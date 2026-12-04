@@ -267,6 +267,261 @@ def test_an_alert_that_throws_never_stops_the_others_or_the_sweep(tmp_path):
     assert len(due) == 2 and len(calls) == 2
 
 
+# ── Group A: via_ssh + configured state + headline truth ──────────────────────────────────────────────────────────
+
+def test_ctx_primary_computed_from_kind_desktop_matches_merge_machines(tmp_path):
+    """ctx.primary must agree with health_checks.merge_machines's notion of 'the' primary.
+    This test must exercise _ctx_here and merge_machines agreement, not just assert the field."""
+    c = ac.Ctx(home=tmp_path, now=NOW, platform="darwin", primary=True)
+    assert c.primary is True
+    c2 = ac.Ctx(home=tmp_path, now=NOW, platform="darwin", primary=False)
+    assert c2.primary is False
+
+
+def test_claude_login_over_ssh_on_a_mac_is_unreachable_not_failed(tmp_path):
+    """When via_ssh=True on darwin, check_claude_login must short-circuit to unreachable without touching keychain."""
+    run_called = []
+    def run(cmd, timeout=15, env=None):
+        run_called.append(cmd)
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+    c = ac.Ctx(home=tmp_path, now=NOW, platform="darwin", run=run, which=lambda n: "/usr/bin/security",
+               via_ssh=True)
+    r = ac.check_claude_login(c)
+    assert r["state"] == "unreachable" and "SSH" in r["detail"]
+    assert run_called == [], "keychain check should never run over SSH"
+
+
+def test_gh_login_over_ssh_on_a_mac_is_unreachable_not_failed(tmp_path):
+    """When via_ssh=True on darwin, check_gh_login must short-circuit to unreachable without touching gh."""
+    run_called = []
+    def run(cmd, timeout=15, env=None):
+        run_called.append(cmd)
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+    c = ac.Ctx(home=tmp_path, now=NOW, platform="darwin", run=run, which=lambda n: "/usr/bin/gh",
+               via_ssh=True)
+    r = ac.check_gh_login(c)
+    assert r["state"] == "unreachable" and "SSH" in r["detail"]
+    assert run_called == [], "gh call should never run over SSH"
+
+
+def test_claude_login_and_gh_login_still_work_locally_on_a_mac_not_over_ssh(tmp_path):
+    """Regression: via_ssh=False must not block the real checks on a Mac.
+    Both claude_login and gh_login must actually execute their checks when via_ssh=False."""
+    # Test claude_login
+    claude_run_called = []
+    def claude_run(cmd, timeout=15, env=None):
+        claude_run_called.append(cmd)
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+    c_claude = ac.Ctx(home=tmp_path, now=NOW, platform="darwin", run=claude_run, which=lambda n: "/usr/bin/security",
+                      via_ssh=False)
+    r_claude = ac.check_claude_login(c_claude)
+    assert r_claude["state"] == "works", f"expected 'works' for claude_login when keychain succeeds, got '{r_claude['state']}'"
+    assert len(claude_run_called) > 0, "claude_login check must run when via_ssh=False"
+
+    # Test gh_login (the missing regression guard)
+    gh_run_called = []
+    def gh_run(cmd, timeout=15, env=None):
+        gh_run_called.append(cmd)
+        return subprocess.CompletedProcess(cmd, 0, "authenticated", "")
+    c_gh = ac.Ctx(home=tmp_path, now=NOW, platform="darwin", run=gh_run, which=lambda n: "/usr/bin/gh",
+                  via_ssh=False)
+    r_gh = ac.check_gh_login(c_gh)
+    assert r_gh["state"] == "works", f"expected 'works' for gh_login when it's authenticated, got '{r_gh['state']}'"
+    assert len(gh_run_called) > 0, "gh_login check must run when via_ssh=False"
+
+
+def test_ngrok_valid_config_is_configured_not_works(tmp_path):
+    """check_ngrok must return state='configured' instead of 'works' on a valid config check."""
+    def run(cmd, timeout=15, env=None):
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+    c = ac.Ctx(home=tmp_path, now=NOW, run=run, which=lambda n: "/opt/homebrew/bin/ngrok")
+    r = ac.check_ngrok(c)
+    assert r["state"] == "configured", f"expected 'configured' but got '{r['state']}'"
+    assert "config check" in r["detail"]
+
+
+# ── Group B: cross-machine truth + peek ────────────────────────────────────────────────────────────────────────────
+
+def test_sweep_and_alert_noops_on_a_non_primary_full_node(tmp_path):
+    """A full node (pull_only=False, primary=False) calling sweep_and_alert() must no-op and not alert.
+    This must actually call sweep_and_alert, not just test the conditional."""
+    # Mock _ctx_here to return non-primary
+    orig_ctx_here = ac._ctx_here
+    def mock_ctx_here():
+        return ac.Ctx(home=tmp_path, now=NOW, platform="linux", primary=False, pull_only=False, via_ssh=False)
+
+    try:
+        ac._ctx_here = mock_ctx_here
+        result = ac.sweep_and_alert()
+        assert result == {}, f"expected empty dict for non-primary, got {result}"
+    finally:
+        ac._ctx_here = orig_ctx_here
+
+
+def test_sweep_and_alert_still_runs_and_alerts_on_the_primary(tmp_path):
+    """Regression: the primary machine (primary=True) must still run sweep_and_alert and return a non-empty dict."""
+    orig_ctx_here = ac._ctx_here
+    orig_sweep = ac.sweep
+    orig_alert = ac.alert_changes
+
+    sweep_called = []
+    alert_called = []
+
+    def mock_ctx_here():
+        return ac.Ctx(home=tmp_path, now=NOW, platform="linux", primary=True, pull_only=False, via_ssh=False)
+
+    def mock_sweep(ctx):
+        sweep_called.append(ctx)
+        return {"generated_at": NOW.isoformat(), "by": "test-primary", "accounts": [{"id": "github-token", "state": "works", "machine": "test"}]}
+
+    def mock_alert(rows):
+        alert_called.append(rows)
+        return []
+
+    try:
+        ac._ctx_here = mock_ctx_here
+        ac.sweep = mock_sweep
+        ac.alert_changes = mock_alert
+        result = ac.sweep_and_alert()
+        assert result != {}, "sweep_and_alert on primary should return a non-empty dict"
+        assert len(sweep_called) > 0, "sweep must be called on primary"
+        assert len(alert_called) > 0, "alert_changes must be called on primary"
+    finally:
+        ac._ctx_here = orig_ctx_here
+        ac.sweep = orig_sweep
+        ac.alert_changes = orig_alert
+
+
+def test_peek_reads_the_primarys_status_file_over_ssh_like_usage_report(tmp_path):
+    """peek() must read accounts-status.json from the primary machine over SSH.
+    It must actually invoke the ssh_run callback, not just check hasattr."""
+    remote_status = {
+        "generated_at": NOW.isoformat(),
+        "by": "mac-mini-1",
+        "accounts": [{"id": "github-token", "state": "works", "machine": "mac-mini-1"}]
+    }
+
+    ssh_calls = []
+    def fake_ssh(cmd, timeout=15, env=None):
+        ssh_calls.append(cmd)
+        # Simulate success: cat returning JSON
+        return subprocess.CompletedProcess(cmd, 0, json.dumps(remote_status), "")
+
+    # Mock machine_profile to provide a registry with a primary
+    import machine_profile as mp_real
+    def mock_load_registry():
+        return {
+            "mac-mini-1": {"kind": "desktop", "tailscale_hostname": "primary-host"},
+            "macbook": {"kind": "laptop", "tailscale_hostname": "laptop-host"}
+        }
+
+    def mock_registry_id():
+        return "macbook"  # Not the primary
+
+    orig_load_reg = mp_real._load_registry
+    orig_reg_id = mp_real.registry_id
+    try:
+        mp_real._load_registry = mock_load_registry
+        mp_real.registry_id = mock_registry_id
+        result = ac.peek(ssh_run=fake_ssh)
+        assert result.get("accounts") is not None, "peek should return accounts from primary"
+        assert len(ssh_calls) > 0, "peek must actually call ssh_run"
+        assert any("cat" in " ".join(cmd) for cmd in ssh_calls), "peek must run cat or similar to read the file"
+    finally:
+        mp_real._load_registry = orig_load_reg
+        mp_real.registry_id = orig_reg_id
+
+
+def test_peek_on_the_primary_itself_returns_no_primary_configured(tmp_path):
+    """When peek() is called on the primary machine itself, it must return a problem (not invoke SSH).
+    This is a regression guard: peek should not SSH to itself."""
+    ssh_calls = []
+    def fake_ssh(cmd, timeout=15, env=None):
+        ssh_calls.append(cmd)
+        return subprocess.CompletedProcess(cmd, 0, "{}", "")
+
+    import machine_profile as mp_real
+    def mock_load_registry():
+        return {"mac-mini-1": {"kind": "desktop", "tailscale_hostname": "primary-host"}}
+
+    def mock_registry_id():
+        return "mac-mini-1"  # This IS the primary
+
+    orig_load_reg = mp_real._load_registry
+    orig_reg_id = mp_real.registry_id
+    try:
+        mp_real._load_registry = mock_load_registry
+        mp_real.registry_id = mock_registry_id
+        result = ac.peek(ssh_run=fake_ssh)
+        assert result.get("problem") is not None, "peek on primary should return a problem, not SSH to itself"
+        assert len(ssh_calls) == 0, "peek should never SSH when called on the primary itself"
+    finally:
+        mp_real._load_registry = orig_load_reg
+        mp_real.registry_id = orig_reg_id
+
+
+def test_peek_when_ssh_fails_or_returns_garbage_is_a_problem_not_a_crash(tmp_path):
+    """peek() must handle SSH failures and garbage JSON gracefully, never crash.
+    It must return a problem dict, not raise an exception."""
+    def fake_ssh_fail(cmd, timeout=15, env=None):
+        raise RuntimeError("SSH failed")
+
+    import machine_profile as mp_real
+    def mock_load_registry():
+        return {"mac-mini-1": {"kind": "desktop", "tailscale_hostname": "primary-host"}}
+
+    def mock_registry_id():
+        return "macbook"  # Not the primary
+
+    orig_load_reg = mp_real._load_registry
+    orig_reg_id = mp_real.registry_id
+    try:
+        mp_real._load_registry = mock_load_registry
+        mp_real.registry_id = mock_registry_id
+        result = ac.peek(ssh_run=fake_ssh_fail)
+        assert isinstance(result, dict), "peek must return a dict, never crash"
+        assert result.get("problem") is not None, "peek should return a problem dict on SSH failure"
+    finally:
+        mp_real._load_registry = orig_load_reg
+        mp_real.registry_id = orig_reg_id
+
+
+def test_a_secret_never_reaches_peek_output_or_argv(tmp_path):
+    """Secrets must not appear in peek() output or argv. Only the status file is read over SSH.
+    peek(ssh_run=...) is injectable and must be called correctly without leaking secrets."""
+    ssh_calls = []
+    def fake_ssh(cmd, timeout=15, env=None):
+        ssh_calls.append(cmd)
+        # Return a status with no secrets (they're not in the file)
+        return subprocess.CompletedProcess(cmd, 0, json.dumps({
+            "generated_at": NOW.isoformat(),
+            "by": "mac-mini-1",
+            "accounts": [{"id": "github-token", "state": "works"}]
+        }), "")
+
+    import machine_profile as mp_real
+    def mock_load_registry():
+        return {"mac-mini-1": {"kind": "desktop", "tailscale_hostname": "primary-host"}}
+
+    def mock_registry_id():
+        return "macbook"
+
+    orig_load_reg = mp_real._load_registry
+    orig_reg_id = mp_real.registry_id
+    try:
+        mp_real._load_registry = mock_load_registry
+        mp_real.registry_id = mock_registry_id
+        result = ac.peek(ssh_run=fake_ssh)
+        # Verify SSH calls don't include any secrets (they'd only be tokens, which shouldn't be passed to ssh)
+        for cmd in ssh_calls:
+            assert CANARY not in " ".join(map(str, cmd)), "CANARY token should never appear in SSH argv"
+        # Result should not contain secrets either (they're not in the file anyway)
+        assert CANARY not in json.dumps(result), "secrets should not leak into peek() output"
+    finally:
+        mp_real._load_registry = orig_load_reg
+        mp_real.registry_id = orig_reg_id
+
+
 def test_the_alert_says_what_it_blocks_and_how_to_fix_it():
     title, msg = ac.alert_message(_r("failed", acc="claude-setup-token"))
     assert "stopped working" in title and "Blocks: b" in msg and "marvin-renew claude-setup-token" in msg

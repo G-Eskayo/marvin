@@ -22,7 +22,7 @@ export default function AccountsPanel({ api = typeof window !== 'undefined' ? wi
   return (
     <div data-testid="accounts-panel" className="mb-6">
       <AccountsCard rows={view.accounts || []} thisMachine={view.thisMachine || null} checkedAt={view.generatedAt} onRenew={onRenew} />
-      {(note || view.freshProblem) && <p className="mt-1 text-xs text-neutral-500">{note || `This Mac couldn't be checked just now: ${view.freshProblem}`}</p>}
+      {(note || view.freshProblem || view.problem) && <p className="mt-1 text-xs text-neutral-500">{note || (view.freshProblem ? `This Mac couldn't be checked just now: ${view.freshProblem}` : `Can't see the other machines' accounts right now: ${view.problem}`)}</p>}
     </div>
   )
 }
