@@ -1,5 +1,7 @@
 # Changelog
 
+- Build temp and caches live on MARVIN-Cold, not the Mini's SSD ([#1545](https://github.com/G-Eskayo/marvin/pull/1545))
+
 - Note zoom-out's manual-only invocation in CLAUDE.md's routing table, matching its own `disable-model-invocation`… ([#1540](https://github.com/G-Eskayo/marvin/pull/1540))
 
 - Expand CLAUDE.md's setup-matt-pocock-skills routing row to match the skill's own documented trigger list ([#1538](https://github.com/G-Eskayo/marvin/pull/1538))
