@@ -57,12 +57,43 @@ def _html_to_text(s: str) -> str:
     return "\n".join(" ".join(line.split()) for line in s.splitlines() if line.strip())
 
 
-def body_text(msg) -> str:
-    part = msg.get_body(preferencelist=("plain", "html")) if hasattr(msg, "get_body") else None
-    if part is None:
+def _part_text(part) -> str:
+    try:
+        text = part.get_content()
+    except (LookupError, ValueError):
         return ""
-    text = part.get_content()
-    return _html_to_text(text) if part.get_content_type() == "text/html" else text.strip()
+    return _html_to_text(text) if part.get_content_type() == "text/html" else str(text).strip()
+
+
+def body_text(msg) -> str:
+    """The readable text: the main body, any forwarded emails inside it, and the names of attachments."""
+    main = msg.get_body(preferencelist=("plain", "html")) if hasattr(msg, "get_body") else None
+    chunks = [_part_text(main)] if main is not None else []
+    names = []
+    for part in msg.iter_attachments() if hasattr(msg, "iter_attachments") else []:
+        if part.get_content_type() == "message/rfc822":
+            inner = part.get_content()
+            chunks.append(f"--- forwarded: {inner.get('From', '')} | {inner.get('Subject', '')} ---\n{body_text(inner)}")
+        elif part.get_filename():
+            names.append(part.get_filename())
+    if names:
+        chunks.append("Attachments: " + ", ".join(names))
+    return "\n\n".join(c for c in chunks if c)
+
+
+_GM = re.compile(rb"X-GM-(MSGID|THRID) (\d+)")
+
+
+def gm_ids(meta: bytes) -> tuple[str | None, str | None]:
+    found = {k.decode(): v.decode() for k, v in _GM.findall(meta or b"")}
+    return found.get("MSGID"), found.get("THRID")
+
+
+def gmail_link(msgid) -> str | None:
+    try:
+        return f"https://mail.google.com/mail/u/0/#all/{int(msgid):x}"
+    except (TypeError, ValueError):
+        return None
 
 
 def form_to_expect(form: dict) -> dict:
@@ -83,17 +114,40 @@ def _select(name, options):
 def page(rec: dict, n: int, total: int) -> str:
     e = html.escape
     fields = "".join(f"<label>{k}<input name='{k}' size='60'></label>" for k in TEXT_FIELDS)
+    link = f"<p><a href='{e(rec['link'])}' target='_blank' rel='noopener'>Open the full thread in Gmail</a></p>" \
+        if rec.get("link") else ""
+    meta = "".join(f"<br><b>{k}:</b> {e(rec[k])}" for k in ("date", "to") if rec.get(k))
+    thread = "".join(f"<details><summary>{e(t.get('date', ''))} · {e(t.get('sender', ''))}</summary><pre>"
+                     f"{e(t.get('body', ''))}</pre></details>" for t in rec.get("thread") or [])
+    thread = f"<h3>Earlier in this thread ({len(rec['thread'])})</h3>{thread}" if thread else ""
     return f"""<!doctype html><meta charset=utf-8><title>Label job mail {n}/{total}</title>
 <style>body{{font:15px system-ui;max-width:860px;margin:2em auto;padding:0 1em}}pre{{white-space:pre-wrap;
 background:#f4f4f4;padding:1em;max-height:45vh;overflow:auto}}label{{display:block;margin:.4em 0}}
-input,select{{font:inherit;margin-left:.5em}}</style>
+input,select{{font:inherit;margin-left:.5em}}button{{font:inherit;margin:.3em .3em 0 0}}</style>
 <h2>Email {n} of {total}</h2><p>Fill in what the email says; leave blank if it doesn't say. Nothing here leaves this
-Mac.</p><p><b>From:</b> {e(rec['sender'])}<br><b>Subject:</b> {e(rec['subject'])}</p><pre>{e(rec['body'])}</pre>
+Mac. Codes and sign-in links show as [hidden].</p>
+<p><b>From:</b> {e(rec['sender'])}<br><b>Subject:</b> {e(rec['subject'])}{meta}</p>{link}<pre>{e(rec['body'])}</pre>
+{thread}
 <form method=post>{fields}<label>level{_select('level', mx.LEVELS)}</label><label>remote{_select('remote', mx.REMOTE)}
 </label><label>ask{_select('ask', mx.ASKS)}</label><label>deadline (YYYY-MM-DD)<input name=deadline></label>
 <label><input type=checkbox name=suspicious> suspicious (asks for secrets/money, or a mismatched address)</label>
-<button name=action value=save>Save and next</button> <button name=action value=skip>Skip (not a job email)</button>
+<button name=action value=save>Save and next</button>
+<button name=action value=oldjob>Skip: about my current/old job (offboarding, pay, benefits)</button>
+<button name=action value=skip>Skip: not job mail</button>
 </form>"""
+
+
+THREAD_MAX, THREAD_CHARS = 5, 3000
+
+
+def _parse(raw: bytes):
+    return email.message_from_bytes(raw, policy=email.policy.default)
+
+
+def _fetch_one(srt, conn, uid, items="(X-GM-MSGID X-GM-THRID BODY.PEEK[])"):
+    data = srt._ok(*conn.M.uid("FETCH", uid, items), what="fetch")
+    part = next(p for p in data if isinstance(p, tuple))
+    return part[0], _parse(part[1])
 
 
 def fetch(count: int) -> list[dict]:
@@ -107,15 +161,33 @@ def fetch(count: int) -> list[dict]:
         uids = srt._ok(*conn.M.uid("SEARCH", "ALL"), what="search")[0].split()[-count:][::-1]
         out = []
         for uid in uids:
-            data = srt._ok(*conn.M.uid("FETCH", uid, "(BODY.PEEK[])"), what="fetch")
-            raw = next(p[1] for p in data if isinstance(p, tuple))
-            m = email.message_from_bytes(raw, policy=email.policy.default)
+            meta, m = _fetch_one(srt, conn, uid)
+            msgid, thrid = gm_ids(meta)
             out.append({"sender": mail_screen.screen(str(m.get("From", ""))),
                         "subject": mail_screen.screen(str(m.get("Subject", ""))),
-                        "body": mail_screen.screen(body_text(m))[:mx.BODY_BUDGET]})
+                        "body": mail_screen.screen(body_text(m))[:mx.BODY_BUDGET],
+                        "date": str(m.get("Date", "")), "to": mail_screen.screen(", ".join(
+                            str(m.get(h, "")) for h in ("To", "Cc") if m.get(h))),
+                        "link": gmail_link(msgid), "_msgid": msgid, "_thrid": thrid})
+        # The rest of each thread, from All Mail (earlier messages may sit in other folders). Shown, never saved.
+        srt._ok(*conn.M.select(srt.imap_quote("[Gmail]/All Mail"), readonly=True), what="examine all mail")
+        for rec in out:
+            rec["thread"] = []
+            if not rec["_thrid"]:
+                continue
+            others = srt._ok(*conn.M.uid("SEARCH", "X-GM-THRID", rec["_thrid"]), what="thread")[0].split()
+            for tuid in others[-(THREAD_MAX + 1):]:
+                meta, t = _fetch_one(srt, conn, tuid)
+                if gm_ids(meta)[0] == rec["_msgid"]:
+                    continue
+                rec["thread"].append({"sender": mail_screen.screen(str(t.get("From", ""))), "date": str(t.get("Date", "")),
+                                      "body": mail_screen.screen(body_text(t))[:THREAD_CHARS]})
         return out
     finally:
         conn.close()
+
+
+SAVED_KEYS = ("sender", "subject", "body")     # the test case is the one email; thread, link and ids are for viewing
 
 
 def serve(records: list[dict], want: int, port: int) -> None:
@@ -141,10 +213,14 @@ def serve(records: list[dict], want: int, port: int) -> None:
 
         def do_POST(self):
             form = parse_qs(self.rfile.read(int(self.headers.get("Content-Length", 0))).decode())
-            if form.get("action", [""])[0] == "save" and state["i"] < len(records):
-                save({**records[state["i"]], "id": f"real-{state['saved'] + 1}", "kind": "job",
+            action = form.get("action", [""])[0]
+            if action == "save" and state["i"] < len(records):
+                rec = records[state["i"]]
+                save({**{k: rec[k] for k in SAVED_KEYS}, "id": f"real-{state['saved'] + 1}", "kind": "job",
                       "expect": form_to_expect(form)})
                 state["saved"] += 1
+            elif action == "oldjob":
+                state["oldjob"] = state.get("oldjob", 0) + 1
             state["i"] += 1
             self.send_response(303)
             self.send_header("Location", "/")
@@ -154,7 +230,7 @@ def serve(records: list[dict], want: int, port: int) -> None:
     print(f"labelling form: http://127.0.0.1:{port}  ({len(records)} emails fetched, want {want})", flush=True)
     while state["saved"] < want and state["i"] < len(records):
         srv.handle_request()
-    print(f"saved {state['saved']} to {STORE}")
+    print(f"saved {state['saved']} to {STORE}; skipped {state.get('oldjob', 0)} about the old job")
 
 
 def main(argv=None) -> int:
