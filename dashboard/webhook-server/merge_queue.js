@@ -171,6 +171,10 @@ export function retryAt(reason, now) {
 // marvin#1183: a PR held on the same conflicting commit this long is told to the owner (onStuck), once per commit.
 export const CONFLICT_TELL_MS = 24 * 60 * 60 * 1000
 
+export function conflictStuckComment(days) {
+  return `${days} day${days === 1 ? '' : 's'} in the merge queue on a conflict: the hourly automatic resolution couldn't fix it. The conflict needs main merged in by hand, or the PR rebased.`
+}
+
 export function createMergeQueue({ store, load, run, afterRun = async () => {}, onWaiting = () => {}, onStuck = () => {}, log = () => {}, clock = Date.now,
   wake = (ms, fn) => { const t = setTimeout(fn, ms); t.unref?.(); return t } }) {
   const busy = new Set()
