@@ -160,6 +160,7 @@ import { buildWorkingNow } from './working.js'
 import { listJobs } from './jobs.js'
 import { readTicketAgents, readTicketAgentsFresh } from './ticket_agents.js'
 import { getUsageReport } from './usage_report.js'
+import { getGithubTrafficReport } from './github_traffic.js'
 import { startRefreshServer, parseRefreshPort } from './refresh_server.js'
 import { isEvidenceCapture, installCaptureGuard } from './capture_mode.js'
 import { adoptLoginShellPath, adoptSharedGhToken, useGhGate } from './path.js'
@@ -434,6 +435,7 @@ function registerMetricsHandlers() {
   ipcMain.handle('metrics:subsystems', () => listSubsystems())
   ipcMain.handle('metrics:history', (_event, subsystem) => readHistory(subsystem))
   ipcMain.handle('metrics:usage', () => getUsageReport())
+  ipcMain.handle('metrics:githubTraffic', () => getGithubTrafficReport())
 }
 
 function registerDispatchHandlers() {
