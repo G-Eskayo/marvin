@@ -14,7 +14,7 @@ import { sendFeedback } from './deny.js'
 import { parseTicketRef } from '../electron/main/mr_review.js'
 import { repoFromPrUrl, MARVIN_REPO } from '../electron/main/mr_repos.js'
 import { recordStage } from './ticket_stages.js'
-import { assertChecksGreen, gateCheckNames, postGateStatus } from './ci_status.js'
+import { assertChecksGreen, gateCheckNames, postGateStatus, requiredCheckNames, waitForRequiredChecks } from './ci_status.js'
 import { checkOpenPrs } from './post_merge_rebase.js'
 import { applyVersionBump } from './changelog.js'
 import { createCountParser, gateExtension, machineLoad } from './merge_progress.js'
@@ -552,6 +552,15 @@ export async function rebaseAndRetest(headRef, exec = execFileAsync, repoPath = 
     await exec('git', ['fetch', 'origin', base, headRef], { cwd: repoPath })
     await exec('git', ['worktree', 'add', '--detach', scratchDir, `origin/${headRef}`], { cwd: repoPath })
 
+    // Capture the origin base SHA right after the worktree is created, before rebase/merge (preSha: for HEAD-moved detection)
+    let preSha = null
+    try {
+      const { stdout } = await exec('git', ['rev-parse', `origin/${base}`], { cwd: repoPath })
+      preSha = String(stdout).trim()
+    } catch {
+      // If we can't get preSha, HEAD-moved detection is skipped; don't fail the merge over it
+    }
+
     let merged = false   // marvin#1183: main merged in instead of a rebase; pushed without force
     try {
       await exec('git', ['rebase', `origin/${base}`], { cwd: scratchDir })
@@ -588,6 +597,15 @@ export async function rebaseAndRetest(headRef, exec = execFileAsync, repoPath = 
     }
     progress('tests', 'done')
 
+    // Capture the scratch HEAD SHA right before the push (sha: what GitHub checks run on)
+    let sha = null
+    try {
+      const { stdout } = await exec('git', ['rev-parse', 'HEAD'], { cwd: scratchDir })
+      sha = String(stdout).trim()
+    } catch {
+      // If we can't get sha, the merge still proceeds (the caller may skip waitForRequiredChecks)
+    }
+
     // The retest above may have taken many minutes; a GitHub blip on the push must not discard it.
     // A merge keeps the branch's history, so a plain push: if the branch moved meanwhile, it is refused, not overwritten.
     const pushArgs = merged ? ['push', 'origin', `HEAD:${headRef}`] : ['push', '--force-with-lease', 'origin', `HEAD:${headRef}`]
@@ -595,7 +613,7 @@ export async function rebaseAndRetest(headRef, exec = execFileAsync, repoPath = 
       classify: (e) => classifyFailure({ stage: 'gate', error: e }),
       ...(sleep ? { sleep } : {})
     })
-    return { ok: true, ...(flaky ? { flaky } : {}), ...(merged ? { merged: true } : {}) }
+    return { ok: true, ...(flaky ? { flaky } : {}), ...(merged ? { merged: true } : {}), ...(sha ? { sha } : {}), ...(preSha ? { preSha } : {}) }
   } finally {
     await dropGateClone(scratchDir, exec, repoPath)
   }
@@ -1010,6 +1028,30 @@ async function mergePrUnqueued(
     } else {
       stage('gate', 'passed', 'rebased and retested clean')
     }
+
+    // Wait for all required checks to pass on the pushed commit (marvin#1094)
+    try {
+      await waitForRequiredChecks(prUrl, exec, requiredCheckNames(ctx ? ctx.clone : REPO_PATH), {
+        sha: result.sha,
+        preSha: result.preSha,
+        sleep: sleep ?? null
+      })
+    } catch (e) {
+      if (e instanceof MergeFailure) {
+        const code = e.payload?.code
+        if (code === 'CI_FAILED' && ticketNumber !== null) {
+          stage('gate', 'failed', `CI_FAILED: ${e.payload.message}`)
+          recordFailureFn({ ticket: ticketNumber, code: 'CI_FAILED', message: e.payload.message, project: repo, prUrl, stage: 'gate' })
+          const comment = `**CI: failing checks**\n\n${e.payload.message}\n\nFix what these report, then the ticket will be rebuilt.`
+          await reengage({ prUrl, ticketNumber, reasons: ['Regression/quality'], comment }, exec)
+          return { merged: false, reengaged: true, code: 'CI_FAILED', stage: 'gate', action: 'reengage', reason: comment }
+        }
+        // CI_TIMEOUT and HEAD_MOVED: rethrow (escalate, don't reengage)
+        throw e
+      }
+      throw e
+    }
+
     await postGateStatus(prUrl, exec, gateCheckNames(ctx ? ctx.clone : REPO_PATH))   // marvin#1099: the gate is the check
   }
 
