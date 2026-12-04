@@ -57,7 +57,8 @@ The description is the source of truth: the card, the merge gate and GitHub all 
 - **PRs:** Approve stays disabled (*Answer the decisions first*), and the merge server refuses (`DECISIONS_PENDING`),
   until every required question is answered.
 - **Tickets:** a ticket labelled `needs-info` with a Decisions section moves to `ready-for-agent` once every required
-  question is answered.
+  question is answered. Ticking the boxes directly on GitHub (without using the dashboard) triggers the same move,
+  watched by `decisions_github_watch.js`.
 
 ## After the owner answers: it is MARVIN's move (marvin#607)
 

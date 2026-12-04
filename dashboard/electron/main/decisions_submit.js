@@ -50,7 +50,7 @@ export function parseIncluded(stdout) {
 
 // The record of the answers (a comment) and, for a ticket that was waiting on them, its move to ready-for-agent. The two
 // are independent, so they run side by side; neither failing undoes the answers.
-async function recordAnswers({ repo, n, issue, parsed, answers, pending }, exec) {
+export async function recordAnswers({ repo, n, issue, parsed, answers, pending }, exec) {
   const out = { commentUrl: null, commentError: null, labelsChanged: false }
   const comment = exec('gh', ['api', `repos/${repo}/issues/${n}/comments`, '-f', `body=${decisionsComment(parsed, answers)}`, '--jq', '.html_url'])
     .then(({ stdout: url }) => { out.commentUrl = String(url).trim() || null })
