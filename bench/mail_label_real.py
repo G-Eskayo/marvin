@@ -32,6 +32,7 @@ import mail_extract as mx  # noqa: E402
 import mail_screen  # noqa: E402
 
 STORE = Path.home() / "Library" / "Application Support" / "marvin" / "mail-eval" / "real.jsonl"
+SKIPS = STORE.with_name("skips.jsonl")     # emails skipped, with why (not_job / old_job): the job-or-not answer key
 NOTES = STORE.with_name("notes.jsonl")     # the owner's own words about what was missing; the only part Claude reads
 FOLDERS = ("Job search", "Job search/Recruiters (cold)")
 SINCE_DEFAULT = "2026-09-01"     # the job search started; older mail in these folders is archive (high-school jobs)
@@ -258,6 +259,7 @@ class Session:
                  guesses: dict | None = None, guessed_by: str | None = None):
         self.records, self.want, self.i, self.answers, self.review = records, want, 0, dict(answers or {}), review
         self.guesses, self.guessed_by = dict(guesses or {}), guessed_by
+        self.skips: dict[int, str] = {}
         self.opener = opener or (lambda url: subprocess.run(["/usr/bin/open", url], check=False))
 
     @property
@@ -281,6 +283,12 @@ class Session:
                     row["corrected"] = sorted(k for k in exp if k in g and exp[k] != g[k])
                 f.write(json.dumps(row) + "\n")
         os.replace(tmp, STORE)
+        tmp = SKIPS.with_suffix(".tmp")
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w") as f:
+            for idx, kind in sorted(self.skips.items()):
+                f.write(json.dumps({**{k: self.records[idx][k] for k in SAVED_KEYS}, "kind": kind}) + "\n")
+        os.replace(tmp, SKIPS)
 
     def post(self, form: dict) -> None:
         action = (form.get("action") or [""])[0]
@@ -296,6 +304,11 @@ class Session:
             self.answers[self.i] = form_to_expect(form)
         else:
             self.answers.pop(self.i, None)
+        kind = {"skip": "not_job", "oldjob": "old_job"}.get(action)
+        if kind:
+            self.skips[self.i] = kind
+        else:
+            self.skips.pop(self.i, None)
         if action == "canttell":
             note = (form.get("note") or [""])[0].strip()[:500]
             NOTES.parent.mkdir(parents=True, exist_ok=True)

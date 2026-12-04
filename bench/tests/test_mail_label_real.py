@@ -318,3 +318,28 @@ def test_guess_all_skips_emails_the_model_fails_on():
             return type("E", (), {"fields": GUESS})()
     out = lr.guess_all(_recs(3), Flaky())
     assert set(out) == {0, 2} and out[0]["company"] == "Guessco"
+
+
+# ── 2026-12-04: skips are labels too ("is it taking not job mail as feedback?"). Kept, with the reason. ──────────
+
+def test_skips_are_saved_with_their_reason_and_relabel_replaces_them(tmp_path, monkeypatch):
+    monkeypatch.setattr(lr, "STORE", tmp_path / "real.jsonl")
+    monkeypatch.setattr(lr, "SKIPS", tmp_path / "skips.jsonl")
+    s = lr.Session(_recs(3), want=3, opener=lambda u: None)
+    s.post(_form("skip"))
+    s.post(_form("oldjob"))
+    rows = [json.loads(l) for l in lr.SKIPS.read_text().splitlines()]
+    assert [(r["subject"], r["kind"]) for r in rows] == [("subj0", "not_job"), ("subj1", "old_job")]
+    s.post(_form("back"))
+    s.post(_form("save", company="X"))      # changed my mind: it was job mail
+    rows = [json.loads(l) for l in lr.SKIPS.read_text().splitlines()]
+    assert [r["kind"] for r in rows] == ["not_job"]
+    assert len(lr.STORE.read_text().splitlines()) == 1
+
+
+def test_skips_do_not_count_toward_the_ten(tmp_path, monkeypatch):
+    monkeypatch.setattr(lr, "STORE", tmp_path / "real.jsonl")
+    monkeypatch.setattr(lr, "SKIPS", tmp_path / "skips.jsonl")
+    s = lr.Session(_recs(3), want=1, opener=lambda u: None)
+    s.post(_form("skip"))
+    assert not s.done
