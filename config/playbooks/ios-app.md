@@ -32,9 +32,12 @@ project's own notes, so the profile's free text can't drift from this file.
 
 **How the pipeline does stage 5:** when a profile has `evidence.dev.ios_simulator` (clarity-captions,
 marvin-mobile), the pipeline builds the app for the simulator after the executor finishes, launches each configured
-scene (debug-only launch arguments) in light and dark, and commits the screenshots (`evidence_capture.capture_ios_simulator`,
-marvin #374). The executor itself can't run or tap the app: it makes new screens reachable by a launch argument and
-says which behaviour is untested. A UI change with no image can't be approved (`NO_UI_EVIDENCE`).
+scene (debug-only launch arguments) in light and dark, and commits the screenshots and optional video recordings
+(`evidence_capture.capture_ios_simulator`, marvin #374). Videos are recorded per scene via `xcrun simctl io booted recordVideo`,
+starting before the app launches to capture launch animations, converted to both GIF (palette-quantized at 20fps, downscaled to 720p) 
+and MP4 (720p) formats, and committed alongside the still images.
+The executor itself can't run or tap the app: it makes new screens reachable by a launch argument, optionally specifies
+scenes to record, and says which behaviour is untested. A UI change with no image can't be approved (`NO_UI_EVIDENCE`).
 
 ## Ship checklist (what worked for Seal builds 3 to 6)
 

@@ -1,0 +1,8 @@
+1. Add `MAX_GIF_BYTES` / `MAX_MP4_BYTES` constants and a MOV-magic-byte sanity check (`_looks_like_a_video`) to `lib/evidence_capture.py`.
+2. Add `_record_scene(run, popen, sleep, raw_mov, seconds)`: launches `xcrun simctl io booted recordVideo`, sleeps, SIGINTs, falls back to `_kill_group` on timeout, validates the result.
+3. Add `_convert_recording(run, raw_mov, gif_path, mp4_path)`: checks `ffmpeg` is on PATH, runs the two ffmpeg passes (palette GIF + MP4, ported from `merge_motion_evidence.mjs`'s filter graph), enforces the size caps.
+4. Validate `cfg.get("recordings", [])` up front in `capture_ios_simulator` (unknown scene, missing/non-positive `seconds` → `ValueError`), and thread a `popen=subprocess.Popen` parameter through `capture_ios_simulator` → `_with_build_folder` → `_capture_ios`.
+5. In `_capture_ios`'s existing per-appearance/per-scene loop, after the screenshot, record+convert any scene named in `recordings`, appending GIF and MP4 entries (`{"path","caption"}`) to the returned `shots` list.
+6. Write the tests in the "Tests first" list (all in `lib/tests/test_ios_evidence.py`).
+7. Update `config/playbooks/ios-app.md` (line ~33-37) and `config/playbooks/ios-app.json` (`look-proof.executor_with_capture`) to describe automatic recording capture, per the playbook's own "change both together" rule.
+8. Run the full `lib/tests/` suite plus `lib/tests/test_pr_images.py`/`test_mr_raiser.py` to confirm no regressions, since items 12-13 are reuse-confirmation tests against unmodified files.
