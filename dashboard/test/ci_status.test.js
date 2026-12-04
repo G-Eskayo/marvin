@@ -172,3 +172,192 @@ describe('ciState: finished predicate edge cases (marvin#1200)', () => {
     expect(ciState([run('build', 'IN_PROGRESS', 'UNKNOWN_VERDICT', '2026-12-02T12:00:00Z')]).pending).not.toContain('build')
   })
 })
+
+describe('waitForRequiredChecks (marvin#1094): post-gate CI wait on GitHub', async () => {
+  const { waitForRequiredChecks } = await import('../webhook-server/ci_status.js')
+  const PR = 'https://github.com/G-Eskayo/marvin/pull/1094'
+  const SHA = 'a'.repeat(40)
+  const PRE_SHA = 'b'.repeat(40)
+
+  it('returns immediately when names is empty', async () => {
+    const exec = vi.fn().mockRejectedValue(new Error('should not be called'))
+    await expect(waitForRequiredChecks(PR, exec, [], { sha: SHA, preSha: PRE_SHA })).resolves.toBeUndefined()
+    expect(exec).not.toHaveBeenCalled()
+  })
+
+  it('throws for invalid sha', async () => {
+    const exec = vi.fn()
+    await expect(waitForRequiredChecks(PR, exec, ['check'], { sha: 'invalid', preSha: PRE_SHA })).rejects.toThrow('invalid sha')
+  })
+
+  it('waits and returns when checks pass', async () => {
+    const passing = vi.fn().mockResolvedValue({ stdout: JSON.stringify({ statusCheckRollup: [run('check', 'COMPLETED', 'SUCCESS')], headRefOid: SHA }) })
+    await expect(waitForRequiredChecks(PR, passing, ['check'], { sha: SHA, preSha: PRE_SHA, timeoutMs: 100, pollMs: 10, now: () => 0 })).resolves.toBeUndefined()
+    expect(passing).toHaveBeenCalled()
+  })
+
+  it('throws CI_FAILED when checks fail', async () => {
+    const exec = vi.fn().mockResolvedValue({ stdout: JSON.stringify({ statusCheckRollup: [run('check', 'COMPLETED', 'FAILURE')], headRefOid: SHA }) })
+    await expect(waitForRequiredChecks(PR, exec, ['check'], { sha: SHA, preSha: PRE_SHA }))
+      .rejects.toMatchObject({ payload: { code: 'CI_FAILED', action: 'reengage' } })
+  })
+
+  it('throws CI_TIMEOUT after the deadline', async () => {
+    const exec = vi.fn().mockResolvedValue({ stdout: JSON.stringify({ statusCheckRollup: [run('check', 'IN_PROGRESS', null)], headRefOid: SHA }) })
+    let time = 0
+    const now = vi.fn(() => time)
+    const sleep = vi.fn(async () => { time += 51 })
+    await expect(waitForRequiredChecks(PR, exec, ['check'], { sha: SHA, preSha: PRE_SHA, timeoutMs: 100, pollMs: 50, sleep, now }))
+      .rejects.toMatchObject({ payload: { code: 'CI_TIMEOUT', action: 'escalate' } })
+  })
+
+  it('waits through pending checks until they pass', async () => {
+    let call = 0
+    const exec = vi.fn(async () => {
+      const rollup = call === 0 ? [run('check', 'IN_PROGRESS', null)] : [run('check', 'COMPLETED', 'SUCCESS')]
+      call++
+      return { stdout: JSON.stringify({ statusCheckRollup: rollup, headRefOid: SHA }) }
+    })
+    let time = 0
+    const now = vi.fn(() => time)
+    const sleep = vi.fn(async () => { time += 10 })
+    await expect(waitForRequiredChecks(PR, exec, ['check'], { sha: SHA, preSha: PRE_SHA, timeoutMs: 1000, pollMs: 10, sleep, now }))
+      .resolves.toBeUndefined()
+    expect(sleep).toHaveBeenCalled()
+  })
+
+  it('handles GitHub metadata errors gracefully (keeps waiting)', async () => {
+    let call = 0
+    const exec = vi.fn(async () => {
+      if (call === 0) { call++; throw new Error('temporary error') }
+      return { stdout: JSON.stringify({ statusCheckRollup: [run('check', 'COMPLETED', 'SUCCESS')], headRefOid: SHA }) }
+    })
+    let time = 0
+    const now = vi.fn(() => time)
+    const sleep = vi.fn(async () => { time += 10 })
+    await expect(waitForRequiredChecks(PR, exec, ['check'], { sha: SHA, preSha: PRE_SHA, timeoutMs: 1000, pollMs: 10, sleep, now }))
+      .resolves.toBeUndefined()
+  })
+
+  it('returns multiple failing check names', async () => {
+    const exec = vi.fn().mockResolvedValue({ stdout: JSON.stringify({ statusCheckRollup: [run('check1', 'COMPLETED', 'FAILURE'), run('check2', 'COMPLETED', 'FAILURE')], headRefOid: SHA }) })
+    const err = await waitForRequiredChecks(PR, exec, ['check1', 'check2'], { sha: SHA, preSha: PRE_SHA }).catch(e => e)
+    expect(err.payload.message).toContain('check1')
+    expect(err.payload.message).toContain('check2')
+  })
+
+  it('throws HEAD_MOVED if PR head is force-pushed by someone else (after sha is confirmed)', async () => {
+    let call = 0
+    const exec = vi.fn(async () => {
+      // First: old head (GitHub hasn't registered our push yet)
+      // Second: our sha (GitHub registered our push)
+      // Third: different sha (someone force-pushed it)
+      const headRefOid = call === 0 ? PRE_SHA : call === 1 ? SHA : 'd'.repeat(40)
+      call++
+      return { stdout: JSON.stringify({ statusCheckRollup: [run('check', 'IN_PROGRESS', null)], headRefOid }) }
+    })
+    let time = 0
+    const now = vi.fn(() => time)
+    const sleep = vi.fn(async () => { time += 10 })
+    await expect(waitForRequiredChecks(PR, exec, ['check'], { sha: SHA, preSha: PRE_SHA, timeoutMs: 1000, pollMs: 10, sleep, now }))
+      .rejects.toMatchObject({ payload: { code: 'HEAD_MOVED', action: 'escalate' } })
+  })
+
+  it('waits without force-push detection if preSha is not provided', async () => {
+    let call = 0
+    const exec = vi.fn(async () => {
+      const rollup = call === 0 ? [run('check', 'IN_PROGRESS', null)] : [run('check', 'COMPLETED', 'SUCCESS')]
+      call++
+      return { stdout: JSON.stringify({ statusCheckRollup: rollup, headRefOid: SHA }) }
+    })
+    let time = 0
+    const now = vi.fn(() => time)
+    const sleep = vi.fn(async () => { time += 10 })
+    await expect(waitForRequiredChecks(PR, exec, ['check'], { sha: SHA, timeoutMs: 1000, pollMs: 10, sleep, now }))
+      .resolves.toBeUndefined()
+  })
+
+  it('respects custom sleep function', async () => {
+    let call = 0
+    const exec = vi.fn(async () => {
+      const rollup = call === 0 ? [run('check', 'IN_PROGRESS', null)] : [run('check', 'COMPLETED', 'SUCCESS')]
+      call++
+      return { stdout: JSON.stringify({ statusCheckRollup: rollup, headRefOid: SHA }) }
+    })
+    let time = 0
+    const now = vi.fn(() => time)
+    const sleep = vi.fn(async (ms) => { time += ms })
+    await expect(waitForRequiredChecks(PR, exec, ['check'], { sha: SHA, preSha: PRE_SHA, timeoutMs: 1000, pollMs: 15, sleep, now }))
+      .resolves.toBeUndefined()
+    expect(sleep).toHaveBeenCalledWith(15)
+  })
+
+  it('waits for GitHub to register the pushed commit (headRefOid race)', async () => {
+    let call = 0
+    const exec = vi.fn(async () => {
+      // First poll: GitHub hasn't registered the push yet
+      // Second poll: GitHub has registered it
+      const headRefOid = call === 0 ? 'old'.padEnd(40, '0') : SHA
+      call++
+      return { stdout: JSON.stringify({ statusCheckRollup: [run('check', 'COMPLETED', 'SUCCESS')], headRefOid }) }
+    })
+    let time = 0
+    const now = vi.fn(() => time)
+    const sleep = vi.fn(async () => { time += 10 })
+    await expect(waitForRequiredChecks(PR, exec, ['check'], { sha: SHA, preSha: PRE_SHA, timeoutMs: 1000, pollMs: 10, sleep, now }))
+      .resolves.toBeUndefined()
+    // Should have slept at least once while waiting for headRefOid to match
+    expect(sleep).toHaveBeenCalled()
+  })
+
+  it('filters checks to only required names (defect 1)', async () => {
+    const exec = vi.fn().mockResolvedValue({ stdout: JSON.stringify({
+      statusCheckRollup: [
+        run('required1', 'COMPLETED', 'SUCCESS'),
+        run('required2', 'COMPLETED', 'SUCCESS'),
+        run('optional-check', 'COMPLETED', 'SUCCESS')  // not in names
+      ],
+      headRefOid: SHA
+    }) })
+    // Should pass even with optional check present
+    await expect(waitForRequiredChecks(PR, exec, ['required1', 'required2'], { sha: SHA, preSha: PRE_SHA }))
+      .resolves.toBeUndefined()
+  })
+
+  it('fails if any required check is missing (defect 1)', async () => {
+    let call = 0
+    const exec = vi.fn(async () => {
+      // First poll: missing 'required2'
+      // Second poll: has both required checks
+      const rollup = call === 0
+        ? [run('required1', 'COMPLETED', 'SUCCESS')]
+        : [run('required1', 'COMPLETED', 'SUCCESS'), run('required2', 'COMPLETED', 'SUCCESS')]
+      call++
+      return { stdout: JSON.stringify({ statusCheckRollup: rollup, headRefOid: SHA }) }
+    })
+    let time = 0
+    const now = vi.fn(() => time)
+    const sleep = vi.fn(async () => { time += 10 })
+    await expect(waitForRequiredChecks(PR, exec, ['required1', 'required2'], { sha: SHA, preSha: PRE_SHA, timeoutMs: 1000, pollMs: 10, sleep, now }))
+      .resolves.toBeUndefined()
+    expect(sleep).toHaveBeenCalled()
+  })
+
+  it('uses per-name dedup to pick newest run (defect 3)', async () => {
+    const exec = vi.fn().mockResolvedValue({ stdout: JSON.stringify({
+      statusCheckRollup: [
+        // Old failed run (started earlier)
+        { __typename: 'CheckRun', name: 'check', status: 'COMPLETED', conclusion: 'FAILURE', startedAt: '2024-01-01T00:00:00Z' },
+        // New rerun still in progress (no startedAt means pending, which is "newer" per the newer() logic)
+        { __typename: 'CheckRun', name: 'check', status: 'IN_PROGRESS', conclusion: null, startedAt: null }
+      ],
+      headRefOid: SHA
+    }) })
+    // Should wait for the pending rerun, not fail on the old failure
+    let time = 0
+    const now = vi.fn(() => time)
+    const sleep = vi.fn(async () => { time += 10 })
+    await expect(waitForRequiredChecks(PR, exec, ['check'], { sha: SHA, preSha: PRE_SHA, timeoutMs: 100, pollMs: 10, sleep, now }))
+      .rejects.toMatchObject({ payload: { code: 'CI_TIMEOUT' } })
+  })
+})
