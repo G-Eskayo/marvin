@@ -33,7 +33,8 @@ import mail_screen  # noqa: E402
 
 STORE = Path.home() / "Library" / "Application Support" / "marvin" / "mail-eval" / "real.jsonl"
 NOTES = STORE.with_name("notes.jsonl")     # the owner's own words about what was missing; the only part Claude reads
-FOLDER = "Job search"
+FOLDERS = ("Job search", "Job search/Recruiters (cold)")
+SINCE_DEFAULT = "2026-09-01"     # the job search started; older mail in these folders is archive (high-school jobs)
 TEXT_FIELDS = ("company", "role", "location", "pay", "posting_url")
 
 
@@ -172,16 +173,47 @@ def _fetch_one(srt, conn, uid, items="(X-GM-MSGID X-GM-THRID BODY.PEEK[])"):
     return part[0], _parse(part[1])
 
 
-def fetch(count: int) -> list[dict]:
+_MONTHS = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split()
+
+
+def imap_date(d) -> str:
+    return f"{d.day:02d}-{_MONTHS[d.month - 1]}-{d.year}"
+
+
+def newest_first(records: list[dict], count: int) -> list[dict]:
+    from email.utils import parsedate_to_datetime
+
+    def when(r):
+        try:
+            return parsedate_to_datetime(r.get("date") or "").timestamp()
+        except (TypeError, ValueError):
+            return float("-inf")
+    return sorted(records, key=when, reverse=True)[:count]
+
+
+def fetch(count: int, since: str = SINCE_DEFAULT) -> list[dict]:
     import mail_sorter as srt
     acct = json.loads((srt._default_config_dir() / "gmail.json").read_text())
     s = srt.account_settings("gmail", acct)
     conn = srt.ImapConnection(s["host"], s["address"], srt.keychain_password(s["keychain_service"], s["address"]),
                               s["provider"])
     try:
-        srt._ok(*conn.M.select(srt.imap_quote(srt.imap_utf7(FOLDER)), readonly=True), what="examine")
-        uids = srt._ok(*conn.M.uid("SEARCH", "ALL"), what="search")[0].split()[-count:][::-1]
+        from datetime import date
         out = []
+        for folder in FOLDERS:
+            srt._ok(*conn.M.select(srt.imap_quote(srt.imap_utf7(folder)), readonly=True), what="examine")
+            uids = srt._ok(*conn.M.uid("SEARCH", "SINCE", imap_date(date.fromisoformat(since))), what="search")[0].split()
+            out.extend(_fetch_folder(srt, conn, uids[-count:]))
+        out = newest_first(out, count)
+        _add_threads(srt, conn, out)
+        return out
+    finally:
+        conn.close()
+
+
+def _fetch_folder(srt, conn, uids) -> list[dict]:
+    out = []
+    if True:
         for uid in uids:
             meta, m = _fetch_one(srt, conn, uid)
             msgid, thrid = gm_ids(meta)
@@ -192,7 +224,12 @@ def fetch(count: int) -> list[dict]:
                             str(m.get(h, "")) for h in ("To", "Cc") if m.get(h))),
                         "link": gmail_link(msgid), "_msgid": msgid, "_thrid": thrid,
                         "html": mail_screen.screen(html_part(m)) if html_part(m) else None})
-        # The rest of each thread, from All Mail (earlier messages may sit in other folders). Shown, never saved.
+    return out
+
+
+def _add_threads(srt, conn, out) -> None:
+    """The rest of each thread, from All Mail (earlier messages may sit in other folders). Shown, never saved."""
+    if True:
         srt._ok(*conn.M.select(srt.imap_quote("[Gmail]/All Mail"), readonly=True), what="examine all mail")
         for rec in out:
             rec["thread"] = []
@@ -205,9 +242,6 @@ def fetch(count: int) -> list[dict]:
                     continue
                 rec["thread"].append({"sender": mail_screen.screen(str(t.get("From", ""))), "date": str(t.get("Date", "")),
                                       "body": mail_screen.screen(body_text(t))[:THREAD_CHARS]})
-        return out
-    finally:
-        conn.close()
 
 
 SAVED_KEYS = ("sender", "subject", "body")     # the test case is the one email; thread, link and ids are for viewing
@@ -335,8 +369,12 @@ def main(argv=None) -> int:
     ap.add_argument("--scan", type=int, default=40, help="newest N in the label to offer (skip the non-job ones)")
     ap.add_argument("--port", type=int, default=8765)
     ap.add_argument("--review", action="store_true", help="re-open the saved answers to correct them")
+    ap.add_argument("--since", default=SINCE_DEFAULT, help="only mail on or after this date (YYYY-MM-DD)")
+    ap.add_argument("--fresh", action="store_true", help="set the saved answers aside (kept as .old) and start over")
     a = ap.parse_args(argv)
-    records = fetch(a.scan)
+    if a.fresh and STORE.exists():
+        STORE.rename(STORE.with_suffix(f".old-{int(__import__('time').time())}"))
+    records = fetch(a.scan, a.since)
     if a.review:
         text = STORE.read_text()
         STORE.with_suffix(".jsonl.bak").write_text(text)     # review rewrites STORE; keep what was there

@@ -267,3 +267,19 @@ def test_review_keeps_two_saved_answers_for_emails_with_the_same_sender_and_subj
              {"sender": "a", "subject": "Your application", "expect": {"company": "Second"}}]
     kept, answers, missing = lr.match_saved(recs, saved)
     assert len(kept) == 2 and answers == {0: {"company": "First"}, 1: {"company": "Second"}} and missing == 0
+
+
+# ── 2026-12-04: the newest 40 in "Job search" were high-school barista mail. Recent mail, both job folders. ──────
+
+def test_imap_since_date_format():
+    from datetime import date
+    assert lr.imap_date(date(2026, 9, 1)) == "01-Sep-2026"
+
+
+def test_newest_first_across_folders():
+    from email.utils import format_datetime
+    from datetime import datetime, timezone
+    d = lambda day: format_datetime(datetime(2026, 11, day, tzinfo=timezone.utc))  # noqa: E731
+    recs = [{"date": d(3), "subject": "a"}, {"date": d(20), "subject": "b"}, {"date": "garbage", "subject": "c"},
+            {"date": d(10), "subject": "d"}]
+    assert [r["subject"] for r in lr.newest_first(recs, 3)] == ["b", "d", "a"]
