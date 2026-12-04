@@ -898,6 +898,12 @@ unbounded: any chat, either machine, raw `gh`, the GitHub UI). Polling stays onl
   commit statuses). A 304 is free; a 200 re-reads that repo's list only if the checks differ from what the
   list showed. A commit is dropped (etag forgotten) once the list no longer shows it pending. Its last
   probe is MR Review's "Last checked".
+- **Issue-list bodies** (marvin#1501, 2026-12-03): the ticket scan (`ticket_pipeline._open_issues`, also read by
+  `rework_status`) and the running list (`ticket_queue._fetch_open`) read `GET repos/{repo}/issues` a page at a time
+  through `lib/gh_etag_cache.py`. Each page is saved under `~/.claude/cache/gh-etag/` with its ETag and Link header;
+  the next read sends `If-None-Match` and a 304 (free) reuses the saved page. Unlike the change-detector this caches
+  bodies, so a 200 always replaces the copy and any failure raises (never the saved copy as if unchanged). gh exits 1
+  on a 304; the gate logs it as `"status": 304` in gh-calls.jsonl. The dashboard's issue and PR lists are not on it yet.
 - **Merge progress** (marvin#568, 2026-10-21; replaces MR Review's 2 s `mergeState` re-read): the merge gate reports
   each stage (queued, fetching, rebasing, installing, tests with a live count, merging, after-merge checks, done) and
   the webhook pushes it on the Approve request's own response, streamed (it reaches the dashboard on whichever Mac
