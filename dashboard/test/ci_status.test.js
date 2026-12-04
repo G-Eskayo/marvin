@@ -97,36 +97,46 @@ describe('assertChecksGreen with checks the gate covers', () => {
   })
 })
 
-describe('gateCheckNames and postGateStatus (marvin#1099)', async () => {
-  const fs = await import('fs')
-  const os = await import('os')
-  const path = await import('path')
-  const { gateCheckNames, postGateStatus } = await import('../webhook-server/ci_status.js')
-  const dirWith = (text) => {
-    const d = fs.mkdtempSync(path.join(os.tmpdir(), 'gate-'))
-    fs.mkdirSync(path.join(d, '.github'))
-    if (text !== null) fs.writeFileSync(path.join(d, '.github', 'required-checks.json'), text)
-    return d
-  }
-  it('names the checks the gate runs and leaves out the CI-only ones', () => {
-    const d = dirWith(JSON.stringify({ checks: [{ id: 'python', name: 'Python tests' }, { id: 'rules', name: 'Rules', where: 'both' },
+describe('gateCheckNames and postGateStatus (marvin#1099)', () => {
+  it('names the checks the gate runs and leaves out the CI-only ones', async () => {
+    const { mkdtempSync, mkdirSync, writeFileSync } = await import('fs')
+    const { tmpdir } = await import('os')
+    const { join } = await import('path')
+    const { gateCheckNames } = await import('../webhook-server/ci_status.js')
+    const d = mkdtempSync(join(tmpdir(), 'gate-'))
+    mkdirSync(join(d, '.github'))
+    writeFileSync(join(d, '.github', 'required-checks.json'), JSON.stringify({ checks: [{ id: 'python', name: 'Python tests' }, { id: 'rules', name: 'Rules', where: 'both' },
       { id: 'secret-scan', name: 'Secret and transcript scan', where: 'ci' }] }))
     expect(gateCheckNames(d)).toEqual(['Python tests', 'Rules'])
   })
-  it('a missing, broken or odd list covers nothing', () => {
+  it('a missing, broken or odd list covers nothing', async () => {
+    const { mkdtempSync, mkdirSync, writeFileSync } = await import('fs')
+    const { tmpdir } = await import('os')
+    const { join } = await import('path')
+    const { gateCheckNames } = await import('../webhook-server/ci_status.js')
+    const dirWith = (text) => {
+      const d = mkdtempSync(join(tmpdir(), 'gate-'))
+      mkdirSync(join(d, '.github'))
+      if (text !== null) writeFileSync(join(d, '.github', 'required-checks.json'), text)
+      return d
+    }
     for (const t of [null, '{not json', '{"checks": "x"}', '{"checks": [{"id": 1}]}']) expect(gateCheckNames(dirWith(t))).toEqual([])
   })
-  it("this repo's own list covers every required check, the secret scan too (#1101): no merge waits on GitHub", () => {
-    const names = gateCheckNames(path.resolve(import.meta.dirname, '..', '..'))
+  it("this repo's own list covers every required check, the secret scan too (#1101): no merge waits on GitHub", async () => {
+    const { resolve } = await import('path')
+    const { gateCheckNames } = await import('../webhook-server/ci_status.js')
+    const names = gateCheckNames(resolve(import.meta.dirname, '..', '..'))
     expect(names).toEqual(expect.arrayContaining(['Python tests', 'Rules', 'Dashboard unit tests', 'Secret and transcript scan']))
   })
   it('posts a MARVIN gate success on the PR head', async () => {
+    const { postGateStatus } = await import('../webhook-server/ci_status.js')
     const calls = []
     const exec = async (cmd, args) => { calls.push(args); return { stdout: args[1] === 'view' ? 'a'.repeat(40) : '' } }
     expect(await postGateStatus('https://github.com/G-Eskayo/marvin/pull/1093', exec, ['Python tests'])).toBe(true)
     expect(calls[1]).toEqual(expect.arrayContaining(['api', `repos/G-Eskayo/marvin/statuses/${'a'.repeat(40)}`, 'state=success', 'context=MARVIN gate']))
   })
   it('a failed post, an odd head or a non-PR url never throws', async () => {
+    const { postGateStatus } = await import('../webhook-server/ci_status.js')
     expect(await postGateStatus('https://github.com/o/r/pull/1', async () => { throw new Error('403') })).toBe(false)
     expect(await postGateStatus('https://github.com/o/r/pull/1', async () => ({ stdout: 'not-a-sha' }))).toBe(false)
     expect(await postGateStatus('not a url', async () => ({ stdout: '' }))).toBe(false)
@@ -145,5 +155,215 @@ describe('requiredCheckNames (marvin#1094): every name branch protection require
     expect(requiredCheckNames(d)).toEqual(['Rules', 'Secret scan'])
     expect(gateCheckNames(d)).toEqual(['Rules'])
     expect(requiredCheckNames(join(d, 'missing'))).toEqual([])
+  })
+})
+
+describe('newer() export', () => {
+  it('returns the more recent run by startedAt', async () => {
+    const { newer } = await import('../webhook-server/ci_status.js')
+    const a = { startedAt: '2026-10-20T10:00:00Z', done: true }
+    const b = { startedAt: '2026-10-20T11:00:00Z', done: true }
+    expect(newer(a, b)).toBe(b)
+    expect(newer(b, a)).toBe(b)
+  })
+  it('prefers a pending run over a finished one when neither has a start time', async () => {
+    const { newer } = await import('../webhook-server/ci_status.js')
+    const done = { startedAt: null, done: true }
+    const pending = { startedAt: null, done: false }
+    expect(newer(done, pending)).toBe(pending)
+  })
+})
+
+describe('ciOnlyCheckNames: filters checks where === "ci"', () => {
+  it('returns only CI-only checks, not gate checks', async () => {
+    const { mkdtempSync, mkdirSync, writeFileSync } = await import('fs')
+    const { tmpdir } = await import('os')
+    const { join } = await import('path')
+    const { ciOnlyCheckNames } = await import('../webhook-server/ci_status.js')
+    const d = mkdtempSync(join(tmpdir(), 'ci-only-'))
+    mkdirSync(join(d, '.github'))
+    writeFileSync(join(d, '.github', 'required-checks.json'), JSON.stringify({ checks: [
+      { id: 'python', name: 'Python tests', where: 'both' },
+      { id: 'rules', name: 'Rules', where: 'both' },
+      { id: 'secret-scan', name: 'Secret and transcript scan', where: 'ci' },
+      { id: 'extra', name: 'Extra CI check', where: 'ci' }
+    ] }))
+    expect(ciOnlyCheckNames(d)).toEqual(['Secret and transcript scan', 'Extra CI check'])
+  })
+  it('returns empty when unreadable or broken', async () => {
+    const { mkdtempSync } = await import('fs')
+    const { tmpdir } = await import('os')
+    const { join } = await import('path')
+    const { ciOnlyCheckNames } = await import('../webhook-server/ci_status.js')
+    const d = mkdtempSync(join(tmpdir(), 'bad-'))
+    expect(ciOnlyCheckNames(d)).toEqual([])
+    expect(ciOnlyCheckNames(join(d, 'missing'))).toEqual([])
+  })
+})
+
+describe('requiredCheckState: classify rollup for GitHub-only checks', () => {
+  it('returns passing when all required checks passed', async () => {
+    const { requiredCheckState } = await import('../webhook-server/ci_status.js')
+    const rollup = [
+      run('Python tests', 'COMPLETED', 'SUCCESS'),
+      run('Secret scan', 'COMPLETED', 'SUCCESS')
+    ]
+    expect(requiredCheckState(rollup, ['Python tests', 'Secret scan']).state).toBe('passing')
+  })
+  it('returns failing when a required check failed', async () => {
+    const { requiredCheckState } = await import('../webhook-server/ci_status.js')
+    const rollup = [
+      run('Python tests', 'COMPLETED', 'SUCCESS'),
+      run('Secret scan', 'COMPLETED', 'FAILURE')
+    ]
+    expect(requiredCheckState(rollup, ['Python tests', 'Secret scan'])).toMatchObject({
+      state: 'failing',
+      failing: ['Secret scan']
+    })
+  })
+  it('classifies CANCELLED and TIMED_OUT as pending, not failing', async () => {
+    const { requiredCheckState } = await import('../webhook-server/ci_status.js')
+    for (const concl of ['CANCELLED', 'TIMED_OUT']) {
+      const rollup = [run('Secret scan', 'COMPLETED', concl)]
+      expect(requiredCheckState(rollup, ['Secret scan'])).toMatchObject({
+        state: 'pending',
+        pending: ['Secret scan']
+      })
+    }
+  })
+  it('returns pending when a check is still running', async () => {
+    const { requiredCheckState } = await import('../webhook-server/ci_status.js')
+    const rollup = [
+      run('Python tests', 'COMPLETED', 'SUCCESS'),
+      run('Secret scan', 'IN_PROGRESS', null)
+    ]
+    expect(requiredCheckState(rollup, ['Python tests', 'Secret scan'])).toMatchObject({
+      state: 'pending',
+      pending: ['Secret scan']
+    })
+  })
+  it('ignores checks not in the names list', async () => {
+    const { requiredCheckState } = await import('../webhook-server/ci_status.js')
+    const rollup = [
+      run('Python tests', 'COMPLETED', 'SUCCESS'),
+      run('Optional check', 'COMPLETED', 'FAILURE')
+    ]
+    expect(requiredCheckState(rollup, ['Python tests']).state).toBe('passing')
+  })
+})
+
+describe('waitForRequiredChecks: poll for GitHub-only checks', () => {
+  it('returns immediately when checks are passing', async () => {
+    const { waitForRequiredChecks } = await import('../webhook-server/ci_status.js')
+    const passing = [run('Secret scan', 'COMPLETED', 'SUCCESS')]
+    const exec = vi.fn(async (cmd, args) => {
+      if (args[0] === 'pr' && args[1] === 'view') {
+        return { stdout: JSON.stringify({ statusCheckRollup: passing }) }
+      }
+      return { stdout: JSON.stringify({ headRefOid: 'abc1234' }) }
+    })
+    const result = await waitForRequiredChecks('https://github.com/o/r/pull/1', exec, {
+      sha: 'newsha',
+      preSha: 'oldsha',
+      names: ['Secret scan'],
+      timeoutMs: 5000,
+      pollMs: 100,
+      sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
+      now: () => 0
+    })
+    expect(result).toEqual({ ok: true })
+  })
+
+  it('polls while head is sha or preSha, stops if head moves', async () => {
+    const { waitForRequiredChecks } = await import('../webhook-server/ci_status.js')
+    let calls = 0
+    const exec = vi.fn(async (cmd, args) => {
+      if (args[0] === 'pr' && args[1] === 'view') {
+        calls++
+        const rollups = [
+          [run('Secret scan', 'IN_PROGRESS', null)],
+          [run('Secret scan', 'IN_PROGRESS', null)],
+          [run('Secret scan', 'COMPLETED', 'SUCCESS')]
+        ]
+        return { stdout: JSON.stringify({ statusCheckRollup: rollups[Math.min(calls - 1, 2)] }) }
+      }
+      if (args.includes('rev-parse')) return { stdout: 'newsha\n' }
+      return { stdout: JSON.stringify({ headRefOid: 'abc1234' }) }
+    })
+    const sleep = vi.fn((ms) => new Promise((r) => setTimeout(r, ms)))
+    const result = await waitForRequiredChecks('https://github.com/o/r/pull/1', exec, {
+      sha: 'newsha',
+      preSha: 'oldsha',
+      names: ['Secret scan'],
+      timeoutMs: 10000,
+      pollMs: 10,
+      sleep,
+      now: () => 0
+    })
+    expect(result.ok).toBe(true)
+    expect(sleep.mock.calls.length).toBeGreaterThan(0)
+  })
+
+  it('throws HEAD_MOVED when head changes to something other than sha/preSha', async () => {
+    const { waitForRequiredChecks } = await import('../webhook-server/ci_status.js')
+    let calls = 0
+    const exec = vi.fn(async (cmd, args) => {
+      if (args[0] === 'pr' && args[1] === 'view') {
+        calls++
+        const headRefOid = calls <= 2 ? 'newsha' : 'different'
+        return { stdout: JSON.stringify({ statusCheckRollup: [run('Secret scan', 'IN_PROGRESS', null)], headRefOid }) }
+      }
+      return { stdout: '' }
+    })
+    await expect(waitForRequiredChecks('https://github.com/o/r/pull/1', exec, {
+      sha: 'newsha',
+      preSha: 'oldsha',
+      names: ['Secret scan'],
+      timeoutMs: 10000,
+      pollMs: 10,
+      sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
+      now: () => 0
+    })).rejects.toMatchObject({ payload: { code: 'HEAD_MOVED' } })
+  })
+
+  it('throws CI_TIMEOUT when checks do not finish in time', async () => {
+    const { waitForRequiredChecks } = await import('../webhook-server/ci_status.js')
+    const exec = vi.fn(async (cmd, args) => {
+      if (args[0] === 'pr' && args[1] === 'view') {
+        return { stdout: JSON.stringify({ statusCheckRollup: [run('Secret scan', 'IN_PROGRESS', null)] }) }
+      }
+      if (args.includes('rev-parse')) return { stdout: 'newsha\n' }
+      return { stdout: '' }
+    })
+    let now = 0
+    await expect(waitForRequiredChecks('https://github.com/o/r/pull/1', exec, {
+      sha: 'newsha',
+      preSha: 'oldsha',
+      names: ['Secret scan'],
+      timeoutMs: 100,
+      pollMs: 10,
+      sleep: (ms) => { now += ms; return Promise.resolve() },
+      now: () => now
+    })).rejects.toMatchObject({ payload: { code: 'CI_TIMEOUT' } })
+  })
+
+  it('throws CI_FAILED when a required check fails', async () => {
+    const { waitForRequiredChecks } = await import('../webhook-server/ci_status.js')
+    const exec = vi.fn(async (cmd, args) => {
+      if (args[0] === 'pr' && args[1] === 'view') {
+        return { stdout: JSON.stringify({ statusCheckRollup: [run('Secret scan', 'COMPLETED', 'FAILURE')] }) }
+      }
+      if (args.includes('rev-parse')) return { stdout: 'newsha\n' }
+      return { stdout: '' }
+    })
+    await expect(waitForRequiredChecks('https://github.com/o/r/pull/1', exec, {
+      sha: 'newsha',
+      preSha: 'oldsha',
+      names: ['Secret scan'],
+      timeoutMs: 5000,
+      pollMs: 100,
+      sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
+      now: () => 0
+    })).rejects.toMatchObject({ payload: { code: 'CI_FAILED' } })
   })
 })

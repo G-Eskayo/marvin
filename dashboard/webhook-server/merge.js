@@ -14,7 +14,7 @@ import { sendFeedback } from './deny.js'
 import { parseTicketRef } from '../electron/main/mr_review.js'
 import { repoFromPrUrl, MARVIN_REPO } from '../electron/main/mr_repos.js'
 import { recordStage } from './ticket_stages.js'
-import { assertChecksGreen, gateCheckNames, postGateStatus } from './ci_status.js'
+import { assertChecksGreen, gateCheckNames, postGateStatus, ciOnlyCheckNames, waitForRequiredChecks } from './ci_status.js'
 import { checkOpenPrs } from './post_merge_rebase.js'
 import { applyVersionBump } from './changelog.js'
 import { createCountParser, gateExtension, machineLoad } from './merge_progress.js'
@@ -595,7 +595,15 @@ export async function rebaseAndRetest(headRef, exec = execFileAsync, repoPath = 
       classify: (e) => classifyFailure({ stage: 'gate', error: e }),
       ...(sleep ? { sleep } : {})
     })
-    return { ok: true, ...(flaky ? { flaky } : {}), ...(merged ? { merged: true } : {}) }
+    // Capture the sha of the rebased commit for CI waits after the gate
+    let sha
+    try {
+      const { stdout } = await exec('git', ['rev-parse', 'HEAD'], { cwd: scratchDir })
+      sha = stdout.trim()
+    } catch {
+      // sha is optional for downstream use; a failure to get it does not fail the gate
+    }
+    return { ok: true, ...(flaky ? { flaky } : {}), ...(merged ? { merged: true } : {}), ...(sha ? { sha } : {}) }
   } finally {
     await dropGateClone(scratchDir, exec, repoPath)
   }
@@ -608,19 +616,19 @@ export async function rebaseAndRetest(headRef, exec = execFileAsync, repoPath = 
 // Behind main is not enough on its own (the overlap rule, sharedFiles above): only a PR whose files main also changed
 // is rebased and retested. When the overlap can't be worked out, it is retested, to be safe.
 export async function defaultShouldGateMerge(prUrl, exec, ctx = null) {
-  let headRefName = null, body = ''
+  let headRefName = null, body = '', preSha = null
   try {
-    const { stdout } = await exec('gh', ['pr', 'view', prUrl, '--json', 'headRefName,body'])
-    ;({ headRefName, body } = JSON.parse(stdout))
+    const { stdout } = await exec('gh', ['pr', 'view', prUrl, '--json', 'headRefName,body,headRefOid'])
+    ;({ headRefName, body, headRefOid: preSha } = JSON.parse(stdout))
     body = body || ''
     const behind = ctx ? await isBehindMain(headRefName, exec, ctx.clone, ctx.base) : await isBehindMain(headRefName, exec)
-    if (!behind) return { gate: false, behind: false, shared: [], headRefName, body }
+    if (!behind) return { gate: false, behind: false, shared: [], headRefName, body, ...(preSha ? { preSha } : {}) }
     let changes = null
     try {
       changes = ctx ? await mainChanges(headRefName, exec, ctx.clone, ctx.base) : await mainChanges(headRefName, exec)
     } catch { /* unknown overlap: retest */ }
     const gate = changes === null || changes.shared.length > 0 || changes.rules.length > 0
-    return { gate, behind: true, shared: changes?.shared || [], rules: changes?.rules || [], headRefName, body }
+    return { gate, behind: true, shared: changes?.shared || [], rules: changes?.rules || [], headRefName, body, ...(preSha ? { preSha } : {}) }
   } catch {
     return { gate: false, behind: false, shared: [], headRefName, body }
   }
@@ -857,7 +865,7 @@ async function mergePrUnqueued(
   deps = {}
 ) {
   const { sleep, recordFailureFn = recordFailure, gateContext = defaultGateContext, baselineFails = null, gateTimeoutMs = GATE_TIMEOUT_MS, rebaseOpen = checkOpenPrs, uiEvidence = assertUiEvidence, decisions = assertDecisions, ownerDecisionsBuilt = assertOwnerDecisionsBuilt,
-    progress: report = noProgress, loadNow = () => machineLoad(), now = Date.now, diskFirstAid = null, memoryCheck = null } = deps
+    progress: report = noProgress, loadNow = () => machineLoad(), now = Date.now, diskFirstAid = null, memoryCheck = null, waitForRequiredChecksFn = waitForRequiredChecks } = deps
   if (typeof prUrl !== 'string' || !prUrl.startsWith('https://github.com/')) {
     throw new MergeFailure(classifyFailure({ stage: 'request', error: new Error(`Not a GitHub PR URL: ${prUrl}`) }))
   }
@@ -885,7 +893,7 @@ async function mergePrUnqueued(
   // marvin#1261: a merged PR whose answers have been built since the owner answered them (merge-time re-check).
   await ownerDecisionsBuilt(prUrl, exec)
 
-  const { gate, behind = false, headRefName, body, shared = [], rules = [] } = ctx ? await shouldGateMerge(prUrl, exec, ctx) : await shouldGateMerge(prUrl, exec)
+  const { gate, behind = false, headRefName, body, shared = [], rules = [], preSha = null } = ctx ? await shouldGateMerge(prUrl, exec, ctx) : await shouldGateMerge(prUrl, exec)
   const ticketNumber = parseTicketRef(body)
   // Every call below is a no-op (not an error) when ticketNumber is null
   // -- a manually-authored PR with no linked ticket has nothing to record
@@ -1011,6 +1019,42 @@ async function mergePrUnqueued(
       stage('gate', 'passed', 'rebased and retested clean')
     }
     await postGateStatus(prUrl, exec, gateCheckNames(ctx ? ctx.clone : REPO_PATH))   // marvin#1099: the gate is the check
+
+    // marvin#1094: wait for GitHub-only checks after the gate passes (CI-only checks run on GitHub)
+    const ciCheckNames = ciOnlyCheckNames(ctx ? ctx.clone : REPO_PATH)
+    if (ciCheckNames.length && result.sha && preSha) {
+      try {
+        await waitForRequiredChecksFn(prUrl, run, {
+          sha: result.sha,
+          preSha,
+          names: ciCheckNames,
+          timeoutMs: gateTimeoutMs,
+          pollMs: 10000,
+          sleep: sleep || ((ms) => new Promise((r) => setTimeout(r, ms))),
+          now: now
+        })
+      } catch (e) {
+        if (e instanceof MergeFailure) {
+          if (e.payload.code === 'CI_TIMEOUT') {
+            stage('gate', 'failed', `CI_TIMEOUT: GitHub checks did not finish`)
+            throw new MergeFailure(refusal('GATE_INFRA', 'gate', `GitHub's checks did not finish within ${Math.max(1, Math.round(gateTimeoutMs / 60000))} min`,
+              'Approve again.'))
+          }
+          if (e.payload.code === 'CI_FAILED' && ticketNumber !== null) {
+            stage('gate', 'failed', `CI_FAILED: ${e.payload.message}`)
+            recordFailureFn({ ticket: ticketNumber, code: 'CI_FAILED', message: e.payload.message, project: repo, prUrl, stage: 'gate' })
+            const comment = `**CI: failing checks**\n\n${e.payload.message}\n\nFix what these report, then the ticket will be rebuilt.`
+            await reengage({ prUrl, ticketNumber, reasons: ['Regression/quality'], comment }, exec)
+            return { merged: false, reengaged: true, code: 'CI_FAILED', stage: 'gate', action: 'reengage', reason: comment }
+          }
+          if (e.payload.code === 'HEAD_MOVED') {
+            stage('gate', 'failed', `HEAD_MOVED: PR was pushed while waiting for checks`)
+            throw e
+          }
+        }
+        throw e
+      }
+    }
   }
 
   // No code review here: it runs in the build loop before the PR opens (sandbox_orchestration.execute_ticket).

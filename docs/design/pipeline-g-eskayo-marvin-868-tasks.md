@@ -1,0 +1,10 @@
+1. `ci_status.js`: export `newer()` (currently unexported); add `requiredCheckState(rollup, names)` built on `checkRuns`+`newer()`, classifying CANCELLED/TIMED_OUT as pending rather than failing.
+2. `ci_status.js`: add `ciOnlyCheckNames(dir)` sibling to `gateCheckNames`/`requiredCheckNames` (filters `where === 'ci'`).
+3. `ci_status.js`: add `waitForRequiredChecks(prUrl, exec, { sha, preSha, names, timeoutMs, pollMs, sleep, now })` using `requiredCheckState`, the HEAD_MOVED tolerance (poll while head is `sha` or `preSha`), and error-tolerant polling.
+4. `merge.js`: capture `sha` (`git rev-parse HEAD` in the scratch clone before push) in `rebaseAndRetest`'s success return, on both the rebase and the merge-main-instead paths.
+5. `merge.js`: extend `defaultShouldGateMerge`'s existing `gh pr view --json headRefName,body` call to also fetch `headRefOid`, and return it (`preSha` for the caller).
+6. `merge.js`: import `ciOnlyCheckNames, waitForRequiredChecks` from `./ci_status.js`; in `mergePrUnqueued`, inside the `if (gate)` block, after `postGateStatus` and before the `merging` stage starts, call `waitForRequiredChecks` when `ciOnlyCheckNames(...)` is non-empty, with the same CI_FAILED→reengage handling as the existing pre-rebase call, and a `stage('gate', 'failed', ...)` + rethrow for `CI_TIMEOUT`/`HEAD_MOVED`.
+7. `merge.js`: thread `waitForRequiredChecksFn` through `mergePrUnqueued`'s `deps` for test injection, consistent with `rebaseAndRetestFn`, `uiEvidence`, `decisions`, etc.
+8. `merge_order.js`: add `CI_TIMEOUT: 'later'` to `HOLD_UNTIL`.
+9. Write/extend the tests above in `dashboard/test/ci_status.test.js` and `dashboard/test/merge.test.js` (and `merge_order.test.js` for item 8) before each corresponding implementation step (TDD).
+10. Run the full Python + dashboard suites (not just affected tests) before opening the PR, given `merge.js`/`ci_status.js` are merge-gate-critical shared infrastructure.

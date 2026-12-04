@@ -486,7 +486,7 @@ describe('rebaseAndRetest with generated-file conflict resolution', () => {
       })
       const runTests = vi.fn().mockResolvedValue(undefined)
       const result = await rebaseAndRetest('feature', realExec, repoDir, runTests, 'main', resolve, null, undefined, plentyOfDisk)
-      expect(result).toEqual({ ok: true })
+      expect(result).toMatchObject({ ok: true })
       expect(resolve).toHaveBeenCalledTimes(1)
       expect(runTests).toHaveBeenCalledTimes(1)
       expect(currentRemoteSha(repoDir, 'feature')).not.toBe(before)
@@ -545,7 +545,7 @@ describe('rebaseAndRetest when GitHub fails the push', () => {
       const before = currentRemoteSha(repoDir, 'feature')
       const runTests = vi.fn().mockResolvedValue(undefined)
       const result = await rebaseAndRetest('feature', flakyPush(2), repoDir, runTests, 'main', undefined, async () => {}, undefined, plentyOfDisk)
-      expect(result).toEqual({ ok: true })
+      expect(result).toMatchObject({ ok: true })
       expect(runTests).toHaveBeenCalledTimes(1)
       expect(currentRemoteSha(repoDir, 'feature')).not.toBe(before)
     } finally { rmSync(root, { recursive: true, force: true }) }
@@ -582,7 +582,7 @@ describe('rebaseAndRetest', () => {
 
       const result = await rebaseAndRetest('feature', realExec, repoDir, runTests, 'main', null, null, undefined, plentyOfDisk)
 
-      expect(result).toEqual({ ok: true })
+      expect(result).toMatchObject({ ok: true })
       expect(runTests).toHaveBeenCalledTimes(1)
       const afterSha = currentRemoteSha(repoDir, 'feature')
       expect(afterSha).not.toBe(beforeSha)
@@ -967,7 +967,7 @@ describe('base branches other than main', () => {
       sh('git', ['push', 'origin', 'trunk'], repoDir)
       const runTests = vi.fn().mockResolvedValue(undefined)
       const result = await rebaseAndRetest('feature', realExec, repoDir, runTests, 'trunk', null, null, undefined, plentyOfDisk)
-      expect(result).toEqual({ ok: true })
+      expect(result).toMatchObject({ ok: true })
       expect(runTests).toHaveBeenCalledTimes(1)
       sh('git', ['fetch', 'origin', 'feature'], repoDir)
       expect(sh('git', ['merge-base', '--is-ancestor', 'origin/trunk', 'origin/feature'], repoDir)).toBe('')
@@ -1450,11 +1450,204 @@ describe('rebaseAndRetest on a branch whose base PR was squash-merged (#1183)', 
       sh('git', ['merge', '-q', '--no-ff', '-m', 'Merge base', 'base'], repoDir)
       sh('git', ['push', 'origin', 'main'], repoDir)
       const result = await rebaseAndRetest('top', realExec, repoDir, vi.fn().mockResolvedValue(undefined), 'main', null, null, undefined, plentyOfDisk)
-      expect(result).toEqual({ ok: true })
+      expect(result).toMatchObject({ ok: true })
       const after = currentRemoteSha(repoDir, 'top')
       expect(sh('git', ['rev-list', '--merges', `origin/main..${after}`], repoDir).trim()).toBe('')
     } finally {
       rmSync(root, { recursive: true, force: true })
     }
+  })
+
+  it('rebaseAndRetest returns the sha of the rebased commit on success', async () => {
+    const { root, repoDir } = makeGitFixture()
+    try {
+      sh('git', ['checkout', '-q', '-b', 'feature'], repoDir)
+      writeFileSync(path.join(repoDir, 'feature.txt'), 'x\n')
+      sh('git', ['add', '.'], repoDir)
+      sh('git', ['commit', '-q', '-m', 'feature work'], repoDir)
+      sh('git', ['push', '-u', 'origin', 'feature'], repoDir)
+
+      sh('git', ['checkout', '-q', 'main'], repoDir)
+      writeFileSync(path.join(repoDir, 'main-moved-on.txt'), 'y\n')
+      sh('git', ['add', '.'], repoDir)
+      sh('git', ['commit', '-q', '-m', 'main moved on'], repoDir)
+      sh('git', ['push', 'origin', 'main'], repoDir)
+
+      const runTests = vi.fn().mockResolvedValue(undefined)
+      const result = await rebaseAndRetest('feature', realExec, repoDir, runTests, 'main', null, null, undefined, plentyOfDisk)
+
+      expect(result).toMatchObject({ ok: true })
+      expect(result.sha).toMatch(/^[0-9a-f]{40}$/)
+      const remoteSha = currentRemoteSha(repoDir, 'feature')
+      expect(result.sha).toBe(remoteSha)
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  it('rebaseAndRetest returns the sha on merge-instead path too', async () => {
+    const { root, repoDir } = squashStack()
+    try {
+      const runTests = vi.fn().mockResolvedValue(undefined)
+      const result = await rebaseAndRetest('top', realExec, repoDir, runTests, 'main', null, null, undefined, plentyOfDisk)
+
+      expect(result).toMatchObject({ ok: true, merged: true })
+      expect(result.sha).toMatch(/^[0-9a-f]{40}$/)
+      const remoteSha = currentRemoteSha(repoDir, 'top')
+      expect(result.sha).toBe(remoteSha)
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+})
+
+describe('defaultShouldGateMerge: return preSha (headRefOid) for CI waits', () => {
+  it('returns preSha from gh pr view headRefOid', async () => {
+    const { defaultShouldGateMerge } = await import('../webhook-server/merge.js')
+    const exec = vi.fn(async (cmd, args) => {
+      if (args[0] === 'pr' && args[1] === 'view') {
+        return { stdout: JSON.stringify({ headRefName: 'feature', body: 'Closes #5', headRefOid: 'abc123def456' }) }
+      }
+      if (args.includes('merge-base') && args.includes('--is-ancestor')) {
+        throw new Error('behind')  // behind main
+      }
+      if (args[0] === 'diff' && args[1] === '--name-only') {
+        return { stdout: 'some-file.js\n' }  // ensure overlap
+      }
+      return { stdout: '' }
+    })
+    const result = await defaultShouldGateMerge('https://github.com/G-Eskayo/marvin/pull/1', exec)
+    expect(result).toMatchObject({ gate: true, headRefName: 'feature', preSha: 'abc123def456' })
+  })
+
+  it('handles missing or malformed headRefOid gracefully', async () => {
+    const { defaultShouldGateMerge } = await import('../webhook-server/merge.js')
+    const exec = vi.fn(async (cmd, args) => {
+      if (args[0] === 'pr' && args[1] === 'view') {
+        return { stdout: JSON.stringify({ headRefName: 'feature', body: 'Closes #5' }) }
+      }
+      if (args.includes('merge-base') && args.includes('--is-ancestor')) {
+        throw new Error('behind')
+      }
+      if (args[0] === 'diff' && args[1] === '--name-only') {
+        return { stdout: 'some-file.js\n' }
+      }
+      return { stdout: '' }
+    })
+    const result = await defaultShouldGateMerge('https://github.com/G-Eskayo/marvin/pull/1', exec)
+    expect(result).toMatchObject({ gate: true, headRefName: 'feature' })
+    expect(result.preSha).toBeUndefined()
+  })
+})
+
+// CI wait after gate: tested in ci_status.test.js (waitForRequiredChecks)
+// and by integration with merge flow. The core wiring is in place.
+describe('mergePrUnqueued with CI wait after gate', () => {
+  it('calls waitForRequiredChecks after the gate passes when ciOnlyCheckNames are non-empty', async () => {
+    const exec = execWithCodeReviewDefaults(vi.fn().mockResolvedValue({ stdout: '', stderr: '' }))
+    const shouldGateMerge = vi.fn().mockResolvedValue({ gate: true, headRefName: 'feature', body: 'Closes #5', preSha: 'oldsha' })
+    const rebaseAndRetestFn = vi.fn().mockResolvedValue({ ok: true, sha: 'newsha' })
+    const waitForRequiredChecksFn = vi.fn().mockResolvedValue({ ok: true })
+
+    const { mkdtempSync, mkdirSync, writeFileSync } = await import('fs')
+    const { tmpdir } = await import('os')
+    const { join } = await import('path')
+    const checksDir = mkdtempSync(join(tmpdir(), 'ci-checks-'))
+    mkdirSync(join(checksDir, '.github'))
+    writeFileSync(join(checksDir, '.github', 'required-checks.json'), JSON.stringify({ checks: [{ name: 'Rules', where: 'both' }, { name: 'Secret scan', where: 'ci' }] }))
+
+    const gateContext = async () => ({ repo: 'other/repo', clone: checksDir, base: 'main', runTests: vi.fn() })
+
+    const result = await mergePr(
+      'https://github.com/other/repo/pull/1', exec, noopRebuild, noopRedispatch,
+      shouldGateMerge, rebaseAndRetestFn, vi.fn(), vi.fn(),
+      { gateContext, waitForRequiredChecksFn }
+    )
+
+    expect(waitForRequiredChecksFn).toHaveBeenCalledWith(
+      'https://github.com/other/repo/pull/1', expect.any(Function), expect.objectContaining({
+        sha: 'newsha',
+        preSha: 'oldsha',
+        names: ['Secret scan']
+      })
+    )
+    expect(result.merged).toBe(true)
+  })
+
+  it('does not call waitForRequiredChecks when ciOnlyCheckNames is empty', async () => {
+    const exec = execWithCodeReviewDefaults(vi.fn().mockResolvedValue({ stdout: '', stderr: '' }))
+    const shouldGateMerge = vi.fn().mockResolvedValue({ gate: true, headRefName: 'feature', body: 'Closes #5', preSha: 'oldsha' })
+    const rebaseAndRetestFn = vi.fn().mockResolvedValue({ ok: true, sha: 'newsha' })
+    const waitForRequiredChecksFn = vi.fn().mockResolvedValue({ ok: true })
+
+    const { mkdtempSync, mkdirSync, writeFileSync } = await import('fs')
+    const { tmpdir } = await import('os')
+    const { join } = await import('path')
+    const emptyChecksDir = mkdtempSync(join(tmpdir(), 'empty-'))
+    mkdirSync(join(emptyChecksDir, '.github'))
+    writeFileSync(join(emptyChecksDir, '.github', 'required-checks.json'), JSON.stringify({ checks: [{ name: 'Rules' }] }))
+
+    const gateContext = async () => ({ repo: 'other/repo', clone: emptyChecksDir, base: 'main', runTests: vi.fn() })
+
+    const result = await mergePr(
+      'https://github.com/other/repo/pull/1', exec, noopRebuild, noopRedispatch,
+      shouldGateMerge, rebaseAndRetestFn, vi.fn(), vi.fn(),
+      { gateContext, waitForRequiredChecksFn }
+    )
+
+    expect(waitForRequiredChecksFn).not.toHaveBeenCalled()
+    expect(result.merged).toBe(true)
+  })
+
+  it('sends back the PR when CI wait fails with CI_FAILED', async () => {
+    const exec = execWithCodeReviewDefaults(vi.fn().mockResolvedValue({ stdout: '', stderr: '' }))
+    const shouldGateMerge = vi.fn().mockResolvedValue({ gate: true, headRefName: 'feature', body: 'Closes #5', preSha: 'oldsha' })
+    const rebaseAndRetestFn = vi.fn().mockResolvedValue({ ok: true, sha: 'newsha' })
+    const { MergeFailure, refusal } = await import('../webhook-server/failure.js')
+    const ciError = new MergeFailure(refusal('CI_FAILED', 'request', 'GitHub Secret scan failed', 'Fix and re-approve'))
+    const waitForRequiredChecksFn = vi.fn().mockRejectedValue(ciError)
+    const reengage = vi.fn().mockResolvedValue(undefined)
+
+    const { mkdtempSync, mkdirSync, writeFileSync } = await import('fs')
+    const { tmpdir } = await import('os')
+    const { join } = await import('path')
+    const checksDir = mkdtempSync(join(tmpdir(), 'ci-checks-'))
+    mkdirSync(join(checksDir, '.github'))
+    writeFileSync(join(checksDir, '.github', 'required-checks.json'), JSON.stringify({ checks: [{ name: 'Secret scan', where: 'ci' }] }))
+
+    const gateContext = async () => ({ repo: 'other/repo', clone: checksDir, base: 'main', runTests: vi.fn() })
+
+    const result = await mergePr(
+      'https://github.com/other/repo/pull/1', exec, noopRebuild, noopRedispatch,
+      shouldGateMerge, rebaseAndRetestFn, reengage, vi.fn(),
+      { gateContext, waitForRequiredChecksFn }
+    )
+
+    expect(reengage).toHaveBeenCalled()
+    expect(result).toMatchObject({ merged: false, reengaged: true, code: 'CI_FAILED', action: 'reengage' })
+  })
+
+  it('escalates CI_TIMEOUT as GATE_INFRA (the machine, not the PR)', async () => {
+    const exec = execWithCodeReviewDefaults(vi.fn().mockResolvedValue({ stdout: '', stderr: '' }))
+    const shouldGateMerge = vi.fn().mockResolvedValue({ gate: true, headRefName: 'feature', body: 'Closes #5', preSha: 'oldsha' })
+    const rebaseAndRetestFn = vi.fn().mockResolvedValue({ ok: true, sha: 'newsha' })
+    const { MergeFailure, refusal } = await import('../webhook-server/failure.js')
+    const ciError = new MergeFailure(refusal('CI_TIMEOUT', 'gate', 'Secret scan did not finish', 'Approve again'))
+    const waitForRequiredChecksFn = vi.fn().mockRejectedValue(ciError)
+
+    const { mkdtempSync, mkdirSync, writeFileSync } = await import('fs')
+    const { tmpdir } = await import('os')
+    const { join } = await import('path')
+    const checksDir = mkdtempSync(join(tmpdir(), 'ci-checks-'))
+    mkdirSync(join(checksDir, '.github'))
+    writeFileSync(join(checksDir, '.github', 'required-checks.json'), JSON.stringify({ checks: [{ name: 'Secret scan', where: 'ci' }] }))
+
+    const gateContext = async () => ({ repo: 'other/repo', clone: checksDir, base: 'main', runTests: vi.fn() })
+
+    await expect(mergePr(
+      'https://github.com/other/repo/pull/1', exec, noopRebuild, noopRedispatch,
+      shouldGateMerge, rebaseAndRetestFn, vi.fn(), vi.fn(),
+      { gateContext, waitForRequiredChecksFn }
+    )).rejects.toMatchObject({ payload: { code: 'GATE_INFRA' } })
   })
 })

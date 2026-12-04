@@ -49,7 +49,7 @@ function checkRow(c) {
 
 // A re-run leaves the old run beside the new one: the newer wins. Newer = later start; a run not started yet (no start
 // time) that is still pending is newer than a finished one.
-function newer(a, b) {
+export function newer(a, b) {
   const ta = Date.parse(a.startedAt)
   const tb = Date.parse(b.startedAt)
   if (Number.isFinite(ta) && Number.isFinite(tb)) return tb >= ta ? b : a
@@ -112,6 +112,76 @@ export function requiredCheckNames(dir = path.join(os.homedir(), '.agents')) {
     return Array.isArray(checks) ? checks.filter((c) => c && typeof c.name === 'string').map((c) => c.name) : []
   } catch {
     return []
+  }
+}
+
+// marvin#1094: GitHub-only checks (CI-only checks). These run on GitHub and their status is waited for after the gate
+// passes, since the gate runs on its own machines and cannot re-run GitHub-only checks.
+export function ciOnlyCheckNames(dir = path.join(os.homedir(), '.agents')) {
+  try {
+    const checks = JSON.parse(readFileSync(path.join(dir, '.github', 'required-checks.json'), 'utf8')).checks
+    return Array.isArray(checks) ? checks.filter((c) => c && c.where === 'ci' && typeof c.name === 'string').map((c) => c.name) : []
+  } catch {
+    return []
+  }
+}
+
+// marvin#1094: classify GitHub's check rollup for CI-only checks, treating CANCELLED/TIMED_OUT as pending.
+export function requiredCheckState(rollup, names = []) {
+  const failing = []
+  const pending = []
+  const required = new Set(names || [])
+  const counted = (rollup || []).filter((c) => required.has(c?.__typename === 'StatusContext' ? c.context : c?.name))
+  for (const c of counted) {
+    if (c.__typename === 'StatusContext') {
+      const name = c.context || 'status'
+      if (c.state === 'FAILURE' || c.state === 'ERROR') failing.push(name)
+      else if (c.state === 'PENDING' || c.state === 'EXPECTED') pending.push(name)
+    } else {
+      const name = c.name || 'check'
+      if (c.status !== 'COMPLETED') pending.push(name)
+      else if (c.conclusion === 'CANCELLED' || c.conclusion === 'TIMED_OUT') pending.push(name)
+      else if (FAILED.has(c.conclusion)) failing.push(name)
+    }
+  }
+  const state = !counted.length ? 'none' : failing.length ? 'failing' : pending.length ? 'pending' : 'passing'
+  return { state, failing, pending }
+}
+
+// marvin#1094: after the gate passes, wait for GitHub-only checks (CI-only). Tolerance: polling continues while head is
+// sha or preSha (a force-push would change it and would rerun the gate anyway). Throws when checks fail, timeout, or head moves.
+export async function waitForRequiredChecks(prUrl, exec, { sha, preSha, names, timeoutMs, pollMs, sleep, now } = {}) {
+  if (!Array.isArray(names) || !names.length) return { ok: true }
+  const start = now()
+  while (true) {
+    if (now() - start > timeoutMs) {
+      throw new MergeFailure(refusal('CI_TIMEOUT', 'gate', `GitHub's checks did not finish within ${Math.max(1, Math.round(timeoutMs / 60000))} min`,
+        'Approve again.'))
+    }
+    let rollup, currentSha
+    try {
+      const { stdout } = await exec('gh', ['pr', 'view', prUrl, '--json', 'statusCheckRollup,headRefOid'])
+      const data = JSON.parse(stdout)
+      rollup = data.statusCheckRollup
+      currentSha = data.headRefOid
+    } catch {
+      await sleep(pollMs)
+      continue
+    }
+    // Check if the head has moved to something other than sha or preSha
+    if (currentSha && currentSha !== sha && currentSha !== preSha) {
+      throw new MergeFailure(refusal('HEAD_MOVED', 'gate', 'The PR was pushed again while waiting for checks',
+        'Approve again to re-run the gate.'))
+    }
+    const { state, failing } = requiredCheckState(rollup, names)
+    if (state === 'failing') {
+      throw new MergeFailure(refusal('CI_FAILED', 'request', `GitHub's checks failed: ${failing.join(', ')}`,
+        'Fix what the failing checks report. The PR is sent back for rework.', 'reengage'))
+    }
+    if (state === 'passing') {
+      return { ok: true }
+    }
+    await sleep(pollMs)
   }
 }
 

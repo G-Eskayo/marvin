@@ -284,3 +284,17 @@ describe('checks the gate runs itself', () => {
     }
   })
 })
+
+describe('CI_TIMEOUT in HOLD_UNTIL (marvin#1094)', () => {
+  it('CI_TIMEOUT maps to "later" so the PR tries again shortly', async () => {
+    const { HOLD_UNTIL } = await import('../webhook-server/merge_order.js')
+    expect(HOLD_UNTIL.CI_TIMEOUT).toBe('later')
+  })
+  it('is grouped with other machine-fault codes that do not change the PR', async () => {
+    const { HOLD_UNTIL } = await import('../webhook-server/merge_order.js')
+    const machineHolds = ['GATE_INFRA', 'CI_TIMEOUT', 'RATE_LIMITED', 'GITHUB_OUTAGE']
+    for (const code of machineHolds) {
+      expect(HOLD_UNTIL[code]).toBe('later')
+    }
+  })
+})
