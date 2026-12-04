@@ -10,7 +10,7 @@ Skills at `~/.agents/skills/`. Auto-invoke by reading `SKILL.md` when triggers m
 | `tdd` | "TDD", "red-green-refactor", test-first development, integration tests |
 | `grill-with-docs` | **Preferred default for any grilling request** — "grill me", stress-test a plan, challenge my design — whenever a project/repo exists. Sharpens against docs, updates CONTEXT.md/ADRs live; strictly a superset of `grill-me`. |
 | `grill-me` | Fallback only when there's no project/repo to attach docs to (pure abstract/conceptual planning), or user explicitly asks to skip doc-tracking |
-| `zoom-out` | Unfamiliar with code area, need higher-level architectural map |
+| `zoom-out` | Manual only (`/zoom-out`). Suggest when unfamiliar with a code area or a higher-level map is needed. |
 | `improve-codebase-architecture` | Improve architecture, refactor, reduce coupling, increase testability |
 | `prototype` | Prototype, mock up UI, "try a few designs", "let me play with it" |
 | `handoff` | **Auto before context switch.** Topic shift, long conversation, unit of work done. Save to `~/.claude/handoffs/`. |
