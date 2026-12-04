@@ -1,4 +1,4 @@
-import { readFileSync } from 'fs'
+import { readFileSync, appendFileSync } from 'fs'
 import os from 'os'
 import path from 'path'
 import { createServer } from 'http'
@@ -13,6 +13,8 @@ import { sendFeedback, dropEntirely, handleDenyRequest } from './deny.js'
 import { forwardRefreshPing } from './refresh_relay.js'
 import { announceMergeHost, relayMergeHostUp } from './merge_host_announce.js'
 import { createStageRelay, createLiveMerges, allowedPeerAddress, cleanStageMessage, stageFanOut } from './merge_stage_relay.js'
+import { createActivityRelay, createLiveActivity, cleanActivityMessage, activityFanOut } from './peer_activity.js'
+import { peerActivityRoute } from './peer_activity_route.js'
 import { copyRoute } from './copy_route.js'
 import { loadGhToken } from './gh_auth.js'
 import { useGhGate } from '../electron/main/path.js'
@@ -224,6 +226,35 @@ const server = createServer(async (req, res) => {
     return
   }
 
+  // Cross-machine activity relay (ticket stages, job steps, skill activity): POST from a peer to sync activity.
+  // Only the owner's Macs may send it (loopback or Tailscale); never relayed onward.
+  if (req.method === 'POST' && req.url === '/peer-activity') {
+    if (!allowedPeerAddress(req.socket?.remoteAddress)) {
+      res.writeHead(403, { 'Content-Type': 'application/json' }).end('{"ok":false}')
+      return
+    }
+    let msg = null
+    try { msg = cleanActivityMessage(JSON.parse(await readBody(req, 64 * 1024))) } catch { msg = null }
+    if (!msg) {
+      res.writeHead(400, { 'Content-Type': 'application/json' }).end('{"ok":false}')
+      return
+    }
+    res.writeHead(200, { 'Content-Type': 'application/json' }).end('{"ok":true}')
+    // Update the live activity record and notify the dashboard
+    liveActivity.update(msg.machine, msg.kind, msg)
+    // Persist to disk for work_view.py and other readers
+    try {
+      const logsDir = path.join(os.homedir(), '.claude', 'logs')
+      const activityPath = path.join(logsDir, 'activity.jsonl')
+      appendFileSync(activityPath, JSON.stringify(msg) + '\n', 'utf-8')
+    } catch { /* best effort persistence */ }
+    forwardRefreshPing(DASHBOARD_REFRESH_URL, (url) => postJson(url, { topics: ['activity'], source: 'peer-activity-relay', activity: msg }))
+    return
+  }
+
+  // GET /peer-activity: read activity from other Macs for gap-triggered backfill (read-only).
+  if (peerActivityRoute(req, res, { events: liveActivity.all() })) return
+
   // ...and where a merge running here is now, read once by a dashboard that opens mid-merge (or sees the queue say a
   // PR is merging without having its strip): one url, or every merge still running.
   if (req.method === 'GET' && req.url.split('?')[0] === '/merge-progress') {
@@ -343,6 +374,13 @@ const mergeLatch = createMergeLatch()
 // marvin#231 follow-up: each merge's progress, kept for GET /merge-progress, and its stage events sent to the other Macs.
 const liveMerges = createLiveMerges()
 const relayStage = createStageRelay({
+  peers: () => peerHosts(),
+  post: (url, body, { timeoutMs }) => fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(timeoutMs) }),
+  log: (m) => console.warn(m)
+})
+// Cross-machine activity relay: ticket stages, job steps, skill activity
+const liveActivity = createLiveActivity()
+const relayActivity = createActivityRelay({
   peers: () => peerHosts(),
   post: (url, body, { timeoutMs }) => fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(timeoutMs) }),
   log: (m) => console.warn(m)

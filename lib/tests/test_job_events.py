@@ -233,3 +233,21 @@ def test_a_blocked_run_is_not_an_error_log_entry(tmp_path, monkeypatch):
     with je.job_run("demo", directory=tmp_path) as run:
         run.block("no machine")
     assert seen == []   # the stall health check reports it, once, through the one alert path
+
+
+# ── machine provenance ──────────────────────────────────────────────────────────
+
+def test_each_run_records_the_machine_it_ran_on(tmp_path, monkeypatch):
+    monkeypatch.setattr(je, "JOBS_DIR", tmp_path)
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    import machine_profile
+    # Mock machine_profile.registry_id to return a predictable value
+    original_registry_id = machine_profile.registry_id
+    monkeypatch.setattr(machine_profile, "registry_id", lambda: "test-machine-1")
+    try:
+        with je.job_run("demo", directory=tmp_path) as run:
+            run.summary("done")
+        last = read(tmp_path)["runs"][-1]
+        assert last["machine"] == "test-machine-1"
+    finally:
+        monkeypatch.setattr(machine_profile, "registry_id", original_registry_id)

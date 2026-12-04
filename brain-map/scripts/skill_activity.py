@@ -26,6 +26,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path.home() / ".agents" / "lib"))
 from hook_errors import log_hook_error  # noqa: E402
+import peer_activity  # noqa: E402
 
 ACTIVITY_PATH = Path.home() / ".agents" / "brain-map" / "activity.jsonl"
 AGENTS_DIR = Path.home() / ".agents"
@@ -98,6 +99,11 @@ def main() -> None:
     except Exception as e:
         log_hook_error("skill_activity", f"writing activity log to {ACTIVITY_PATH}", e)
         return
+
+    try:
+        peer_activity.publish("skill_activity", entry)
+    except Exception:  # noqa: BLE001 -- peer sync being behind must never break the hook
+        pass
 
 
 if __name__ == "__main__":

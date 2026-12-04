@@ -26,6 +26,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import machine_profile  # noqa: E402
+import peer_activity  # noqa: E402
 
 STAGES_DIR = Path.home() / ".claude" / "logs" / "ticket-stages"
 DEFAULT_STAGES_DIR = STAGES_DIR  # only stages written here are real ones the map's Work half hears about (#854)
@@ -118,6 +119,17 @@ def record_stage(
         try:
             _nudge_work()
         except Exception:  # noqa: BLE001 -- the map being behind must never fail a pipeline stage
+            pass
+        try:
+            peer_activity.publish("ticket_stage", {
+                "ticket": ticket_number,
+                "repo": repo or MARVIN_REPO,
+                "stage": stage,
+                "status": status,
+                "detail": detail,
+                "title": title,
+            })
+        except Exception:  # noqa: BLE001 -- peer sync being behind must never fail a pipeline stage
             pass
     return event
 

@@ -24,6 +24,11 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
+# machine_profile is in the same directory
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import machine_profile  # noqa: E402
+import peer_activity  # noqa: E402
+
 JOBS_DIR = Path.home() / ".claude" / "logs" / "jobs"
 KEEP_RUNS = 20
 CRASHED_AFTER_S = 30 * 60  # a run "in progress" this long with no finish is a crashed run, not a slow one
@@ -47,7 +52,7 @@ class _Run:
         self._job = job
         self._label = label
         self.record = {"id": uuid.uuid4().hex[:8], "status": "running", "started_at": _now().isoformat(),
-                       "finished_at": None, "steps": [], "summary": "", "error": ""}
+                       "finished_at": None, "steps": [], "summary": "", "error": "", "machine": machine_profile.registry_id()}
         self._ok = True
         self._failed = ""
         self._blocked = ""
@@ -85,6 +90,15 @@ class _Run:
             else:
                 r["steps"].append(entry)
         self._mutate(apply)
+        try:
+            peer_activity.publish("job_step", {
+                "job": self._job,
+                "run_id": self.record["id"],
+                "step": name,
+                "detail": detail,
+            })
+        except Exception:  # noqa: BLE001 -- peer sync being behind must never fail the job
+            pass
 
     def fail(self, error: str) -> None:
         """Mark this run failed without raising -- for jobs that handle their own failure."""
@@ -101,6 +115,15 @@ class _Run:
 
     def _finish(self, status: str, error: str = "") -> None:
         self._mutate(lambda r: r.update(status=status, finished_at=_now().isoformat(), error=error))
+        try:
+            peer_activity.publish("job_finish", {
+                "job": self._job,
+                "run_id": self.record["id"],
+                "status": status,
+                "error": error,
+            })
+        except Exception:  # noqa: BLE001 -- peer sync being behind must never fail the job
+            pass
         if status in ("failed", "crashed"):
             # marvin#422: a failed run also goes to the one error log Health shows, not only this job's history.
             try:

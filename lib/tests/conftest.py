@@ -336,6 +336,14 @@ def _isolate_disk_triggers(tmp_path_factory, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _mock_registry_id(monkeypatch):
+    # machine_profile.registry_id() calls load_or_build() which runs expensive subprocess operations.
+    # Mock it to return a fast constant for all tests.
+    import machine_profile
+    monkeypatch.setattr(machine_profile, "registry_id", lambda: "test-machine")
+
+
+@pytest.fixture(autouse=True)
 def _full_node_by_default(request, monkeypatch):
     # marvin#911: the cleanup sweep and the health check skip GitHub and sync writes on a pull-only node, read from the
     # registry. The suite must give the same answers on any machine (mac-mini-2012 is the test machine, ADR 0069), so
