@@ -1,6 +1,8 @@
 // Vitals > Accounts (marvin#974; card design awaiting Gil's approval in #640): the rows from lib/accounts.py, as the
 // card shows them. Pure, O(rows).
 
+import { STALE_AFTER_MS } from './staleness.js'
+
 // state -> the Health palette's severity (HealthDashboard.jsx SEVERITY_COLOR) and the words on the row.
 export const STATE_VIEW = {
   failed: { severity: 'red', word: 'Needs renewing' },
@@ -12,9 +14,42 @@ export const STATE_VIEW = {
 }
 const ORDER = ['failed', 'expiring', 'unreachable', 'works', 'not_set_up', 'not_needed']
 
+export function isStale(verifiedAt, now = Date.now()) {
+  if (!verifiedAt) return true
+  const verifiedMs = new Date(verifiedAt).getTime()
+  if (!Number.isFinite(verifiedMs)) return true
+  return now - verifiedMs > STALE_AFTER_MS
+}
+
 export function daysLeft(expiresAt, now = Date.now()) {
   const t = Date.parse(expiresAt || '')
   return Number.isFinite(t) ? Math.floor((t - now) / 86_400_000) : null
+}
+
+export function effectiveState(row, now = Date.now()) {
+  if (!row || typeof row.state !== 'string') return 'unreachable'
+  if (row.state !== 'works') return row.state
+  if (row.live === false || isStale(row.verified_at, now)) return 'unreachable'
+  return 'works'
+}
+
+export function demoteReason(row, now = Date.now()) {
+  if (row?.state !== 'works' || effectiveState(row, now) === 'works') return ''
+  if (row.live === false) return ''
+  if (isStale(row.verified_at, now)) return `last confirmed ${formatAgo(row.verified_at, now)} ago`
+  return ''
+}
+
+function formatAgo(verifiedAt, now = Date.now()) {
+  if (!verifiedAt) return 'never'
+  const ms = now - new Date(verifiedAt).getTime()
+  if (!Number.isFinite(ms) || ms < 0) return 'never'
+  const mins = Math.round(ms / 60_000)
+  if (mins < 1) return 'just now'
+  if (mins < 60) return `${mins} min`
+  const hours = Math.round(mins / 60)
+  if (hours < 24) return `${hours} h`
+  return `${Math.round(hours / 24)} d`
 }
 
 export function expiryText(row, now = Date.now()) {
@@ -27,7 +62,7 @@ export function expiryText(row, now = Date.now()) {
 }
 
 // The card: machines in a fixed order (this one first), rows worst-first; "not needed" rows folded into a count.
-export function accountsSummary(rows = [], { thisMachine = null } = {}) {
+export function accountsSummary(rows = [], { thisMachine = null, now = Date.now() } = {}) {
   const machines = new Map()
   for (const r of Array.isArray(rows) ? rows : []) {
     if (!r || typeof r.id !== 'string') continue
@@ -36,15 +71,19 @@ export function accountsSummary(rows = [], { thisMachine = null } = {}) {
     machines.get(m).push(r)
   }
   const groups = [...machines.entries()].map(([machine, list]) => {
-    const shown = list.filter((r) => r.state !== 'not_needed').sort((a, b) => ORDER.indexOf(a.state) - ORDER.indexOf(b.state))
-    return { machine, rows: shown, hidden: list.length - shown.length, worst: shown[0]?.state || 'works' }
+    const shown = list.filter((r) => r.state !== 'not_needed').sort((a, b) => ORDER.indexOf(effectiveState(a, now)) - ORDER.indexOf(effectiveState(b, now)))
+    return { machine, rows: shown, hidden: list.length - shown.length, worst: effectiveState(shown[0], now) || 'unreachable' }
   })
   groups.sort((a, b) => (a.machine === thisMachine ? -1 : b.machine === thisMachine ? 1 : ORDER.indexOf(a.worst) - ORDER.indexOf(b.worst) || a.machine.localeCompare(b.machine)))
   const all = groups.flatMap((g) => g.rows)
-  const count = (s) => all.filter((r) => r.state === s).length
-  const worst = all.map((r) => r.state).sort((a, b) => ORDER.indexOf(a) - ORDER.indexOf(b))[0] || 'works'
-  const headline = count('failed')
-    ? `${count('failed')} need${count('failed') === 1 ? 's' : ''} renewing`
-    : count('expiring') ? `${count('expiring')} run${count('expiring') === 1 ? 's' : ''} out soon` : 'All signed in'
+  const countByEffective = (s) => all.filter((r) => effectiveState(r, now) === s).length
+  const worst = all.map((r) => effectiveState(r, now)).sort((a, b) => ORDER.indexOf(a) - ORDER.indexOf(b))[0] || 'unreachable'
+  const failedCount = countByEffective('failed')
+  const expiringCount = countByEffective('expiring')
+  const hasWorking = all.some((r) => effectiveState(r, now) === 'works' || effectiveState(r, now) === 'expiring')
+  const headline = failedCount
+    ? `${failedCount} need${failedCount === 1 ? 's' : ''} renewing`
+    : expiringCount ? `${expiringCount} run${expiringCount === 1 ? 's' : ''} out soon`
+    : !hasWorking ? 'Nothing verified yet' : 'All signed in'
   return { groups, worst, severity: STATE_VIEW[worst]?.severity || 'unmonitored', headline }
 }
