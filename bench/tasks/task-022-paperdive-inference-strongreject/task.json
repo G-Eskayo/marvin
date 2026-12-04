@@ -1,0 +1,9 @@
+{
+  "id": "task-022-paperdive-inference-strongreject",
+  "type": "qa",
+  "cwd": "/tmp",
+  "prompt_file": "prompt.md",
+  "timeout": 60,
+  "expect": ["INDUCTIVE", "STRONG"],
+  "note": "Paper-dive logic_auditor inference-validity check: Adversarial robustness benchmark. The paper uses empirical evidence (adversarial testing, comparative performance, sensitivity analysis) to support its conclusion that formal defense strategies improve safety. This is a strong inductive argument."
+}
