@@ -253,3 +253,59 @@ sources (general web + two vendor forensics blogs + three GitHub repos); no acad
 - **Drives:** mechanical risk dominates; software failures are reversible. USB-audio is a no-root
   fallback for the speaker if root stalls.
 - **Public use:** Careful.
+
+---
+
+## Self-hosted inference serving, 2026-12-02
+
+Full report: [`self-hosted-inference-python-to-cpp-2026-12-02.md`](self-hosted-inference-python-to-cpp-2026-12-02.md).
+
+### E18. MARVIN's current fleet has no NVIDIA GPU, making TensorRT-LLM unreachable today
+- **Source:** `reference-nvidia-gpu-for-marvin-build` (memory); verified by grep of memory state and
+  repo state check (2026-12-02).
+- **What we took:** TensorRT-LLM is CUDA-only. MARVIN has no CUDA-capable hardware. The
+  "Python→C++ migration" question for self-hosted inference cannot apply to TensorRT-LLM until
+  thermal-forge / GPU hardware is acquired, making it a future decision, not a present one.
+- **Confidence:** Established (documented hardware state + publicly known TensorRT-LLM scope).
+- **Drives:** any recommendation to migrate to TensorRT-LLM must be conditional on GPU acquisition,
+  not a near-term build.
+- **Public use:** Yes.
+
+### E19. vLLM supports Apple Silicon at CPU inference only, no Metal GPU acceleration
+- **Source:** vLLM GitHub (CPU inference confirmed in `local-models-review-2026-11-11.md` and
+  community documentation); current Metal status unknown (access to live GitHub/release notes
+  blocked in research environment).
+- **What we took:** vLLM can serve on Apple Silicon, but only at CPU speed. This matches Ollama's
+  MLX backend (which added Metal acceleration March 2026) only on the CPU side. Metal support for
+  vLLM is not confirmed in the accessible literature.
+- **Confidence:** Moderate for CPU inference, **Unknown** for production readiness or Metal roadmap.
+- **Drives:** if MARVIN deploys vLLM on M4 for the front desk, latency will be CPU-bound (~8–9
+  tok/s per `local-models-review-2026-11-11.md` §21), slower than Ollama+MLX with Metal. Measurement
+  needed to decide feasibility.
+- **Public use:** Careful (Metal status is uncertain).
+
+### E20. Industry standard: Python serving boundary + compiled C++ or Rust hot path
+- **Source:** vLLM (Python OpenAI API, C++ kernels), Triton (Python backend option, C++ core),
+  MLX (C++/Metal), Ollama (Go CLI wrapping llama.cpp). Pattern replicated across independent
+  implementations.
+- **What we took:** the consensus architecture keeps Python at the request boundary (parsing,
+  routing, logging) and moves latency-critical paths (token generation, attention, matrix math)
+  to compiled languages. This allows flexibility at the boundary without sacrificing throughput.
+- **Confidence:** Moderate for the pattern, **Speculative** for load-bearing performance deltas
+  without current benchmarks.
+- **Drives:** any MARVIN self-hosted serving stack should follow this pattern — keep orchestration
+  in Python, compile only the hot path. Full measurement needed to decide whether M4 CPU meets
+  latency SLO.
+- **Public use:** Yes (architecture pattern), Careful (performance claims).
+
+### E21. Text Generation Inference with Rust launcher moved to maintenance mode (2025)
+- **Source:** HuggingFace official status (cached docs); TGI now recommends vllm, SGLang, llama.cpp,
+  or MLX for downstream use.
+- **What we took:** TGI's implementation with a Rust launcher/router and Python model server did not ensure
+  long-term viability. By 2025, the ecosystem shifted toward vllm and other frameworks, suggesting
+  language choice for the boundary layer is less important than ecosystem breadth and iteration speed.
+- **Confidence:** Moderate (official status, single source).
+- **Drives:** cautionary finding: compiled language for the launcher alone is not sufficient for success. vllm's
+  ecosystem and tooling won the market, implying platform fit matters more than language choice for
+  the serving boundary.
+- **Public use:** Yes.
