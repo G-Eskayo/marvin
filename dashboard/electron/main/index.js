@@ -39,7 +39,8 @@ import { recordRefusal } from '../../webhook-server/refusal_log.js'
 import { sendBackForOptions } from './decisions_submit.js'
 import { createLocalFirst, coalesce, createIssueReader, createRepoHeadCheck } from './local_first.js'
 import { createMrActions, denyNeedsConfirm } from './mr_actions.js'
-import { createInstanceHandlers } from './instance.js'
+import { createInstanceHandlers, instancePath } from './instance.js'
+import { createSbirRegistrationHandlers } from './sbir_registration.js'
 
 const mergeOps = createMergeOps()
 // marvin#568: every change to a merge op is pushed to the renderer (the card subscribes; it reads once on mount).
@@ -479,6 +480,13 @@ function registerInstanceHandlers() {
   const handlers = createInstanceHandlers()
   ipcMain.handle('instance:features', handlers.features)
   ipcMain.handle('instance:setFeature', handlers.setFeature)
+}
+
+function registerSbirHandlers() {
+  const handlers = createSbirRegistrationHandlers()
+  ipcMain.handle('sbirRegistration:get', handlers.get)
+  ipcMain.handle('sbirRegistration:setStep', handlers.setStep)
+  ipcMain.handle('sbirRegistration:submitDecisions', handlers.submitDecisions)
 }
 
 // Boot sequence (#431): plays on the first window load of each app launch; reloads skip it.
@@ -1394,6 +1402,7 @@ app.whenReady().then(() => {
   registerHealthHandlers()
   registerSessionHandlers()
   registerInstanceHandlers()
+  registerSbirHandlers()
   registerDocsHandlers()
   registerActivityHandlers()
   const showWindows = registerShowHandlers()
@@ -1438,6 +1447,11 @@ app.whenReady().then(() => {
   // Project goals: a profile edit re-reads them once. Registered before the renderer forward so its re-read is fresh.
   triggerHub.watchFiles('goals', [{ dir: PROFILES_DIR, match: (n) => n.endsWith('.json') }])
   triggerHub.onTrigger((t) => t.topic === 'goals' && (goalsCache = null))
+  // SBIR registration tracking: only watch if the directory exists or will exist
+  const sbirConfigPath = instancePath('config', 'sbir')
+  if (existsSync(sbirConfigPath) || existsSync(instancePath('config'))) {
+    triggerHub.watchFiles('sbir', [{ dir: sbirConfigPath, match: (n) => n === 'registration.json' }])
+  }
   // The safety monitor's quarantine (Health ▸ Safety reviews): an answer here, a new hold or a sync re-reads it once.
   triggerHub.watchFiles('quarantine', [{ dir: join(homedir(), '.claude'), match: (n) => n === 'quarantine.md' }])
   triggerHub.onTrigger((t) => mainWindow?.webContents.send('trigger', t))
