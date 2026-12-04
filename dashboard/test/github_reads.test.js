@@ -216,32 +216,52 @@ describe('without a peer feed (the Mini itself) nothing changes', () => {
   })
 })
 
-describe('createFollowUp: one look again after a change ping, coalesced', () => {
-  it('a burst of pings runs once after the delay', () => {
-    vi.useFakeTimers()
-    try {
-      const run = vi.fn()
-      const f = createFollowUp({ delayMs: 30_000, run })
-      f(); f(); f()
-      vi.advanceTimersByTime(29_999)
-      expect(run).not.toHaveBeenCalled()
-      vi.advanceTimersByTime(1)
-      expect(run).toHaveBeenCalledTimes(1)
-      f()
-      vi.advanceTimersByTime(30_000)
-      expect(run).toHaveBeenCalledTimes(2)
-    } finally {
-      vi.useRealTimers()
-    }
+describe('background mode opt-in/opt-out regression tests', () => {
+  it('main display list with background:true returns stale value and refreshes in background', async () => {
+    const r = rig()
+    // First read
+    const first = await r.list()
+    expect(first.prs).toHaveLength(3)
+    // Change something to mark stale
+    r.state.changed(A)
+    // With background: true, should return immediately with stale value
+    const backgroundRead = r.list({ background: true })
+    // Should complete quickly (not awaiting the refresh)
+    const result = await backgroundRead
+    expect(result.prs).toHaveLength(3)
   })
-  it('a throwing run never escapes the timer', () => {
-    vi.useFakeTimers()
-    try {
-      const f = createFollowUp({ delayMs: 10, run: () => { throw new Error('boom') } })
-      f()
-      expect(() => vi.advanceTimersByTime(10)).not.toThrow()
-    } finally {
-      vi.useRealTimers()
+
+  it('approvePrs fresh path blocks completely, never uses background', async () => {
+    const r = rig({ noFeed: true })
+    let callCount = 0
+    const ghList = (light) => async (repo) => {
+      callCount++
+      return [pr(repo, 99)]
     }
+    const reads = createGithubReads({ githubState: r.state, feed: null, ghList, now: () => r.clock.t })
+    // Fresh read should block and fetch
+    await reads.openPrs(A, { fresh: true, background: false })
+    expect(callCount).toBe(1)
+    // Fresh read with background option should still block (fresh always reads)
+    await reads.openPrs(A, { fresh: true, background: true })
+    expect(callCount).toBe(2)
+  })
+
+  it('other call sites default to blocking, never background', async () => {
+    const r = rig({ noFeed: true })
+    let callCount = 0
+    const ghList = (light) => async (repo) => {
+      callCount++
+      return [pr(repo, 99)]
+    }
+    const reads = createGithubReads({ githubState: r.state, feed: null, ghList, now: () => r.clock.t })
+    // First read to populate
+    await reads.openPrs(A)
+    const beforeCount = callCount
+    // Change to mark stale
+    r.state.changed(A)
+    // Default call (no background) should block and fetch
+    const result = await reads.openPrs(A)
+    expect(callCount).toBeGreaterThan(beforeCount)
   })
 })

@@ -233,7 +233,7 @@ const ghListOpenPrs = (light) => async (repo) => JSON.parse(await ghOut(prListAr
 // state of its repo until the change watch says that repo changed, the person's own action needs fresh data, or a
 // 30-minute safety refresh. Tab switches and timers never reach GitHub on their own.
 const githubState = createGithubState()
-const githubReads = createGithubReads({ githubState, feed: peerFeed, ghList: ghListOpenPrs })
+const githubReads = createGithubReads({ githubState, feed: peerFeed, ghList: ghListOpenPrs, onBackgroundRefresh: () => mainWindow?.webContents.send('mr:refresh') })
 // Health ▸ Safety reviews (approved 2026-10-26): runs the safety monitor's own script; read on open and on the
 // 'quarantine' file trigger below, never polled.
 const QUARANTINE_REVIEWS_SCRIPT = join(homedir(), '.agents', 'skills', 'safety-monitor', 'scripts', 'process_quarantine_reviews.py')
@@ -257,12 +257,12 @@ function githubChanged(source) {
 // here -- see mr_repos.js). A failing repo is logged and skipped, never fatal to the list. Each repo's list comes
 // from memory unless that repo changed, so the status dot (every 2 min) and the MR list cost nothing while idle.
 // A full listing also answers a light one. `fresh` (a merge) re-reads every repo.
-async function fetchOpenPrs(light, fresh = false) {
+async function fetchOpenPrs(light, fresh = false, background = false) {
   if (githubFeed) return fetchOpenPrsFromMini(light)
   const repos = readRegistry().map((b) => b.repo)
   // marvin#1466: on the laptop each repo comes from the Mini's feed while it is fresh (listedAt is the Mini's read time,
   // always a number); `fresh` reads GitHub directly on every path.
-  const listed = await readOpenPrsList({ repos, reads: githubReads, light, fresh, previous: prFetch })
+  const listed = await readOpenPrsList({ repos, reads: githubReads, light, fresh, background, previous: prFetch })
   const errors = listed.errors
   // A merge running here whose PR is no longer in its repo's open list (and that repo was read fine) was closed or
   // merged elsewhere: ask GitHub about just those (marvin#568).
@@ -336,7 +336,7 @@ function startPrCheckWatch() {
     skip: () => Date.now() < gateCooldownUntil()
   })
 }
-const listOpenPrs = ({ light = false, fresh = false } = {}) => fetchOpenPrs(light, fresh)
+const listOpenPrs = ({ light = false, fresh = false, background = false } = {}) => fetchOpenPrs(light, fresh, background)
 // Sent-back tickets' rework status spans every project (lib/rework_status.py reads GitHub): same rule as the queue.
 // #324: at most one run every 5 minutes, however many change pings arrive (each run reads every project).
 const reworkFromMemory = () => githubState.get('rework', null, () => { clearReworkCache(); return getReworkStatus() }, { safetyMs: 10 * 60_000, minIntervalMs: 5 * 60_000 })
@@ -441,7 +441,7 @@ function registerDispatchHandlers() {
   ipcMain.handle('devices:status', () => getDeviceStatuses())
   // The queue and running list span every project and come from GitHub labels: from memory until anything changes,
   // with a 10-minute safety refresh (the Python helper keeps its own 60 s cache, so it is cleared before a real read).
-  ipcMain.handle('queue:list', () => githubState.get('queue', null, () => { clearQueueCache(); return getQueue() }, { safetyMs: 10 * 60_000 }))
+  ipcMain.handle('queue:list', () => githubState.get('queue', null, () => { clearQueueCache(); return getQueue() }, { safetyMs: 10 * 60_000, ignoreGen: true, background: true, onBackground: () => triggerHub.emit('queue', 'background-refresh') }))
   ipcMain.handle('dispatch:getConcurrency', () => getConcurrency())
   ipcMain.handle('dispatch:setConcurrency', (_event, settings) => setConcurrency(settings))
   ipcMain.handle('dispatch:scanNow', () => scanNow())
@@ -1134,7 +1134,7 @@ function registerMrReviewHandlers() {
     return cards.find((p) => p.url === url) || null
   }
   const mrList = coalesce(
-    () => listPipelinePrs(fixturePrs || listOpenPrs, { canMerge: (repo) => canMergeHere(pullOnly, canMergeFromDashboard(repo, readMergeableRepos())), sentBackTickets, reworkStatus: reworkFromMemory, rebaseStatus: getRebaseStatus, closedTickets, autoMergeShadow: getAutoMergeShadow, uiPathsFor: (repo) => readUiPaths(repo), mergeQueue: getMergeQueue, issuesFor: boardIssuesFor })
+    () => listPipelinePrs(fixturePrs || (() => listOpenPrs({ background: true })), { canMerge: (repo) => canMergeHere(pullOnly, canMergeFromDashboard(repo, readMergeableRepos())), sentBackTickets, reworkStatus: reworkFromMemory, rebaseStatus: getRebaseStatus, closedTickets, autoMergeShadow: getAutoMergeShadow, uiPathsFor: (repo) => readUiPaths(repo), mergeQueue: getMergeQueue, issuesFor: boardIssuesFor })
       .then((prs) => withReadOnlyReason(prs, pullOnly)),
     () => `${githubState.localSeq()}:${githubState._genOf(null)}`
   )
