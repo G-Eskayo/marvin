@@ -503,6 +503,76 @@ def _fetch_base(repo_path: Path, base_branch: str, attempts: int = 2) -> None:
     raise RuntimeError(f"git fetch origin {base_branch} failed after {attempts} tries (exit {proc.returncode}): {(proc.stderr or '').strip()[-300:]}")
 
 
+def _iterate(worktree_path: Path, ticket_ref: str, subsystem: str, measure: Callable[[Path], dict],
+              executor: Callable[[Path, str, dict | None], str], max_iterations: int,
+              base_branch: str = "main", reviewer: Callable[[Path, str], dict] | None = None,
+              feedback: dict | None = None, pre_recorded_baseline: bool = False) -> dict:
+    """The iteration loop for a ticket: feedback-driven rounds until passing or max_iterations exhausted.
+    Returns {"passing", "iterations", "final_comparison"}.
+
+    When pre_recorded_baseline=True, the baseline has already been recorded (for review-findings tickets
+    where we measure the base branch separately)."""
+    baseline = None
+    if not pre_recorded_baseline:
+        baseline = measure(worktree_path)
+        paired = getattr(measure, "paired_baseline", None)
+        if paired is None:
+            mr.record(subsystem, baseline)
+
+    paired = getattr(measure, "paired_baseline", None)
+    recorded = None
+
+    comparison = None
+    for iteration in range(1, max_iterations + 1):
+        _stage(ticket_ref, "executing", "started", f"iteration {iteration}/{max_iterations}")
+        try:
+            executor(worktree_path, ticket_ref, feedback)
+        except subprocess.TimeoutExpired as exc:
+            secs = int(exc.timeout or 0)
+            _stage(ticket_ref, "executing", "failed", f"ran out of time after {secs} s (iteration {iteration}/{max_iterations})")
+            feedback = comparison = {"verdict": "ran out of time", "timed_out": True, "seconds": secs, "passing": False}
+            continue
+        except Exception as exc:
+            _stage(ticket_ref, "executing", "failed", str(exc)[:300])
+            raise
+        _stage(ticket_ref, "executing", "passed", f"iteration {iteration}/{max_iterations}")
+        _stage(ticket_ref, "verifying", "started", f"iteration {iteration}/{max_iterations}")
+
+        current = measure(worktree_path)
+        if paired is not None:
+            baseline = paired() or {}
+            if baseline and baseline != recorded:
+                mr.record(subsystem, baseline)
+                recorded = baseline
+        comparison = _with_real_change(mr.compare(subsystem, baseline, current), worktree_path, base_branch, ticket_ref)
+
+        if comparison["passing"]:
+            tests_ok, why = test_change_rule.check_worktree(worktree_path, base_branch, _test_rules(ticket_ref))
+            if not tests_ok:
+                comparison = {**comparison, "passing": False, "verdict": "no tests changed", "tests": why}
+        if comparison["passing"]:
+            review = _review(reviewer or _default_reviewer, worktree_path, base_branch)
+            comparison = {**comparison, "code_review": review}
+            if review.get("clean") is False:
+                comparison = {**comparison, "passing": False, "verdict": "code review found must-fix issues",
+                              "fix_these": review.get("findings", [])}
+        if comparison["passing"]:
+            _stage(ticket_ref, "verifying", "passed", comparison.get("verdict", ""))
+            return {
+                "passing": True,
+                "iterations": iteration,
+                "final_comparison": comparison,
+            }
+        _stage(ticket_ref, "verifying", "failed", comparison.get("verdict", "unchanged"))
+        feedback = comparison
+
+    return {
+        "passing": False,
+        "iterations": max_iterations,
+        "final_comparison": comparison,
+    }
+
+
 def execute_ticket(
     ticket_ref: str,
     subsystem: str,
@@ -526,84 +596,16 @@ def execute_ticket(
     if state_setup is not None:
         state_setup(worktree_path)
 
-    baseline = measure(worktree_path)
-    # A paired measure (build_type_measure.PairedMeasure, marvin#1152) measures the base on the same tests as each
-    # reading, since which tests a change can affect isn't known until the change exists; its first call only pins
-    # the base. Any other measure keeps this one up-front baseline.
-    paired = getattr(measure, "paired_baseline", None)
-    recorded = None
-    if paired is None:
-        mr.record(subsystem, baseline)
-
-    feedback = None
-    comparison = None
-    for iteration in range(1, max_iterations + 1):
-        # One event per phase, not per iteration sub-step -- `executor()`
-        # covers plan+exec as a single opaque call (see _default_executor's
-        # own two nested claude -p calls), so "executing" is the finest
-        # grain available without changing that call shape too. Iteration
-        # number lives in `detail` so a 3-retry ticket's timeline is still
-        # legible, not three indistinguishable "executing" rows. The default executor plans only in round 1;
-        # later rounds reuse that plan and get this round's feedback (#605).
-        _stage(ticket_ref, "executing", "started", f"iteration {iteration}/{max_iterations}")
-        try:
-            executor(worktree_path, ticket_ref, feedback)
-        except subprocess.TimeoutExpired as exc:
-            # One slow model call costs this round, never the run (2026-11-09: ~3% of planner and executor calls hit
-            # the limit on both Macs, and each one used to end the run as "Unhandled exception", so tickets like #1156
-            # were parked after 3 runs that never got their 2nd round). The tree keeps what the round got done.
-            secs = int(exc.timeout or 0)
-            _stage(ticket_ref, "executing", "failed", f"ran out of time after {secs} s (iteration {iteration}/{max_iterations})")
-            feedback = comparison = {"verdict": "ran out of time", "timed_out": True, "seconds": secs, "passing": False}
-            continue
-        except Exception as exc:
-            _stage(ticket_ref, "executing", "failed", str(exc)[:300])
-            raise
-        _stage(ticket_ref, "executing", "passed", f"iteration {iteration}/{max_iterations}")
-        _stage(ticket_ref, "verifying", "started", f"iteration {iteration}/{max_iterations}")
-
-        current = measure(worktree_path)
-        if paired is not None:
-            baseline = paired() or {}
-            if baseline and baseline != recorded:
-                mr.record(subsystem, baseline)
-                recorded = baseline
-        comparison = _with_real_change(mr.compare(subsystem, baseline, current), worktree_path, base_branch, ticket_ref)
-
-        if comparison["passing"]:
-            # ADR 0063 gate 2 (#336): code that changed without a test changing doesn't pass, whatever the metrics say
-            tests_ok, why = test_change_rule.check_worktree(worktree_path, base_branch, _test_rules(ticket_ref))
-            if not tests_ok:
-                comparison = {**comparison, "passing": False, "verdict": "no tests changed", "tests": why}
-        if comparison["passing"]:
-            # Code review happens here, before a PR exists, so must-fix findings go back to the builder in this
-            # run; Approve only checks the PR merges cleanly. A review that can't run doesn't block the build:
-            # the PR says it wasn't reviewed.
-            review = _review(reviewer or _default_reviewer, worktree_path, base_branch)
-            comparison = {**comparison, "code_review": review}
-            if review.get("clean") is False:
-                comparison = {**comparison, "passing": False, "verdict": "code review found must-fix issues",
-                              "fix_these": review.get("findings", [])}
-        if comparison["passing"]:
-            _stage(ticket_ref, "verifying", "passed", comparison.get("verdict", ""))
-            return {
-                "passing": True,
-                "worktree_path": worktree_path,
-                "iterations": iteration,
-                "final_comparison": comparison,
-                "explanation": None,
-            }
-        _stage(ticket_ref, "verifying", "failed", comparison.get("verdict", "unchanged"))
-        feedback = comparison
+    result = _iterate(worktree_path, ticket_ref, subsystem, measure, executor, max_iterations, base_branch, reviewer, feedback=None)
 
     return {
-        "passing": False,
+        "passing": result["passing"],
         "worktree_path": worktree_path,
-        "iterations": max_iterations,
-        "final_comparison": comparison,
-        "explanation": (
+        "iterations": result["iterations"],
+        "final_comparison": result["final_comparison"],
+        "explanation": None if result["passing"] else (
             f"Did not reach a passing comparison after {max_iterations} iterations "
-            f"(max_iterations). Final verdict: {comparison['verdict'] if comparison else 'none'}."
+            f"(max_iterations). Final verdict: {result['final_comparison']['verdict'] if result['final_comparison'] else 'none'}."
         ),
     }
 
@@ -672,3 +674,151 @@ def _stage(ticket_ref: str, stage: str, status: str, detail: str = "", **kw) -> 
 def _parse_ticket_number(ticket_ref: str) -> int | None:
     match = re.search(r"#(\d+)$", ticket_ref)
     return int(match.group(1)) if match else None
+
+
+def _create_worktree_from_branch(repo_path: Path, ticket_ref: str, base_branch: str) -> tuple[Path | None, str | None]:
+    """Create a worktree from an existing branch (e.g., from a PR review-findings round).
+    Returns (worktree_path, error_reason) where error_reason is None on success."""
+    branch = _branch_for(ticket_ref)
+    _fetch_base(repo_path, base_branch)
+
+    # Check if a worktree already exists for this branch
+    worktree_path = WORKTREES_ROOT / branch.replace("/", "-").replace("#", "-")
+
+    # Guard against a dirty/ahead-of-remote existing worktree
+    if worktree_path.exists():
+        try:
+            status = subprocess.run(["git", "status", "--porcelain"], cwd=worktree_path, capture_output=True, text=True, timeout=10, check=False)
+            if status.returncode != 0:
+                # Can't read status; refuse to delete, this worktree may have important work
+                return None, f"could not check existing worktree status (exit {status.returncode})"
+            if status.stdout.strip():
+                return None, f"existing worktree at {worktree_path} has uncommitted changes"
+
+            # Check if it's ahead of remote, but only after fetching the remote ref
+            fetch = subprocess.run(["git", "fetch", "origin", branch], cwd=worktree_path, capture_output=True, text=True, timeout=10, check=False)
+            if fetch.returncode != 0:
+                return None, f"could not fetch origin/{branch} to check worktree status: {(fetch.stderr or '').strip()[:200]}"
+
+            ahead = subprocess.run(["git", "rev-list", "--count", f"origin/{branch}..HEAD"], cwd=worktree_path,
+                                 capture_output=True, text=True, timeout=10, check=False)
+            if ahead.returncode != 0:
+                return None, f"could not compare worktree HEAD to origin/{branch}: {(ahead.stderr or '').strip()[:200]}"
+            if ahead.stdout.strip().isdigit() and int(ahead.stdout.strip()) > 0:
+                return None, f"existing worktree at {worktree_path} is ahead of origin/{branch}"
+        except subprocess.TimeoutExpired as e:
+            return None, f"could not check existing worktree: timeout checking git status"
+
+    # Try to fetch the branch from origin (re-fetch if we already checked an existing worktree)
+    fetch = subprocess.run(["git", "fetch", "origin", branch], cwd=repo_path, capture_output=True, text=True, timeout=30, check=False)
+    if fetch.returncode != 0:
+        return None, f"could not fetch origin/{branch}: {(fetch.stderr or '').strip()[:200]}"
+
+    # Create the worktree
+    WORKTREES_ROOT.mkdir(parents=True, exist_ok=True)
+
+    # Only remove if we confirmed it was safe above, or if it doesn't exist yet
+    if not worktree_path.exists():
+        # Fresh creation, all good
+        pass
+    else:
+        # We already checked it above and found it safe (passed the guard), so remove the stale one
+        subprocess.run(["git", "worktree", "remove", "--force", str(worktree_path)], cwd=repo_path, capture_output=True, check=False)
+        subprocess.run(["git", "branch", "-D", branch], cwd=repo_path, capture_output=True, check=False)
+
+    proc = subprocess.run(
+        ["git", "worktree", "add", "-B", branch, str(worktree_path), f"origin/{branch}"],
+        cwd=repo_path, capture_output=True, text=True, check=False,
+    )
+    if proc.returncode != 0:
+        return None, f"git worktree add failed: {(proc.stderr or '').strip()[-200:]}"
+
+    # Seed node_modules
+    try:
+        import node_modules_seed
+        node_modules_seed.seed_tree(worktree_path)
+    except Exception as e:
+        print(f"[sandbox] node_modules seed skipped: {e}", file=sys.stderr)
+
+    return worktree_path, None
+
+
+def execute_review_findings_ticket(ticket_ref: str, subsystem: str, measure: Callable[[Path], dict],
+                                   findings: list[str], executor: Callable[[Path, str, dict | None], str] | None = None,
+                                   repo_path: Path | None = None, max_iterations: int = 3,
+                                   base_branch: str = "main", reviewer: Callable[[Path, str], dict] | None = None) -> dict:
+    """Execute a review-findings ticket: create a worktree from the existing branch and iterate on the findings.
+    Returns {"passing", "worktree_path", "iterations", "final_comparison", "explanation", "branch_unavailable"}."""
+    executor = executor or _default_executor
+    repo_path = repo_path or (Path.home() / ".agents")
+
+    # Create worktree from the existing branch
+    worktree_path, error = _create_worktree_from_branch(repo_path, ticket_ref, base_branch)
+    if error:
+        return {
+            "passing": False,
+            "worktree_path": None,
+            "iterations": 0,
+            "final_comparison": None,
+            "explanation": error,
+            "branch_unavailable": True,
+        }
+
+    # For review-findings tickets, we need to measure the ORIGINAL base branch as the baseline,
+    # not the already-modified branch in the worktree. Create a temporary worktree for the base.
+    baseline_worktree = None
+    try:
+        _fetch_base(repo_path, base_branch)
+        # Create a temp worktree on the base branch to measure the baseline
+        branch = _branch_for(ticket_ref)
+        baseline_path = WORKTREES_ROOT / (branch.replace("/", "-").replace("#", "-") + "-baseline")
+        baseline_path.mkdir(parents=True, exist_ok=True)
+
+        # Clean up any existing baseline worktree
+        subprocess.run(["git", "worktree", "remove", str(baseline_path)], cwd=repo_path, capture_output=True, check=False)
+
+        proc = subprocess.run(
+            ["git", "worktree", "add", str(baseline_path), f"origin/{base_branch}"],
+            cwd=repo_path, capture_output=True, text=True, check=False,
+        )
+        if proc.returncode == 0:
+            baseline_worktree = baseline_path
+            baseline = measure(baseline_worktree)
+            # Record the baseline for PairedMeasure
+            paired = getattr(measure, "paired_baseline", None)
+            if paired is None:
+                mr.record(subsystem, baseline)
+        else:
+            baseline = None
+    except Exception:
+        baseline = None
+    finally:
+        # Clean up the temporary baseline worktree
+        if baseline_worktree:
+            try:
+                subprocess.run(["git", "worktree", "remove", str(baseline_worktree)], cwd=repo_path, capture_output=True, check=False)
+            except Exception:
+                pass
+
+    # Start with feedback about the review findings
+    initial_feedback = {
+        "verdict": "code review found must-fix issues",
+        "fix_these": findings,
+        "passing": False,
+    }
+
+    # Run the iteration loop with optional pre-recorded baseline
+    result = _iterate(worktree_path, ticket_ref, subsystem, measure, executor, max_iterations, base_branch, reviewer,
+                      feedback=initial_feedback, pre_recorded_baseline=(baseline is not None))
+
+    return {
+        "passing": result["passing"],
+        "worktree_path": worktree_path,
+        "iterations": result["iterations"],
+        "final_comparison": result["final_comparison"],
+        "explanation": None if result["passing"] else (
+            f"Could not resolve review findings after {max_iterations} iterations. "
+            f"Final verdict: {result['final_comparison']['verdict'] if result['final_comparison'] else 'none'}."
+        ),
+        "branch_unavailable": False,
+    }

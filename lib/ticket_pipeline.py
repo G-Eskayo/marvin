@@ -58,6 +58,8 @@ import project_catalog  # noqa: E402
 import ticket_evidence  # noqa: E402
 import project_onboard  # noqa: E402
 import dispatch_concurrency  # noqa: E402
+from mr_raiser import REVIEW_FINDINGS_LABEL  # noqa: E402
+from sandbox_orchestration import _branch_for  # noqa: E402
 
 VENV_PYTHON = str(Path.home() / ".agents" / "venv" / "bin" / "python")
 RUN_TICKET_SCRIPT = str(Path.home() / ".agents" / "lib" / "run_ticket.py")
@@ -189,7 +191,13 @@ def _unclaimed_ready_tickets(repo: str = REPO, issues: list[dict] | None = None)
         kept = []
         for i in ready:
             ev = ticket_evidence.evidence_for(i["number"], facts)
+            is_review_findings = REVIEW_FINDINGS_LABEL in ticket_policy.label_names(i)
             sent_back = "needs-reengagement" in ticket_policy.label_names(i)
+            if is_review_findings:
+                # Strip the ticket's own-branch open-pr evidence: the draft PR is the work in progress
+                # and doesn't block a re-dispatch the same way an open PR normally does.
+                ticket_branch = _branch_for(f"G-Eskayo/marvin#{i['number']}" if repo == REPO else f"{repo}#{i['number']}")
+                ev = [e for e in ev if not (e["kind"] == "open-pr" and e.get("branch") == ticket_branch)]
             if sent_back:
                 # Its open PR / branch / rescue ref ARE the first attempt, which is what a rework replaces
                 # (mr_raiser force-with-lease, the old work kept under refs/rescue). Commits already on the
@@ -208,6 +216,61 @@ def _unclaimed_ready_tickets(repo: str = REPO, issues: list[dict] | None = None)
                 print(f"{LOG_PREFIX} skip {repo}#{i['number']}: work already exists "
                       f"({ticket_evidence.verdict(ev)}: {ev[0]['ref']} {ev[0]['detail'][:60]})", file=sys.stderr)
         ready = kept
+
+    # Validate review-findings tickets: PR must be open+draft, else clean up and drop
+    review_findings_to_drop = []
+    for i in ready:
+        if REVIEW_FINDINGS_LABEL in ticket_policy.label_names(i):
+            ticket_ref = f"{repo}#{i['number']}"
+            branch = _branch_for(ticket_ref)
+            try:
+                pr_check = subprocess.run(
+                    ["gh", "pr", "view", branch, "--repo", repo, "--json", "isDraft,mergeable,state",
+                     "--jq", "."],
+                    capture_output=True, text=True, timeout=15, check=False
+                )
+            except subprocess.TimeoutExpired:
+                # GitHub is slow; this is not a reason to drop the ticket, try again next scan
+                print(f"{LOG_PREFIX} skip {repo}#{i['number']}: github pr lookup timed out", file=sys.stderr)
+                continue
+
+            if pr_check.returncode != 0:
+                stderr = pr_check.stderr or ""
+                if "not found" in stderr.lower() or pr_check.returncode == 404:
+                    # PR truly doesn't exist; drop and clean up label
+                    subprocess.run(["gh", "issue", "edit", str(i["number"]), "--repo", repo,
+                                   "--remove-label", REVIEW_FINDINGS_LABEL],
+                                  capture_output=True, text=True, timeout=15, check=False)
+                    review_findings_to_drop.append(i["number"])
+                    print(f"{LOG_PREFIX} drop {repo}#{i['number']}: review-findings PR on {branch} not found", file=sys.stderr)
+                else:
+                    # Dependency failure (network, rate limit, etc.); skip this ticket for now
+                    print(f"{LOG_PREFIX} skip {repo}#{i['number']}: github pr lookup failed", file=sys.stderr)
+                continue
+            try:
+                pr_data = json.loads(pr_check.stdout) if pr_check.stdout else {}
+            except (json.JSONDecodeError, ValueError):
+                continue
+
+            is_draft = pr_data.get("isDraft", False)
+            is_open = pr_data.get("state") == "OPEN"
+            is_conflicting = pr_data.get("mergeable") == "CONFLICTING"
+
+            if not (is_open and is_draft):
+                # Drop if not open+draft
+                subprocess.run(["gh", "issue", "edit", str(i["number"]), "--repo", repo,
+                               "--remove-label", REVIEW_FINDINGS_LABEL],
+                              capture_output=True, text=True, timeout=15, check=False)
+                review_findings_to_drop.append(i["number"])
+                print(f"{LOG_PREFIX} drop {repo}#{i['number']}: review-findings PR on {branch} not open+draft", file=sys.stderr)
+            elif is_conflicting:
+                # Conflicting review-findings PRs: attempt repair before giving up
+                # Mark as conflicting but don't drop yet; _requeue_conflicted_prs will try to repair them
+                print(f"{LOG_PREFIX} {repo}#{i['number']}: review-findings PR on {branch} conflicts with main, will attempt repair", file=sys.stderr)
+
+    # Remove dropped tickets from ready list
+    ready = [i for i in ready if i["number"] not in review_findings_to_drop]
+
     ready.sort(key=_order_key)
     # Research tickets (label `research`): their own lane, one at a time, next to build work (Gil 2026-12-01, #1470).
     # Until then research waited for an empty build queue, which with hundreds of builds ready meant it never ran.
@@ -283,6 +346,7 @@ def _requeue_all(repos) -> list[str]:
     return [f"{r.split('/')[-1]}#{n}" for r in repos for n in _requeue_conflicted_prs(r)]
 
 _CLOSES = __import__("re").compile(r"Closes\s+(?:[\w.-]+/[\w.-]+)?#(\d+)")
+_PART_OF = __import__("re").compile(r"Part of\s+(?:[\w.-]+/[\w.-]+)?#(\d+)")
 
 
 def _failing_checks(rollup) -> list[str]:
@@ -377,11 +441,12 @@ def _requeue_conflicted_prs(repo: str) -> list[int]:
     by itself: label `needs-reengagement` + a comment saying why, and the existing sent-back loop rebuilds it
     on the current main. Tickets already sent back, protected by `pinned`/`held`, or with a person
     (ticket_policy.NEEDS_PERSON_LABELS) are left alone, and any
-    gh failure just means 'try again next scan'."""
+    gh failure just means 'try again next scan'. Review-findings PRs (draft PRs from code review rounds)
+    are skipped and never sent back (they stay in draft until manually finished)."""
     def gh(*args):
         return subprocess.run(["gh", *args], capture_output=True, text=True, timeout=30)
 
-    prs = gh("pr", "list", "--repo", repo, "--state", "open", "--limit", "100", "--json", "number,title,url,body,mergeable,headRefName,headRefOid,statusCheckRollup")
+    prs = gh("pr", "list", "--repo", repo, "--state", "open", "--limit", "100", "--json", "number,title,url,body,mergeable,headRefName,headRefOid,statusCheckRollup,labels")
     issues = gh("issue", "list", "--repo", repo, "--state", "open", "--limit", "1000", "--json", "number,labels")
     if prs.returncode != 0 or issues.returncode != 0:
         return []
@@ -392,7 +457,19 @@ def _requeue_conflicted_prs(repo: str) -> list[int]:
         return []
     sent: list[int] = []
     for pr in pr_list:
-        m = _CLOSES.search(pr.get("body") or "")
+        # Check for both "Closes" and "Part of" (review-findings PRs use "Part of")
+        m_closes = _CLOSES.search(pr.get("body") or "")
+        m_part_of = _PART_OF.search(pr.get("body") or "")
+
+        # For review-findings PRs, only recognize "Part of", not "Closes"
+        pr_labels = {l.get("name") for l in pr.get("labels", []) if isinstance(l, dict)}
+        is_review_findings = REVIEW_FINDINGS_LABEL in pr_labels
+
+        if is_review_findings:
+            m = m_part_of  # review-findings PRs must use "Part of"
+        else:
+            m = m_closes or m_part_of  # regular PRs can use either
+
         red = _failing_checks(pr.get("statusCheckRollup"))
         if not m or not (pr.get("mergeable") == "CONFLICTING" or red):
             continue
@@ -400,6 +477,27 @@ def _requeue_conflicted_prs(repo: str) -> list[int]:
         names = labels_of.get(n)
         if names is None or names & HOLD_LABELS or ticket_policy.needs_person(names):
             continue  # a person's: no send-back, no paid repair, no comment (#605: #81/#218 were re-sent every scan)
+
+        if is_review_findings and pr.get("mergeable") == "CONFLICTING" and not red:
+            # Review-findings PRs with conflicts: attempt repair
+            fix = _try_conflict_repair(repo, pr)
+            ts.record_stage(n, "gate", "passed" if fix["outcome"] == "repaired" else "failed",
+                           detail=fix.get("detail", fix.get("reason", "")),
+                           cost_usd=fix.get("cost_usd", 0.0), repo=repo)
+            if fix["outcome"] == "repaired":
+                gh("pr", "comment", str(pr["number"]), "--repo", repo, "--body",
+                   f"Conflict with main resolved automatically: {fix.get('detail', '')} Rebased onto main and pushed.")
+                print(f"{LOG_PREFIX} {repo}#{n}: review-findings PR #{pr['number']} conflict repaired", file=sys.stderr)
+            elif fix["outcome"] == "later":
+                # Out of repair budget; leave it for next scan
+                pass
+            else:
+                # Repair failed, comment but don't send back (review-findings PRs aren't sent back)
+                gh("pr", "comment", str(pr["number"]), "--repo", repo, "--body",
+                   f"This PR conflicts with main, and the conflict could not be resolved automatically. "
+                   f"Fix the conflict on this branch and push, or mark it ready when resolved.")
+            continue
+
         if "needs-reengagement" in names:
             # Already sent back, but its PR still conflicts: the rebuild hasn't happened (#257 sat 12 hours, still
             # claimed). A repair makes the rebuild unnecessary; anything else stays the sent-back loop's business.
