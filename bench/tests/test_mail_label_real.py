@@ -207,3 +207,63 @@ def test_html_part_is_extracted_when_present():
 def test_formatted_view_is_inline_in_a_sandboxed_frame():
     html = lr.page({"sender": "a", "subject": "b", "body": "c"}, 3, 10)
     assert "<iframe src='/formatted/2' sandbox" in html and "allow-scripts" not in html
+
+
+# ── 2026-12-04: untouched dropdowns saved their first option ("intern" x7). Blank default + review mode. ──────────
+
+def test_dropdowns_start_on_not_stated_so_nothing_is_picked_for_you():
+    html = lr.page({"sender": "a", "subject": "b", "body": "c"}, 1, 10)
+    for name in ("level", "remote", "ask"):
+        start = html.index(f"<select name='{name}'>")
+        first = html[start:html.index("</option>", start)]
+        assert "<option value=''" in first, name
+
+
+def test_a_blank_dropdown_saves_unknown_or_other():
+    exp = lr.form_to_expect({"level": [""], "remote": [""], "ask": [""]})
+    assert exp["level"] == "unknown" and exp["remote"] == "unknown" and exp["ask"] == "other"
+
+
+def test_prefilled_answers_are_shown_selected_and_escaped():
+    pre = {"company": "Acme <x>", "role": None, "level": "se2", "remote": "hybrid", "ask": "offer", "deadline": "2026-12-11",
+           "suspicious": True, "location": None, "pay": None, "posting_url": None}
+    html = lr.page({"sender": "a", "subject": "b", "body": "c"}, 1, 10, prefill=pre)
+    assert "value='Acme &lt;x&gt;'" in html and "<option selected>se2</option>" in html
+    assert "<option selected>hybrid</option>" in html and "<option selected>offer</option>" in html
+    assert "value='2026-12-11'" in html and "name=suspicious checked" in html
+
+
+def test_review_mode_keeps_earlier_answers_and_ends_after_the_last_email(tmp_path, monkeypatch):
+    monkeypatch.setattr(lr, "STORE", tmp_path / "real.jsonl")
+    recs = _recs(3)
+    old = {0: {"company": "A", "level": "intern"}, 1: {"company": "B", "level": "intern"}, 2: {"company": "C"}}
+    s = lr.Session(recs, want=3, opener=lambda u: None, answers=old, review=True)
+    s.post(_form("save", company="A", level="se2"))
+    assert not s.done
+    s.post(_form("back"))
+    s.post(_form("save", company="A", level="senior"))
+    s.post(_form("save", company="B", level="se2"))
+    assert not s.done                       # review walks all of them, even though 3 answers already exist
+    s.post(_form("save", company="C", level="unknown"))
+    assert s.done
+    rows = [json.loads(l) for l in lr.STORE.read_text().splitlines()]
+    assert [r["expect"]["level"] for r in rows] == ["senior", "se2", "unknown"]
+
+
+def test_review_matches_saved_answers_to_fetched_emails_by_sender_and_subject():
+    recs = _recs(3)
+    saved = [{"sender": "s2", "subject": "subj2", "expect": {"company": "Two"}},
+             {"sender": "s0", "subject": "subj0", "expect": {"company": "Zero"}},
+             {"sender": "gone", "subject": "nope", "expect": {"company": "X"}}]
+    kept, answers, missing = lr.match_saved(recs, saved)
+    assert [r["sender"] for r in kept] == ["s0", "s2"] and answers == {0: {"company": "Zero"}, 1: {"company": "Two"}}
+    assert missing == 1
+
+
+def test_review_keeps_two_saved_answers_for_emails_with_the_same_sender_and_subject():
+    recs = [{"sender": "a", "subject": "Your application"}, {"sender": "a", "subject": "Your application"},
+            {"sender": "b", "subject": "x"}]
+    saved = [{"sender": "a", "subject": "Your application", "expect": {"company": "First"}},
+             {"sender": "a", "subject": "Your application", "expect": {"company": "Second"}}]
+    kept, answers, missing = lr.match_saved(recs, saved)
+    assert len(kept) == 2 and answers == {0: {"company": "First"}, 1: {"company": "Second"}} and missing == 0

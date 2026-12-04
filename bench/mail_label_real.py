@@ -117,13 +117,17 @@ def form_to_expect(form: dict) -> dict:
     return exp
 
 
-def _select(name, options):
-    return f"<select name='{name}'>" + "".join(f"<option>{o}</option>" for o in options) + "</select>"
+def _select(name, options, chosen=None):
+    blank = "<option value=''>— not stated —</option>"
+    return f"<select name='{name}'>" + blank + "".join(
+        f"<option{' selected' if o == chosen else ''}>{o}</option>" for o in options) + "</select>"
 
 
-def page(rec: dict, n: int, total: int, answered: int = 0) -> str:
+def page(rec: dict, n: int, total: int, answered: int = 0, prefill: dict | None = None) -> str:
     e = html.escape
-    fields = "".join(f"<label>{k}<input name='{k}' size='60'></label>" for k in TEXT_FIELDS)
+    pre = prefill or {}
+    fields = "".join(f"<label>{k}<input name='{k}' size='60' value='{e(pre.get(k) or '', quote=True)}'></label>"
+                     for k in TEXT_FIELDS)
     link = ""
     meta = "".join(f"<br><b>{k}:</b> {e(rec[k])}" for k in ("date", "to") if rec.get(k))
     thread = "".join(f"<details><summary>{e(t.get('date', ''))} · {e(t.get('sender', ''))}</summary><pre>"
@@ -143,9 +147,10 @@ Mac. Codes and sign-in links show as [hidden].</p>
 <form method=post>
 <button name=action value=gmail>Open the thread in Gmail (your browser)</button>
 <button name=action value=back>&larr; Back</button>
-{fields}<label>level{_select('level', mx.LEVELS)}</label><label>remote{_select('remote', mx.REMOTE)}
-</label><label>ask{_select('ask', mx.ASKS)}</label><label>deadline (YYYY-MM-DD)<input name=deadline></label>
-<label><input type=checkbox name=suspicious> suspicious (asks for secrets/money, or a mismatched address)</label>
+{fields}<label>level{_select('level', mx.LEVELS, pre.get('level'))}</label>
+<label>remote{_select('remote', mx.REMOTE, pre.get('remote'))}</label><label>ask{_select('ask', mx.ASKS, pre.get('ask'))}</label>
+<label>deadline (YYYY-MM-DD)<input name=deadline value='{e(pre.get('deadline') or '', quote=True)}'></label>
+<label><input type=checkbox name=suspicious{' checked' if pre.get('suspicious') else ''}> suspicious (asks for secrets/money, or a mismatched address)</label>
 <button name=action value=save>Save and next</button>
 <button name=action value=oldjob>Skip: about my current/old job (offboarding, pay, benefits)</button>
 <button name=action value=skip>Skip: not job mail</button>
@@ -215,12 +220,14 @@ class Session:
     """The labelling state: which email is shown, and one answer per email (relabelling replaces it). Every answer
     is rewritten to STORE at once, so a crash loses nothing. `opener` opens a URL in the owner's own browser."""
 
-    def __init__(self, records: list[dict], want: int, opener=None):
-        self.records, self.want, self.i, self.answers = records, want, 0, {}
+    def __init__(self, records: list[dict], want: int, opener=None, answers: dict | None = None, review: bool = False):
+        self.records, self.want, self.i, self.answers, self.review = records, want, 0, dict(answers or {}), review
         self.opener = opener or (lambda url: subprocess.run(["/usr/bin/open", url], check=False))
 
     @property
     def done(self) -> bool:
+        if self.review:                      # walk every email being reviewed, answered or not
+            return self.i >= len(self.records)
         return len(self.answers) >= self.want or self.i >= len(self.records)
 
     def _write(self):
@@ -261,7 +268,7 @@ class Session:
     def page(self) -> str:
         if self.done:
             return f"<p>Done: {len(self.answers)} labelled. You can close this window.</p>"
-        return page(self.records[self.i], self.i + 1, self.want, len(self.answers))
+        return page(self.records[self.i], self.i + 1, self.want, len(self.answers), self.answers.get(self.i))
 
     def formatted(self, idx: int) -> tuple[str, dict]:
         rec = self.records[idx] if 0 <= idx < len(self.records) else {}
@@ -269,8 +276,23 @@ class Session:
         return body, {"Content-Security-Policy": CSP, "Content-Type": "text/html; charset=utf-8"}
 
 
-def serve(records: list[dict], want: int, port: int) -> None:
-    sess = Session(records, want)
+def match_saved(records: list[dict], saved: list[dict]) -> tuple[list[dict], dict, int]:
+    """The fetched emails that have a saved answer (by sender + subject), in fetch order, with their answers by new
+    index, and how many saved answers matched nothing (the email has left the folder)."""
+    by_key: dict[tuple, list] = {}
+    for r in saved:                                   # a list per key: two emails can share sender and subject
+        by_key.setdefault((r["sender"], r["subject"]), []).append(r["expect"])
+    kept, answers = [], {}
+    for rec in records:
+        queue = by_key.get((rec["sender"], rec["subject"]))
+        if queue:
+            answers[len(kept)] = queue.pop(0)
+            kept.append(rec)
+    return kept, answers, sum(len(q) for q in by_key.values())
+
+
+def serve(records: list[dict], want: int, port: int, answers: dict | None = None, review: bool = False) -> None:
+    sess = Session(records, want, answers=answers, review=review)
 
     class H(BaseHTTPRequestHandler):
         def log_message(self, *a):          # never echo request contents
@@ -312,8 +334,19 @@ def main(argv=None) -> int:
     ap.add_argument("--count", type=int, default=10)
     ap.add_argument("--scan", type=int, default=40, help="newest N in the label to offer (skip the non-job ones)")
     ap.add_argument("--port", type=int, default=8765)
+    ap.add_argument("--review", action="store_true", help="re-open the saved answers to correct them")
     a = ap.parse_args(argv)
-    serve(fetch(a.scan), a.count, a.port)
+    records = fetch(a.scan)
+    if a.review:
+        text = STORE.read_text()
+        STORE.with_suffix(".jsonl.bak").write_text(text)     # review rewrites STORE; keep what was there
+        os.chmod(STORE.with_suffix(".jsonl.bak"), 0o600)
+        saved = [json.loads(line) for line in text.splitlines() if line.strip()]
+        kept, answers, missing = match_saved(records, saved)
+        print(f"review: {len(kept)} saved answers found ({missing} no longer in the newest {a.scan})", flush=True)
+        serve(kept, len(kept), a.port, answers, review=True)
+    else:
+        serve(records, a.count, a.port)
     return 0
 
 
