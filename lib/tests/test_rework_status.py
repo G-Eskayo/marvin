@@ -130,3 +130,47 @@ def test_collect_reads_each_projects_open_issues_once(monkeypatch):
     assert len(calls) == 2
     assert set(out) == {"G-Eskayo/marvin#5", "G-Eskayo/clarity-captions#5"}
     assert out["G-Eskayo/marvin#5"]["state"] in {"queued", "not-queued", "blocked", "paused", "running", "held", "needs-person", "parked"}
+
+
+def test_collect_integration_with_github_feed(monkeypatch, tmp_path):
+    """collect() now uses ticket_pipeline._open_issues which uses github_feed caching."""
+    import json as _json
+    import time
+    import ticket_pipeline as tp
+    import rework_status as rs
+    import github_feed
+
+    repo = "G-Eskayo/test-project"
+    issues = [
+        {"number": 10, "title": "Sent back", "labels": [{"name": "needs-reengagement"}], "body": "test", "createdAt": "2026-10-01T00:00:00Z", "updatedAt": "2026-10-01T00:00:00Z"},
+        {"number": 11, "title": "Ready", "labels": [{"name": "ready-for-agent"}], "body": "test", "createdAt": "2026-10-02T00:00:00Z", "updatedAt": "2026-10-02T00:00:00Z"}
+    ]
+
+    # Create a mock github_feed with fresh cached data
+    feed = {
+        "alive_at": time.time(),
+        "repos": {
+            repo: {
+                "board": {
+                    "value": {
+                        "issues": issues
+                    }
+                }
+            }
+        }
+    }
+
+    # Mock FEED_PATH to our test feed
+    feed_path = tmp_path / "github-feed.json"
+    feed_path.write_text(_json.dumps(feed))
+
+    # Mock _attempts to return 0 for simplicity
+    monkeypatch.setattr(tp, "_attempts", lambda repo, n: 0)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(github_feed, "FEED_PATH", feed_path)
+        # collect() should use the cached feed and return statuses
+        out = rs.collect(repos=[repo])
+        # Should have found the sent-back ticket
+        assert f"{repo}#10" in out
+        assert out[f"{repo}#10"]["state"] in {"queued", "not-queued", "blocked", "paused", "running", "held", "needs-person", "parked"}

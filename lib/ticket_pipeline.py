@@ -57,6 +57,7 @@ import project_catalog  # noqa: E402
 import ticket_evidence  # noqa: E402
 import project_onboard  # noqa: E402
 import dispatch_concurrency  # noqa: E402
+import github_feed  # noqa: E402
 
 VENV_PYTHON = str(Path.home() / ".agents" / "venv" / "bin" / "python")
 RUN_TICKET_SCRIPT = str(Path.home() / ".agents" / "lib" / "run_ticket.py")
@@ -130,8 +131,8 @@ def _rate_deferred(proc) -> bool:
     return proc.returncode == GH_DEFERRED_RC or "rate limit" in (proc.stderr or "").lower()
 
 
-def _open_issues(repo: str = REPO) -> list[dict] | None:
-    """Every open ticket in `repo`, in one call (None when GitHub can't be read, with the reason in _UNREADABLE)."""
+def _direct_open_issues(repo: str = REPO) -> tuple[list[dict] | None, str | None]:
+    """Direct GitHub fetch with retry/backoff. Returns (issues, why) where why is the failure reason (or None on success)."""
     waited = 0
     for attempt in range(LIST_RETRIES + 1):
         proc = subprocess.run(
@@ -140,8 +141,7 @@ def _open_issues(repo: str = REPO) -> list[dict] | None:
             capture_output=True, text=True, timeout=30,
         )
         if proc.returncode == 0:
-            _UNREADABLE.pop(repo, None)
-            return json.loads(proc.stdout)
+            return json.loads(proc.stdout), None
         if not _rate_deferred(proc) or attempt == LIST_RETRIES:
             break
         pause = min(LIST_WAIT_S * (attempt + 1), LIST_WAIT_CAP_S - waited)
@@ -151,9 +151,19 @@ def _open_issues(repo: str = REPO) -> list[dict] | None:
         time.sleep(pause)
         waited += pause
     why = (proc.stderr or "").strip().splitlines()[-1:] or [f"exit {proc.returncode}"]
-    _UNREADABLE[repo] = why[0][:200]
+    why_text = why[0][:200]
     print(f"{LOG_PREFIX} gh issue list failed: {proc.stderr[:300]}", file=sys.stderr)
-    return None
+    return None, why_text
+
+
+def _open_issues(repo: str = REPO) -> list[dict] | None:
+    """Every open ticket in `repo`, coalesced through github_feed's cache tiers (None when GitHub can't be read, with the reason in _UNREADABLE)."""
+    issues, why = github_feed.open_issues(repo, lambda: _direct_open_issues(repo))
+    if issues is None and why:
+        _UNREADABLE[repo] = why
+    else:
+        _UNREADABLE.pop(repo, None)
+    return issues
 
 
 def queue_summary(pools: dict, unreadable: dict) -> str:

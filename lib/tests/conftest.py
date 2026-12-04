@@ -384,3 +384,13 @@ def _no_real_tmutil(monkeypatch):
     # the stand-in answers every call with "no destinations", so the thin always skips. Tests inject run= instead.
     import cleanup_sweep
     monkeypatch.setattr(cleanup_sweep, "_tmutil", lambda *a: (1, "tests: no Time Machine destination\n"))
+
+
+@pytest.fixture(autouse=True)
+def _isolate_github_feed(tmp_path_factory, monkeypatch):
+    # marvin#1499: github_feed reads/writes local cache under ~/.claude/logs/github-feed*. No test may touch
+    # the real files; cache and fallback dir are redirected to tmp_path.
+    import github_feed
+    d = tmp_path_factory.mktemp("github-feed")
+    monkeypatch.setattr(github_feed, "FEED_PATH", d / "github-feed.json")
+    monkeypatch.setattr(github_feed, "FALLBACK_DIR", d / "fallback")

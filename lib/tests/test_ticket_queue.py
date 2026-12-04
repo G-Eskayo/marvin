@@ -115,3 +115,47 @@ def test_all_duplicate_tickets_across_multiple_identical_repos():
     assert len(q) == 2
     assert [r["number"] for r in q] == [7, 3]  # sorted by score descending
     assert [r["position"] for r in q] == [1, 2]
+
+
+# --- Integration test: _fetch_open now uses ticket_pipeline._open_issues and github_feed caching ---
+
+def test_fetch_open_integration_with_github_feed():
+    """_fetch_open calls through ticket_pipeline._open_issues which uses github_feed caching."""
+    import ticket_pipeline as tp
+    from unittest.mock import Mock, patch
+    import json
+    import time
+    import github_feed
+
+    repo = "G-Eskayo/test"
+    issue_data = [
+        {"number": 1, "title": "Test issue", "state": "OPEN", "labels": [], "createdAt": "2026-01-01T00:00:00Z",
+         "updatedAt": "2026-01-01T00:00:00Z", "body": "test", "_score": 1.0}
+    ]
+
+    # Create a mock github_feed with fresh cached data
+    feed = {
+        "alive_at": time.time(),
+        "repos": {
+            repo: {
+                "board": {
+                    "value": {
+                        "issues": issue_data
+                    }
+                }
+            }
+        }
+    }
+
+    # Mock FEED_PATH to point to our test feed
+    feed_path = Path(__file__).parent / ".." / "temp-feed.json"
+    try:
+        with patch.object(github_feed, "FEED_PATH", feed_path):
+            feed_path.parent.mkdir(exist_ok=True)
+            feed_path.write_text(json.dumps(feed))
+
+            # _fetch_open should return the data without calling gh
+            result = tq._fetch_open(repo)
+            assert result == issue_data
+    finally:
+        feed_path.unlink(missing_ok=True)

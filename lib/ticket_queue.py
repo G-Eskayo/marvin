@@ -64,12 +64,9 @@ def running_tickets(processes, fetch) -> list[dict]:
 
 
 def _fetch_open(repo: str) -> list[dict]:
-    import subprocess
-    p = subprocess.run(["gh", "issue", "list", "--repo", repo, "--state", "open", "--limit", "200", "--json", "number,title,labels"],
-                       capture_output=True, text=True, timeout=30)
-    if p.returncode != 0:
-        raise RuntimeError(p.stderr[:200])
-    return json.loads(p.stdout)
+    import ticket_pipeline as tp
+    # Reuse ticket_pipeline's coalesced feed reading; fallback to empty list if unavailable
+    return tp._open_issues(repo) or []
 
 
 def current_queue() -> list[dict]:
