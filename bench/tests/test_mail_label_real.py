@@ -95,7 +95,7 @@ def test_page_shows_date_recipients_link_and_the_thread_escaped():
            "link": "https://mail.google.com/mail/u/0/#all/abc",
            "thread": [{"sender": "<b>x</b>", "date": "Dec 1", "body": "earlier <script>"}]}
     html = lr.page(rec, 1, 10)
-    assert "Thu, 4 Dec 2026" in html and "me@x.com" in html and "#all/abc" in html
+    assert "Thu, 4 Dec 2026" in html and "me@x.com" in html and "value=gmail" in html   # opens in the real browser
     assert "earlier &lt;script&gt;" in html and "<b>x</b>" not in html
 
 
@@ -105,3 +105,105 @@ def test_the_old_job_option_is_a_skip_that_is_counted_separately():
 
 def test_only_the_email_itself_is_saved_never_the_thread_or_link():
     assert set(lr.SAVED_KEYS) == {"sender", "subject", "body"}
+
+
+# ── the form as a session: back/next, relabel, open in the real browser, formatted view, notes (2026-12-04) ─────
+
+import json  # noqa: E402
+
+import pytest  # noqa: E402
+
+
+def _recs(n=3):
+    return [{"sender": f"s{i}", "subject": f"subj{i}", "body": f"body{i}", "link": f"https://mail.google.com/mail/u/0/#all/{i:x}",
+             "html": f"<p>hello {i}</p><img src='https://track.example/p.gif'><script>x()</script>"} for i in range(n)]
+
+
+@pytest.fixture
+def sess(tmp_path, monkeypatch):
+    monkeypatch.setattr(lr, "STORE", tmp_path / "real.jsonl")
+    monkeypatch.setattr(lr, "NOTES", tmp_path / "notes.jsonl")
+    opened = []
+    s = lr.Session(_recs(), want=2, opener=opened.append)
+    s.opened = opened
+    return s
+
+
+def _form(action, **kw):
+    return {"action": [action], **{k: [v] for k, v in kw.items()}}
+
+
+def test_back_returns_to_the_previous_email_and_next_moves_on(sess):
+    sess.post(_form("skip"))
+    assert sess.i == 1
+    sess.post(_form("back"))
+    assert sess.i == 0
+    sess.post(_form("back"))
+    assert sess.i == 0                      # never below the first
+
+
+def test_relabelling_an_email_replaces_its_answer_not_adds_one(sess):
+    sess.post(_form("save", company="Acme"))
+    sess.post(_form("back"))
+    sess.post(_form("save", company="Acme Robotics"))
+    rows = [json.loads(l) for l in lr.STORE.read_text().splitlines()]
+    assert len(rows) == 1 and rows[0]["expect"]["company"] == "Acme Robotics"
+
+
+def test_skipping_an_email_you_labelled_earlier_removes_its_answer(sess):
+    sess.post(_form("save", company="Acme"))
+    sess.post(_form("back"))
+    sess.post(_form("skip"))
+    assert lr.STORE.read_text().strip() == ""
+
+
+def test_open_in_gmail_uses_the_real_browser_and_stays_on_the_email(sess):
+    sess.post(_form("gmail"))
+    assert sess.opened == ["https://mail.google.com/mail/u/0/#all/0"] and sess.i == 0
+
+
+def test_open_refuses_anything_that_is_not_a_gmail_link(sess):
+    sess.records[0]["link"] = "https://evil.example/x"
+    sess.post(_form("gmail"))
+    assert sess.opened == []
+
+
+def test_formatted_view_blocks_images_scripts_and_network(sess):
+    body, headers = sess.formatted(0)
+    csp = headers["Content-Security-Policy"]
+    assert "default-src 'none'" in csp and "img-src" not in csp.replace("img-src 'none'", "")
+    assert "hello 0" in body
+
+
+def test_formatted_view_of_a_text_only_email_says_so(sess):
+    sess.records[1]["html"] = None
+    body, _ = sess.formatted(1)
+    assert "no formatted version" in body.lower()
+
+
+def test_cant_tell_saves_only_the_note_and_moves_on(sess):
+    sess.post(_form("canttell", note="only says 'see message on LinkedIn'"))
+    rows = [json.loads(l) for l in lr.NOTES.read_text().splitlines()]
+    assert rows == [{"email": 1, "note": "only says 'see message on LinkedIn'"}]
+    assert "body0" not in lr.NOTES.read_text() and sess.i == 1
+
+
+def test_done_after_enough_answers(sess):
+    sess.post(_form("save", company="A"))
+    sess.post(_form("save", company="B"))
+    assert sess.done
+
+
+def test_html_part_is_extracted_when_present():
+    m = EmailMessage()
+    m.set_content("plain")
+    m.add_alternative("<p>rich</p>", subtype="html")
+    assert "rich" in lr.html_part(m)
+    p = EmailMessage()
+    p.set_content("plain only")
+    assert lr.html_part(p) is None
+
+
+def test_formatted_view_is_inline_in_a_sandboxed_frame():
+    html = lr.page({"sender": "a", "subject": "b", "body": "c"}, 3, 10)
+    assert "<iframe src='/formatted/2' sandbox" in html and "allow-scripts" not in html

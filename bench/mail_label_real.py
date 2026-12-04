@@ -19,6 +19,7 @@ import html
 import json
 import os
 import re
+import subprocess
 import sys
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
@@ -31,6 +32,7 @@ import mail_extract as mx  # noqa: E402
 import mail_screen  # noqa: E402
 
 STORE = Path.home() / "Library" / "Application Support" / "marvin" / "mail-eval" / "real.jsonl"
+NOTES = STORE.with_name("notes.jsonl")     # the owner's own words about what was missing; the only part Claude reads
 FOLDER = "Job search"
 TEXT_FIELDS = ("company", "role", "location", "pay", "posting_url")
 
@@ -81,6 +83,14 @@ def body_text(msg) -> str:
     return "\n\n".join(c for c in chunks if c)
 
 
+def html_part(msg) -> str | None:
+    part = msg.get_body(preferencelist=("html",)) if hasattr(msg, "get_body") else None
+    try:
+        return part.get_content() if part is not None else None
+    except (LookupError, ValueError):
+        return None
+
+
 _GM = re.compile(rb"X-GM-(MSGID|THRID) (\d+)")
 
 
@@ -111,11 +121,10 @@ def _select(name, options):
     return f"<select name='{name}'>" + "".join(f"<option>{o}</option>" for o in options) + "</select>"
 
 
-def page(rec: dict, n: int, total: int) -> str:
+def page(rec: dict, n: int, total: int, answered: int = 0) -> str:
     e = html.escape
     fields = "".join(f"<label>{k}<input name='{k}' size='60'></label>" for k in TEXT_FIELDS)
-    link = f"<p><a href='{e(rec['link'])}' target='_blank' rel='noopener'>Open the full thread in Gmail</a></p>" \
-        if rec.get("link") else ""
+    link = ""
     meta = "".join(f"<br><b>{k}:</b> {e(rec[k])}" for k in ("date", "to") if rec.get(k))
     thread = "".join(f"<details><summary>{e(t.get('date', ''))} · {e(t.get('sender', ''))}</summary><pre>"
                      f"{e(t.get('body', ''))}</pre></details>" for t in rec.get("thread") or [])
@@ -124,16 +133,24 @@ def page(rec: dict, n: int, total: int) -> str:
 <style>body{{font:15px system-ui;max-width:860px;margin:2em auto;padding:0 1em}}pre{{white-space:pre-wrap;
 background:#f4f4f4;padding:1em;max-height:45vh;overflow:auto}}label{{display:block;margin:.4em 0}}
 input,select{{font:inherit;margin-left:.5em}}button{{font:inherit;margin:.3em .3em 0 0}}</style>
-<h2>Email {n} of {total}</h2><p>Fill in what the email says; leave blank if it doesn't say. Nothing here leaves this
+<h2>Email {n} · {answered} of {total} labelled</h2><p>Fill in what the email says; leave blank if it doesn't say. Nothing here leaves this
 Mac. Codes and sign-in links show as [hidden].</p>
-<p><b>From:</b> {e(rec['sender'])}<br><b>Subject:</b> {e(rec['subject'])}{meta}</p>{link}<pre>{e(rec['body'])}</pre>
+<p><b>From:</b> {e(rec['sender'])}<br><b>Subject:</b> {e(rec['subject'])}{meta}</p>
+<details open><summary>Formatted view (as designed; images and scripts blocked)</summary>
+<iframe src='/formatted/{n - 1}' sandbox style='width:100%;height:55vh;border:1px solid #ccc'></iframe></details>
+<details><summary>Plain text</summary><pre>{e(rec['body'])}</pre></details>
 {thread}
-<form method=post>{fields}<label>level{_select('level', mx.LEVELS)}</label><label>remote{_select('remote', mx.REMOTE)}
+<form method=post>
+<button name=action value=gmail>Open the thread in Gmail (your browser)</button>
+<button name=action value=back>&larr; Back</button>
+{fields}<label>level{_select('level', mx.LEVELS)}</label><label>remote{_select('remote', mx.REMOTE)}
 </label><label>ask{_select('ask', mx.ASKS)}</label><label>deadline (YYYY-MM-DD)<input name=deadline></label>
 <label><input type=checkbox name=suspicious> suspicious (asks for secrets/money, or a mismatched address)</label>
 <button name=action value=save>Save and next</button>
 <button name=action value=oldjob>Skip: about my current/old job (offboarding, pay, benefits)</button>
 <button name=action value=skip>Skip: not job mail</button>
+<p><label>Can't tell? Say what's missing (not the email's text):<br><textarea name=note rows=2 cols=70></textarea></label>
+<button name=action value=canttell>Can't tell what this is</button></p>
 </form>"""
 
 
@@ -168,7 +185,8 @@ def fetch(count: int) -> list[dict]:
                         "body": mail_screen.screen(body_text(m))[:mx.BODY_BUDGET],
                         "date": str(m.get("Date", "")), "to": mail_screen.screen(", ".join(
                             str(m.get(h, "")) for h in ("To", "Cc") if m.get(h))),
-                        "link": gmail_link(msgid), "_msgid": msgid, "_thrid": thrid})
+                        "link": gmail_link(msgid), "_msgid": msgid, "_thrid": thrid,
+                        "html": mail_screen.screen(html_part(m)) if html_part(m) else None})
         # The rest of each thread, from All Mail (earlier messages may sit in other folders). Shown, never saved.
         srt._ok(*conn.M.select(srt.imap_quote("[Gmail]/All Mail"), readonly=True), what="examine all mail")
         for rec in out:
@@ -190,47 +208,103 @@ def fetch(count: int) -> list[dict]:
 SAVED_KEYS = ("sender", "subject", "body")     # the test case is the one email; thread, link and ids are for viewing
 
 
+CSP = "default-src 'none'; style-src 'unsafe-inline'; img-src 'none'; font-src 'none'; frame-ancestors 'self'"
+
+
+class Session:
+    """The labelling state: which email is shown, and one answer per email (relabelling replaces it). Every answer
+    is rewritten to STORE at once, so a crash loses nothing. `opener` opens a URL in the owner's own browser."""
+
+    def __init__(self, records: list[dict], want: int, opener=None):
+        self.records, self.want, self.i, self.answers = records, want, 0, {}
+        self.opener = opener or (lambda url: subprocess.run(["/usr/bin/open", url], check=False))
+
+    @property
+    def done(self) -> bool:
+        return len(self.answers) >= self.want or self.i >= len(self.records)
+
+    def _write(self):
+        STORE.parent.mkdir(parents=True, exist_ok=True)
+        os.chmod(STORE.parent, 0o700)
+        tmp = STORE.with_suffix(".tmp")
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w") as f:
+            for n, (idx, exp) in enumerate(sorted(self.answers.items()), 1):
+                rec = self.records[idx]
+                f.write(json.dumps({**{k: rec[k] for k in SAVED_KEYS}, "id": f"real-{n}", "kind": "job",
+                                    "expect": exp}) + "\n")
+        os.replace(tmp, STORE)
+
+    def post(self, form: dict) -> None:
+        action = (form.get("action") or [""])[0]
+        if action == "back":
+            self.i = max(0, self.i - 1)
+            return
+        if action == "gmail":
+            link = self.records[self.i].get("link") or ""
+            if link.startswith("https://mail.google.com/"):
+                self.opener(link)
+            return
+        if action == "save":
+            self.answers[self.i] = form_to_expect(form)
+        else:
+            self.answers.pop(self.i, None)
+        if action == "canttell":
+            note = (form.get("note") or [""])[0].strip()[:500]
+            NOTES.parent.mkdir(parents=True, exist_ok=True)
+            fd = os.open(NOTES, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+            with os.fdopen(fd, "a") as f:
+                f.write(json.dumps({"email": self.i + 1, "note": note}) + "\n")
+        self._write()
+        self.i += 1
+
+    def page(self) -> str:
+        if self.done:
+            return f"<p>Done: {len(self.answers)} labelled. You can close this window.</p>"
+        return page(self.records[self.i], self.i + 1, self.want, len(self.answers))
+
+    def formatted(self, idx: int) -> tuple[str, dict]:
+        rec = self.records[idx] if 0 <= idx < len(self.records) else {}
+        body = rec.get("html") or "<p>This email has no formatted version; the text above is all of it.</p>"
+        return body, {"Content-Security-Policy": CSP, "Content-Type": "text/html; charset=utf-8"}
+
+
 def serve(records: list[dict], want: int, port: int) -> None:
-    state = {"i": 0, "saved": 0}
+    sess = Session(records, want)
 
     class H(BaseHTTPRequestHandler):
         def log_message(self, *a):          # never echo request contents
             pass
 
-        def _send(self, body: str):
+        def _send(self, body: str, headers: dict | None = None):
             b = body.encode()
             self.send_response(200)
-            self.send_header("Content-Type", "text/html; charset=utf-8")
+            for k, v in (headers or {"Content-Type": "text/html; charset=utf-8"}).items():
+                self.send_header(k, v)
             self.send_header("Content-Length", str(len(b)))
             self.end_headers()
             self.wfile.write(b)
 
         def do_GET(self):
-            if state["saved"] >= want or state["i"] >= len(records):
-                self._send(f"<p>Done: {state['saved']} labelled. You can close this window.</p>")
+            if self.path.startswith("/formatted/"):
+                try:
+                    self._send(*sess.formatted(int(self.path.rsplit("/", 1)[1])))
+                except ValueError:
+                    self._send("<p>No such email.</p>")
                 return
-            self._send(page(records[state["i"]], state["saved"] + 1, want))
+            self._send(sess.page())
 
         def do_POST(self):
-            form = parse_qs(self.rfile.read(int(self.headers.get("Content-Length", 0))).decode())
-            action = form.get("action", [""])[0]
-            if action == "save" and state["i"] < len(records):
-                rec = records[state["i"]]
-                save({**{k: rec[k] for k in SAVED_KEYS}, "id": f"real-{state['saved'] + 1}", "kind": "job",
-                      "expect": form_to_expect(form)})
-                state["saved"] += 1
-            elif action == "oldjob":
-                state["oldjob"] = state.get("oldjob", 0) + 1
-            state["i"] += 1
+            sess.post(parse_qs(self.rfile.read(int(self.headers.get("Content-Length", 0))).decode()))
             self.send_response(303)
             self.send_header("Location", "/")
             self.end_headers()
 
     srv = HTTPServer(("127.0.0.1", port), H)
     print(f"labelling form: http://127.0.0.1:{port}  ({len(records)} emails fetched, want {want})", flush=True)
-    while state["saved"] < want and state["i"] < len(records):
+    while not sess.done:
         srv.handle_request()
-    print(f"saved {state['saved']} to {STORE}; skipped {state.get('oldjob', 0)} about the old job")
+    print(f"saved {len(sess.answers)} to {STORE}")
 
 
 def main(argv=None) -> int:
