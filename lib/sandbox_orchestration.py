@@ -182,6 +182,23 @@ def _default_executor(worktree_path: Path, ticket_ref: str, feedback: dict | Non
     # automatically after this function returns -- its own job stops at
     # implementing and locally verifying.
     _preflight_worktree(worktree_path, ticket_ref)
+
+    # Set up build_tmpdir for the executor's TMPDIR
+    import build_cache_root
+    import shutil
+    build_tmpdir = None
+    try:
+        build_tmpdir = build_cache_root.temp_root("build_tmpdir", drive=None, catalog=None)
+    except Exception:
+        pass  # Fall back to whatever TMPDIR is already set
+
+    if env is None:
+        env = dict(os.environ)
+    else:
+        env = dict(env)
+    if build_tmpdir:
+        env.setdefault("TMPDIR", str(build_tmpdir))
+
     autonomy_note = (
         f"Your shell starts in {worktree_path}, this ticket's own git worktree (checked before you were launched). "
         "You are operating fully autonomously and headlessly -- there is no "
@@ -276,12 +293,20 @@ def _default_executor(worktree_path: Path, ticket_ref: str, feedback: dict | Non
     )
     if reuse:
         exec_prompt += _round_feedback(feedback)
-    _, exec_cost = _launch(
-        "ticket-executor", exec_prompt, ticket_ref=ticket_ref, model=HAIKU_MODEL, allowed_tools=allowed_tools,
-        disallowed_tools=disallowed_tools or None, cwd=worktree_path, timeout=step_timeout(EXEC_TIMEOUT_S), env=env,
-    )
-    _stage(ticket_ref, "executing", "passed", "execution call", cost_usd=exec_cost)
-    return plan
+    try:
+        _, exec_cost = _launch(
+            "ticket-executor", exec_prompt, ticket_ref=ticket_ref, model=HAIKU_MODEL, allowed_tools=allowed_tools,
+            disallowed_tools=disallowed_tools or None, cwd=worktree_path, timeout=step_timeout(EXEC_TIMEOUT_S), env=env,
+        )
+        _stage(ticket_ref, "executing", "passed", "execution call", cost_usd=exec_cost)
+        return plan
+    finally:
+        # Clean up the build_tmpdir
+        if build_tmpdir and build_tmpdir.exists():
+            try:
+                shutil.rmtree(build_tmpdir)
+            except Exception:
+                pass  # Best effort cleanup
 
 
 

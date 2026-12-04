@@ -269,7 +269,8 @@ def trim_aerial_videos(folder: Path | None = None) -> int:
 
 def pytest_temp_roots() -> list[Path]:
     """The temp folders pytest-of-<user> can live in on this Mac: $TMPDIR (what pytest uses), macOS's per-user temp
-    folder (launchd jobs may run with a different $TMPDIR), and /tmp. TMP_ROOTS overrides (tests)."""
+    folder (launchd jobs may run with a different $TMPDIR), /tmp, and the cold drive's build-cache when connected.
+    TMP_ROOTS overrides (tests)."""
     if TMP_ROOTS is not None:
         return list(TMP_ROOTS)
     import tempfile
@@ -281,6 +282,18 @@ def pytest_temp_roots() -> list[Path]:
     except (ValueError, OSError, AttributeError):
         pass
     cands.append(Path("/tmp"))
+
+    # Add build-cache temp roots from the cold drive if connected
+    try:
+        import cold_store
+        drive_root = cold_store.drive_root()
+        if drive_root:
+            build_cache_root = Path(drive_root) / "build-cache"
+            if build_cache_root.exists() and build_cache_root.is_dir():
+                cands.append(build_cache_root)
+    except Exception:
+        pass  # Cold drive not available or error accessing it
+
     out: list[Path] = []
     for c in cands:
         try:
@@ -295,19 +308,30 @@ def pytest_temp_roots() -> list[Path]:
 @contextlib.contextmanager
 def disposable_basetemp():
     """A context manager that yields pytest CLI args [\"--basetemp\", path] for a fresh, non-colliding basetemp,
-    and unconditionally removes the path on exit. The path is created under the real pytest-of-<user> owner dir,
-    creating that dir if needed."""
+    and unconditionally removes the path on exit. The path is created via build_cache_root.temp_root() when available,
+    or falls back to the real pytest-of-<user> owner dir otherwise."""
+    import build_cache_root
     owner_dir = None
     path = None
     try:
-        roots = pytest_temp_roots()
-        if not roots:
-            raise OSError("No temp root available")
-        owner_dir = roots[0] / f"pytest-of-{os.getenv('USER', 'user')}"
-        owner_dir.mkdir(parents=True, exist_ok=True)
-        hex_suffix = uuid.uuid4().hex[:8]
-        path = owner_dir / f"marvin-pytest-{hex_suffix}"
-        path.mkdir(parents=True, exist_ok=True)
+        # Try to use the build_cache_root temp root (which falls back to SSD if cold drive is unavailable)
+        try:
+            path = build_cache_root.temp_root("pytest_basetemp", drive=None, catalog=None)
+            # The path is already created and cached, but add a unique suffix for this session
+            hex_suffix = uuid.uuid4().hex[:8]
+            session_path = path / f"marvin-pytest-{hex_suffix}"
+            session_path.mkdir(parents=True, exist_ok=True)
+            path = session_path
+        except Exception:
+            # Fallback: use the standard pytest temp root if build_cache_root fails
+            roots = pytest_temp_roots()
+            if not roots:
+                raise OSError("No temp root available")
+            owner_dir = roots[0] / f"pytest-of-{os.getenv('USER', 'user')}"
+            owner_dir.mkdir(parents=True, exist_ok=True)
+            hex_suffix = uuid.uuid4().hex[:8]
+            path = owner_dir / f"marvin-pytest-{hex_suffix}"
+            path.mkdir(parents=True, exist_ok=True)
         yield ["--basetemp", str(path)]
     finally:
         if path and path.exists():

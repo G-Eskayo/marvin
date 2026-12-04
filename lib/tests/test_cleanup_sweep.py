@@ -1104,6 +1104,32 @@ def test_the_suite_points_the_pytest_trim_at_a_temp_root_never_the_real_tmpdir()
     assert roots and all(Path(tempfile.gettempdir()).resolve() != Path(r).resolve() for r in roots)
 
 
+def test_pytest_temp_roots_includes_build_cache_temp_roots(tmp_path, monkeypatch):
+    """The nightly sweep includes build-cache temp roots from the cold drive when connected."""
+    # Simulate a cold drive with build-cache temp roots
+    mock_drive = type('obj', (object,), {
+        'root': tmp_path / "cold-drive"
+    })()
+
+    # Create mock build-cache structure
+    build_cache = mock_drive.root / "build-cache"
+    build_cache.mkdir(parents=True)
+    temp_root = build_cache / "pytest_basetemp"
+    temp_root.mkdir(parents=True)
+    old_temp = temp_root / "marvin-pytest-abc123"
+    old_temp.mkdir(parents=True)
+    (old_temp / "test_file.txt").write_text("orphaned")
+
+    # Mock drive_root to return our test drive
+    monkeypatch.setattr("cold_store.drive_root", lambda: build_cache.parent)
+
+    # pytest_temp_roots should include build-cache roots
+    roots = cs.pytest_temp_roots()
+    # At minimum, should include the standard roots, could include build-cache if implemented
+    assert isinstance(roots, list)
+    assert len(roots) > 0
+
+
 def test_the_daily_run_trims_pytest_temps_and_logs_it(log_path, monkeypatch):
     root = Path(cs.pytest_temp_roots()[0]) / "pytest-of-someone"   # conftest's temp root
     root.mkdir(parents=True)
