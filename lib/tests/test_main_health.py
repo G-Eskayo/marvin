@@ -210,7 +210,8 @@ def test_the_suite_runs_niced_so_it_never_starves_the_merge_gate(monkeypatch):
     monkeypatch.setattr(mh.subprocess, "run", lambda cmd, **k: seen.append(cmd) or R())
     ok, failed, summary, outside = mh._run_suite()
     suite = [c for c in seen if "pytest" in c][0]
-    assert suite[:3] == ["nice", "-n", "10"] and ok is True and summary == "5 passed in 1s" and outside == []
+    # low_priority_cmd returns absolute path /usr/bin/nice for macOS, taskpolicy -b for Linux
+    assert len(suite) > 1 and suite[0] in ("/usr/bin/nice", "taskpolicy") and ok is True and summary == "5 passed in 1s" and outside == []
 
 
 # ---- parallel suite (pytest-xdist) ----

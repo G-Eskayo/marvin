@@ -149,6 +149,41 @@ def test_workers_follow_free_memory(free, cores, want):
     assert ts.workers(free_bytes=free, cores=cores, per_worker=GB // 2, reserve=GB) == want
 
 
+@pytest.mark.parametrize("busy,cores,efficiency_cores,want", [
+    (1, 10, 5, 5),          # background: 5 E-cores / 1 busy = 5
+    (2, 10, 4, 2),          # background: 4 E-cores / 2 busy = 2 (at minimum)
+    (5, 10, 10, 2),         # background: 10 E-cores / 5 busy = 2 (at minimum)
+])
+def test_workers_background_scales_by_busy(busy, cores, efficiency_cores, want):
+    assert ts.workers(cores=cores, background=True, efficiency_cores=efficiency_cores, busy=busy) == want
+
+
+@pytest.mark.parametrize("busy,cores,want", [
+    (1, 10, 9),             # non-background: (10 - 1) / 1 busy = 9
+    (2, 10, 4),             # non-background: (10 - 1) / 2 busy = 4
+    (5, 10, 2),             # non-background: (10 - 1) / 5 busy = 1, but clamped to MIN_WORKERS=2
+])
+def test_workers_non_background_scales_by_busy(busy, cores, want):
+    assert ts.workers(cores=cores, background=False, busy=busy) == want
+
+
+def test_workers_background_defaults_efficiency_cores_to_half_cores():
+    # If efficiency_cores not specified, defaults to cores // 2
+    assert ts.workers(cores=10, background=True, busy=1) == 5  # 10 // 2 = 5
+
+
+def test_workers_clamped_to_min_and_max():
+    # Result always in [MIN_WORKERS, cores]
+    assert ts.workers(cores=4, background=False, busy=10) == ts.MIN_WORKERS  # (4-1)/10 = 0, clamped to 2
+    assert ts.workers(cores=4, background=False, busy=1) == 3  # (4-1)/1 = 3, within range
+
+
+def test_workers_falls_back_to_free_memory_when_busy_is_none():
+    # When busy is None, use free memory logic (original behavior)
+    want = 4  # (3 GB - 1 GB reserve) / 0.5 GB = 4
+    assert ts.workers(free_bytes=3 * GB, cores=10, per_worker=GB // 2, reserve=GB, busy=None) == want
+
+
 def test_free_memory_from_vm_stat():
     out = ("Mach Virtual Memory Statistics: (page size of 16384 bytes)\n"
            "Pages free:                                5000.\nPages active:                             100000.\n"

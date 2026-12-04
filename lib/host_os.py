@@ -69,3 +69,45 @@ def memory_dir(home: Path | None = None) -> Path:
     if rel.is_absolute() or ".." in rel.parts:
         return default
     return claude / rel
+
+
+# Low-priority task wrapping: main_health (after-merge full suite), test runs under the merge gate, and ticket builds
+# should not starve the merge gate or the owner's work. macOS: `nice -n 10`; Linux: taskset (the box only). Decisions
+# row "min-n": never below min priority, Decisions "reserve": E-cores reserved for other work. #1479.
+TASKPOLICY_BIN = "/usr/bin/taskpolicy" if os_name() == "linux" else None
+NICE_CANDIDATES = ["/usr/bin/nice", "/bin/nice"]
+
+
+def _nice_bin() -> str | None:
+    """Absolute path to `nice`, or None."""
+    for cand in NICE_CANDIDATES:
+        if os.access(cand, os.X_OK):
+            return cand
+    return shutil.which("nice")
+
+
+def low_priority_cmd(cmd: list[str]) -> list[str]:
+    """Prepend a low-priority wrapper to cmd (list form for in-process `subprocess` callers).
+    On macOS: `nice -n 10`; on Linux: `taskpolicy -b` (best-effort I/O + CPU). One log line when neither binary exists."""
+    taskpolicy = "/usr/bin/taskpolicy" if os_name() == "linux" else None
+    if taskpolicy and os.access(taskpolicy, os.X_OK):
+        return [taskpolicy, "-b", *cmd]
+    nice = _nice_bin()
+    if nice:
+        return [nice, "-n", "10", *cmd]
+    import logging
+    logging.warning(f"[host_os] low_priority_cmd: neither taskpolicy nor nice found; running at normal priority")
+    return cmd
+
+
+def low_priority_shell_wrapper(cmd: str) -> str:
+    """Wrap a shell command string with the low-priority prefix. Same logic as low_priority_cmd but for shell strings."""
+    taskpolicy = "/usr/bin/taskpolicy" if os_name() == "linux" else None
+    if taskpolicy and os.access(taskpolicy, os.X_OK):
+        return f"{taskpolicy} -b {cmd}"
+    nice = _nice_bin()
+    if nice:
+        return f"{nice} -n 10 {cmd}"
+    import logging
+    logging.warning(f"[host_os] low_priority_shell_wrapper: neither taskpolicy nor nice found; running at normal priority")
+    return cmd

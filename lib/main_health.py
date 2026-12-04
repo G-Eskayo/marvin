@@ -78,7 +78,7 @@ def parallel_args(python: Path = VENV_PY, workers=None) -> list[str]:
     if ok:
         if workers is None:
             import test_slot
-            workers = test_slot.workers
+            workers = lambda: test_slot.workers(background=True, busy=1)
         return ["-n", str(workers())]
     print(f"[main-health] pytest-xdist is not installed in {python}: running the suite serially (slower). "
           f"Fix: {python} -m pip install pytest-xdist", file=sys.stderr)
@@ -92,18 +92,30 @@ def _run_suite() -> tuple[bool, list[str], str, list[dict]]:
 
 
 def _run_suite_in_slot() -> tuple[bool, list[str], str, list[dict]]:
+    from machine_profile import registry_id
     tmp = tempfile.mkdtemp(prefix="main-health-")
+    task_id = str(Path(tmp).name)
+    task_record_path = Path.home() / ".claude" / "dispatch" / "tasks" / f"{task_id}.json"
     try:
+        task_record_path.parent.mkdir(parents=True, exist_ok=True)
+        started_at = datetime.now(timezone.utc).isoformat()
+        task_record = {"task_id": task_id, "task": "main-health", "machine": registry_id(), "started_at": started_at}
+        task_record_path.write_text(json.dumps(task_record))
+
         subprocess.run(["git", "worktree", "add", "-q", "--detach", tmp, "origin/main"], cwd=REPO_DIR, check=True, capture_output=True, timeout=120)
         # Niced: a background backstop must not starve the merge gate or Gil's own work (marvin#457).
         import cleanup_sweep
+        import host_os
         with cleanup_sweep.disposable_basetemp() as basetemp_args:
-            p = subprocess.run(["nice", "-n", "10", str(VENV_PY), "-m", "pytest", "lib/tests", "-q", "-p", "no:cacheprovider",
-                                *parallel_args(), *basetemp_args], cwd=tmp, capture_output=True, text=True, timeout=1800)
+            cmd = [str(VENV_PY), "-m", "pytest", "lib/tests", "-q", "-p", "no:cacheprovider",
+                   *parallel_args(), *basetemp_args]
+            cmd = host_os.low_priority_cmd(cmd)
+            p = subprocess.run(cmd, cwd=tmp, capture_output=True, text=True, timeout=1800)
         last = [l for l in p.stdout.strip().splitlines() if l.strip()][-1:] or [""]
         ok, failed, outside = verdict(p.returncode, p.stdout)
         return ok, failed, last[0].strip(" ="), outside
     finally:
+        task_record_path.unlink(missing_ok=True)
         subprocess.run(["git", "worktree", "remove", "--force", tmp], cwd=REPO_DIR, capture_output=True)
 
 
