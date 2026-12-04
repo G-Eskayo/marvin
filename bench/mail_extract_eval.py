@@ -57,6 +57,9 @@ def _field_match(k: str, want, have) -> bool:
     if k == "pay" and want and have:              # "$65/hr" vs "$65/hr on W2": same pay, more words
         a, b = _norm(str(want)), _norm(str(have))
         return a in b or b in a
+    if k == "role" and want and have:             # extra words in the title are fine ("Summer 2027 ..."); dropping
+        a, b = _norm(str(want)), _norm(str(have))  # words is not ("... Engineer" for "... Engineer II" loses the level)
+        return f" {a} " in f" {b} "
     return text_match(want, have) if k in TEXT else want == have
 
 

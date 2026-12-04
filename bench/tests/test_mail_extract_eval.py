@@ -132,3 +132,10 @@ def test_pay_matches_when_one_contains_the_other_but_not_a_different_number():
     case = dict(id="x", kind="job", expect=dict(pay="$65/hr"))
     assert ev.score_case(case, {"pay": "$65/hr on W2"})["fields"]["pay"]
     assert not ev.score_case(case, {"pay": "$56/hr"})["fields"]["pay"]
+
+
+def test_a_title_with_extra_words_matches_but_one_missing_words_does_not():
+    case = dict(id="x", kind="job", expect=dict(role="Machine Learning Engineer II"))
+    assert ev.score_case(case, {"role": "Senior Staff Machine Learning Engineer II (Remote)"})["fields"]["role"]
+    assert not ev.score_case(case, {"role": "Machine Learning Engineer"})["fields"]["role"]
+    assert not ev.score_case(case, {"role": "Machine Learning Engineer III"})["fields"]["role"]   # II inside III? no
