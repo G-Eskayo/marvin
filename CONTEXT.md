@@ -1003,7 +1003,7 @@ nothing connected them. "Where things are" was only the tidy agent's file-filing
   from last activity (active <=30d, recent <=180d, dormant older, archived from GitHub), never typed.
 - **Generated vs decided**: discovery output is per-machine (`~/.claude/catalog/projects.<device>.json`,
   not synced, because local paths differ per machine). Human/MARVIN *decisions* live in the shared
-  `~/.claude/catalog/overrides.json` (name, tags, status, ignore, portfolio link, due/dueHard, notes) and
+  `~/.claude/catalog/overrides.json` (name, tags, status, ignore, portfolio link, due/dueHard, milestones[], notes) and
   are merged on read; discovery never writes it. Portfolio entries are matched to repos by slug-token
   overlap (one-to-one, best first); `overrides.portfolio` fixes any wrong match.
 - **The master doc**: `_WHERE-THINGS-ARE.md` keeps its filing sections and gains a generated Projects
