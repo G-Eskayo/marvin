@@ -818,20 +818,26 @@ def _remote_macs() -> list[str]:
     return [d for d in task_dispatch.remote_devices() if d != "mac-mini-2012"]
 
 
-def _remote_slots_used() -> dict[str, int]:
-    """Live tickets per other Mac, from their process tables (#1474). A Mac that can't be read is left out, so the
-    selector refuses it instead of counting it as free."""
+def _remote_reads() -> tuple[dict[str, int], dict[str, float]]:
+    """Live tickets and free disk (GB) per other Mac, from ONE ssh each (its process table and `df`, #1474, #960). A
+    Mac that can't be read is left out of both, so the selector refuses it instead of counting it as free."""
     unreadable: list[str] = []
+    disk: dict[str, float] = {}
     try:
         import running_tickets
-        runs = running_tickets.current(unreadable)
+        runs = running_tickets.current(unreadable, disk=disk)
     except Exception:  # noqa: BLE001
-        return {}
+        return {}, {}
     out = {m: 0 for m in _remote_macs() if m not in unreadable}
     for t in runs:
         if t["machine"] in out:
             out[t["machine"]] += 1
-    return out
+    return out, {m: gb for m, gb in disk.items() if m in out}
+
+
+def _remote_slots_used() -> dict[str, int]:
+    """Live tickets per other Mac (see _remote_reads)."""
+    return _remote_reads()[0]
 
 
 def _free_disk_gb() -> float | None:
@@ -941,7 +947,7 @@ def _select_for_profile(profile: dict, settings: dict | None = None, taken: dict
             ok, why = dispatch_concurrency.can_start_another(
                 device, settings, slots_in_use=lambda m, used=used: used,
                 credit_ready=lambda m: settings.get("credit_ready", {}).get(m, False),
-                disk_free_gb=lambda m, s=is_self: _free_disk_gb() if s else None,
+                disk_free_gb=lambda m, s=is_self: _free_disk_gb() if s else settings.get("remote_disk_gb", {}).get(m),
                 github_budget_pct=_github_budget_pct,
                 breaker_tripped=lambda: [],   # a tripped breaker already removed that project from this scan
                 missing_tools=lambda m: [])
@@ -1094,7 +1100,8 @@ def _scan(run, dry_run: bool) -> str | None:
     inflight = _inflight_by_repo(repos) if parallel else {}
     local_base = _local_slots_used() if parallel else 0
     if parallel:
-        settings = {**settings, "remote_used": _remote_slots_used()}
+        remote_used, remote_disk = _remote_reads()   # one ssh per remote Mac gives both (#960 review)
+        settings = {**settings, "remote_used": remote_used, "remote_disk_gb": remote_disk}
     taken: dict[str, int] = {}
     started_by_repo: dict[str, int] = {}
     skipped: set[str] = set()

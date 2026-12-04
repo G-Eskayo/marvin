@@ -949,7 +949,7 @@ def _parallel(monkeypatch, marvin=(), cc=(), total=2, per_project=1, local_used=
     settings = {**tp.dispatch_concurrency.DEFAULTS, "parallel": True, "max_total": total, "max_per_project": per_project}
     monkeypatch.setattr(tp.dispatch_concurrency, "load", lambda path=None: settings)
     monkeypatch.setattr(tp, "_local_slots_used", lambda: local_used)
-    monkeypatch.setattr(tp, "_remote_slots_used", lambda: {"macbook-pro-1": 0})   # the laptop is reachable and idle
+    monkeypatch.setattr(tp, "_remote_reads", lambda: ({"macbook-pro-1": 0}, {"macbook-pro-1": float(disk)}))   # the laptop is reachable and idle
     monkeypatch.setattr(tp, "_inflight_by_repo", lambda repos: dict(inflight or {}))
     monkeypatch.setattr(tp, "_free_disk_gb", lambda: disk)
     monkeypatch.setattr(tp, "_github_budget_pct", lambda: budget)
@@ -2283,7 +2283,7 @@ def test_with_parallel_off_the_busy_flag_still_decides(monkeypatch):
 
 def test_remote_slots_used_counts_live_tickets_per_reachable_mac(monkeypatch):
     import running_tickets
-    def current(unreadable=None):
+    def current(unreadable=None, disk=None):
         unreadable.append("macbook-air-1")
         return [{"machine": "macbook-pro-1", "repo": "r", "number": 1}, {"machine": "macbook-pro-1", "repo": "r", "number": 2},
                 {"machine": "mac-mini-1", "repo": "r", "number": 3}]
@@ -2294,7 +2294,7 @@ def test_remote_slots_used_counts_live_tickets_per_reachable_mac(monkeypatch):
 
 def test_remote_slots_used_is_empty_when_nothing_can_be_read(monkeypatch):
     import running_tickets
-    def boom(unreadable=None):
+    def boom(unreadable=None, disk=None):
         raise OSError("no network")
     monkeypatch.setattr(running_tickets, "current", boom)
     monkeypatch.setattr(tp, "_remote_macs", lambda: ["macbook-pro-1"])
@@ -2389,3 +2389,99 @@ def test_the_scan_retries_queued_box_settles_and_says_what_happened(monkeypatch,
         assert tp._retry_box_settles() == "another scan is retrying them"
     monkeypatch.setattr(bb, "retry_pending_settles", lambda: 1 / 0)
     assert tp._retry_box_settles().startswith("skipped")
+
+
+# ── disk-free GB monitoring ──────────────────────────────────────────────────
+
+def test_remote_reads_gets_tickets_and_disk_from_one_read_per_mac(monkeypatch):
+    """#960 review: one ssh per remote Mac per scan gives both its live tickets and its free disk; the dispatch-state
+    read (a second ssh, 10 s timeout each when the laptop sleeps) is never made."""
+    import running_tickets
+    import task_dispatch
+    calls = []
+
+    def current(unreadable=None, disk=None):
+        calls.append(1)
+        unreadable.append("macbook-air-1")
+        disk["macbook-pro-1"] = 120.0
+        return [{"machine": "macbook-pro-1", "repo": "r", "number": 1}]
+    monkeypatch.setattr(running_tickets, "current", current)
+    monkeypatch.setattr(task_dispatch, "_read_remote_dispatch_state", lambda host: (_ for _ in ()).throw(AssertionError("second ssh")))
+    monkeypatch.setattr(tp, "_remote_macs", lambda: ["macbook-pro-1", "macbook-air-1"])
+    used, disk = tp._remote_reads()
+    assert calls == [1]
+    assert used == {"macbook-pro-1": 1}
+    assert disk == {"macbook-pro-1": 120.0}   # the asleep air has no entry: the selector reads None and refuses it
+
+
+def test_remote_reads_nothing_readable(monkeypatch):
+    import running_tickets
+    monkeypatch.setattr(running_tickets, "current", lambda unreadable=None, disk=None: 1 / 0)
+    monkeypatch.setattr(tp, "_remote_macs", lambda: ["macbook-pro-1"])
+    assert tp._remote_reads() == ({}, {})
+
+
+def test_select_for_profile_parallel_refuses_low_remote_disk(monkeypatch):
+    """In parallel mode, a remote machine with low disk should be refused."""
+    monkeypatch.setattr(tp, "select_machine", lambda target=None, **_: (target, {"is_self": False}))
+    refusals = []
+    result = tp._select_for_profile(
+        {"machines": ["macbook-pro-1"]},
+        settings={
+            "parallel": True,
+            "max_total": 2,
+            "machine_slots": {"mac-mini-1": 2, "macbook-pro-1": 1},
+            "remote_disk_gb": {"macbook-pro-1": 2.0},
+            "guards": {"min_disk_gb": 15, "min_github_budget_pct": 20},
+        },
+        refusals=refusals
+    )
+    assert result is None
+    assert any("macbook-pro-1" in r and "disk" in r for r in refusals)
+
+
+def test_select_for_profile_parallel_self_unaffected_by_remote_disk(monkeypatch):
+    """When picking self in parallel mode, remote disk status doesn't matter."""
+    monkeypatch.setattr(tp, "select_machine", lambda target=None, **_: ("mac-mini-1", {"is_self": True}))
+    monkeypatch.setattr(tp, "_local_busy", lambda: False)
+    monkeypatch.setattr(tp, "_free_disk_gb", lambda: 50.0)
+    monkeypatch.setattr(tp.pp, "missing_here", lambda p: [])
+    result = tp._select_for_profile(
+        {"machines": ["mac-mini-1"]},
+        settings={
+            "parallel": True,
+            "max_total": 2,
+            "machine_slots": {"mac-mini-1": 2, "macbook-pro-1": 1},
+            "remote_disk_gb": {"macbook-pro-1": 0.5},
+            "guards": {"min_disk_gb": 15, "min_github_budget_pct": 20},
+        }
+    )
+    assert result[0] == "mac-mini-1"
+
+
+def test_select_for_profile_parallel_both_machines_low_leaves_pool_unclaimed(monkeypatch):
+    """When all machines have low disk, neither should be selected."""
+    def mock_select_machine(target=None, **_):
+        if target == "mac-mini-1":
+            return (target, {"is_self": True})
+        elif target == "macbook-pro-1":
+            return (target, {"is_self": False, "tailscale_hostname": "laptop.ts"})
+        return None
+
+    monkeypatch.setattr(tp, "select_machine", mock_select_machine)
+    monkeypatch.setattr(tp, "_local_busy", lambda: False)
+    monkeypatch.setattr(tp, "_free_disk_gb", lambda: 10.0)
+    monkeypatch.setattr(tp.pp, "missing_here", lambda p: [])
+
+    result = tp._select_for_profile(
+        {"machines": ["mac-mini-1", "macbook-pro-1"]},
+        settings={
+            "parallel": True,
+            "max_total": 2,
+            "machine_slots": {"mac-mini-1": 2, "macbook-pro-1": 1},
+            "remote_disk_gb": {"macbook-pro-1": 1.0},
+            "guards": {"min_disk_gb": 15, "min_github_budget_pct": 20},
+        },
+        refusals=[]
+    )
+    assert result is None
