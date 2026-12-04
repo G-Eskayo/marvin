@@ -1,5 +1,7 @@
 # Changelog
 
+- helper-tab: a Claude session launched from inside another one saves no transcript (inherits CLAUDE_CODE_CHILD_SESSION) ([#1561](https://github.com/G-Eskayo/marvin/pull/1561))
+
 - Dashboard is slow across the board: measure, then fix the slowest calls ([#1557](https://github.com/G-Eskayo/marvin/pull/1557))
 
 - GitHub calls, part 2: ETag conditional reads for repeated issue and PR lists ([#1554](https://github.com/G-Eskayo/marvin/pull/1554))
