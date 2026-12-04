@@ -486,7 +486,9 @@ describe('rebaseAndRetest with generated-file conflict resolution', () => {
       })
       const runTests = vi.fn().mockResolvedValue(undefined)
       const result = await rebaseAndRetest('feature', realExec, repoDir, runTests, 'main', resolve, null, undefined, plentyOfDisk)
-      expect(result).toEqual({ ok: true })
+      expect(result.ok).toBe(true)
+      expect(result.sha).toBeTruthy()
+      expect(result.preSha).toBeTruthy()
       expect(resolve).toHaveBeenCalledTimes(1)
       expect(runTests).toHaveBeenCalledTimes(1)
       expect(currentRemoteSha(repoDir, 'feature')).not.toBe(before)
@@ -545,7 +547,9 @@ describe('rebaseAndRetest when GitHub fails the push', () => {
       const before = currentRemoteSha(repoDir, 'feature')
       const runTests = vi.fn().mockResolvedValue(undefined)
       const result = await rebaseAndRetest('feature', flakyPush(2), repoDir, runTests, 'main', undefined, async () => {}, undefined, plentyOfDisk)
-      expect(result).toEqual({ ok: true })
+      expect(result.ok).toBe(true)
+      expect(result.sha).toBeTruthy()
+      expect(result.preSha).toBeTruthy()
       expect(runTests).toHaveBeenCalledTimes(1)
       expect(currentRemoteSha(repoDir, 'feature')).not.toBe(before)
     } finally { rmSync(root, { recursive: true, force: true }) }
@@ -582,7 +586,9 @@ describe('rebaseAndRetest', () => {
 
       const result = await rebaseAndRetest('feature', realExec, repoDir, runTests, 'main', null, null, undefined, plentyOfDisk)
 
-      expect(result).toEqual({ ok: true })
+      expect(result.ok).toBe(true)
+      expect(result.sha).toBeTruthy()
+      expect(result.preSha).toBeTruthy()
       expect(runTests).toHaveBeenCalledTimes(1)
       const afterSha = currentRemoteSha(repoDir, 'feature')
       expect(afterSha).not.toBe(beforeSha)
@@ -967,7 +973,9 @@ describe('base branches other than main', () => {
       sh('git', ['push', 'origin', 'trunk'], repoDir)
       const runTests = vi.fn().mockResolvedValue(undefined)
       const result = await rebaseAndRetest('feature', realExec, repoDir, runTests, 'trunk', null, null, undefined, plentyOfDisk)
-      expect(result).toEqual({ ok: true })
+      expect(result.ok).toBe(true)
+      expect(result.sha).toBeTruthy()
+      expect(result.preSha).toBeTruthy()
       expect(runTests).toHaveBeenCalledTimes(1)
       sh('git', ['fetch', 'origin', 'feature'], repoDir)
       expect(sh('git', ['merge-base', '--is-ancestor', 'origin/trunk', 'origin/feature'], repoDir)).toBe('')
@@ -1450,11 +1458,27 @@ describe('rebaseAndRetest on a branch whose base PR was squash-merged (#1183)', 
       sh('git', ['merge', '-q', '--no-ff', '-m', 'Merge base', 'base'], repoDir)
       sh('git', ['push', 'origin', 'main'], repoDir)
       const result = await rebaseAndRetest('top', realExec, repoDir, vi.fn().mockResolvedValue(undefined), 'main', null, null, undefined, plentyOfDisk)
-      expect(result).toEqual({ ok: true })
+      expect(result.ok).toBe(true)
+      expect(result.sha).toBeTruthy()
+      expect(result.preSha).toBeTruthy()
       const after = currentRemoteSha(repoDir, 'top')
       expect(sh('git', ['rev-list', '--merges', `origin/main..${after}`], repoDir).trim()).toBe('')
     } finally {
       rmSync(root, { recursive: true, force: true })
     }
   })
+
+  it('rebaseAndRetest returns sha and preSha after a successful rebase and push', async () => {
+    const { root, repoDir } = squashStack()
+    try {
+      const result = await rebaseAndRetest('top', realExec, repoDir, vi.fn().mockResolvedValue(undefined), 'main', null, null, undefined, plentyOfDisk)
+      expect(result.ok).toBe(true)
+      expect(result.sha).toMatch(/^[0-9a-f]{40}$/)
+      expect(result.preSha).toMatch(/^[0-9a-f]{40}$/)
+      expect(result.sha).not.toBe(result.preSha)
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
 })
+
