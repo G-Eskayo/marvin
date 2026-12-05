@@ -430,6 +430,49 @@ def _record_probe(state_dir: Path, peer: str, state: str, p: Probe, at: datetime
     os.replace(tmp, last)
 
 
+def word_path(state_dir: Path, peer: str) -> Path:
+    return state_dir / f"{peer}.word.json"
+
+
+def save_word(peer: str, word: str, state_dir: Path = STATE_DIR, at: datetime | None = None) -> None:
+    """Record a sleep/wake/shutdown word from a peer: atomic tmp-file + os.replace."""
+    state_dir.mkdir(parents=True, exist_ok=True)
+    p = word_path(state_dir, peer)
+    tmp = p.with_suffix(".tmp")
+    at = at or _now()
+    tmp.write_text(json.dumps({"word": word, "at": at.isoformat()}))
+    os.replace(tmp, p)
+
+
+def load_word(peer: str, state_dir: Path = STATE_DIR) -> dict:
+    """Load the last word (sleeping, awake, shutting-down) from a peer, or {} if none."""
+    try:
+        return json.loads(word_path(state_dir, peer).read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def online_path(state_dir: Path, peer: str) -> Path:
+    return state_dir / f"{peer}.online.json"
+
+
+def _record_online(state_dir: Path, peer: str, online: bool, at: datetime) -> None:
+    """Record when a peer's online status changed (IPN edge)."""
+    state_dir.mkdir(parents=True, exist_ok=True)
+    p = online_path(state_dir, peer)
+    tmp = p.with_suffix(".tmp")
+    tmp.write_text(json.dumps({"online": online, "at": at.isoformat()}))
+    os.replace(tmp, p)
+
+
+def load_online(peer: str, state_dir: Path = STATE_DIR) -> dict:
+    """Load the last recorded online/offline edge, or {} if none."""
+    try:
+        return json.loads(online_path(state_dir, peer).read_text())
+    except (OSError, ValueError):
+        return {}
+
+
 def handle(peer: str, trigger: str, cfg: dict, *, probe: Callable = probe, run_fix: Callable | None = None,
            tell: Callable | None = None, state_dir: Path = STATE_DIR, now: Callable = _now,
            facts: Callable | None = None, unlock_script: Path | None = UNLOCK_SCRIPT, jobs_dir: Path | None = None) -> dict:
@@ -518,7 +561,7 @@ def came_back(before: dict, now_: dict) -> list[str]:
     return [p for p, up in now_.items() if up is True and before.get(p) is False]
 
 
-def read_ipn(lines, peers: list[str], *, online: Callable, handle: Callable, state_dir: Path = STATE_DIR) -> None:
+def read_ipn(lines, peers: list[str], *, online: Callable, handle: Callable, state_dir: Path = STATE_DIR, now: Callable = _now) -> None:
     """The reader's loop over bus lines. A peer going offline is handled; a peer coming back with an incident open
     is handled again, and that healthy probe closes the incident (the "I'm back" seen from here)."""
     seen: dict = {}
@@ -527,8 +570,10 @@ def read_ipn(lines, peers: list[str], *, online: Callable, handle: Callable, sta
             continue
         cur = online()
         for p in went_offline(seen, cur):
+            _record_online(state_dir, p, False, now())
             handle(p, "tailscale-offline")
         for p in came_back(seen, cur):
+            _record_online(state_dir, p, True, now())
             if load_incident(state_dir, p):
                 handle(p, "tailscale-back")
         seen.update({k: v for k, v in cur.items() if v is not None})
@@ -558,6 +603,14 @@ def im_back(me: str, cfg: dict) -> None:
         _ssh(ts_host(w), f"~/.agents/venv/bin/python ~/.agents/lib/peer_care.py check {me} --trigger back", 60)
 
 
+def announce(word: str, cfg: dict, me: str | None = None) -> None:
+    """Send a word (sleeping, awake, shutting-down) to each machine that watches me (best-effort, non-blocking)."""
+    import machine_profile
+    me = me or machine_profile.registry_id()
+    for w in watched_by(me, cfg):
+        _ssh(ts_host(w), f"~/.agents/venv/bin/python ~/.agents/lib/peer_care.py note {me} {word}", 10)
+
+
 def expect_back(peer: str, cfg: dict, minutes: float | None = None, *, sleep: Callable = time.sleep,
                 handle: Callable | None = None, state_dir: Path = STATE_DIR, now: Callable = _now) -> dict:
     """After a planned restart: one bounded wait, then one check (design #769 section 6, no re-check loop). The peer's
@@ -575,6 +628,82 @@ def expect_back(peer: str, cfg: dict, minutes: float | None = None, *, sleep: Ca
     return handle(peer, "expected-back")
 
 
+def peer_state(peer: str, cfg: dict, state_dir: Path = STATE_DIR, now: Callable = _now) -> dict:
+    """Combine word state, online history, device kind, and grace period to classify a peer's state.
+    Returns: {word, word_at, online_at, online, state, red, ...}"""
+    word_rec = load_word(peer, state_dir)
+    online_rec = load_online(peer, state_dir)
+    registry = _registry()
+    device_info = registry.get(peer) or {}
+    kind = device_info.get("kind", "desktop")
+
+    state = "unknown"
+    red = False
+    word = word_rec.get("word")
+    word_at = None
+    if word_rec.get("at"):
+        try:
+            word_at = datetime.fromisoformat(word_rec["at"])
+        except (ValueError, TypeError):
+            pass
+
+    online = online_rec.get("online")
+    online_at = None
+    if online_rec.get("at"):
+        try:
+            online_at = datetime.fromisoformat(online_rec["at"])
+        except (ValueError, TypeError):
+            pass
+
+    # Compare word and online status: discard the word only if it contradicts the online status
+    # and the contradiction is outside the grace window (allowing time for Tailscale IPN delay).
+    # Agreeing states (sleeping + offline, awake + online) are always kept; only contradictions matter.
+    use_word = True
+    if word and word_at and online is not None and online_at:
+        word_contradicts_online = (
+            (word in ("sleeping", "shutting-down") and online is True) or
+            (word == "awake" and online is False)
+        )
+        if word_contradicts_online and word_at < online_at:
+            # Word contradicts online status and arrived before it (e.g., word "awake" then went offline).
+            # Check if the contradiction is outside the grace window.
+            word_grace_seconds = cfg.get("word_grace_seconds", 0)
+            grace_window = (online_at - word_at).total_seconds()
+            if grace_window > word_grace_seconds:
+                # Contradiction outside grace window: discard the stale word
+                use_word = False
+
+    if not use_word:
+        word = None
+        word_at = None
+
+    if word in ("sleeping", "shutting-down"):
+        state = "asleep"
+    elif word == "awake":
+        state = "awake"
+    elif online is True:
+        state = "awake"
+    elif online is False and not word:
+        state = "gone-quiet"
+        grace_minutes = cfg.get("gone_quiet_grace_minutes", 10)
+        grace_hours = grace_minutes / 60.0
+        if kind != "laptop" and grace_hours > 0 and online_at:
+            hours = max(0, (now() - online_at).total_seconds() / 3600)
+            red = hours > grace_hours
+        elif kind != "laptop" and not online_at:
+            red = True
+    elif online is None and not word:
+        state = "gone-quiet"
+        # No online data, no word: shouldn't be red without evidence
+        red = False
+    else:
+        state = "unknown"
+
+    return {"peer": peer, "word": word, "word_at": word_at.isoformat() if word_at else None,
+            "online": online, "online_at": online_at.isoformat() if online_at else None,
+            "state": state, "red": red}
+
+
 def status(cfg: dict, state_dir: Path = STATE_DIR) -> dict:
     import machine_profile
     me = machine_profile.registry_id()
@@ -584,8 +713,9 @@ def status(cfg: dict, state_dir: Path = STATE_DIR) -> dict:
             last = json.loads((state_dir / f"{p}.last.json").read_text())
         except (OSError, ValueError):
             last = None
+        ps = peer_state(p, cfg, state_dir)
         out[p] = {"name": device_name(p), "last": last, "incident": load_incident(state_dir, p),
-                  "unlock_installed": UNLOCK_SCRIPT.exists()}
+                  "unlock_installed": UNLOCK_SCRIPT.exists(), "state": ps}
     return {"watcher": me, "peers": out}
 
 
@@ -600,9 +730,14 @@ def main(argv: list[str] | None = None) -> int:
     a_.add_argument("--trigger", default="manual")
     sub.add_parser("watch-ipn")
     sub.add_parser("im-back")
+    ann = sub.add_parser("announce")
+    ann.add_argument("word", choices=["sleeping", "awake", "shutting-down"])
     e = sub.add_parser("expect-back")
     e.add_argument("peer")
     e.add_argument("--minutes", type=float, default=None)
+    n = sub.add_parser("note")
+    n.add_argument("peer")
+    n.add_argument("word", choices=["sleeping", "awake", "shutting-down"])
     s = sub.add_parser("status")
     s.add_argument("--json", action="store_true")
     a = ap.parse_args(argv)
@@ -617,8 +752,12 @@ def main(argv: list[str] | None = None) -> int:
         return watch_ipn(me, cfg)
     elif a.cmd == "im-back":
         im_back(me, cfg)
+    elif a.cmd == "announce":
+        announce(a.word, cfg)
     elif a.cmd == "expect-back":
         print(json.dumps(expect_back(a.peer, cfg, a.minutes)))
+    elif a.cmd == "note":
+        save_word(a.peer, a.word)
     elif a.cmd == "status":
         print(json.dumps(status(cfg), indent=None if a.json else 1))
     return 0

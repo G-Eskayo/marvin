@@ -49,8 +49,10 @@ def test_config_carries_the_owner_answers_from_769():
     assert CFG["reset"]["recheck_minutes"] == 15
     assert CFG["reset"]["notice_minutes"] == 5
     assert CFG["attempts_per_incident"] == 3
-    # the watchers are the two always-home machines, not the laptop
-    assert CFG["watch"] == {"mac-mini-1": ["mac-mini-2012"], "mac-mini-2012": ["mac-mini-1"]}
+    # mac-mini-1 watches both the 2012 and the laptop (for peer care)
+    assert CFG["watch"]["mac-mini-1"] == ["mac-mini-2012", "macbook-pro-1"]
+    assert CFG["watch"]["mac-mini-2012"] == ["mac-mini-1"]
+    assert CFG["watch"]["macbook-pro-1"] == ["mac-mini-1"]
 
 
 def test_night_window_is_the_slot_to_the_limit_on_the_same_night():
@@ -548,3 +550,103 @@ def test_command_output_that_isnt_utf8_never_crashes_the_guard():
     """Found on the Mini: `pmset -g assertions` printed a 0xd5 byte (a process name) and the decode raised."""
     out = nr._out(["/bin/sh", "-c", r"printf 'PreventUserIdleDisplaySleep    1\n\325 name\n'"])
     assert nr.parse_display_assertion(out) is True
+
+
+def test_restart_calls_announce_shutting_down(tmp_path):
+    """When restarting with a device, announce("shutting-down") is called (best-effort, non-blocking)."""
+    announces = []
+    old_peer_announce = None
+    old_nightly_announce = None
+    old_go_token = None
+    try:
+        import peer_care
+        old_peer_announce = peer_care.announce
+        def fake_peer_announce(word, cfg):
+            announces.append(("peer_care", word))
+        peer_care.announce = fake_peer_announce
+
+        # Also mock nightly_reset.announce to avoid SSH calls
+        old_nightly_announce = nr.announce
+        def fake_nightly_announce(device, cfg):
+            announces.append(("nightly_announce", device))
+        nr.announce = fake_nightly_announce
+
+        # Mock go_token to avoid writing to real system state
+        old_go_token = nr.go_token
+        def fake_go_token():
+            return tmp_path / "go"
+        nr.go_token = fake_go_token
+
+        # Mock runner that returns success
+        def fake_runner(cmd, **kwargs):
+            import subprocess
+            proc = subprocess.CompletedProcess(cmd, 0, "restarting", "")
+            return proc
+
+        # Create a fake script
+        script = tmp_path / "marvin-authrestart"
+        script.write_text("#!/bin/sh\nexit 0")
+        script.chmod(0o755)
+
+        ok, why = nr.restart(script=script, dry_run=False, device="mac-mini-1", cfg=CFG, runner=fake_runner,
+                           announce=fake_nightly_announce)
+        assert ok
+        assert ("peer_care", "shutting-down") in announces
+    finally:
+        if old_peer_announce:
+            import peer_care
+            peer_care.announce = old_peer_announce
+        if old_nightly_announce:
+            nr.announce = old_nightly_announce
+        if old_go_token:
+            nr.go_token = old_go_token
+
+
+def test_restart_announce_failure_does_not_block_restart(tmp_path):
+    """If announce("shutting-down") fails, the restart still proceeds (telling must never break the restart)."""
+    old_peer_announce = None
+    old_nightly_announce = None
+    old_go_token = None
+    try:
+        import peer_care
+        old_peer_announce = peer_care.announce
+        def boom_peer_announce(word, cfg):
+            raise RuntimeError("announce failed")
+        peer_care.announce = boom_peer_announce
+
+        # Mock nightly_reset.announce to avoid SSH calls and optionally raise
+        old_nightly_announce = nr.announce
+        def fake_nightly_announce(device, cfg):
+            pass
+        nr.announce = fake_nightly_announce
+
+        # Mock go_token to avoid writing to real system state
+        old_go_token = nr.go_token
+        def fake_go_token():
+            return tmp_path / "go"
+        nr.go_token = fake_go_token
+
+        # Mock runner that returns success
+        def fake_runner(cmd, **kwargs):
+            import subprocess
+            proc = subprocess.CompletedProcess(cmd, 0, "restarting", "")
+            return proc
+
+        # Create a fake script
+        script = tmp_path / "marvin-authrestart"
+        script.write_text("#!/bin/sh\nexit 0")
+        script.chmod(0o755)
+
+        # The restart should succeed despite announce raising
+        ok, why = nr.restart(script=script, dry_run=False, device="mac-mini-1", cfg=CFG, runner=fake_runner,
+                           announce=fake_nightly_announce)
+        assert ok
+        assert "restarting" in why
+    finally:
+        if old_peer_announce:
+            import peer_care
+            peer_care.announce = old_peer_announce
+        if old_nightly_announce:
+            nr.announce = old_nightly_announce
+        if old_go_token:
+            nr.go_token = old_go_token
