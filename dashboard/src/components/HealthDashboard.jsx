@@ -8,6 +8,7 @@ import AgentsPanel from './AgentsPanel.jsx'
 import ProjectReadinessPanel from './ProjectReadinessPanel.jsx'
 import SafetyReviews from './SafetyReviews.jsx'
 import { healthFocus } from '../lib/boot_view.js'
+import { verdictAge } from '../lib/vitals_verdict.js'
 
 // How long a check is trusted at full color before it starts visually
 // greying out (ADR 0033's Staleness gradient term). All v1 checks run in
@@ -124,13 +125,32 @@ function UnmonitoredCard({ jobName, onClick }) {
   )
 }
 
-function OverallBadge({ overall, generatedAt, refreshing, onRefresh }) {
-  const colors = SEVERITY_COLOR[overall] ?? SEVERITY_COLOR.unmonitored
+export function OverallBadge({ overall, generatedAt, refreshing, onRefresh, copy }) {
+  const { stale, ago, old } = verdictAge(copy)
+  // When stale and healthy, override color to amber; stale red/yellow keep their severity
+  const displayOverall = stale && overall === 'green' ? 'yellow' : overall
+  const colors = SEVERITY_COLOR[displayOverall] ?? SEVERITY_COLOR.unmonitored
+
+  let statusText
+  if (stale) {
+    if (overall === 'red' || overall === 'yellow') {
+      // Preserve severity for red/yellow, append stale message with age
+      statusText = overall === 'red' ? 'Something is broken' : 'Degraded'
+      statusText += ` · ${old ?? 'stale'} · sweep hasn't run`
+    } else {
+      // Stale and green: generic stale message without severity
+      statusText = `verdict is ${old ?? 'stale'} · sweep hasn't run`
+    }
+  } else {
+    statusText = overall === 'red' ? 'Something is broken' : overall === 'yellow' ? 'Degraded' : 'All checks healthy'
+    if (ago) statusText += ` · ${ago}`
+  }
+
   return (
     <div className="mb-4 flex items-center gap-3">
       <span className={`flex items-center gap-2 rounded-md ${colors.bg} ${colors.border} border px-3 py-1.5 text-sm font-medium ${colors.text}`}>
         <span className={`h-2 w-2 rounded-full ${colors.dot}`} />
-        {overall === 'red' ? 'Something is broken' : overall === 'yellow' ? 'Degraded' : 'All checks healthy'}
+        {statusText}
       </span>
       <span className="text-xs text-neutral-500">
         last run: {generatedAt ? new Date(generatedAt).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' }) : 'never'}
@@ -295,7 +315,7 @@ export default function HealthDashboard({ nav, onOpenTicket = null }) {
         <ProjectReadinessPanel plans={readiness} profiles={profiles} loading={readinessLoading} onChanged={reloadReadinessAndProfiles} />
       ) : (
       <>
-      <OverallBadge overall={status.overall} generatedAt={status.generated_at} refreshing={refreshing} onRefresh={handleRefresh} />
+      <OverallBadge overall={status.overall} generatedAt={status.generated_at} refreshing={refreshing} onRefresh={handleRefresh} copy={status.copy} />
       <ReachRow />
       <AccountsPanel />
 
