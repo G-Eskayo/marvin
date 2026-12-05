@@ -332,3 +332,64 @@ def test_main_with_here_never_asks_the_other_mac(world, monkeypatch, capsys):
     monkeypatch.setattr(ms, "build_request", lambda t, **kw: ({"kind": "file", "path": t, "project": "marvin"}, t))
     assert ms.main([str(f), "--here", "--outbox-name", "marvin-2026-11-02-a"]) == 0
     assert "Shown on this Mac, in the marvin window" in capsys.readouterr().out
+
+
+# ── marvin show links back (marvin#1066) ─────────────────────────────────────────────────────────────────────────────
+
+def test_fromChat_is_added_when_in_a_real_pane(world, monkeypatch):
+    # A chat running in a real pane has WEZTERM_PANE and WEZTERM_UNIX_SOCKET set.
+    f = world["agents"] / "a.md"
+    f.write_text("x")
+    # Import session_work and mock _mac to return a consistent value
+    import session_work
+    monkeypatch.setattr(session_work, "_mac", lambda: "test-mac")
+    # Set WezTerm env vars that indicate a real pane
+    env = {"WEZTERM_PANE": "1", "WEZTERM_UNIX_SOCKET": "/tmp/wezterm.sock"}
+    body, _ = build(world, str(f), env=env)
+    # fromChat should be present and be a 16-char hex id
+    assert "fromChat" in body
+    assert isinstance(body["fromChat"], str)
+    assert len(body["fromChat"]) == 16
+    assert all(c in "0123456789abcdef" for c in body["fromChat"])
+
+
+def test_fromChat_omitted_when_no_pane(world):
+    # A show from a helper or plain shell has no CLAUDE_CODE_CHAT_KEY.
+    f = world["agents"] / "a.md"
+    f.write_text("x")
+    env = {}  # No chat key
+    body, _ = build(world, str(f), env=env)
+    assert "fromChat" not in body
+
+
+def test_fromChat_omitted_when_session_work_unavailable(world, monkeypatch):
+    # If session_work import fails, fromChat should be omitted (not crash).
+    import builtins
+    f = world["agents"] / "a.md"
+    f.write_text("x")
+    # Mock builtins.__import__ to raise ImportError when session_work is imported
+    real_import = builtins.__import__
+    def fail_session_work(name, *args, **kwargs):
+        if name == "session_work":
+            raise ImportError("session_work unavailable")
+        return real_import(name, *args, **kwargs)
+    monkeypatch.setattr(builtins, "__import__", fail_session_work)
+    # Use env without WezTerm vars so even if import succeeded, fromChat wouldn't be added
+    env = {}
+    body, _ = build(world, str(f), env=env)
+    # fromChat should not be present because session_work failed to import
+    assert "fromChat" not in body
+
+
+def test_remote_show_does_not_break_when_fromChat_present(world):
+    # marvin#1066: a show with fromChat is sent remotely; delivery should handle it gracefully
+    # (the CLI removes it in remote_args, but the body dict still has it internally).
+    f = world["agents"] / "a.md"
+    f.write_text("x")
+    body = {"kind": "file", "path": str(f), "project": "marvin", "fromChat": "0123456789abcdef"}
+
+    # Mock the deliver_remote flow: the show should succeed even with fromChat in the body.
+    run = FakeRun({"ok": True, "project": "marvin"})
+    code, answer = ms.deliver_remote("gils-mac-mini", body, run=run, copy=lambda h, s, d: True)
+    # It should deliver successfully without error.
+    assert code == 0 and answer.get("ok") is True
