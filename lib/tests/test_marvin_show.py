@@ -332,3 +332,33 @@ def test_main_with_here_never_asks_the_other_mac(world, monkeypatch, capsys):
     monkeypatch.setattr(ms, "build_request", lambda t, **kw: ({"kind": "file", "path": t, "project": "marvin"}, t))
     assert ms.main([str(f), "--here", "--outbox-name", "marvin-2026-11-02-a"]) == 0
     assert "Shown on this Mac, in the marvin window" in capsys.readouterr().out
+
+
+# ── build_request validation ────────────────────────────────────────────────────────────────────
+
+def test_ticket_cannot_be_combined_with_file_target(world):
+    """--ticket must not be combined with a file target."""
+    with pytest.raises(ms.Refused, match="cannot be combined"):
+        build(world, "/some/file.md", ticket=123, repo="O/R")
+
+
+def test_ticket_cannot_be_combined_with_pr(world):
+    """--ticket must not be combined with --pr."""
+    with pytest.raises(ms.Refused, match="cannot be combined"):
+        build(world, target=None, ticket=123, pr=456, repo="O/R")
+
+
+def test_ticket_cannot_be_combined_with_line(world):
+    """--ticket must not be combined with --line."""
+    with pytest.raises(ms.Refused, match="cannot be combined"):
+        build(world, target=None, ticket=123, line=42, repo="O/R")
+
+
+def test_cwd_argument_is_used_for_path_resolution(world):
+    """--cwd is passed to build_request and used instead of os.getcwd()."""
+    f = world["agents"] / "file.md"
+    f.write_text("x")
+    # Build with a different cwd: should use the specified one for repo detection
+    body, what = build(world, str(f), cwd=str(world["agents"]))
+    assert body["kind"] == "file"
+    assert body["project"] == "marvin"  # Detected from the cwd (agents is marvin's localPath)

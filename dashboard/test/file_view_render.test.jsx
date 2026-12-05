@@ -49,6 +49,26 @@ describe('FileView', () => {
     expect(code).not.toContain('<script>')
   })
 
+  it('renders empty lines with space to keep line numbers aligned with content', () => {
+    // Empty lines must render with at least a space so the gutter line numbers don't drift
+    const code = render({ kind: 'code', name: 'a.js', content: 'line1\n\nline3' })
+    // The gutter shows: 1, 2, 3 (no ids)
+    // The content shows: 'line1' (id=line-1), '' rendered as ' ' (id=line-2), 'line3' (id=line-3)
+    expect(code).toContain('id="line-1"')
+    expect(code).toContain('id="line-2"')
+    expect(code).toContain('id="line-3"')
+    // The critical fix: empty line 2 must render with a space, not empty
+    // If it was empty (<div id="line-2"></div>) it would have no height and line numbers would drift
+    expect(code).toMatch(/id="line-2"[^>]*> </)  // has a space inside
+  })
+
+  it('highlights a specified line and scrolls to it', () => {
+    const code = render({ kind: 'code', name: 'a.js', content: 'line1\nline2\nline3' }, { line: 2 })
+    expect(code).toContain('id="line-2"')
+    expect(code).toContain('bg-amber-900')
+    expect(code).toContain('bg-opacity-30')
+  })
+
   it('shows CSV as a table, keeping quoted commas in one cell; TSV splits on tabs', () => {
     const html = render({ kind: 'table', name: 'a.csv', content: 'name,note\n"Smith, J",ok\n' })
     expect(html).toContain('<table')

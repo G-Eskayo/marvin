@@ -80,6 +80,7 @@ export function createShowWindows({
   prHead = async () => null, // (repo, number) => { sha, ref } | null
   readFileForView, // (fullPath, displayPath, size) => FileView file
   fileFromBuffer, // ({ name, path, size }, buf) => FileView file
+  openTicket = async () => ({ ok: false, reason: 'Tickets are not supported' }), // (repo, number) => { ok, ... }
   focusApp = () => {},
   newId = () => randomBytes(12).toString('hex'),
   partition = SHOW_PARTITION,
@@ -211,6 +212,14 @@ export function createShowWindows({
     if (!parsed.ok) return parsed
     const req = parsed.req
     const ctx = context() || {}
+    if (req.kind === 'ticket') {
+      const result = await openTicket(req.repo, req.number)
+      // openTicket must return {ok, item, ...} on success or {ok: false, reason} on error; ensure item exists on success
+      if (result.ok && !result.item) {
+        result.item = { kind: 'ticket', label: `${req.repo}#${req.number}`, project: ctx.projects?.find?.(p => p.repo === req.repo)?.id || 'unknown' }
+      }
+      return result
+    }
     if (req.kind === 'url') {
       const project = projectFor(req, ctx)
       return { ok: true, item: { kind: 'link', url: req.url, label: req.label || req.url, project } }
@@ -221,7 +230,9 @@ export function createShowWindows({
       const project = projectFor(req, { ...ctx, real: c.real })
       const label = req.label || path.basename(c.real)
       const kind = viewKind(c.real)
-      return { ok: true, item: { kind, label, path: c.real, size: c.size, project, read: { local: c.real } } }
+      const item = { kind, label, path: c.real, size: c.size, project, read: { local: c.real } }
+      if (req.line != null) item.line = req.line
+      return { ok: true, item }
     }
     // A PR file: read at the PR's head commit (or the named branch), from the local clone or GitHub.
     if (!source) return { ok: false, reason: 'PR files can\'t be read on this Mac' }
@@ -235,7 +246,9 @@ export function createShowWindows({
     if (!first.ok) return { ok: false, reason: first.reason || 'not found on the branch' }
     const project = projectFor(req, ctx)
     const label = req.label || `${path.posix.basename(req.path)}${req.number ? ` · PR #${req.number}` : ''}`
-    return { ok: true, item: { kind: viewKind(req.path), label, path: req.path, size: first.body.length, project, pr: { repo: req.repo, number: req.number, ref: target.ref }, read: { target, file: req.path, first } } }
+    const item = { kind: viewKind(req.path), label, path: req.path, size: first.body.length, project, pr: { repo: req.repo, number: req.number, ref: target.ref }, read: { target, file: req.path, first } }
+    if (req.line != null) item.line = req.line
+    return { ok: true, item }
   }
 
   function makeWindow(project) {

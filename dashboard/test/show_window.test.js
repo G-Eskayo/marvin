@@ -522,3 +522,41 @@ describe('a new window opens where the last one was moved', () => {
     expect(bounds.save).not.toHaveBeenCalled()
   })
 })
+
+describe('tickets via openTicket', () => {
+  it('a ticket request is passed to openTicket, which must return {ok, item, ...}', async () => {
+    const { sw, windows } = make({
+      openTicket: vi.fn(async (repo, number) => ({
+        ok: true,
+        item: {
+          kind: 'ticket',
+          label: `${repo}#${number}`,
+          project: 'marvin',  // the project id
+          url: `https://github.com/${repo}/issues/${number}`
+        }
+      }))
+    })
+    const result = await sw.show({ kind: 'ticket', repo: 'G-Eskayo/marvin', number: 1072 })
+    expect(result.ok).toBe(true)
+    expect(result.label).toBe('G-Eskayo/marvin#1072')
+    expect(windows).toHaveLength(1)
+  })
+
+  it('openTicket returning {ok: true} without item is handled gracefully with a default item', async () => {
+    const { sw, windows } = make({
+      openTicket: vi.fn(async () => ({ ok: true }))
+    })
+    const result = await sw.show({ kind: 'ticket', repo: 'G-Eskayo/marvin', number: 1072 })
+    expect(result.ok).toBe(true)
+    // A fallback item is created with label and project info
+    expect(result.label).toContain('1072')
+  })
+
+  it('openTicket returning {ok: false, reason} is handled as an error', async () => {
+    const { sw } = make({
+      openTicket: vi.fn(async () => ({ ok: false, reason: 'Ticket not found' }))
+    })
+    const result = await sw.show({ kind: 'ticket', repo: 'G-Eskayo/marvin', number: 999999 })
+    expect(result).toMatchObject({ ok: false, reason: 'Ticket not found' })
+  })
+})

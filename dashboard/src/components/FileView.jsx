@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useMemo, useState, useEffect, useRef } from 'react'
 import Markdown from './Markdown.jsx'
 import ImageViewer from './ImageViewer.jsx'
 import PdfView from './PdfView.jsx'
@@ -12,9 +12,47 @@ import { formatSize } from '../lib/file_kinds.js'
 // kinds: image, markdown, notebook, json, table, pdf, html, code, text, other (the card).
 // `loadImage(src)`: bytes for a markdown file's relative images. `onReveal()`: Reveal in Finder for the card.
 // `onOpenFile()`: Open in Preview (shown for PDFs). `onOpenLink(url)`: a safe external link clicked inside a PDF.
-// `markdown`: extra props for Markdown (ctx, onLink) when the Docs tab uses it.
+// `line`: line number to highlight and scroll to (1-indexed). `markdown`: extra props for Markdown (ctx, onLink) when the Docs tab uses it.
 
 const pre = 'mb-3 overflow-auto rounded-lg bg-neutral-900 p-3 font-mono text-sm text-neutral-200'
+
+function CodeView({ content, line }) {
+  const lineRef = useRef(null)
+  const lines = content.split('\n')
+  const targetLine = line && Number.isInteger(line) && line > 0 ? Math.min(line, lines.length) : null
+
+  useEffect(() => {
+    if (targetLine && lineRef.current) {
+      lineRef.current.scrollIntoView({ behavior: 'smooth', block: 'center' })
+    }
+  }, [targetLine])
+
+  return (
+    <pre className={pre}>
+      <div className="flex">
+        <div className="mr-4 select-none whitespace-pre border-r border-neutral-700 pr-3 text-neutral-500">
+          {lines.map((_, i) => (
+            <div key={i} id={`line-${i + 1}`} ref={i + 1 === targetLine ? lineRef : null}>
+              {i + 1}
+            </div>
+          ))}
+        </div>
+        <div>
+          {lines.map((lineContent, i) => (
+            <div
+              key={i}
+              id={`line-${i + 1}`}
+              ref={i + 1 === targetLine ? lineRef : null}
+              className={i + 1 === targetLine ? 'bg-amber-900 bg-opacity-30' : ''}
+            >
+              {lineContent || ' '}
+            </div>
+          ))}
+        </div>
+      </div>
+    </pre>
+  )
+}
 
 export function FileCard({ file, onReveal, reason }) {
   return (
@@ -66,7 +104,8 @@ function prettyJson(content) {
 }
 
 // `fitImage`: show the whole image inside the pane (the Docs tab, mock-up ticket-403-f-1); a click opens it full size.
-export default function FileView({ file, loadImage, onReveal, onOpenFile, onOpenLink, markdown = {}, fitImage = false }) {
+// `line`: line number to highlight and scroll to (1-indexed, for code/text files).
+export default function FileView({ file, loadImage, onReveal, onOpenFile, onOpenLink, markdown = {}, fitImage = false, line = null }) {
   const [viewer, setViewer] = useState(null)
   const [broken, setBroken] = useState(false)
   const open = ({ src, alt }) => setViewer({ src, alt, caption: alt || '' })
@@ -93,7 +132,7 @@ export default function FileView({ file, loadImage, onReveal, onOpenFile, onOpen
     // Rendered, sandboxed: no scripts, no network (owner decision 2026-10-21). See sandboxedHtml.
     body = <iframe title={file.name} sandbox="" srcDoc={sandboxedHtml(file.content)} className="h-full min-h-[70vh] w-full rounded border border-neutral-800 bg-white" />
   } else if (kind === 'code' || kind === 'text') {
-    body = <pre className={pre}>{file.content}</pre>
+    body = <CodeView content={file.content} line={line} />
   } else {
     body = card()
   }
