@@ -66,6 +66,7 @@ function M.apply(config)
   config.scrollback_lines = math.max(config.scrollback_lines or 0, 10000)
 
   pcall(function() require('helper_tabs_marvin') end)   -- group colours for helper tabs (#753)
+  pcall(function() require('command_palette_marvin') end)   -- command palette actions (marvin#1076)
   return config
 end
 

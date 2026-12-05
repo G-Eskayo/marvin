@@ -245,6 +245,16 @@ def load_score(reading: tuple[float, int, int] | None) -> float | None:
     return load1 / cores + runs
 
 
+def mini_device_id(devices: dict[str, dict] | None = None) -> str | None:
+    """The first device_id with kind == "desktop" (a Mac Mini), or None."""
+    if devices is None:
+        devices = _candidates()
+    for d, info in devices.items():
+        if info.get("kind") == "desktop":
+            return d
+    return None
+
+
 def pick_fallback_mac() -> tuple[str, dict, float | None] | None:
     """The less busy online Mac (general work), for a fallback rerun. A busy dispatch-state does not rule a Mac out:
     the fallback must not be dropped because both Macs have builds going; it goes where there's most room. A tie or
@@ -255,14 +265,14 @@ def pick_fallback_mac() -> tuple[str, dict, float | None] | None:
     if not macs:
         return None
     scores = {d: load_score(machine_load(d, info)) for d, info in macs.items()}
-    minis = [d for d, info in macs.items() if info.get("kind") == "desktop"]
+    mini = mini_device_id(macs)
     if any(v is None for v in scores.values()):
-        choice = minis[0] if minis else next(d for d in macs if scores[d] is not None) if any(
-            v is not None for v in scores.values()) else next(iter(macs))
+        choice = mini or (next(d for d in macs if scores[d] is not None) if any(
+            v is not None for v in scores.values()) else next(iter(macs)))
         return choice, macs[choice], scores[choice]
     best = min(scores, key=scores.get)
     tied = [d for d in macs if scores[d] - scores[best] < TIE_MARGIN]
-    choice = next((d for d in tied if d in minis), best)
+    choice = next((d for d in tied if d == mini), best) if mini else best
     return choice, macs[choice], scores[choice]
 
 
