@@ -248,6 +248,7 @@ def handle(event: str, raw: str, *, jobs_dir: Path | None = None, sessions_path:
             _update(aid, payload, lambda d, r: None, **kw)
             prune(jobs_dir, now=now.timestamp() if now else None)
             if real:
+                _open_progress_split(aid, _str(payload.get("transcript_path")), os.environ)
                 _nudge_quietly()
         elif event == "launched":
             resp = payload.get("tool_response")
@@ -294,6 +295,27 @@ def _nudge_work() -> None:
 def _nudge_quietly() -> None:
     try:
         _nudge_work()
+    except Exception:  # noqa: BLE001 -- the map being behind must never break a chat
+        pass
+
+
+def _open_progress_split(aid: str, transcript_path: str, env: dict) -> None:
+    """Best-effort: split a pane to tail the helper's progress (marvin#1077).
+    Never raises, never prints, fits inside ALARM_S."""
+    if not transcript_path or "WEZTERM_PANE" not in env or "WEZTERM_UNIX_SOCKET" not in env:
+        return
+    try:
+        import wezterm_cli as wz  # noqa: PLC0415
+        from pathlib import Path as PathlibPath  # noqa: PLC0415
+        import sys as _sys  # noqa: PLC0415
+
+        w = wz.Wezterm(socket=env.get("WEZTERM_UNIX_SOCKET"), timeout=1.0)
+        pane_id = int(env["WEZTERM_PANE"])
+        script_path = PathlibPath(__file__).resolve().parent / "helper_progress_tail.py"
+        job_doc_path = PathlibPath(env.get("HOME", "")) / ".claude" / "logs" / "jobs" / f"helper-{aid}.json"
+        # Use sys.executable to ensure the same Python that runs this hook runs the tail script
+        w.split_pane(pane_id, [_sys.executable, str(script_path), transcript_path, str(job_doc_path)],
+                     direction="right", percent=30)
     except Exception:  # noqa: BLE001 -- the map being behind must never break a chat
         pass
 

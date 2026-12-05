@@ -205,6 +205,31 @@ def test_a_failed_or_odd_spawn_is_an_error(answer):
         wz.Wezterm(binary="/x/w", socket="/s", run=Rec({"spawn": answer})).spawn(Path("/w"), ["zsh"], window_id=5)
 
 
+def test_split_pane_returns_the_new_pane_and_passes_pane_direction_and_program():
+    r = Rec({"split-pane": (0, "99\n", "")})
+    pane = wz.Wezterm(binary="/x/w", socket="/s", run=r).split_pane(5, ["zsh", "-c", "echo hi"], direction="right")
+    assert pane == 99
+    assert r.calls[0][3:] == ["split-pane", "--pane-id", "5", "--direction", "right", "--", "zsh", "-c", "echo hi"]
+
+
+def test_split_pane_includes_cwd_when_given():
+    r = Rec({"split-pane": (0, "10", "")})
+    wz.Wezterm(binary="/x/w", socket="/s", run=r).split_pane(5, ["zsh"], cwd=Path("/tmp"), direction="bottom")
+    assert "--cwd" in r.calls[0] and "/tmp" in r.calls[0]
+
+
+def test_split_pane_includes_percent_when_given():
+    r = Rec({"split-pane": (0, "10", "")})
+    wz.Wezterm(binary="/x/w", socket="/s", run=r).split_pane(5, ["zsh"], percent=30, direction="left")
+    assert "--percent" in r.calls[0] and "30" in r.calls[0]
+
+
+@pytest.mark.parametrize("answer", [(1, "", "no pane 5"), (0, "not a number", "")])
+def test_a_failed_or_odd_split_pane_is_an_error(answer):
+    with pytest.raises(wz.WeztermError, match="split-pane"):
+        wz.Wezterm(binary="/x/w", socket="/s", run=Rec({"split-pane": answer})).split_pane(5, ["zsh"], direction="right")
+
+
 def test_title_activate_get_text_and_send_text_shape_their_commands():
     r = Rec({"get-text": (0, "screen\n", "")})
     w = wz.Wezterm(binary="/x/w", socket="/s", run=r)

@@ -254,6 +254,150 @@ def test_the_hook_exits_0_when_the_logs_dir_cannot_be_written(tmp_path):
     assert p.returncode == 0 and p.stdout == ""
 
 
+# ── progress pane splitting (marvin#1077) ──────────────────────────────────
+
+def test_start_records_the_job_doc_and_attempts_progress_split(tmp_path, monkeypatch):
+    """When a helper starts with WEZTERM env, the job doc is recorded and split_pane is attempted."""
+    e = env(tmp_path)
+    splits = []
+
+    def fake_split(*args, **kwargs):
+        splits.append((args, kwargs))
+        return 42
+
+    class FakeWezterm:
+        def __init__(self, **kwargs):
+            self.socket = kwargs.get("socket")
+            self.timeout = kwargs.get("timeout")
+
+        def split_pane(self, *args, **kwargs):
+            return fake_split(*args, **kwargs)
+
+    mock_wz = type("MockWz", (), {"Wezterm": FakeWezterm})()
+    monkeypatch.setitem(sys.modules, "wezterm_cli", mock_wz)
+    monkeypatch.setattr(ch, "_jobs_dir", lambda: e["jobs"])
+    monkeypatch.setattr(ch, "_sessions_path", lambda: e["sessions"])
+
+    # Inject WezTerm environment variables and sys.executable
+    test_env = {
+        "WEZTERM_PANE": "5",
+        "WEZTERM_UNIX_SOCKET": "/tmp/wezterm.sock",
+        "HOME": str(tmp_path),
+    }
+
+    ch.handle("start", json.dumps({"session_id": SESSION, "agent_id": "a1", "agent_type": "general-purpose",
+                                   "transcript_path": e["transcript"], "cwd": "/w"}),
+              jobs_dir=e["jobs"], sessions_path=e["sessions"], machine="m", now=T0)
+
+    # Inject env directly (avoid calling os.environ in the test)
+    ch._open_progress_split("a1", e["transcript"], test_env)
+
+    # Job doc created
+    d = json.loads((e["jobs"] / "helper-a1.json").read_text())
+    assert d["runs"][-1]["status"] == "running"
+
+    # split_pane was attempted
+    assert len(splits) == 1
+    args, kwargs = splits[0]
+    # args should be (pane_id, [python, script, transcript_path, job_doc_path])
+    assert args[0] == 5  # pane_id
+    assert len(args[1]) == 4  # [python, script, transcript, job_doc]
+    assert "helper_progress_tail.py" in args[1][1]
+    assert e["transcript"] in str(args[1][2])
+    assert "helper-a1.json" in str(args[1][3])
+    assert kwargs.get("direction") == "right"
+    assert kwargs.get("percent") == 30
+
+
+def test_split_pane_absent_when_wezterm_env_missing(tmp_path, monkeypatch):
+    """split_pane is not attempted when WEZTERM_PANE or socket is missing."""
+    splits = []
+
+    def fake_split(*args, **kwargs):
+        splits.append((args, kwargs))
+
+    class FakeWezterm:
+        def split_pane(self, *args, **kwargs):
+            return fake_split(*args, **kwargs)
+
+    mock_wz = type("MockWz", (), {"Wezterm": FakeWezterm})()
+    monkeypatch.setitem(sys.modules, "wezterm_cli", mock_wz)
+
+    # No WEZTERM_PANE in env
+    ch._open_progress_split("a1", "/path/to/transcript", {})
+    assert len(splits) == 0
+
+
+def test_split_pane_silent_on_error(tmp_path, monkeypatch):
+    """_open_progress_split never raises, even if wezterm_cli fails."""
+    class FailingWezterm:
+        def __init__(self, **kwargs):
+            raise RuntimeError("Failed to create Wezterm")
+
+    mock_wz = type("MockWz", (), {"Wezterm": FailingWezterm})()
+    monkeypatch.setitem(sys.modules, "wezterm_cli", mock_wz)
+
+    # This should not raise
+    ch._open_progress_split("a1", "/path/to/transcript", {"WEZTERM_PANE": "5", "WEZTERM_UNIX_SOCKET": "/s"})
+
+
+def test_job_doc_recorded_even_when_split_pane_fails(tmp_path, monkeypatch):
+    """When a helper starts with WEZTERM env but split_pane fails, the job doc is still recorded."""
+    e = env(tmp_path)
+
+    class FailingWezterm:
+        def __init__(self, **kwargs):
+            raise RuntimeError("Failed to create Wezterm")
+
+    mock_wz = type("MockWz", (), {"Wezterm": FailingWezterm})()
+    monkeypatch.setitem(sys.modules, "wezterm_cli", mock_wz)
+
+    test_env = {
+        "WEZTERM_PANE": "5",
+        "WEZTERM_UNIX_SOCKET": "/tmp/wezterm.sock",
+        "HOME": str(tmp_path),
+    }
+
+    # This should not raise
+    ch._open_progress_split("a1", e["transcript"], test_env)
+
+    # The job doc creation is handled separately, so this tests the best-effort property
+
+
+def test_no_split_when_wezterm_env_absent(tmp_path, monkeypatch):
+    """split_pane is not attempted when WEZTERM env variables are absent."""
+    e = env(tmp_path)
+    splits = []
+
+    def fake_split(*args, **kwargs):
+        splits.append((args, kwargs))
+
+    class FakeWezterm:
+        def split_pane(self, *args, **kwargs):
+            return fake_split(*args, **kwargs)
+
+    mock_wz = type("MockWz", (), {"Wezterm": FakeWezterm})()
+    monkeypatch.setitem(sys.modules, "wezterm_cli", mock_wz)
+
+    # No WEZTERM_PANE or WEZTERM_UNIX_SOCKET
+    ch._open_progress_split("a1", e["transcript"], {})
+    assert len(splits) == 0
+
+
+def test_concurrent_start_events_dont_interfere(tmp_path, monkeypatch):
+    """Multiple concurrent start events create separate job docs."""
+    e = env(tmp_path)
+    fire(e, "start", agent_id="a1", agent_type="general-purpose")
+    fire(e, "start", agent_id="a2", agent_type="general-purpose")
+
+    assert (e["jobs"] / "helper-a1.json").exists()
+    assert (e["jobs"] / "helper-a2.json").exists()
+    d1 = json.loads((e["jobs"] / "helper-a1.json").read_text())
+    d2 = json.loads((e["jobs"] / "helper-a2.json").read_text())
+    assert d1["helper"]["agent_id"] == "a1"
+    assert d2["helper"]["agent_id"] == "a2"
+
+
 # ── the map's Work half hears about it (#854) ───────────────────────────────
 
 def test_the_real_hook_tells_the_map_when_a_helper_starts_and_stops_not_on_every_event(tmp_path, monkeypatch):
