@@ -72,6 +72,8 @@ graphify-out/.graphify_python
 graphify-out/20[0-9][0-9]-[0-9][0-9]-[0-9][0-9]/
 tmp/
 
+# Node.js dependencies (machine-local, committed cache artifacts leak local paths like /Users/<user>/.npm/_npx/...)
+node_modules/
 # a symlink named node_modules is a file to git, so the "node_modules/" pattern misses it; one was committed by accident and
 # replaced the real directory on pull
 dashboard/node_modules

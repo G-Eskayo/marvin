@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest'
 import { mkdtempSync, writeFileSync, rmSync, mkdirSync, utimesSync } from 'fs'
 import { tmpdir } from 'os'
 import path from 'path'
-import { buildBootData, createBootGate, STALE_MINUTES } from '../electron/main/boot_data.js'
+import { buildBootData, createBootGate, bootResponse, STALE_MINUTES } from '../electron/main/boot_data.js'
 
 // The boot's verdict banner says "ALL SYSTEMS NOMINAL" at every launch, so these tests try hard to make it lie:
 // stale snapshots, an `overall: green` that still holds red checks, missing or corrupt files, unknown severities.
@@ -379,5 +379,26 @@ describe('the boot plays once per app launch', () => {
     expect(gate()).toBe(true)
     expect(gate()).toBe(false)
     expect(gate()).toBe(false)
+  })
+})
+
+describe('bootResponse suppresses the overlay in evidence-capture mode', () => {
+  it('in evidence-capture mode, always returns show:false regardless of gate state', () => {
+    const evidenceEnv = { MARVIN_EVIDENCE_CAPTURE: '1' }
+    expect(bootResponse(evidenceEnv, true)).toEqual({ show: false })
+    expect(bootResponse(evidenceEnv, false)).toEqual({ show: false })
+  })
+
+  it('in normal mode with gate fired, returns show:true with boot data', () => {
+    const normalEnv = {}
+    const result = bootResponse(normalEnv, true)
+    expect(result.show).toBe(true)
+    expect(result.data).toBeDefined()
+    expect(result.data.verdict).toBeDefined()
+  })
+
+  it('in normal mode with gate not fired, returns show:false', () => {
+    const normalEnv = {}
+    expect(bootResponse(normalEnv, false)).toEqual({ show: false })
   })
 })

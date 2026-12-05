@@ -6,6 +6,8 @@
 import net from 'node:net'
 import { selectContentPage } from './screenshot_capture.js'
 
+const BOOT_OVERLAY_SELECTOR = '.boot-root'
+
 export function freePort() {
   return new Promise((resolve, reject) => {
     const srv = net.createServer()
@@ -22,7 +24,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
 export async function captureViaCdp({
   electronBin, appDir, env, outputPath, chromium, spawn,
-  findPort = freePort, attachTimeoutMs = 30_000, windowTimeoutMs = 10_000, pollMs = 250, viewport = null
+  findPort = freePort, attachTimeoutMs = 30_000, windowTimeoutMs = 10_000, pollMs = 250, viewport = null, bootWaitMs = 4000, hover = null
 }) {
   let proc
   let port
@@ -58,6 +60,33 @@ export async function captureViaCdp({
     }
     await page.waitForLoadState('domcontentloaded')
     if (viewport) await page.setViewportSize(viewport)
+
+    // Best-effort wait for boot overlay to clear (AC2 robustness). Wait for app root to mount first,
+    // then for the boot overlay to appear and disappear. This avoids the race where the overlay hasn't
+    // mounted yet and !document.querySelector returns true instantly.
+    try {
+      await page.waitForFunction(
+        () => document.querySelector('.app-root') !== null,
+        { timeout: bootWaitMs }
+      )
+    } catch {
+      // App root never mounted, but continue anyway
+    }
+    try {
+      await page.waitForFunction(
+        (selector) => !document.querySelector(selector),
+        BOOT_OVERLAY_SELECTOR,
+        { timeout: bootWaitMs }
+      )
+    } catch {
+      // Overlay didn't clear, but continue anyway
+    }
+
+    // Hover before screenshot if specified (AC3)
+    if (hover && typeof hover === 'object' && 'x' in hover && 'y' in hover) {
+      await page.mouse.move(hover.x, hover.y)
+    }
+
     await page.screenshot({ path: outputPath })
     return { ok: true, path: outputPath }
   } catch (err) {

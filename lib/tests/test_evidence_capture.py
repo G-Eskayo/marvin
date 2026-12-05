@@ -148,6 +148,18 @@ def test_capture_dev_evidence_calls_capture_screenshot_for_a_ui_ticket(tmp_path)
 
     def fake_capture(worktree_path):
         captured["worktree_path"] = worktree_path
+        # Create the file so is_near_uniform_frame doesn't treat it as missing
+        from PIL import Image
+        import random
+        img_path = worktree_path / "docs" / "evidence" / "fake.png"
+        img_path.parent.mkdir(parents=True, exist_ok=True)
+        # Create an image with varied content (high stddev) so it passes the uniform check
+        img = Image.new("RGB", (100, 100))
+        pixels = img.load()
+        for i in range(100):
+            for j in range(100):
+                pixels[i, j] = (random.randint(0, 255), random.randint(0, 255), random.randint(0, 255))
+        img.save(img_path)
         return "docs/evidence/fake.png"
 
     result = ec.capture_dev_evidence(tmp_path, touches_ui=True, capture_screenshot=fake_capture)
@@ -259,6 +271,44 @@ def test_a_failed_screenshot_is_reported_not_fatal(tmp_path):
     assert "capture failed" in result["error"] and "Timeout" in result["error"]
 
 
+def test_capture_dev_evidence_reports_blank_screenshots_as_error(tmp_path):
+    """When the screenshot is blank or near-uniform (boot overlay still showing), report it as an error."""
+    def fake_capture_blank(worktree_path):
+        from PIL import Image
+        img_path = worktree_path / "docs" / "evidence" / "blank.png"
+        img_path.parent.mkdir(parents=True, exist_ok=True)
+        # Create a uniform (all-white) image that will trigger is_near_uniform_frame
+        img = Image.new("RGB", (100, 100), color=(255, 255, 255))
+        img.save(img_path)
+        return "docs/evidence/blank.png"
+
+    result = ec.capture_dev_evidence(tmp_path, touches_ui=True, capture_screenshot=fake_capture_blank)
+    assert result["na"] is False
+    assert "error" in result
+    assert "blank or near-uniform" in result["error"]
+    assert "boot overlay" in result["error"]
+
+
+def test_capture_dev_evidence_deletes_blank_png_to_prevent_commit(tmp_path):
+    """When a screenshot is detected as blank, the PNG file is deleted so it doesn't get committed."""
+    def fake_capture_blank(worktree_path):
+        from PIL import Image
+        img_path = worktree_path / "docs" / "evidence" / "blank.png"
+        img_path.parent.mkdir(parents=True, exist_ok=True)
+        # Create a uniform (all-white) image that will trigger is_near_uniform_frame
+        img = Image.new("RGB", (100, 100), color=(255, 255, 255))
+        img.save(img_path)
+        assert img_path.exists(), "PNG should exist before detection"
+        return "docs/evidence/blank.png"
+
+    result = ec.capture_dev_evidence(tmp_path, touches_ui=True, capture_screenshot=fake_capture_blank)
+    assert result["na"] is False
+    assert "error" in result
+    # Verify the file was deleted
+    img_path = tmp_path / "docs" / "evidence" / "blank.png"
+    assert not img_path.exists(), "PNG should be deleted after blank detection to prevent commit"
+
+
 def test_the_pr_says_loudly_that_the_screenshot_failed():
     import mr_raiser
     text = mr_raiser._format_dev_evidence({"na": False, "error": "capture failed: Timeout waiting for Electron CDP endpoint"})
@@ -320,3 +370,43 @@ def test_an_uncommitted_change_outside_the_ui_paths_is_not_ui(tmp_path):
     (tmp_path / "lib" / "x.py").write_text("b\n")
     (tmp_path / "lib" / "y.py").write_text("n\n")
     assert _touches(tmp_path) is False
+
+
+# ── is_near_uniform_frame: blank/uniform image detection ──────────────────────
+# Design test 5 (AC1): screenshot_path that doesn't exist should trigger an error
+# code path, not silently succeed. Missing files are failed captures.
+
+def test_is_near_uniform_frame_returns_true_for_missing_file(tmp_path):
+    """A missing file counts as a failed capture (blank/no content)."""
+    missing = tmp_path / "nonexistent.png"
+    assert ec.is_near_uniform_frame(missing) is True
+
+
+def test_is_near_uniform_frame_returns_true_for_blank_image(tmp_path):
+    """An all-white PNG is uniform content."""
+    from PIL import Image
+    img_path = tmp_path / "blank.png"
+    img = Image.new("RGB", (100, 100), color=(255, 255, 255))
+    img.save(img_path)
+    assert ec.is_near_uniform_frame(img_path) is True
+
+
+def test_is_near_uniform_frame_returns_false_for_varied_content(tmp_path):
+    """An image with varied pixels (chart, text, etc.) returns False."""
+    from PIL import Image
+    import random
+    img_path = tmp_path / "varied.png"
+    img = Image.new("RGB", (100, 100))
+    pixels = img.load()
+    for i in range(100):
+        for j in range(100):
+            pixels[i, j] = (random.randint(0, 255), random.randint(0, 255), random.randint(0, 255))
+    img.save(img_path)
+    assert ec.is_near_uniform_frame(img_path) is False
+
+
+def test_is_near_uniform_frame_returns_true_for_corrupt_image(tmp_path):
+    """A corrupted PNG file returns True (treat as failed/unreadable)."""
+    img_path = tmp_path / "corrupt.png"
+    img_path.write_bytes(b"not a valid png")
+    assert ec.is_near_uniform_frame(img_path) is True

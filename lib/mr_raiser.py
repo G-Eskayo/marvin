@@ -206,7 +206,7 @@ def _default_open_pr(
     dev_evidence: dict | None = None,
     base_branch: str = "main",
 ) -> str:
-    head = _head_sha(_repo_of(ticket_ref), branch) if dev_evidence and not dev_evidence.get("na") else None
+    head = _head_sha(_repo_of(ticket_ref), branch) if dev_evidence and not dev_evidence.get("na") and not dev_evidence.get("error") else None
     body = (
         f"Closes {ticket_ref}\n\n"
         f"Autonomously implemented and verified by the MR pipeline.\n\n"

@@ -473,6 +473,34 @@ def test_default_open_pr_marks_dev_evidence_not_available_when_missing(monkeypat
     assert body.count("Not available.") == 2
 
 
+def test_default_open_pr_does_not_fetch_head_sha_when_dev_evidence_has_error(monkeypatch):
+    """When dev_evidence has an error (e.g., blank screenshot), _head_sha should not be fetched."""
+    calls = []
+    head_sha_called = []
+
+    def fake_run(cmd, **kwargs):
+        calls.append(cmd)
+        class R:
+            stdout = "https://github.com/G-Eskayo/marvin/pull/99\n"
+            returncode = 0
+        return R()
+
+    def fake_head_sha(*args):
+        head_sha_called.append(args)
+        return "abc1234"
+
+    monkeypatch.setattr(mrr.subprocess, "run", fake_run)
+    monkeypatch.setattr(mrr, "_head_sha", fake_head_sha)
+
+    comparison = {"subsystem": "route-classifier", "verdict": "improved", "metrics": {}}
+    dev_evidence = {"na": False, "error": "screenshot is blank or near-uniform; boot overlay may not have cleared in time"}
+
+    mrr._default_open_pr("G-Eskayo/marvin#1", "pipeline/ticket-1", comparison, dev_evidence=dev_evidence)
+
+    # _head_sha should not have been called since dev_evidence has an error
+    assert len(head_sha_called) == 0
+
+
 def test_default_comment_on_ticket_posts_to_correct_issue(monkeypatch):
     calls = []
 

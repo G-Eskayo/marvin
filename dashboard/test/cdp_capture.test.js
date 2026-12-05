@@ -23,6 +23,8 @@ function deps({ connectFailures = 0, pages = [() => ({ url: () => 'file:///app/i
     url: () => 'file:///app/index.html',
     waitForLoadState: vi.fn(async () => {}),
     setViewportSize: vi.fn(async () => {}),
+    waitForFunction: vi.fn(async () => {}),
+    mouse: { move: vi.fn(async () => {}) },
     screenshot: vi.fn(async ({ path }) => { if (screenshotThrows) throw new Error('screenshot failed'); shots.push(path) })
   }
   const browser = { contexts: () => [{ pages: () => pages.map((f) => (f ? { ...f(), ...page, url: f().url } : null)).filter(Boolean) }], close: vi.fn(async () => {}) }
@@ -92,6 +94,45 @@ describe('captureViaCdp', () => {
   it('spawn throwing (no Electron binary) is a clear error', async () => {
     const r = await captureViaCdp({ ...base, chromium: { connectOverCDP: vi.fn() }, spawn: () => { throw new Error('ENOENT') } })
     expect(r).toEqual({ ok: false, error: 'could not start Electron: ENOENT' })
+  })
+
+  it('waits for app root to mount before waiting for overlay to disappear (AC2 robustness)', async () => {
+    const d = deps()
+    // Mock waitForFunction to track calls
+    const calls = []
+    d.page.waitForFunction = vi.fn(async (fn, ...args) => {
+      calls.push({ fn: fn.toString(), args })
+      // For app-root check, return successfully (app mounted)
+      // For overlay check, return successfully (overlay disappeared)
+      return undefined
+    })
+    await captureViaCdp({ ...base, chromium: d.chromium, spawn: d.spawn })
+    // Should be called twice: once for app-root, once for overlay
+    expect(d.page.waitForFunction).toHaveBeenCalledTimes(2)
+    expect(calls[0].args[0]).toBe('.app-root')
+    expect(calls[1].args[0]).toBe('.boot-root')
+  })
+
+  it('best-effort boot overlay wait does not fail the capture if overlay never clears', async () => {
+    const d = deps()
+    // Mock waitForFunction to throw (simulating timeout or no overlay)
+    d.page.waitForFunction = vi.fn(async () => {
+      throw new Error('timeout waiting for overlay')
+    })
+    const r = await captureViaCdp({ ...base, chromium: d.chromium, spawn: d.spawn })
+    expect(r.ok).toBe(true)
+    expect(r.path).toBe('/out/shot.png')
+    expect(d.shots).toEqual(['/out/shot.png'])
+  })
+
+  it('hovers before screenshot if hover option is provided (AC3)', async () => {
+    const d = deps()
+    await captureViaCdp({ ...base, chromium: d.chromium, spawn: d.spawn, hover: { x: 100, y: 200 } })
+    expect(d.page.mouse.move).toHaveBeenCalledWith(100, 200)
+    // Hover should be called before screenshot
+    const moveCallIndex = d.page.mouse.move.mock.invocationCallOrder[0]
+    const screenshotCallIndex = d.page.screenshot.mock.invocationCallOrder[0]
+    expect(moveCallIndex).toBeLessThan(screenshotCallIndex)
   })
 })
 

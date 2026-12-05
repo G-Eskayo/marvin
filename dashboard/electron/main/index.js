@@ -19,7 +19,7 @@ import { readDispatchStatus } from './dispatch_status.js'
 import { readHealthStatus, readHealthStatusFresh, runHealthCheckNow, rebuildCodeGraph } from './health.js'
 import { createPeerCopies } from './peer_copy.js'
 import { createSafetyReviews } from './safety_reviews.js'
-import { buildBootData, createBootGate } from './boot_data.js'
+import { buildBootData, createBootGate, bootResponse } from './boot_data.js'
 import { readOnboardingPlans } from './onboarding.js'
 import { readCachedRepos } from './docs.js'
 import { createPortfolio } from './portfolio.js'
@@ -466,7 +466,7 @@ function registerInstanceHandlers() {
 const bootGate = createBootGate()
 
 function registerHealthHandlers() {
-  ipcMain.handle('boot:data', () => (bootGate() ? { show: true, data: buildBootData() } : { show: false }))
+  ipcMain.handle('boot:data', () => bootResponse(process.env, bootGate()))
   ipcMain.handle('health:status', () => readHealthStatusFresh(peerCopies))
   ipcMain.handle('health:agents', () => listAgents())
   // Health ▸ Safety reviews: the quarantine's parser and one writer are process_quarantine_reviews.py's (list/answer).

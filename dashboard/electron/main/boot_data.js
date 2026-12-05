@@ -5,6 +5,7 @@ import { HEALTH_STATUS_PATH } from './health.js'
 import { readStamped } from './stamped.js'
 import { readNetworkRegistry } from './github_feed.js'
 import { resolveDeviceId } from './device_identity.js'
+import { isEvidenceCapture } from './capture_mode.js'
 
 // The boot sequence's data (#431, design in docs/design/celestial-navigation on #428). Every status the boot
 // shows comes from here, built from files that already exist -- nothing is decorative. The verdict banner says
@@ -181,6 +182,13 @@ export function buildBootData(opts = {}) {
     lines,
     feed: checks.map((c) => ({ label: c.label, level: c.severity }))
   }
+}
+
+export function bootResponse(env, gateFired) {
+  if (isEvidenceCapture(env)) {
+    return { show: false }
+  }
+  return gateFired ? { show: true, data: buildBootData() } : { show: false }
 }
 
 // Once per app launch: the first window load gets the boot, reloads (Cmd-R) don't.

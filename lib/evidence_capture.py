@@ -247,7 +247,24 @@ def ticket_touches_ui(worktree_path: Path, base_branch: str = "main") -> bool:
     return any(_is_ui_path(f) for f in names)
 
 
-def _default_capture_screenshot(worktree_path: Path) -> str:
+def is_near_uniform_frame(image_path: Path, stddev_threshold: float = 6.0) -> bool:
+    """Check if an image is blank or near-uniform (all pixels essentially the same color).
+    Returns True if the image is effectively blank/uniform or file is missing/unreadable, False if it has visible content."""
+    if not Path(image_path).exists():
+        return True
+    try:
+        from PIL import Image, ImageStat
+        img = Image.open(image_path)
+        img_gray = img.convert("L")
+        stat = ImageStat.Stat(img_gray)
+        stddev = stat.stddev[0] if stat.stddev else 0
+        return stddev < stddev_threshold
+    except (ValueError, Exception) as e:
+        # ValueError: PIL decoding, Image.DecompressionBombError is a ValueError subclass
+        return True
+
+
+def _default_capture_screenshot(worktree_path: Path, hover: tuple[int, int] | None = None, run=subprocess.run) -> str:
     """Real default: builds the dashboard and drives it headlessly via
     dashboard/scripts/capture_screenshot.mjs (launches Electron itself and
     attaches over CDP with playwright-core; marvin#421 -- Playwright's own
@@ -255,18 +272,21 @@ def _default_capture_screenshot(worktree_path: Path) -> str:
     itself so it rides along in mr_raiser._commit_and_push's existing
     `git add -A` rather than needing a separate upload mechanism. Returns
     the screenshot's path relative to worktree_path, suitable for a
-    PR-body markdown image reference."""
+    PR-body markdown image reference. The optional `hover` parameter (x, y) is passed
+    to the capture script for mouse positioning before screenshot (AC3)."""
     dashboard_dir = worktree_path / "dashboard"
     relative_output = Path("docs") / "evidence" / f"{worktree_path.name}.png"
     output_path = worktree_path / relative_output
 
     import node_modules_seed  # #687: seeded from the cache, so the install writes almost nothing
     node_modules_seed.npm_install(dashboard_dir, ["npm", "install"], capture_output=True).check_returncode()
-    subprocess.run(["npm", "run", "build"], cwd=dashboard_dir, check=True, capture_output=True)
-    subprocess.run(
-        ["node", "scripts/capture_screenshot.mjs", str(output_path)],
-        cwd=dashboard_dir, check=True, capture_output=True,
-    )
+    run(["npm", "run", "build"], cwd=dashboard_dir, check=True, capture_output=True)
+
+    capture_cmd = ["node", "scripts/capture_screenshot.mjs", str(output_path)]
+    if hover:
+        capture_cmd.append(f"{hover[0]},{hover[1]}")
+
+    run(capture_cmd, cwd=dashboard_dir, check=True, capture_output=True)
     return str(relative_output)
 
 
@@ -468,6 +488,17 @@ def capture_dev_evidence(
         detail = detail.decode() if isinstance(detail, bytes) else str(detail)
         last = [l.strip() for l in detail.splitlines() if l.strip() and not l.strip().startswith("at ")]
         return {"na": False, "error": "capture failed: " + (" / ".join(last[-2:]) if last else type(e).__name__)[:300]}
+
+    # Check if the screenshot is blank or near-uniform (boot overlay still showing, etc.)
+    full_path = worktree_path / screenshot_path if not Path(screenshot_path).is_absolute() else Path(screenshot_path)
+    if is_near_uniform_frame(full_path):
+        # Delete the bad screenshot so it doesn't get committed
+        try:
+            full_path.unlink(missing_ok=True)
+        except Exception:
+            pass
+        return {"na": False, "error": "screenshot is blank or near-uniform; boot overlay may not have cleared in time"}
+
     return {
         "na": False,
         "screenshot_path": screenshot_path,

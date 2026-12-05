@@ -14,9 +14,21 @@ import { captureViaCdp } from '../src/lib/cdp_capture.js'
 
 const APP_DIR = path.resolve(import.meta.dirname, '..')
 const outputPath = process.argv[2]
+const hoverArg = process.argv[3]
 if (!outputPath) {
-  console.error('usage: node capture_screenshot.mjs <output-path>')
+  console.error('usage: node capture_screenshot.mjs <output-path> [x,y]')
   process.exit(1)
+}
+
+// Parse hover coordinates from "x,y" format
+let hover = null
+if (hoverArg) {
+  const parts = hoverArg.split(',')
+  if (parts.length !== 2 || !parts.every((p) => /^\d+$/.test(p.trim()))) {
+    console.error(`invalid hover coordinates: expected "x,y" format, got "${hoverArg}"`)
+    process.exit(1)
+  }
+  hover = { x: parseInt(parts[0].trim()), y: parseInt(parts[1].trim()) }
 }
 const electronBin =
   process.platform === 'darwin'
@@ -29,7 +41,7 @@ if (!fs.existsSync(path.join(APP_DIR, 'out', 'main', 'index.js'))) {
 fs.mkdirSync(path.dirname(outputPath), { recursive: true })
 const result = await captureViaCdp({
   electronBin, appDir: APP_DIR, env: captureLaunchEnv(process.env), outputPath, chromium, spawn,
-  viewport: { width: 1280, height: 900 }
+  viewport: { width: 1280, height: 900 }, hover
 })
 if (!result.ok) {
   console.error(`screenshot capture failed: ${result.error}`)
