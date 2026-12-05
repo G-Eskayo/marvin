@@ -180,6 +180,7 @@ contextBridge.exposeInMainWorld('api', {
     image: (src) => ipcRenderer.invoke('show:image', src),
     openInDocs: () => ipcRenderer.invoke('show:openInDocs'),
     openLink: (url) => ipcRenderer.invoke('show:openLink', url),
+    jumpBack: () => ipcRenderer.invoke('show:jumpBack'),
     // A shown web page is drawn by the main process in the area this page reserves for it.
     setWebBounds: (rect) => ipcRenderer.invoke('show:webBounds', rect),
     onWeb: (callback) => {
