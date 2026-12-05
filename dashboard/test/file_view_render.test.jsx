@@ -44,7 +44,7 @@ describe('FileView', () => {
   it('pretty-prints JSON and shows code/text monospace, escaped', () => {
     expect(render({ kind: 'json', name: 'a.json', content: '{"a":[1]}' })).toContain('{\n  &quot;a&quot;: [\n    1\n  ]\n}')
     const code = render({ kind: 'code', name: 'a.js', content: '<script>alert(1)</script>' })
-    expect(code).toContain('<pre')
+    expect(code).toContain('code-line')
     expect(code).toContain('&lt;script&gt;')
     expect(code).not.toContain('<script>')
   })

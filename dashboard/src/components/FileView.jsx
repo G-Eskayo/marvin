@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useMemo, useRef, useState, useLayoutEffect } from 'react'
 import Markdown from './Markdown.jsx'
 import ImageViewer from './ImageViewer.jsx'
 import PdfView from './PdfView.jsx'
@@ -66,10 +66,26 @@ function prettyJson(content) {
 }
 
 // `fitImage`: show the whole image inside the pane (the Docs tab, mock-up ticket-403-f-1); a click opens it full size.
-export default function FileView({ file, loadImage, onReveal, onOpenFile, onOpenLink, markdown = {}, fitImage = false }) {
+// `line`: line number to highlight and scroll to (1-indexed).
+export default function FileView({ file, loadImage, onReveal, onOpenFile, onOpenLink, markdown = {}, fitImage = false, line = null }) {
   const [viewer, setViewer] = useState(null)
   const [broken, setBroken] = useState(false)
+  const codeRef = useRef(null)
   const open = ({ src, alt }) => setViewer({ src, alt, caption: alt || '' })
+
+  // Scroll to and highlight the specified line in code/text views
+  useLayoutEffect(() => {
+    if (!codeRef.current) return
+    // Clear any previous highlighting
+    codeRef.current.querySelectorAll('.code-line.is-highlighted').forEach((el) => el.classList.remove('is-highlighted'))
+    if (!line || !file) return
+    if (line < 1 || line > codeRef.current.children.length) return
+    const lineEl = codeRef.current.children[line - 1]
+    if (!lineEl) return
+    lineEl.classList.add('is-highlighted')
+    lineEl.scrollIntoView({ behavior: 'auto', block: 'center' })
+  }, [file, line])
+
   if (!file) return null
   const { kind } = file
   const card = (reason) => <FileCard file={file} onReveal={onReveal} reason={reason} />
@@ -93,7 +109,16 @@ export default function FileView({ file, loadImage, onReveal, onOpenFile, onOpen
     // Rendered, sandboxed: no scripts, no network (owner decision 2026-10-21). See sandboxedHtml.
     body = <iframe title={file.name} sandbox="" srcDoc={sandboxedHtml(file.content)} className="h-full min-h-[70vh] w-full rounded border border-neutral-800 bg-white" />
   } else if (kind === 'code' || kind === 'text') {
-    body = <pre className={pre}>{file.content}</pre>
+    const lines = (file.content || '').split('\n')
+    body = (
+      <div ref={codeRef} className={pre}>
+        {lines.map((lineContent, i) => (
+          <div key={i} className="code-line" data-line={i + 1}>
+            {lineContent}
+          </div>
+        ))}
+      </div>
+    )
   } else {
     body = card()
   }

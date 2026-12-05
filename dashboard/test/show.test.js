@@ -97,6 +97,13 @@ describe('parseShowRequest', () => {
     expect(parseShowRequest({ kind: 'pr', repo: 'G-Eskayo/marvin', number: 934, path: 'docs/design/m/index.html' }).req).toMatchObject({ kind: 'pr', number: 934, ref: null })
     expect(parseShowRequest({ kind: 'url', url: 'https://example.com/a' }).req.url).toBe('https://example.com/a')
   })
+  it('accepts line numbers on file kind requests', () => {
+    expect(parseShowRequest({ kind: 'file', path: '/Users/t/a.py', line: 42 }).req).toEqual({ kind: 'file', path: '/Users/t/a.py', line: 42 })
+    expect(parseShowRequest({ kind: 'file', path: '/Users/t/a.py', line: 1 }).req.line).toBe(1)
+    expect(parseShowRequest({ kind: 'file', path: '/Users/t/a.py', line: 0 }).ok).toBe(false)
+    expect(parseShowRequest({ kind: 'file', path: '/Users/t/a.py', line: -1 }).ok).toBe(false)
+    expect(parseShowRequest({ kind: 'file', path: '/Users/t/a.py', line: 'not a number' }).ok).toBe(false)
+  })
   it('refuses junk', () => {
     for (const b of [null, 'x', {}, { kind: 'file', path: 'rel.png' }, { kind: 'pr', repo: 'bad', number: 1, path: 'a' },
       { kind: 'pr', repo: 'o/r', number: 1, path: '../etc/passwd' }, { kind: 'pr', repo: 'o/r', number: -1, path: 'a' },

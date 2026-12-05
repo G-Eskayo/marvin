@@ -66,6 +66,22 @@ function M.apply(config)
   config.scrollback_lines = math.max(config.scrollback_lines or 0, 10000)
 
   pcall(function() require('helper_tabs_marvin') end)   -- group colours for helper tabs (#753)
+
+  -- Wire hyperlink rules for marvin-show commands
+  pcall(function()
+    local links = require('links_marvin')
+    local rules = config.hyperlink_rules or wezterm.default_hyperlink_rules()
+    for _, rule in ipairs(links.hyperlink_rules()) do
+      table.insert(rules, rule)
+    end
+    config.hyperlink_rules = rules
+    local qsp = config.quick_select_patterns or {}
+    for _, pattern in ipairs(links.quick_select_patterns()) do
+      table.insert(qsp, pattern)
+    end
+    config.quick_select_patterns = qsp
+  end)
+
   return config
 end
 

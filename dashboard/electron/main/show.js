@@ -75,7 +75,7 @@ export function cleanRepoPath(p) {
 }
 
 // The request body the CLI posts to /show, checked and normalised. One of:
-//   { kind: 'file', path }                       a local file (absolute)
+//   { kind: 'file', path, line? }                 a local file (absolute), optionally with a line number
 //   { kind: 'pr', repo, number?, ref?, path }    a file on a PR branch or a ref (repo-relative)
 //   { kind: 'url', url }                         a web address (shown as a link Gil opens in his browser)
 // plus optional { project, label }. Returns { ok: true, req } or { ok: false, reason }.
@@ -90,6 +90,11 @@ export function parseShowRequest(body) {
   if (b.outboxName != null) extra.outboxName = String(b.outboxName).slice(0, 300)
   if (b.kind === 'file') {
     if (typeof b.path !== 'string' || !path.isAbsolute(b.path)) return { ok: false, reason: 'A file must be named by its absolute path' }
+    if (b.line != null) {
+      const line = Number(b.line)
+      if (!Number.isInteger(line) || line <= 0) return { ok: false, reason: 'Line number must be a positive integer' }
+      extra.line = line
+    }
     return { ok: true, req: { kind: 'file', path: b.path, ...extra } }
   }
   if (b.kind === 'pr') {

@@ -68,7 +68,7 @@ export function ShowBody({ item, file, error, api }) {
     return <iframe key={item.frameUrl} title={item.label} src={item.frameUrl} sandbox="allow-scripts" data-show-frame="" className="show-frame h-full min-h-[calc(100vh-5rem)] w-full" />
   }
   if (!file) return <p className="show-empty">Loading…</p>
-  return <FileView file={file} loadImage={(src) => api.image(src)} fitImage />
+  return <FileView file={file} loadImage={(src) => api.image(src)} fitImage line={item?.line} />
 }
 
 // The history strip (#715): this project's earlier items, newest first; a click shows that one again here.

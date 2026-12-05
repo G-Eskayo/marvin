@@ -221,7 +221,9 @@ export function createShowWindows({
       const project = projectFor(req, { ...ctx, real: c.real })
       const label = req.label || path.basename(c.real)
       const kind = viewKind(c.real)
-      return { ok: true, item: { kind, label, path: c.real, size: c.size, project, read: { local: c.real } } }
+      const item = { kind, label, path: c.real, size: c.size, project, read: { local: c.real } }
+      if (req.line) item.line = req.line
+      return { ok: true, item }
     }
     // A PR file: read at the PR's head commit (or the named branch), from the local clone or GitHub.
     if (!source) return { ok: false, reason: 'PR files can\'t be read on this Mac' }

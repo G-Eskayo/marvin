@@ -229,10 +229,27 @@ def _same(a: Path, b: Path) -> bool:
 
 
 def build_request(target: str, *, pr: int | None, repo: str | None, project: str | None, topic: str | None,
-                  label: str | None, cwd: str, projects: list[dict], outbox: Path = OUTBOX, today: date | None = None,
+                  label: str | None, line: int | None, cwd: str, projects: list[dict], outbox: Path = OUTBOX, today: date | None = None,
                   home: Path = HOME, branch_exists=None) -> tuple[dict, str]:
     """The /show body for what was named, and one line saying what happens. Copies a temp file first."""
     extra = {k: v for k, v in (("label", label),) if v}
+    if line is not None and line > 0:
+        extra["line"] = line
+
+    # Handle ticket number targets: #N or owner/repo#N
+    ticket_match = re.match(r'^([A-Za-z0-9-]+/[A-Za-z0-9_.-]+)?#(\d+)$', target)
+    if ticket_match:
+        repo = repo or ticket_match.group(1) or repo_of_dir(cwd)
+        if not repo:
+            raise Refused("Say which repo the ticket is in: --repo owner/name, owner/repo#N, or run this from that repo's clone")
+        n = int(ticket_match.group(2))
+        url = f"https://github.com/{repo}/issues/{n}"
+        body = {"kind": "url", "url": url, **extra}
+        pid = project or project_of_repo(repo, projects) or session_project(cwd, projects)
+        if pid:
+            body["project"] = pid
+        return body, f"#{n} on {repo}"
+
     if pr is not None or (repo and not target.startswith(("http://", "https://", "/"))):
         repo = repo or repo_of_dir(cwd)
         if not repo:
@@ -422,6 +439,8 @@ def remote_args(body: dict, remote_path: str | None) -> list[str]:
         args += ["--project", body["project"]]
     if body.get("label"):
         args += ["--label", body["label"]]
+    if body.get("line"):
+        args += ["--line", str(body["line"])]
     if body.get("outboxName"):
         args += ["--outbox-name", body["outboxName"]]
     if body["kind"] == "file":
@@ -488,12 +507,13 @@ def _scp(host: str, src: Path, dest: str) -> bool:
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="marvin-show", description="Show the owner one thing in its project's MARVIN window.")
-    ap.add_argument("target", help="a file path, a repo path with --pr, or a URL")
+    ap.add_argument("target", help="a file path, a repo path with --pr, a ticket (#N or owner/repo#N), or a URL")
     ap.add_argument("--pr", type=int, help="the PR whose branch holds the file")
     ap.add_argument("--repo", help="owner/name (default: this folder's repo)")
     ap.add_argument("--project", help="the project it belongs to (default: this folder's project)")
     ap.add_argument("--topic", help="words for the outbox folder name (default: the file's name)")
     ap.add_argument("--label", help="the title shown in the window")
+    ap.add_argument("--line", type=int, help="line number to highlight in a code file")
     ap.add_argument("--here", action="store_true", help="show it on this Mac, not the one with the most recent input")
     ap.add_argument("--outbox-name", help=argparse.SUPPRESS)  # sent by the other Mac with --here
     ap.add_argument("--no-launch", action="store_true", help="don't start the dashboard if it isn't running")
@@ -504,7 +524,7 @@ def main(argv: list[str] | None = None) -> int:
     projects = read_catalog()
     try:
         body, what = build_request(a.target, pr=a.pr, repo=a.repo, project=a.project, topic=a.topic, label=a.label,
-                                   cwd=os.getcwd(), projects=projects)
+                                   line=a.line, cwd=os.getcwd(), projects=projects)
     except Refused as e:
         print(f"marvin show: {e}", file=sys.stderr)
         return 2

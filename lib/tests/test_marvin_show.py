@@ -48,7 +48,7 @@ def world(tmp_path, monkeypatch):
 
 
 def build(w, target, cwd=None, **kw):
-    args = {"pr": None, "repo": None, "project": None, "topic": None, "label": None}
+    args = {"pr": None, "repo": None, "project": None, "topic": None, "label": None, "line": None}
     args.update(kw)
     return ms.build_request(target, cwd=str(cwd or w["portfolio"]), projects=w["projects"], outbox=w["outbox"], today=DAY,
                             home=w["home"], **args)
@@ -165,6 +165,38 @@ def test_pr_files_and_urls(world):
     assert build(world, "https://github.com/G-Eskayo/marvin/blob/main/docs/a.md", branch_exists=lambda r: False)[0]["path"] == "docs/a.md"
     url, _ = build(world, "https://dev.gileskayo.me/projects/", project="portfolio-website-updater")
     assert url == {"kind": "url", "url": "https://dev.gileskayo.me/projects/", "project": "portfolio-website-updater"}
+
+
+def test_line_numbers_on_files(world):
+    plan = world["agents"] / "instance" / "docs" / "plans" / "p.md"
+    plan.write_text("# Plan\nContent\nMore")
+    body, _ = build(world, str(plan), line=42)
+    assert body["line"] == 42
+    # Line 0 or negative is ignored
+    body, _ = build(world, str(plan), line=0)
+    assert "line" not in body
+    body, _ = build(world, str(plan), line=-1)
+    assert "line" not in body
+
+
+def test_ticket_number_targets(world):
+    # owner/repo#N (explicit repo in target)
+    body, what = build(world, "G-Eskayo/marvin#934")
+    assert body == {"kind": "url", "url": "https://github.com/G-Eskayo/marvin/issues/934", "project": "marvin"}
+    assert what == "#934 on G-Eskayo/marvin"
+    # owner/repo#N (different repo)
+    body, what = build(world, "G-Eskayo/marvin#1234", repo="G-Eskayo/marvin")
+    assert body == {"kind": "url", "url": "https://github.com/G-Eskayo/marvin/issues/1234", "project": "marvin"}
+    # With --repo override
+    body, _ = build(world, "#500", repo="G-Eskayo/marvin-instance")
+    assert body["url"] == "https://github.com/G-Eskayo/marvin-instance/issues/500"
+    # Ticket number with line (line is accepted in the body)
+    body, _ = build(world, "G-Eskayo/marvin#715", line=42)
+    assert body["url"] == "https://github.com/G-Eskayo/marvin/issues/715"
+    assert body["line"] == 42
+    # Bare #N requires --repo
+    with pytest.raises(ms.Refused, match="--repo"):
+        build(world, "#123")
 
 
 # ── delivery ────────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -310,6 +342,16 @@ def test_pr_files_and_urls_go_across_without_copying():
     assert run.calls[-1].endswith("https://github.com/G-Eskayo/marvin/blob/design/924/docs/a.md")
     ms.deliver_remote("m", {"kind": "url", "url": "https://x.example/a b"}, run=run)
     assert run.calls[-1].endswith("'https://x.example/a b'")
+
+
+def test_line_numbers_are_passed_to_the_other_mac(world):
+    f = world["agents"] / "a.py"
+    f.write_text("x")
+    body = {"kind": "file", "path": str(f), "project": "marvin", "line": 42}
+    run = FakeRun({"ok": True})
+    ms.deliver_remote("m", body, run=run, copy=lambda h, s, d: True)
+    # Verify --line flag is included in the command
+    assert "--line 42" in run.calls[-1]
 
 
 def test_the_inbox_keeps_a_week(tmp_path):
