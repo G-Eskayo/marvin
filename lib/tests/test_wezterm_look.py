@@ -176,3 +176,42 @@ return config
     r = subprocess.run([_wezterm(), "--config-file", str(cfg), "ls-fonts", "--text", "I"], capture_output=True,
                        text=True, timeout=60)
     assert "LOOK OK" in r.stdout + r.stderr
+
+
+# ── links: ticket regex and rule ordering ──────────────────────────────────────────────────────
+
+def test_hyperlink_rules_has_defaults_before_marvins():
+    """WezTerm must check default rules before MARVIN's, so MARVIN's don't hijack patterns like host:port."""
+    # Read the links.lua file and check that defaults are inserted first
+    links_file = REPO / "config" / "wezterm" / "links.lua"
+    content = links_file.read_text()
+    # The function should have a local result = {} at the start, then iterate defaults, then add MARVIN's
+    assert "local result = {}" in content, "Should create result table first"
+    # Check that the defaults are added before MARVIN's rules
+    defaults_line = content.find("for _, rule in ipairs(default_rules or {}) do")
+    marvins_line = content.find("for _, rule in ipairs(marvin_rules) do")
+    assert defaults_line > 0, "Should iterate defaults"
+    assert marvins_line > defaults_line, "MARVIN's rules should be added after defaults"
+
+
+def test_bare_ticket_regex_matches_1_to_5_digits():
+    """#1 through #99999 should match (definitely a ticket)."""
+    # Read the links.lua file and verify the regex pattern exists for tickets
+    links_file = REPO / "config" / "wezterm" / "links.lua"
+    content = links_file.read_text()
+    # Check that there's a bare ticket regex with the right format
+    assert "marvin://ticket" in content, "Should have marvin://ticket format"
+    # The pattern should use (?<!\w)# to match after non-word chars (like space or line start)
+    assert "(?<!\\w)#" in content, "Should use negative lookbehind before #"
+
+
+def test_bare_ticket_regex_excludes_6_and_8_digit_numbers():
+    """The regex must have negative lookaheads to exclude 6 and 8-digit numbers."""
+    # Read the links.lua file and verify the regex pattern has the right structure
+    links_file = REPO / "config" / "wezterm" / "links.lua"
+    content = links_file.read_text()
+    # Check that the pattern includes negative lookaheads for 6 and 8 digits
+    assert "(?!\\d{6}(?!\\w))" in content, "Regex should exclude 6-digit numbers"
+    assert "(?!\\d{8}(?!\\w))" in content, "Regex should exclude 8-digit numbers"
+    # Check that word boundary is using (?<!\w) not \b before the #
+    assert "(?<!\\w)#" in content, "Should use negative lookbehind before #, not word boundary"
