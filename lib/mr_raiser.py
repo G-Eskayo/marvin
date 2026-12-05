@@ -90,6 +90,11 @@ def _author_args() -> list[str]:
 
 
 def _commit_and_push(worktree_path: Path, ticket_ref: str) -> str:
+    # Delete owner decisions reply file before committing (defense-in-depth: should not be committed)
+    import owner_decisions
+    reply_file = Path(worktree_path) / owner_decisions.REPLY_FILE
+    reply_file.unlink(missing_ok=True)
+
     branch = _current_branch(worktree_path)
     subprocess.run(["git", "add", "-A"], cwd=worktree_path, check=True)
     _leave_out_generated(worktree_path, ticket_ref)
@@ -349,6 +354,16 @@ def _post_fit_check(ticket_ref: str, worktree_path, pr_url: str) -> None:
 _default_fit_check = _post_fit_check
 
 
+def _default_decisions_reply(ticket_ref: str, worktree_path: Path) -> dict | None:
+    """Read and consume the owner decisions reply file, if it exists."""
+    try:
+        import owner_decisions
+        return owner_decisions.consume_reply(ticket_ref, worktree_path)
+    except Exception as exc:  # noqa: BLE001
+        print(f"[mr_raiser] decisions reply consumed but skipped: {exc}", file=sys.stderr)
+        return None
+
+
 def raise_mr(
     ticket_ref: str,
     execution_result: dict,
@@ -360,6 +375,7 @@ def raise_mr(
     fit_check: Callable[[str, object, str], None] | None = None,
     open_draft_pr: Callable[..., str] | None = None,
     comment_draft_on_ticket: Callable[[str, str, list], None] | None = None,
+    decisions_reply: Callable[[str, object], dict | None] | None = None,
 ) -> dict:
     """Given sandbox_orchestration.execute_ticket's result, raise a PR only
     if verification passed. `test_results` and `dev_evidence` are
@@ -371,8 +387,15 @@ def raise_mr(
     disk before this call, since it's committed as part of the same
     `git add -A` this function makes. Returns
     {"raised", "pr_url", "reason"}."""
+    worktree_path = execution_result["worktree_path"]
+    reply_result = (decisions_reply or _default_decisions_reply)(ticket_ref, worktree_path)
+
     findings = review_blocked_findings(execution_result)
     if findings:
+        # Code review blocked the PR. If there's a reply, it was validation error or already posted.
+        # Don't raise a draft PR, just return the reply result if it was reply-only.
+        if reply_result and reply_result.get("posted"):
+            return {"raised": False, "pr_url": None, "reason": "Reply posted; code review findings left"}
         branch = _commit_and_push(execution_result["worktree_path"], ticket_ref)
         pr_url = (open_draft_pr or _default_open_draft_pr)(ticket_ref, branch, execution_result["final_comparison"],
                                                           findings, test_results, dev_evidence)
@@ -380,6 +403,9 @@ def raise_mr(
         return {"raised": True, "pr_url": pr_url, "draft": True,
                 "reason": execution_result.get("explanation") or REVIEW_BLOCKED}
     if not execution_result["passing"]:
+        # Verification failed. If there's a reply, it was posted; just return that.
+        if reply_result and reply_result.get("posted"):
+            return {"raised": False, "pr_url": None, "reason": "Reply posted only"}
         return {
             "raised": False,
             "pr_url": None,
@@ -390,7 +416,6 @@ def raise_mr(
     comment_on_ticket = comment_on_ticket or _default_comment_on_ticket
     notify = notify or _default_notify_mr_ready
 
-    worktree_path = execution_result["worktree_path"]
     branch = _commit_and_push(worktree_path, ticket_ref)
 
     pr_url = open_pr(ticket_ref, branch, execution_result["final_comparison"], test_results, dev_evidence)

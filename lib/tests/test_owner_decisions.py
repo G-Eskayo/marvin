@@ -4,6 +4,7 @@ import subprocess
 from datetime import datetime, timedelta, timezone
 
 import owner_decisions as od
+import supersession
 
 REPO = "G-Eskayo/marvin"
 T0 = datetime(2026, 10, 22, 5, 4, 28, tzinfo=timezone.utc)
@@ -625,3 +626,417 @@ def test_an_as_built_pr_files_no_follow_up_and_closes_an_open_one():
     finally:
         od._as_built = real
     assert gh.open_followups() == [] and r["closed"]
+
+
+# ── reply-file handoff (marvin#1481): consume_reply, validate_earlier_answers, already_posted ─────────────────────
+
+def test_already_posted_detects_addressed_marker_on_owner_account():
+    # An owner comment with the addressed marker counts as already posted
+    p = pr([decisions(), comment(f"Done.\n{od.ADDRESSED_MARKER}", T0 + timedelta(hours=1))])
+    assert od.already_posted(p)
+
+
+def test_already_posted_ignores_marker_from_non_owner():
+    # A non-owner account cannot post the addressed marker
+    p = pr([decisions(), comment(f"Done.\n{od.ADDRESSED_MARKER}", T0 + timedelta(hours=1), author="someone-else")])
+    assert not od.already_posted(p)
+
+
+def test_already_posted_returns_false_when_no_comments():
+    p = pr([])
+    assert not od.already_posted(p)
+
+
+def test_earlier_keys_extracts_checkpoint_paths():
+    # _earlier_keys extracts backtick-wrapped paths from earlier-answers section
+    section = """## Earlier answers to the same question
+
+- [x] `docs/adr/0042.md`:`10`
+- [ ] `CONTEXT.md`:`5`
+- [ ] `docs/plans/vitals.md`:`42`"""
+    keys = od._earlier_keys(section)
+    assert keys == {"`docs/adr/0042.md`", "`CONTEXT.md`", "`docs/plans/vitals.md`"}
+
+
+def test_earlier_keys_handles_empty_section():
+    # No lines with [x] or [ ] patterns returns empty set
+    section = """## Earlier answers to the same question
+
+No items listed."""
+    assert od._earlier_keys(section) == set()
+
+
+def test_earlier_keys_ignores_incomplete_lines():
+    # Lines that don't match the [x] or [ ] pattern are ignored
+    section = """## Earlier answers to the same question
+
+- this is not a checkbox
+- [incomplete
+- [ ] `docs/file.md`:`1`"""
+    assert od._earlier_keys(section) == {"`docs/file.md`"}
+
+
+def test_validate_earlier_answers_matches_pr_and_reply():
+    # When PR and reply have the same earlier-answers list, validation passes
+    section_heading = supersession.SECTION_HEADING
+    pr_body = f"""{section_heading}
+- [x] `docs/adr/0042.md`:10 some change
+- [ ] `CONTEXT.md`:5 another change
+
+## Something else"""
+    reply_body = f"""{section_heading}
+- [x] `docs/adr/0042.md`:10 some change
+- [ ] `CONTEXT.md`:5 another change
+
+My reply."""
+    is_valid, error = od.validate_earlier_answers(reply_body, pr_body)
+    assert is_valid and error is None
+
+
+def test_validate_earlier_answers_detects_mismatch():
+    # When lists differ, validation fails with an error message
+    section_heading = supersession.SECTION_HEADING
+    pr_body = f"""{section_heading}
+- [x] `docs/adr/0042.md`:10 some change
+- [ ] `CONTEXT.md`:5 another change
+
+## Something else"""
+    reply_body = f"""{section_heading}
+- [x] `docs/adr/0042.md`:10 some change
+
+My reply."""
+    is_valid, error = od.validate_earlier_answers(reply_body, pr_body)
+    assert not is_valid and error and "mismatch" in error.lower()
+
+
+def test_validate_earlier_answers_ok_when_pr_has_no_earlier_section():
+    # If PR has no earlier-answers section, any reply is valid (no section to match)
+    pr_body = "## Something else\n\nNo earlier section here."
+    section_heading = supersession.SECTION_HEADING
+    reply_body = f"""{section_heading}
+- [x] `docs/file.md`:1 some change
+
+My reply."""
+    is_valid, error = od.validate_earlier_answers(reply_body, pr_body)
+    assert is_valid and error is None
+
+
+def test_validate_earlier_answers_requires_match_when_pr_has_section():
+    # If PR has earlier-answers section, reply must have the same keys
+    section_heading = supersession.SECTION_HEADING
+    pr_body = f"""{section_heading}
+- [x] `docs/file.md`:1 some change
+
+## Something else"""
+    reply_body = "My reply without earlier answers section."
+    is_valid, error = od.validate_earlier_answers(reply_body, pr_body)
+    assert not is_valid  # Validation fails: PR has keys, reply doesn't
+
+
+def test_validate_earlier_answers_ok_when_neither_has_section():
+    # If neither PR nor reply has earlier-answers section, validation passes
+    pr_body = "## Something else\n\nNo earlier section."
+    reply_body = "My reply also without earlier answers section."
+    is_valid, error = od.validate_earlier_answers(reply_body, pr_body)
+    assert is_valid and error is None
+
+
+def test_consume_reply_returns_none_when_file_not_found(tmp_path):
+    # consume_reply gracefully returns None when reply file doesn't exist
+    result = od.consume_reply(f"{REPO}#577", tmp_path)
+    assert result is None
+
+
+def test_consume_reply_returns_none_when_file_is_empty(tmp_path):
+    # consume_reply returns None for empty reply file
+    reply_file = tmp_path / od.REPLY_FILE
+    reply_file.write_text("")
+    result = od.consume_reply(f"{REPO}#577", tmp_path)
+    assert result is None
+
+
+def test_consume_reply_returns_none_for_invalid_ticket_ref(tmp_path):
+    # consume_reply returns None when ticket_ref format is invalid (can't extract repo)
+    reply_file = tmp_path / od.REPLY_FILE
+    reply_file.write_text("my reply")
+    result = od.consume_reply("invalid#577", tmp_path)
+    assert result is None
+
+
+def test_consume_reply_validates_earlier_answers(tmp_path):
+    # consume_reply checks earlier-answers list matches PR body
+    reply_file = tmp_path / od.REPLY_FILE
+    section_heading = supersession.SECTION_HEADING
+    reply_body = f"""{section_heading}
+- [x] `docs/file.md`:1 amended
+
+Done."""
+    reply_file.write_text(reply_body)
+
+    class FakeGh:
+        def __call__(self, cmd, **kw):
+            args = cmd[1:]
+            if args[0:2] == ["pr", "view"]:
+                # PR body has different earlier-answers list
+                pr_body = f"""{section_heading}
+- [x] `docs/file.md`:1 amended
+- [x] `docs/adr/0042.md`:10 kept
+
+PR content."""
+                return subprocess.CompletedProcess(cmd, 0,
+                    json.dumps({"body": pr_body, "comments": [], "number": 577, "url": "https://example.com/pr", "repo": REPO}), "")
+            return subprocess.CompletedProcess(cmd, 1, "", "unexpected call")
+
+    result = od.consume_reply(f"{REPO}#577", tmp_path, run=FakeGh())
+    assert result and result.get("skipped") and "mismatch" in result.get("error", "").lower()
+    # File should not be deleted on validation failure
+    assert reply_file.exists()
+
+
+def test_consume_reply_skips_when_already_posted(tmp_path):
+    # consume_reply skips posting when marker is already on PR
+    reply_file = tmp_path / od.REPLY_FILE
+    reply_file.write_text("My reply.")
+
+    class FakeGh:
+        def __call__(self, cmd, **kw):
+            args = cmd[1:]
+            if args[0:2] == ["pr", "view"]:
+                # PR already has the addressed marker
+                pr_body = f"Earlier stuff.\n{od.ADDRESSED_MARKER}"
+                comments = [{"author": {"login": "G-Eskayo"}, "body": f"Existing.\n{od.ADDRESSED_MARKER}"}]
+                return subprocess.CompletedProcess(cmd, 0,
+                    json.dumps({"body": pr_body, "comments": comments, "number": 577, "url": "https://example.com/pr", "repo": REPO}), "")
+            return subprocess.CompletedProcess(cmd, 1, "", "unexpected call")
+
+    result = od.consume_reply(f"{REPO}#577", tmp_path, run=FakeGh())
+    assert result and result.get("already_posted") and result.get("skipped")
+    assert reply_file.exists()  # Not deleted
+
+
+def test_consume_reply_posts_reply_and_deletes_file(tmp_path):
+    # consume_reply successfully posts reply, adds marker, and deletes file
+    reply_file = tmp_path / od.REPLY_FILE
+    reply_body = "Done. Screenshots retaken."
+    reply_file.write_text(reply_body)
+
+    class FakeGh:
+        def __init__(self):
+            self.calls = []
+
+        def __call__(self, cmd, **kw):
+            args = cmd[1:]
+            self.calls.append(args[0:3])
+            if args[0:2] == ["pr", "view"]:
+                return subprocess.CompletedProcess(cmd, 0,
+                    json.dumps({"body": "PR body", "comments": [], "number": 577, "url": "https://github.com/G-Eskayo/marvin/pull/577"}), "")
+            elif args[0:3] == ["pr", "comment", "577"]:
+                return subprocess.CompletedProcess(cmd, 0, "", "")
+            return subprocess.CompletedProcess(cmd, 1, "", "unexpected call")
+
+    gh = FakeGh()
+    result = od.consume_reply(f"{REPO}#577", tmp_path, run=gh)
+    assert result["posted"] and result["pr_number"] == 577
+    assert not reply_file.exists()  # File deleted after posting
+
+
+def test_consume_reply_skips_on_gh_pr_view_failure(tmp_path):
+    # consume_reply returns None when gh pr view fails
+    reply_file = tmp_path / od.REPLY_FILE
+    reply_file.write_text("my reply")
+
+    class FailingGh:
+        def __call__(self, cmd, **kw):
+            return subprocess.CompletedProcess(cmd, 1, "", "error reading PR")
+
+    result = od.consume_reply(f"{REPO}#577", tmp_path, run=FailingGh())
+    assert result is None  # Returns None on gh failure
+    assert reply_file.exists()  # File not deleted on failure
+
+
+def test_consume_reply_skips_on_gh_pr_comment_failure(tmp_path):
+    # consume_reply skips and doesn't delete file when posting fails
+    reply_file = tmp_path / od.REPLY_FILE
+    reply_body = "my reply"
+    reply_file.write_text(reply_body)
+
+    class PartialFailGh:
+        def __call__(self, cmd, **kw):
+            args = cmd[1:]
+            if args[0:2] == ["pr", "view"]:
+                return subprocess.CompletedProcess(cmd, 0,
+                    json.dumps({"body": "PR body", "comments": [], "number": 577, "url": "https://github.com/G-Eskayo/marvin/pull/577"}), "")
+            elif args[0:3] == ["pr", "comment", "577"]:
+                return subprocess.CompletedProcess(cmd, 1, "", "GitHub error")
+            return subprocess.CompletedProcess(cmd, 1, "", "unexpected call")
+
+    result = od.consume_reply(f"{REPO}#577", tmp_path, run=PartialFailGh())
+    assert result["skipped"] and "Could not post reply" in result["error"]
+    assert reply_file.exists()  # File not deleted on post failure
+
+
+def test_consume_reply_handles_malformed_json_from_gh(tmp_path):
+    # consume_reply gracefully handles malformed JSON from gh
+    reply_file = tmp_path / od.REPLY_FILE
+    reply_file.write_text("my reply")
+
+    class BadJsonGh:
+        def __call__(self, cmd, **kw):
+            return subprocess.CompletedProcess(cmd, 0, "{bad json", "")
+
+    result = od.consume_reply(f"{REPO}#577", tmp_path, run=BadJsonGh())
+    assert result["skipped"]
+    assert reply_file.exists()
+
+
+def test_consume_reply_handles_read_errors(tmp_path):
+    # consume_reply handles file read errors
+    reply_file = tmp_path / od.REPLY_FILE
+    reply_file.write_text("content")
+    reply_file.chmod(0o000)  # Make unreadable
+    try:
+        result = od.consume_reply(f"{REPO}#577", tmp_path)
+        assert result is None
+    finally:
+        reply_file.chmod(0o644)  # Restore for cleanup
+
+
+# ── marvin#1481: reply-file handoff fixes ────────────────────────────────────────────────────────────────
+
+def test_consume_reply_resolves_pr_from_followup_marker(tmp_path):
+    # Bug fix: consume_reply resolves PR from follow-up ticket marker, not from ticket_ref number
+    reply_file = tmp_path / od.REPLY_FILE
+    reply_file.write_text("My reply.")
+
+    class FollowupAwareGh:
+        def __init__(self):
+            self.calls = []
+
+        def __call__(self, cmd, **kw):
+            args = cmd[1:]
+            self.calls.append(args[0:3])
+            if args[0:2] == ["issue", "view"]:
+                # Follow-up ticket 901 contains marker pointing to PR 577
+                follow_up_body = od.followup_title(577) + "\n" + \
+                    f"<!-- marvin:owner-decisions pr=577 comment=1001 since={iso(T0)} question=no -->"
+                return subprocess.CompletedProcess(cmd, 0, json.dumps({"body": follow_up_body}), "")
+            elif args[0:2] == ["pr", "view"]:
+                # This is called with PR 577, not 901
+                return subprocess.CompletedProcess(cmd, 0,
+                    json.dumps({"body": "PR body", "comments": [], "number": 577, "url": "https://example.com/pr/577"}), "")
+            elif args[0:3] == ["pr", "comment", "577"]:
+                return subprocess.CompletedProcess(cmd, 0, "", "")
+            return subprocess.CompletedProcess(cmd, 1, "", "unexpected call")
+
+    gh = FollowupAwareGh()
+    # Pass follow-up ticket 901, should resolve to PR 577
+    result = od.consume_reply(f"{REPO}#901", tmp_path, run=gh)
+    assert result["posted"] and result["pr_number"] == 577
+    # Verify it called pr view with 577, not 901
+    assert any(args[0:3] == ["pr", "view", "577"] for args in gh.calls)
+
+
+def test_consume_reply_appends_addressed_marker(tmp_path):
+    # Bug fix: pipeline appends ADDRESSED_MARKER when posting reply
+    reply_file = tmp_path / od.REPLY_FILE
+    original_reply = "Done."
+    reply_file.write_text(original_reply)
+
+    class CapturingGh:
+        def __init__(self):
+            self.posted_body = None
+
+        def __call__(self, cmd, **kw):
+            args = cmd[1:]
+            if args[0:2] == ["issue", "view"]:
+                return subprocess.CompletedProcess(cmd, 1, "", "")  # Not a follow-up
+            elif args[0:2] == ["pr", "view"]:
+                return subprocess.CompletedProcess(cmd, 0,
+                    json.dumps({"body": "PR body", "comments": [], "number": 577, "url": "https://example.com/pr"}), "")
+            elif args[0:3] == ["pr", "comment", "577"]:
+                # Capture the body being posted
+                body_idx = args.index("--body") if "--body" in args else -1
+                if body_idx >= 0:
+                    self.posted_body = args[body_idx + 1]
+                return subprocess.CompletedProcess(cmd, 0, "", "")
+            return subprocess.CompletedProcess(cmd, 1, "", "unexpected call")
+
+    gh = CapturingGh()
+    result = od.consume_reply(f"{REPO}#577", tmp_path, run=gh)
+    assert result["posted"]
+    # Verify the posted body includes the marker
+    assert od.ADDRESSED_MARKER in gh.posted_body
+    assert original_reply in gh.posted_body
+
+
+def test_consume_reply_deletes_file_on_all_paths(tmp_path):
+    # Bug fix: reply file deleted on validation error, already_posted, and gh failures
+    reply_file = tmp_path / od.REPLY_FILE
+
+    # Test 1: validation failure
+    reply_file.write_text("My reply")
+    class FailValidation:
+        def __call__(self, cmd, **kw):
+            args = cmd[1:]
+            if args[0:2] == ["issue", "view"]:
+                return subprocess.CompletedProcess(cmd, 1, "", "")
+            elif args[0:2] == ["pr", "view"]:
+                # PR body has earlier-answers section
+                return subprocess.CompletedProcess(cmd, 0,
+                    json.dumps({"body": "## Earlier answers\n- [x] `file.md`", "comments": [], "number": 577, "url": "x"}), "")
+            return subprocess.CompletedProcess(cmd, 1, "", "unexpected call")
+
+    od.consume_reply(f"{REPO}#577", tmp_path, run=FailValidation())
+    assert not reply_file.exists(), "File should be deleted on validation failure"
+
+    # Test 2: already_posted
+    reply_file.write_text("My reply")
+    class AlreadyPosted:
+        def __call__(self, cmd, **kw):
+            args = cmd[1:]
+            if args[0:2] == ["issue", "view"]:
+                return subprocess.CompletedProcess(cmd, 1, "", "")
+            elif args[0:2] == ["pr", "view"]:
+                comments = [{"author": {"login": "G-Eskayo"}, "body": f"Old reply\n{od.ADDRESSED_MARKER}", "createdAt": iso(T0 + timedelta(hours=1))}]
+                return subprocess.CompletedProcess(cmd, 0,
+                    json.dumps({"body": "PR body", "comments": comments, "number": 577, "url": "x"}), "")
+            return subprocess.CompletedProcess(cmd, 1, "", "unexpected call")
+
+    od.consume_reply(f"{REPO}#577", tmp_path, run=AlreadyPosted())
+    assert not reply_file.exists(), "File should be deleted when already posted"
+
+    # Test 3: gh failure
+    reply_file.write_text("My reply")
+    class GhFailure:
+        def __call__(self, cmd, **kw):
+            args = cmd[1:]
+            if args[0:2] == ["issue", "view"]:
+                return subprocess.CompletedProcess(cmd, 1, "", "")
+            elif args[0:2] == ["pr", "view"]:
+                return subprocess.CompletedProcess(cmd, 0,
+                    json.dumps({"body": "PR body", "comments": [], "number": 577, "url": "x"}), "")
+            elif args[0:3] == ["pr", "comment", "577"]:
+                return subprocess.CompletedProcess(cmd, 1, "", "GitHub error")
+            return subprocess.CompletedProcess(cmd, 1, "", "unexpected call")
+
+    od.consume_reply(f"{REPO}#577", tmp_path, run=GhFailure())
+    assert not reply_file.exists(), "File should be deleted on gh failure"
+
+
+def test_already_posted_uses_since_to_filter_stale_markers(tmp_path):
+    # Bug fix: already_posted checks marker is after the given timestamp (stale-marker test)
+    since = iso(T0)
+    old_marker = comment(f"Old.\n{od.ADDRESSED_MARKER}", T0 - timedelta(hours=1))
+    fresh_marker = comment(f"Fresh.\n{od.ADDRESSED_MARKER}", T0 + timedelta(hours=1))
+
+    # Old marker is before since: should not count as posted
+    p = pr([decisions(), old_marker])
+    assert not od.already_posted(p, REPO, since=since)
+
+    # Fresh marker is after since: should count as posted
+    p = pr([decisions(), fresh_marker])
+    assert od.already_posted(p, REPO, since=since)
+
+    # Both present: fresh one counts
+    p = pr([decisions(), old_marker, fresh_marker])
+    assert od.already_posted(p, REPO, since=since)

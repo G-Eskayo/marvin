@@ -65,8 +65,9 @@ A PR whose latest *Decisions from the owner* comment has no commit after it, no 
 `<!-- marvin:decisions-addressed -->`, and no completed follow-up ticket, is **waiting on MARVIN**, never on the owner.
 After 4 hours (`MARVIN_DECISIONS_GRACE_HOURS`) the hourly ticket scan files one follow-up ticket *Act on owner decisions
 on PR #N* (`ready-for-agent`, `owner-decisions`), flagged when the notes ask a question, and closes it once the PR is
-addressed or closes. It shows at the top of the dashboard's ranked attention list. Whoever acts replies on the PR with
-the marker. Code: `lib/owner_decisions.py`.
+addressed or closes. It shows at the top of the dashboard's ranked attention list. Whoever acts writes the reply to
+`.marvin-decisions-reply.md` at the worktree root (never commits it); the pipeline posts it with the marker once the
+build finishes. Code: `lib/owner_decisions.py`.
 
 ## Merge-time and merged-PR re-checks (marvin#1261)
 

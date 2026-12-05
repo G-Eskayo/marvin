@@ -16,6 +16,10 @@ follow-up ticket "Act on owner decisions on PR #N" (ready-for-agent, label owner
 dispatch machinery acts on it. The follow-up is closed again when the PR is addressed or closes. The dashboard's
 ranked attention list (needs_you.js) shows the open follow-ups at the top from the issue list it already caches.
 
+**Reply-file handoff (marvin#1481):** agents write their reply to `.marvin-decisions-reply.md` at the worktree root
+(never commit it). The pipeline's settle step reads this file, validates its earlier-answers list against the PR body,
+and posts it with the addressed marker. This lets read-only agents reply without gh write access.
+
 Triggers over polling: there is no new loop. "Nothing happened for N hours" needs a clock, and the hourly scan is
 already that clock; the dashboard reacts to the follow-up ticket through its existing change watch.
 
@@ -49,6 +53,7 @@ HEADING = "### Decisions from the owner"
 ADDRESSED_MARKER = "<!-- marvin:decisions-addressed -->"
 FOLLOWUP_LABEL = "owner-decisions"
 DEFAULT_GRACE_HOURS = 4.0
+REPLY_FILE = ".marvin-decisions-reply.md"
 COMMENTS_PER_PR = 30
 COMMITS_PER_PR = 20
 MAX_PAGES = 5
@@ -334,6 +339,143 @@ def _completed_comments(followups) -> set[int]:
     return out
 
 
+def _earlier_keys(section_text: str) -> set[str]:
+    """Extract the checkpoint keys from an earlier-answers section (the ``` markers).
+    Returns a set of backtick-wrapped paths like {'`path/file.md`:`line`', ...}."""
+    keys = set()
+    for line in section_text.splitlines():
+        m = re.match(r"^\s*-\s*\[\s*[x\s]\s*\]\s*`([^`]+)`", line)
+        if m:
+            keys.add(f"`{m.group(1)}`")
+    return keys
+
+
+def validate_earlier_answers(reply_body: str, pr_body: str) -> tuple[bool, str | None]:
+    """Check whether reply's earlier-answers list matches the PR's earlier-answers list.
+    Returns (is_valid, error_message)."""
+    import supersession
+    section_heading = supersession.SECTION_HEADING
+    pr_section_start = pr_body.find(f"{section_heading}\n")
+    if pr_section_start == -1:
+        return True, None
+    pr_section_start += len(section_heading) + 1
+    next_heading = pr_body.find("\n##", pr_section_start)
+    if next_heading == -1:
+        pr_section_text = pr_body[pr_section_start:]
+    else:
+        pr_section_text = pr_body[pr_section_start:next_heading]
+    pr_keys = _earlier_keys(pr_section_text)
+    reply_section_start = reply_body.find(f"{section_heading}\n")
+    if reply_section_start == -1:
+        reply_keys = set()
+    else:
+        reply_section_start += len(section_heading) + 1
+        reply_next = reply_body.find("\n##", reply_section_start)
+        if reply_next == -1:
+            reply_section_text = reply_body[reply_section_start:]
+        else:
+            reply_section_text = reply_body[reply_section_start:reply_next]
+        reply_keys = _earlier_keys(reply_section_text)
+    if pr_keys != reply_keys:
+        return False, f"Earlier-answers list mismatch: PR has {sorted(pr_keys)}, reply has {sorted(reply_keys)}"
+    return True, None
+
+
+def already_posted(pr: dict, repo: str = "", since: str | None = None) -> bool:
+    """Whether this PR has had the addressed marker posted by the owner since the given timestamp.
+    If since is provided, only markers after that time count (stale-marker check for new Decisions).
+    If not provided, checks for any marker from the owner."""
+    owner = (repo or pr.get("repo") or "").split("/")[0].lower()
+    if not owner:
+        return False
+    since_ts = _ts(since) if since else None
+    for c in pr.get("comments") or []:
+        if not (_login(c) == owner and ADDRESSED_MARKER in (c.get("body") or "")):
+            continue
+        c_ts = _ts(c.get("createdAt"))
+        if c_ts is None:
+            continue
+        if since_ts is None or c_ts > since_ts:
+            return True
+    return False
+
+
+def consume_reply(ticket_ref: str, worktree_path: Path, run=subprocess.run) -> dict | None:
+    """Read and consume the reply file: check validity, post it, delete it.
+    Returns None if the file doesn't exist, validation fails, or gh fails; dict with posted info if successful.
+    The worktree_path is the directory where REPLY_FILE lives. ticket_ref may be a follow-up ticket or a PR reference."""
+    reply_path = Path(worktree_path) / REPLY_FILE
+    if not reply_path.exists():
+        return None
+    try:
+        reply_body = reply_path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return None
+    if not reply_body.strip():
+        return None
+
+    repo = ticket_ref.rsplit("#", 1)[0] if "/" in ticket_ref and "#" in ticket_ref else None
+    if not repo:
+        return None
+
+    ticket_number = ticket_ref.rsplit("#", 1)[1]
+    pr_number = None
+    marker = None
+
+    try:
+        # First, check if this is a follow-up ticket (try to extract PR from marker)
+        result = run(
+            ["gh", "issue", "view", ticket_number, "--repo", repo, "--json", "body"],
+            capture_output=True, text=True, timeout=30, check=False
+        )
+        if result.returncode == 0:
+            try:
+                issue_data = json.loads(result.stdout)
+                issue_body = issue_data.get("body", "")
+                marker = followup_marker(issue_body)
+                if marker:
+                    pr_number = marker.get("pr")
+            except (json.JSONDecodeError, ValueError):
+                pass
+
+        # If not found in marker, assume ticket_ref is already a PR reference
+        if not pr_number:
+            pr_number = ticket_number
+
+        pr_number_str = str(pr_number)
+        result = run(
+            ["gh", "pr", "view", pr_number_str, "--repo", repo, "--json", "body,comments,number,url"],
+            capture_output=True, text=True, timeout=30, check=False
+        )
+        if result.returncode != 0:
+            return None
+        pr_data = json.loads(result.stdout)
+        pr_body = pr_data.get("body", "")
+        is_valid, error = validate_earlier_answers(reply_body, pr_body)
+        if not is_valid:
+            reply_path.unlink(missing_ok=True)
+            return {"error": error, "skipped": True}
+        if already_posted(pr_data, repo, since=marker.get("since") if marker else None):
+            reply_path.unlink(missing_ok=True)
+            return {"already_posted": True, "skipped": True}
+
+        # Append marker to reply before posting
+        reply_with_marker = reply_body.rstrip() + f"\n\n{ADDRESSED_MARKER}"
+
+        result = run(
+            ["gh", "pr", "comment", pr_number_str, "--repo", repo, "--body", reply_with_marker],
+            capture_output=True, text=True, timeout=30, check=False
+        )
+        if result.returncode == 0:
+            reply_path.unlink(missing_ok=True)
+            return {"posted": True, "pr_number": pr_data.get("number"), "url": pr_data.get("url")}
+        reply_path.unlink(missing_ok=True)
+        return {"error": f"Could not post reply: {result.stderr[:200]}", "skipped": True}
+    except (json.JSONDecodeError, KeyError, ValueError) as e:
+        reply_path.unlink(missing_ok=True)
+        return {"error": str(e), "skipped": True}
+
+
 def statuses(fetched: dict, now: datetime, grace: float) -> list[dict]:
     done = _completed_comments(fetched.get("followups"))
     return [s for s in (pr_status(p, now, grace, done) for p in fetched.get("prs") or []) if s]
@@ -370,16 +512,17 @@ ago. {state} {ask}Record: {s['comment_url']}
 {quoted}
 
 Read the whole Decisions comment and the PR. Carry out the chosen options on the PR's branch (`{s['branch']}`) where you
-can; if the work belongs in a new PR, link PR #{s['number']} from it. Answer every question the owner asked in a PR
-comment that contains `{ADDRESSED_MARKER}`. The reply says what changed (with the commit), and whether the screenshots
-were retaken and pinned to that commit, or why not (for example "the look didn't change, so the images stand"). If the
-answer needs the owner to choose again, give him a Decisions section (docs/agents/decisions-format.md), never a question
-in prose.
+can; if the work belongs in a new PR, link PR #{s['number']} from it. Answer every question the owner asked by writing
+your reply to `{REPLY_FILE}` at the worktree root; never commit it. The pipeline reads it, checks it, and posts it
+(with `{ADDRESSED_MARKER}`) once your build finishes. The reply says what changed (with the commit), and whether the
+screenshots were retaken and pinned to that commit, or why not (for example "the look didn't change, so the images
+stand"). If the answer needs the owner to choose again, give him a Decisions section (docs/agents/decisions-format.md),
+never a question in prose.
 
 {s.get("earlier_section") or ""}{"" if not s.get("earlier_section") else chr(10)}## Acceptance criteria
 
 - [ ] Every chosen option is carried out or, if it can't be, the reply says why.{earlier_ac}
-- [ ] Every owner question is answered in a reply on PR #{s['number']} carrying the addressed marker.
+- [ ] Every owner question is answered in `{REPLY_FILE}` with the addressed marker at the worktree root (never committed).
 - [ ] The reply says what changed and whether the screenshots were retaken and pinned to the new commit, or why not.
 
 ## How we'll try to break it
