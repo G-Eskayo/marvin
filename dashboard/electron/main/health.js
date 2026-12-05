@@ -43,14 +43,14 @@ const EMPTY_STATUS = { generated_at: null, overall: 'grey', coverage: null, anom
 // Through stamped.js (marvin#1223): `copy` says which Mac made this snapshot and how old it is.
 export function readHealthStatus(statusPath = HEALTH_STATUS_PATH) {
   const c = readStamped(statusPath, { defaultToleranceS: 20 * 60 })
-  if (c.missing) return EMPTY_STATUS
+  if (c.missing) return { ...EMPTY_STATUS, copy: copyMeta(c) }
   return { ...c.value, copy: copyMeta(c) }
 }
 // The standby's read (marvin#1223): past its tolerance on a Mac that isn't the producer, the producer's live copy
 // (peer_copy.js); `copy.from` says which one this is.
 export async function readHealthStatusFresh(peers, statusPath = HEALTH_STATUS_PATH) {
   const c = await peers.read('health-status', statusPath, { defaultToleranceS: 20 * 60 })
-  if (c.missing) return EMPTY_STATUS
+  if (c.missing) return { ...EMPTY_STATUS, copy: { ...copyMeta(c), from: c.from, producerUnreachable: !!c.producerUnreachable } }
   return { ...c.value, copy: { ...copyMeta(c), from: c.from, producerUnreachable: !!c.producerUnreachable } }
 }
 

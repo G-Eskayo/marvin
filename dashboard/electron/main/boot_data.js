@@ -21,6 +21,13 @@ const up = (s) => String(s ?? '').toUpperCase()
 const HEALTH = { tab: 'health' }
 const onCheck = (c) => (c?.id ? { tab: 'health', check: c.id } : HEALTH)
 
+// Format age in minutes for boot data verdicts (minutes under 60, hours above, null-safe).
+export function ageLabel(ageMin) {
+  if (ageMin == null || !Number.isFinite(ageMin) || ageMin < 0) return null
+  if (ageMin < 60) return `${Math.floor(ageMin)} min`
+  return `${Math.floor(ageMin / 60)} h`
+}
+
 export function homeMemoryDir() {
   const home = homedir()
   const slug = home.replace(/\//g, '-')
@@ -143,7 +150,11 @@ function verdictOf(health, counts, ageMin, freshInstall) {
   const parts = [counts.red && `${counts.red} CRITICAL`, counts.yellow && `${counts.yellow} WARNING${counts.yellow > 1 ? 'S' : ''}`].filter(Boolean)
   if (parts.length) return { nominal: false, tone: 'issues', text: parts.join(' · ') + ' · OPEN HEALTH' }
   const fresh = ageMin !== null && ageMin <= STALE_MINUTES
-  if (health.overall !== 'green' || !fresh) return { nominal: false, tone: 'unknown', text: (fresh ? 'HEALTH UNCONFIRMED' : 'HEALTH STALE') + ' · OPEN HEALTH' }
+  if (health.overall !== 'green' || !fresh) {
+    const ageText = ageLabel(ageMin)
+    const statusText = fresh ? 'HEALTH UNCONFIRMED' : 'HEALTH STALE'
+    return { nominal: false, tone: 'unknown', text: statusText + (ageText ? ` · ${ageText} old` : '') + ' · OPEN HEALTH' }
+  }
   return { nominal: true, tone: 'nominal', text: 'ALL SYSTEMS NOMINAL' }
 }
 
@@ -162,6 +173,7 @@ export function buildBootData(opts = {}) {
   const peers = selfId ? Object.keys(registry || {}).filter((id) => id !== selfId) : []
   const freshInstall = health === null && selfId !== null && peers.length === 0
 
+  const ageTag = ageLabel(ageMin)
   const lines = [
     { chip: 'LOCK', level: 'lock', text: 'ORIGIN · MARVIN' },
     syncLine(checks, freshInstall),
@@ -170,8 +182,11 @@ export function buildBootData(opts = {}) {
     handoffLine(p.handoffsDir),
     testLine(checks, freshInstall)
   ]
-  if (health && (ageMin === null || ageMin > STALE_MINUTES)) {
-    lines.push({ chip: 'STALE', level: 'yellow', text: ageMin === null ? 'HEALTH SNAPSHOT UNDATED' : `HEALTH SNAPSHOT ${ageMin} MIN OLD`, target: HEALTH })
+  if (health) {
+    const stale = ageMin === null || ageMin > STALE_MINUTES
+    const level = stale ? 'yellow' : 'green'
+    const text = `AGE · ${ageTag ?? 'UNDATED'}`
+    lines.push({ chip: stale ? 'STALE' : 'AGE', level, text, target: stale ? HEALTH : null })
   }
   return {
     generatedAt: now.toISOString(),

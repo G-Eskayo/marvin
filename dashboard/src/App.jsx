@@ -16,6 +16,7 @@ import WorkshopTab, { useWorkshopNow } from '@components/WorkshopTab.jsx'
 import { visibleTabs } from './lib/tabs.js'
 import { ScrollArea, useScrollArea } from '@components/ScrollPlaces.jsx'
 import { reviewDotStatus } from './lib/pr_fetch_status.js'
+import { verdictAge } from './lib/vitals_verdict.js'
 
 
 const DOT_COLOR = {
@@ -60,7 +61,7 @@ export default function App() {
     if (m) openItem(m[1], m[2], 'pr')
   }
   const [reviewStatus, setReviewStatus] = useState(null)
-  const [healthOverall, setHealthOverall] = useState(null)
+  const [healthStatus, setHealthStatus] = useState({ overall: null, copy: null })
   const [support, setSupport] = useState({ role: null, badge: 0 })
   // Workshop ▸ Now (#862): read on triggers, here so the tab's count shows from any tab.
   const workshop = useWorkshopNow()
@@ -117,7 +118,7 @@ export default function App() {
       window.api.health
         .status()
         .then((result) => {
-          if (!cancelled) setHealthOverall(result.overall)
+          if (!cancelled) setHealthStatus({ overall: result.overall, copy: result.copy })
         })
         .catch(() => {})
     }
@@ -137,9 +138,27 @@ export default function App() {
         <nav className="flex flex-wrap gap-1">
           {visibleTabs(support.role).map((tab) => {
             const { dot: mrDot, note: mrNote } = tab.id === 'mr-review' && reviewStatus ? reviewDotStatus(reviewStatus) : { dot: null, note: null }
-            const dot = tab.id === 'mr-review' ? mrDot : tab.id === 'health' ? healthOverall : null
+            let healthDot = null, healthTitle = null
+            if (tab.id === 'health' && healthStatus.overall) {
+              const { stale, ago, old } = verdictAge(healthStatus.copy)
+              healthDot = stale && healthStatus.overall === 'green' ? 'yellow' : healthStatus.overall
+              if (stale) {
+                if (healthStatus.overall === 'red' || healthStatus.overall === 'yellow') {
+                  // Preserve severity for red/yellow, append stale message with age
+                  healthTitle = healthStatus.overall === 'red' ? 'Something is broken' : 'Degraded'
+                  healthTitle += ` · ${old ?? 'stale'} · sweep hasn't run`
+                } else {
+                  // Stale and green: generic stale message without severity
+                  healthTitle = `verdict is ${old ?? 'stale'} · sweep hasn't run`
+                }
+              } else {
+                healthTitle = `Overall: ${healthStatus.overall}`
+                if (ago) healthTitle += ` · ${ago}`
+              }
+            }
+            const dot = tab.id === 'mr-review' ? mrDot : tab.id === 'health' ? healthDot : null
             const dotColorMap = tab.id === 'health' ? HEALTH_DOT_COLOR : DOT_COLOR
-            const title = tab.id === 'mr-review' && dot ? (mrDot === 'grey' ? mrNote : `${STATUS_LABEL[dot]}${mrNote ? ` — ${mrNote}` : ''}`) : tab.id === 'health' && dot ? `Overall: ${dot}` : undefined
+            const title = tab.id === 'mr-review' && dot ? (mrDot === 'grey' ? mrNote : `${STATUS_LABEL[dot]}${mrNote ? ` — ${mrNote}` : ''}`) : healthTitle
             return (
               <button
                 key={tab.id}
