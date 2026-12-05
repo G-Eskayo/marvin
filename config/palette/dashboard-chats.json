@@ -1,0 +1,38 @@
+{
+  "name": "dashboard-chats (Sessions panel state marks, marvin#1065)",
+  "levels": {
+    "text": 4.5
+  },
+  "pairs": [
+    {
+      "what": "working state: sky blue",
+      "fg": "#6b9ff7",
+      "bg": "#0f172a",
+      "level": "text"
+    },
+    {
+      "what": "waiting state: amber with pulse",
+      "fg": "#ffb84d",
+      "bg": "#0f172a",
+      "level": "text"
+    },
+    {
+      "what": "your turn state: light neutral",
+      "fg": "#e5e7eb",
+      "bg": "#0f172a",
+      "level": "text"
+    },
+    {
+      "what": "done state: emerald",
+      "fg": "#10b981",
+      "bg": "#0f172a",
+      "level": "text"
+    },
+    {
+      "what": "unknown state: neutral grey",
+      "fg": "#9ca3af",
+      "bg": "#0f172a",
+      "level": "text"
+    }
+  ]
+}

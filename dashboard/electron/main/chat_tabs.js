@@ -146,3 +146,29 @@ export function createChatSender({ isMainWindow, readChats, run = execFile } = {
     })
   }
 }
+
+// Focusing on a chat (marvin#1065): any window may ask (focus carries no permission risk unlike send), only for a chat
+// on this Mac the list says can take it. The id goes over stdin, never on a command line. No main-window gate —
+// other windows (like a "show" window in #1066) can call this too.
+const MARVIN_SESSION = path.join(homedir(), '.agents', 'lib', 'marvin_session.py')
+
+export function createChatFocuser({ readChats, run = execFile } = {}) {
+  return async function focusChat(request) {
+    const id = request && typeof request.id === 'string' ? request.id : null
+    if (!id || !/^[0-9a-f]{16}$/.test(id)) return { ok: false, why: 'chat id must be a 16-character hex string' }
+    const { macs } = await readChats()
+    const chat = macs.filter((m) => m.here).flatMap((m) => m.chats).find((c) => c.id === id)
+    if (!chat) return { ok: false, why: 'that chat isn\'t open on this Mac' }
+    if (!chat.canFocus) return { ok: false, why: 'that chat can\'t be focused right now' }
+    return new Promise((resolve) => {
+      const child = run(PY, [MARVIN_SESSION, 'focus'], { timeout: 10000, maxBuffer: MAX_BYTES }, (err, stdout) => {
+        try {
+          resolve(JSON.parse(String(stdout).trim().split('\n').pop()))
+        } catch {
+          resolve({ ok: false, why: String(err?.message || 'the focuser gave no answer').slice(0, 200) })
+        }
+      })
+      child?.stdin?.end(JSON.stringify({ id }))
+    })
+  }
+}

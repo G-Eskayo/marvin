@@ -409,3 +409,74 @@ def test_the_main_answer_says_it_focused_an_existing_chat(ticket_dir, monkeypatc
     assert ms.main(["open", "--ticket", "1063"]) == 0
     out = json.loads(capsys.readouterr().out)
     assert out["ok"] and out["focused"] is True and out["pane"] == 16
+
+
+# ── focus_by_id: focus a chat by its opaque id (marvin#1065) ───────────────────
+
+def test_focus_by_id_finds_a_known_chat_and_focuses_it():
+    focused = []
+    def mock_focus(c):
+        focused.append(c["id"])
+
+    chat = _chat(id="1234567890abcdef")
+    out = ms.focus_by_id("1234567890abcdef", chats=lambda: [chat], focus=mock_focus)
+    assert out == {"ok": True} and focused == ["1234567890abcdef"]
+
+
+def test_focus_by_id_returns_ok_false_for_unknown_id():
+    out = ms.focus_by_id("0000000000000000", chats=lambda: [_chat(id="1234567890abcdef")])
+    assert out["ok"] is False and "isn't open" in out["why"]
+
+
+def test_focus_by_id_handles_wezterm_error():
+    def fail_focus(c):
+        raise ms.wezterm_cli.WeztermError("no such pane")
+
+    out = ms.focus_by_id("1234567890abcdef", chats=lambda: [_chat(id="1234567890abcdef")], focus=fail_focus)
+    assert out["ok"] is False and "WezTerm refused" in out["why"]
+
+
+def test_focus_by_id_validates_id_format():
+    for bad_id in ["not-16-hex", "123456789abcdef", "1234567890abcdefg", "123456789abcdef ", "1234567890ABCDEF"]:
+        out = ms.focus_by_id(bad_id)
+        assert out["ok"] is False and "16-character hex" in out["why"]
+
+
+def test_focus_by_id_uses_live_chats_on_this_mac():
+    chats_returned = []
+    def track_chats():
+        chats_returned.append(1)
+        return []
+
+    out = ms.focus_by_id("1234567890abcdef", chats=track_chats)
+    assert chats_returned == [1] and out["ok"] is False and "isn't open" in out["why"]
+
+
+def test_focus_by_id_malformed_chats_list_returns_error(monkeypatch):
+    def bad_chats():
+        raise ValueError("corrupted")
+
+    out = ms.focus_by_id("1234567890abcdef", chats=bad_chats)
+    assert out["ok"] is False and "couldn't read" in out["why"]
+
+
+def test_focus_command_reads_json_from_stdin(capsys, monkeypatch):
+    monkeypatch.setattr(ms, "focus_by_id", lambda cid: {"ok": True})
+    monkeypatch.setattr("sys.stdin", __import__("io").StringIO('{"id": "1234567890abcdef"}'))
+    assert ms.main(["focus"]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["ok"] is True
+
+
+def test_focus_command_refuses_bad_json(capsys):
+    import io
+    import sys as sys_module
+    old_stdin = sys_module.stdin
+    try:
+        sys_module.stdin = io.StringIO('{"bad json')
+        result = ms.main(["focus"])
+        assert result == 1
+        out = json.loads(capsys.readouterr().out)
+        assert out["ok"] is False
+    finally:
+        sys_module.stdin = old_stdin

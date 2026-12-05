@@ -269,6 +269,30 @@ def focus_chat(chat: dict, raise_app: Callable[[int], None] = _raise_gui) -> Non
             pass
 
 
+def focus_by_id(cid: str, chats: Callable[[], list[dict]] | None = None, focus: Callable[[dict], None] | None = None) -> dict:
+    """Find a chat by its opaque id and focus it. Returns {"ok": True} or {"ok": False, "why": reason}."""
+    def result(ok: bool, why: str | None = None) -> dict:
+        return {"ok": ok, **({"why": why} if why else {})}
+
+    if not isinstance(cid, str) or len(cid) != 16 or not all(c in "0123456789abcdef" for c in cid):
+        return result(False, "id must be a 16-character hex string")
+
+    try:
+        live = (chats or _live_chats)()
+        chat = next((c for c in live if c.get("id") == cid), None)
+    except Exception:  # noqa: BLE001 -- malformed chats list
+        return result(False, "couldn't read the chat list")
+
+    if chat is None:
+        return result(False, "that chat isn't open on this Mac any more")
+
+    try:
+        (focus or focus_chat)(chat)
+        return result(True)
+    except (wezterm_cli.WeztermError, ValueError, KeyError) as exc:
+        return result(False, f"WezTerm refused: {exc}")
+
+
 def _open(ticket: int | None, repo: str, proposal: str | None, chats, focus) -> tuple[Path, dict | None]:
     if proposal is not None:
         if ticket is not None:
@@ -300,11 +324,23 @@ def open_session(ticket: int | None, repo: str = "G-Eskayo/marvin", proposal: st
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("command", choices=["open"])
+    parser.add_argument("command", choices=["open", "focus"])
     parser.add_argument("--ticket", type=int)
     parser.add_argument("--repo", default="G-Eskayo/marvin")
     parser.add_argument("--proposal")
     args = parser.parse_args(argv)
+
+    if args.command == "focus":
+        try:
+            req = json.load(sys.stdin)
+            cid = str(req["id"])
+        except (ValueError, KeyError, TypeError):
+            print(json.dumps({"ok": False, "why": "the request wasn't {\"id\"} JSON"}))
+            return 1
+        out = focus_by_id(cid)
+        print(json.dumps(out))
+        return 0 if out["ok"] else 1
+
     try:
         directory, chat = _open(args.ticket, args.repo, args.proposal, None, None)
     except (SessionError, subprocess.TimeoutExpired) as exc:

@@ -106,7 +106,9 @@ contextBridge.exposeInMainWorld('api', {
     // marvin#1064: { macs: [{ id, here, status: 'ok'|'wezterm-down'|'unreachable'|'error', chats: [...] }] }
     listChats: () => ipcRenderer.invoke('marvin:listChats'),
     // marvin#1067: { ok, why? }; refused unless the chat is idle and no prompt is on its screen
-    sendToChat: (id, text) => ipcRenderer.invoke('marvin:sendToChat', { id, text })
+    sendToChat: (id, text) => ipcRenderer.invoke('marvin:sendToChat', { id, text }),
+    // marvin#1065: { ok, why? }; activates a pane and raises WezTerm, any window may call it (#1065)
+    focusChat: (id) => ipcRenderer.invoke('marvin:focusChat', { id })
   },
   proposals: {
     list: () => ipcRenderer.invoke('proposals:list'),

@@ -175,7 +175,7 @@ import { readFileForView, fileFromBuffer } from './outbox.js'
 import { resolveLocalClone } from './docs_local.js'
 import { resolveServiceDefaults, resolveDeviceId, peerHosts, primaryDeviceId } from './device_identity.js'
 import { createHelpersReader } from './chat_helpers.js'
-import { createChatsReader, createChatSender } from './chat_tabs.js'
+import { createChatsReader, createChatSender, createChatFocuser } from './chat_tabs.js'
 import { isPullOnlyNode, createFeedSource, feedOnlyGh, readNetworkRegistry, assertActsHere as assertPullOnlyActs, canMergeHere, withReadOnlyReason } from './github_feed.js'
 import { createAccounts } from './accounts.js'
 import { createAlerts } from './alerts.js'
@@ -440,6 +440,9 @@ function registerSessionHandlers() {
   // marvin#1067: only the main window may send, never a show window or anything over HTTP
   const sendToChat = createChatSender({ isMainWindow: (wc) => !!mainWindow && wc === mainWindow.webContents, readChats })
   ipcMain.handle('marvin:sendToChat', (event, request) => sendToChat(event.sender, request))
+  // marvin#1065: any window may focus (no permission risk like send)
+  const focusChat = createChatFocuser({ readChats })
+  ipcMain.handle('marvin:focusChat', (event, request) => focusChat(request))
   // Support link (ADR 0073). Every action is checked against this install's own support repos in support.js.
   ipcMain.handle('support:config', () => instance.support())
   ipcMain.handle('support:state', () => {
@@ -1420,6 +1423,9 @@ app.whenReady().then(() => {
   triggerHub.onTrigger((t) => t.topic === 'goals' && (goalsCache = null))
   // The safety monitor's quarantine (Health ▸ Safety reviews): an answer here, a new hold or a sync re-reads it once.
   triggerHub.watchFiles('quarantine', [{ dir: join(homedir(), '.claude'), match: (n) => n === 'quarantine.md' }])
+  // Live chat tabs (marvin#1065): when session_work.py updates the state file, the panel re-reads the list
+  mkdirSync(join(homedir(), '.claude', 'logs'), { recursive: true })
+  triggerHub.watchFiles('chats', [{ dir: join(homedir(), '.claude', 'logs'), match: (n) => n === 'sessions-active.json' }])
   triggerHub.onTrigger((t) => mainWindow?.webContents.send('trigger', t))
 
   // External pings (webhook-server): bare = the legacy "MR list changed"; with topics = what changed.

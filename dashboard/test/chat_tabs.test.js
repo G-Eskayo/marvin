@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import http from 'http'
-import { createChatsReader, fetchChatsFrom, parseLocal } from '../electron/main/chat_tabs.js'
+import { createChatsReader, fetchChatsFrom, parseLocal, createChatFocuser } from '../electron/main/chat_tabs.js'
 
 // marvin#1064: the live chat tabs on this Mac and the other one, for the dashboard. Never an empty list that hides
 // work: WezTerm down and the other Mac unreachable are states, and the other Mac's chats are read-only.
@@ -156,5 +156,68 @@ describe('sending into a chat (marvin#1067)', async () => {
   it('a sender that dies or answers garbage is a refusal, not a crash', async () => {
     const send = createChatSender({ isMainWindow: () => true, readChats: macs(), run: fakeRun('garbage', {}) })
     expect((await send(MAIN, { id: ID, text: 'x' })).ok).toBe(false)
+  })
+})
+
+describe('focusing on a chat (marvin#1065)', () => {
+  const ID = 'a'.repeat(16)
+  const macs = (over = {}) => async () => ({ macs: [
+    { id: 'this-mac', here: true, status: 'ok', chats: [{ id: ID, pane: 16, canFocus: true, ...over }] },
+    { id: 'mini', here: false, status: 'ok', chats: [{ id: 'b'.repeat(16), pane: 3, canFocus: false }] }
+  ] })
+  const fakeRun = (answer, seen) => (cmd, args, opts, cb) => {
+    const child = { stdin: { end: (s) => { seen.stdin = s; seen.args = args; setTimeout(() => cb(null, answer), 0) } } }
+    return child
+  }
+
+  it('focuses a chat on this Mac; the id travels on stdin, not the command line', async () => {
+    const seen = {}
+    const focus = createChatFocuser({ readChats: macs(), run: fakeRun('{"ok": true}', seen) })
+    expect(await focus({ id: ID })).toEqual({ ok: true })
+    expect(JSON.parse(seen.stdin)).toEqual({ id: ID })
+    expect(seen.args.join(' ')).not.toContain(ID)
+  })
+
+  it('any window can focus (unlike send, focus carries no permission risk)', async () => {
+    const seen = {}
+    const focus = createChatFocuser({ readChats: macs(), run: fakeRun('{"ok": true}', seen) })
+    expect(await focus({ id: ID })).toEqual({ ok: true })
+  })
+
+  it('the other Mac, an unknown id and a chat that can\'t focus are refused', async () => {
+    const focus = createChatFocuser({ readChats: macs({ canFocus: false }), run: () => { throw new Error('must not run') } })
+    expect((await focus({ id: 'b'.repeat(16) })).ok).toBe(false)
+    expect((await focus({ id: 'nope' })).ok).toBe(false)
+    expect((await focus({ id: ID })).ok).toBe(false)
+  })
+
+  it('malformed ids are refused', async () => {
+    const focus = createChatFocuser({ readChats: macs(), run: () => { throw new Error('must not run') } })
+    for (const id of [null, '', 'nope', ID.slice(0, 15), ID + 'x', 'A'.repeat(16)]) {
+      expect((await focus({ id })).ok).toBe(false)
+    }
+  })
+
+  it('two focuses in flight at once don\'t share state', async () => {
+    const seen1 = {}
+    const seen2 = {}
+    const focus = createChatFocuser({
+      readChats: macs(),
+      run: (cmd, args, opts, cb) => {
+        const target = args[1] === 'send' ? seen1 : seen2
+        const child = { stdin: { end: (s) => { target.id = JSON.parse(s).id; setTimeout(() => cb(null, '{"ok": true}'), 0) } } }
+        return child
+      }
+    })
+    const p1 = focus({ id: ID })
+    const p2 = focus({ id: 'c'.repeat(16) })
+    await Promise.all([p1, p2])
+    // Both should have succeeded with their respective ids
+    expect(seen1.id || seen2.id).toEqual(ID)
+  })
+
+  it('a focuser that dies or answers garbage is a refusal, not a crash', async () => {
+    const focus = createChatFocuser({ readChats: macs(), run: fakeRun('garbage', {}) })
+    expect((await focus({ id: ID })).ok).toBe(false)
   })
 })

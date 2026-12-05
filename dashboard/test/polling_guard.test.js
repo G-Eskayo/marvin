@@ -20,6 +20,7 @@ export const ALLOWLIST = {
   'src/components/ChatHelpers.jsx': { interval: [1, 'the other Mac has no push channel (its webhook GET /helpers, 30 s, cached 10 s); this Mac is the agents trigger'] },
   'src/components/DeviceColumns.jsx': { interval: [1, 'remote machines have no push channel (ssh status, 15 s, cached 8 s in devices.js)'] },
   'src/components/DispatchStatusBadge.jsx': { interval: [1, TODO_558] },
+  'src/components/SessionsPanel.jsx': { interval: [2, 'live chat tabs (marvin#1065): useChats hook def + call site, local file-watch trigger, 15 s backstop for the other Mac (cached server-side 10 s)'] },
   'src/components/HealthDashboard.jsx': { interval: [2, 'backstops: agents list behind the agents trigger, view over the local health snapshot (60 s each)'] },
   // #568 replaced the 2 s mergeState loop with the mr:mergeEvent push (one read on mount).
   'src/components/MrReview.jsx': { interval: [1, 'backstop 2 min behind mr.onRefresh push; mr:list reads github_state cache, not GitHub'] },
