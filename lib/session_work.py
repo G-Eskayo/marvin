@@ -125,6 +125,22 @@ def fetch_remote_sessions(host: str, port: int = REMOTE_PORT, timeout: float = R
         return None
 
 
+def fetch_remote_chats(host: str, port: int = REMOTE_PORT, timeout: float = REMOTE_TIMEOUT_S) -> dict | None:
+    """Fetch live chats from a remote machine's webhook server, return None on any failure (never raises).
+    Returns {"waiting": <int>, "wezterm": <bool>} with the count of waiting chats and whether WezTerm is running."""
+    try:
+        url = f"http://{host}:{port}/chats"
+        with urllib.request.urlopen(url, timeout=timeout) as resp:
+            data = json.loads(resp.read())
+            waiting = data.get("waiting")
+            wezterm = data.get("wezterm")
+            if not isinstance(waiting, int) or not isinstance(wezterm, bool):
+                return None
+            return {"waiting": waiting, "wezterm": wezterm}
+    except (OSError, urllib.error.URLError, socket.timeout, socket.gaierror, json.JSONDecodeError, ValueError):
+        return None
+
+
 def remote_sessions(st: dict, now: float, peers: dict | None = None,
                    fetch: callable | None = None) -> dict[str, dict]:
     """Cached remote sessions by device_id, re-fetching at most once per REMOTE_CACHE_S across all callers."""

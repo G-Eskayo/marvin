@@ -66,6 +66,7 @@ function M.apply(config)
   config.scrollback_lines = math.max(config.scrollback_lines or 0, 10000)
 
   pcall(function() require('helper_tabs_marvin') end)   -- group colours for helper tabs (#753)
+  pcall(function() require('status_line') end)        -- Mac label, health, plan, waiting, session time (marvin#1223)
   return config
 end
 
