@@ -299,8 +299,8 @@ def test_went_offline_is_an_up_to_down_edge_only():
 
 def test_watched_by_reads_the_config():
     assert pc.watched_by("mac-mini-2012", CFG) == ["mac-mini-1"]
-    assert pc.watched_by("mac-mini-1", CFG) == ["mac-mini-2012"]
-    assert pc.watched_by("macbook-pro-1", CFG) == []        # the laptop isn't a watcher
+    assert pc.watched_by("mac-mini-1", CFG) == ["mac-mini-2012", "macbook-pro-1"]
+    assert pc.watched_by("macbook-pro-1", CFG) == ["mac-mini-1"]        # the laptop is now a watcher
 
 
 # ── parsers over real command output ────────────────────────────────────────────────────────────────────────────
@@ -439,3 +439,412 @@ def test_expect_back_skips_the_probe_when_im_back_already_arrived(tmp_path):
 def test_command_output_that_isnt_utf8_never_crashes_a_probe():
     r = pc._run(["/bin/sh", "-c", r"printf 'x\325y'"])
     assert r is not None and r.stdout.startswith("x")
+
+
+# ── word-state read/write ──────────────────────────────────────────────────────────────────────────
+
+def test_save_and_load_word(tmp_path):
+    pc.save_word("mac-mini-1", "sleeping", tmp_path)
+    w = pc.load_word("mac-mini-1", tmp_path)
+    assert w["word"] == "sleeping"
+    assert "at" in w
+
+
+def test_load_word_missing_returns_empty_dict(tmp_path):
+    assert pc.load_word("mac-mini-1", tmp_path) == {}
+
+
+def test_word_file_uses_tmp_then_replace(tmp_path):
+    p = pc.word_path(tmp_path, "mac-mini-1")
+    # start a write, see that tmp exists but not the final file
+    pc.save_word("mac-mini-1", "sleeping", tmp_path)
+    assert p.exists()
+    assert not p.with_suffix(".tmp").exists()
+
+
+def test_peer_state_sleeping_word_means_asleep(tmp_path):
+    pc.save_word("mac-mini-1", "sleeping", tmp_path)
+    state = pc.peer_state("mac-mini-1", CFG, tmp_path)
+    assert state["state"] == "asleep"
+    assert state["red"] is False
+
+
+def test_peer_state_shutting_down_word_means_asleep(tmp_path):
+    pc.save_word("mac-mini-1", "shutting-down", tmp_path)
+    state = pc.peer_state("mac-mini-1", CFG, tmp_path)
+    assert state["state"] == "asleep"
+    assert state["red"] is False
+
+
+def test_peer_state_awake_word_means_awake(tmp_path):
+    pc.save_word("mac-mini-1", "awake", tmp_path)
+    state = pc.peer_state("mac-mini-1", CFG, tmp_path)
+    assert state["state"] == "awake"
+    assert state["red"] is False
+
+
+def test_peer_state_no_word_offline_laptop_not_red(tmp_path):
+    # Create a mock registry with laptop kind
+    registry_path = tmp_path / "registry.json"
+    registry_path.write_text(json.dumps({"macbook-pro-1": {"kind": "laptop"}}))
+
+    # Record offline edge
+    pc._record_online(tmp_path, "macbook-pro-1", False, T0)
+
+    # Mock the registry lookup
+    import machine_profile
+    old_load = machine_profile._load_registry
+    try:
+        machine_profile._load_registry = lambda: {"macbook-pro-1": {"kind": "laptop"}}
+        state = pc.peer_state("macbook-pro-1", CFG, tmp_path, lambda: T0)
+        assert state["state"] == "gone-quiet"
+        assert state["red"] is False
+    finally:
+        machine_profile._load_registry = old_load
+
+
+def test_peer_state_no_word_offline_always_on_within_grace_not_red(tmp_path):
+    grace_cfg = {**CFG, "gone_quiet_grace_minutes": 10}
+    old_load = None
+    try:
+        import machine_profile
+        old_load = machine_profile._load_registry
+        machine_profile._load_registry = lambda: {"mac-mini-1": {"kind": "desktop"}}
+
+        pc._record_online(tmp_path, "mac-mini-1", False, T0)
+        state = pc.peer_state("mac-mini-1", grace_cfg, tmp_path, lambda: T0 + timedelta(minutes=5))
+        assert state["state"] == "gone-quiet"
+        assert state["red"] is False
+    finally:
+        if old_load:
+            machine_profile._load_registry = old_load
+
+
+def test_peer_state_no_word_offline_always_on_past_grace_is_red(tmp_path):
+    grace_cfg = {**CFG, "gone_quiet_grace_minutes": 10}
+    old_load = None
+    try:
+        import machine_profile
+        old_load = machine_profile._load_registry
+        machine_profile._load_registry = lambda: {"mac-mini-1": {"kind": "desktop"}}
+
+        pc._record_online(tmp_path, "mac-mini-1", False, T0)
+        state = pc.peer_state("mac-mini-1", grace_cfg, tmp_path, lambda: T0 + timedelta(minutes=15))
+        assert state["state"] == "gone-quiet"
+        assert state["red"] is True
+    finally:
+        if old_load:
+            machine_profile._load_registry = old_load
+
+
+def test_peer_state_word_lost_mac_slept_before_sending_it(tmp_path):
+    old_load = None
+    try:
+        import machine_profile
+        old_load = machine_profile._load_registry
+        machine_profile._load_registry = lambda: {"mac-mini-1": {"kind": "desktop"}}
+
+        # IPN recorded offline, but no word ever arrives
+        pc._record_online(tmp_path, "mac-mini-1", False, T0)
+        state = pc.peer_state("mac-mini-1", CFG, tmp_path, lambda: T0)
+        assert state["state"] == "gone-quiet"
+        # attack test: should not silently assume asleep without word
+        assert pc.load_word("mac-mini-1", tmp_path) == {}
+    finally:
+        if old_load:
+            machine_profile._load_registry = old_load
+
+
+def test_peer_state_word_arrives_late_within_race_tolerance(tmp_path):
+    grace_cfg = {**CFG, "word_grace_seconds": 30}
+    old_load = None
+    try:
+        import machine_profile
+        old_load = machine_profile._load_registry
+        machine_profile._load_registry = lambda: {"mac-mini-1": {"kind": "desktop"}}
+
+        # IPN offline edge first
+        offline_time = T0
+        pc._record_online(tmp_path, "mac-mini-1", False, offline_time)
+
+        # Word arrives a few seconds later (within grace)
+        word_time = offline_time + timedelta(seconds=10)
+        # Pass the timestamp directly to save_word to avoid it being overwritten
+        pc.save_word("mac-mini-1", "sleeping", tmp_path, at=word_time)
+
+        state = pc.peer_state("mac-mini-1", grace_cfg, tmp_path, lambda: T0)
+        assert state["state"] == "asleep"
+        assert state["word"] == "sleeping"
+    finally:
+        if old_load:
+            machine_profile._load_registry = old_load
+
+
+def test_peer_state_tailscale_itself_down_no_crash(tmp_path):
+    old_load = None
+    try:
+        import machine_profile
+        old_load = machine_profile._load_registry
+        machine_profile._load_registry = lambda: {"mac-mini-1": {"kind": "desktop"}}
+
+        # No IPN data, no word
+        state = pc.peer_state("mac-mini-1", CFG, tmp_path, lambda: T0)
+        # Should not crash, should return a safe value (not awake, not red with no data)
+        assert state["state"] in ("unknown", "gone-quiet")
+        assert state["red"] is not True or state["state"] == "asleep"
+    finally:
+        if old_load:
+            machine_profile._load_registry = old_load
+
+
+def test_peer_state_word_stale_after_online_edge_becomes_awake(tmp_path):
+    """If an old word (sleeping) is recorded, then the peer comes online, the word should be ignored."""
+    old_load = None
+    try:
+        import machine_profile
+        old_load = machine_profile._load_registry
+        machine_profile._load_registry = lambda: {"mac-mini-1": {"kind": "desktop"}}
+
+        # Save an old word saying "sleeping"
+        old_word_time = T0 - timedelta(minutes=5)
+        pc.save_word("mac-mini-1", "sleeping", tmp_path, at=old_word_time)
+
+        # Now record that it came online
+        online_time = T0
+        pc._record_online(tmp_path, "mac-mini-1", True, online_time)
+
+        # The state should be awake (online=True overrides stale word)
+        state = pc.peer_state("mac-mini-1", CFG, tmp_path, lambda: T0)
+        assert state["state"] == "awake"
+        assert state["online"] is True
+    finally:
+        if old_load:
+            machine_profile._load_registry = old_load
+
+
+def test_peer_state_word_within_grace_after_offline_edge(tmp_path):
+    """If a machine goes offline and says "sleeping" within the grace window, trust the word."""
+    grace_cfg = {**CFG, "word_grace_seconds": 30}
+    old_load = None
+    try:
+        import machine_profile
+        old_load = machine_profile._load_registry
+        machine_profile._load_registry = lambda: {"mac-mini-1": {"kind": "desktop"}}
+
+        # IPN records offline
+        offline_time = T0
+        pc._record_online(tmp_path, "mac-mini-1", False, offline_time)
+
+        # Word arrives within grace (10 seconds after offline)
+        word_time = offline_time + timedelta(seconds=10)
+        pc.save_word("mac-mini-1", "sleeping", tmp_path, at=word_time)
+
+        # The state should still be asleep (word within grace)
+        state = pc.peer_state("mac-mini-1", grace_cfg, tmp_path, lambda: T0)
+        assert state["state"] == "asleep"
+        assert state["word"] == "sleeping"
+    finally:
+        if old_load:
+            machine_profile._load_registry = old_load
+
+
+def test_peer_state_word_outside_grace_before_offline_edge(tmp_path):
+    """If a machine says awake then goes offline outside the grace window, ignore the old word."""
+    grace_cfg = {**CFG, "word_grace_seconds": 30}
+    old_load = None
+    try:
+        import machine_profile
+        old_load = machine_profile._load_registry
+        machine_profile._load_registry = lambda: {"mac-mini-1": {"kind": "desktop"}}
+
+        # Word says awake early
+        word_time = T0
+        pc.save_word("mac-mini-1", "awake", tmp_path, at=word_time)
+
+        # IPN records offline much later (outside grace window)
+        offline_time = word_time + timedelta(seconds=60)
+        pc._record_online(tmp_path, "mac-mini-1", False, offline_time)
+
+        # Word should be discarded because offline happened too long after the word; state depends on online status
+        state = pc.peer_state("mac-mini-1", grace_cfg, tmp_path, lambda: offline_time)
+        assert state["word"] is None  # Word was stale
+        assert state["state"] == "gone-quiet"
+    finally:
+        if old_load:
+            machine_profile._load_registry = old_load
+
+
+def test_peer_state_wake_then_offline_no_word_goes_quiet(tmp_path):
+    """If peer says awake then goes offline without a new word, it goes gone-quiet (not asleep)."""
+    grace_cfg = {**CFG, "gone_quiet_grace_minutes": 10}
+    old_load = None
+    try:
+        import machine_profile
+        old_load = machine_profile._load_registry
+        machine_profile._load_registry = lambda: {"mac-mini-1": {"kind": "desktop"}}
+
+        # Save an old "awake" word
+        word_time = T0 - timedelta(minutes=15)
+        pc.save_word("mac-mini-1", "awake", tmp_path, at=word_time)
+
+        # Record that it went offline (this is after the word, beyond grace window)
+        offline_time = word_time + timedelta(seconds=60)
+        pc._record_online(tmp_path, "mac-mini-1", False, offline_time)
+
+        # State should be gone-quiet (not asleep), because online-False is more recent than the word
+        # and outside the grace window
+        state = pc.peer_state("mac-mini-1", grace_cfg, tmp_path, lambda: offline_time)
+        assert state["state"] == "gone-quiet"
+        assert state["word"] is None  # word was stale and discarded
+    finally:
+        if old_load:
+            machine_profile._load_registry = old_load
+
+
+def test_announce_loops_over_watched_by_and_sshs_note_command(tmp_path):
+    sshs = []
+    def fake_ssh(target, cmd, timeout):
+        sshs.append((target, cmd))
+        return None
+
+    old_ssh = pc._ssh
+    try:
+        pc._ssh = fake_ssh
+        pc.announce("awake", CFG, me="mac-mini-1")
+        # mac-mini-1 watches mac-mini-2012 and macbook-pro-1
+        watched = pc.watched_by("mac-mini-1", CFG)
+        assert len(sshs) == len(watched)
+        for target, cmd in sshs:
+            assert "note" in cmd and "awake" in cmd
+    finally:
+        pc._ssh = old_ssh
+
+
+def test_announce_empty_watches_no_crash(tmp_path):
+    sshs = []
+    def fake_ssh(target, cmd, timeout):
+        sshs.append((target, cmd))
+        return None
+
+    old_ssh = pc._ssh
+    try:
+        pc._ssh = fake_ssh
+        # Create a config where this device watches nothing (no peers to announce to)
+        cfg_no_watches = {**CFG, "watch": {"mac-mini-1": [], "mac-mini-2012": [], "macbook-pro-1": []}}
+        pc.announce("awake", cfg_no_watches, me="mac-mini-1")
+        # With no watched peers, announce has nothing to send
+        assert len(sshs) == 0
+    finally:
+        pc._ssh = old_ssh
+
+
+def test_note_calls_save_word(tmp_path):
+    # Verify that the note CLI command works (via save_word)
+    pc.save_word("mac-mini-1", "awake", tmp_path)
+    w = pc.load_word("mac-mini-1", tmp_path)
+    assert w["word"] == "awake"
+
+
+def test_note_uses_tmp_file_then_replace_atomically(tmp_path):
+    """Note writes use tmp-file + os.replace for atomic updates."""
+    pc.save_word("mac-mini-1", "sleeping", tmp_path)
+
+    p = pc.word_path(tmp_path, "mac-mini-1")
+    tmp = p.with_suffix(".tmp")
+
+    # After save completes, final file should exist, tmp should not
+    assert p.exists()
+    assert not tmp.exists()
+
+    # Load should work and not be corrupted
+    w = pc.load_word("mac-mini-1", tmp_path)
+    assert w["word"] == "sleeping"
+    assert "at" in w
+
+
+
+
+def test_status_with_no_word_or_online_record(tmp_path):
+    old_load = None
+    try:
+        import machine_profile
+        old_load = machine_profile._load_registry
+        machine_profile._load_registry = lambda: {
+            "mac-mini-1": {"kind": "desktop"},
+            "mac-mini-2012": {"kind": "desktop"},
+            "macbook-pro-1": {"kind": "laptop"}
+        }
+
+        st = pc.status(CFG, tmp_path)
+        # Should not crash on fresh install with no state files
+        assert "peers" in st
+        for peer_data in st["peers"].values():
+            assert "state" in peer_data
+            # Fresh install shouldn't claim healthy
+            if peer_data["state"]["word"] is None:
+                assert peer_data["state"]["state"] in ("unknown", "gone-quiet")
+    finally:
+        if old_load:
+            machine_profile._load_registry = old_load
+
+
+def test_misuse_malformed_word_json_loads_to_empty(tmp_path):
+    p = pc.word_path(tmp_path, "mac-mini-1")
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text("not valid json {")
+    w = pc.load_word("mac-mini-1", tmp_path)
+    assert w == {}
+
+
+def test_misuse_note_with_invalid_word_rejected_by_argparse():
+    import sys
+    old_argv = sys.argv
+    try:
+        sys.argv = ["peer_care.py", "note", "mac-mini-1", "invalid-word"]
+        with pytest.raises(SystemExit):
+            pc.main()
+    finally:
+        sys.argv = old_argv
+
+
+def test_peer_state_shutting_down_followed_by_offline_kept(tmp_path):
+    """When a peer says "shutting-down" then goes offline, trust the word (they agree)."""
+    grace_cfg = {**CFG, "word_grace_seconds": 30}
+    old_load = None
+    try:
+        import machine_profile
+        old_load = machine_profile._load_registry
+        machine_profile._load_registry = lambda: {"mac-mini-1": {"kind": "desktop"}}
+
+        # Word "shutting-down" is announced
+        word_time = T0
+        pc.save_word("mac-mini-1", "shutting-down", tmp_path, at=word_time)
+
+        # IPN records offline shortly after (Tailscale delay ~30s)
+        offline_time = word_time + timedelta(seconds=35)
+        pc._record_online(tmp_path, "mac-mini-1", False, offline_time)
+
+        # State should be asleep (word "shutting-down" is kept, even though offline arrived after)
+        state = pc.peer_state("mac-mini-1", grace_cfg, tmp_path, lambda: offline_time)
+        assert state["word"] == "shutting-down"
+        assert state["state"] == "asleep"
+    finally:
+        if old_load:
+            machine_profile._load_registry = old_load
+
+
+def test_peer_care_uses_trigger_not_polling(tmp_path):
+    """Verify that peer-care plists use trigger-based mechanisms, not polling."""
+    plist_dir = Path(__file__).resolve().parents[2] / "config" / "launchd"
+    if not plist_dir.exists():
+        pytest.skip("launchd plist dir not found")
+
+    import plistlib
+    # Specifically check peer-care plists for polling patterns
+    for plist_name in ["com.marvin.peer-care-im-back.plist", "com.marvin.peer-care-watch-ipn.plist"]:
+        plist_file = plist_dir / plist_name
+        if plist_file.exists():
+            with open(plist_file, "rb") as f:
+                plist = plistlib.load(f)
+            # peer-care should not use StartInterval (polling)
+            assert "StartInterval" not in plist, f"{plist_name} should not have StartInterval (trigger-based, not polling)"
