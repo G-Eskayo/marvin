@@ -1,0 +1,6 @@
+1. Fix `config/wezterm/helper_tabs_marvin.lua`'s group palette to drop `#9ece6a`/`#f7768e`, replacing both with non-red/green entries from `config/palette/wezterm.json`; refactor its `wezterm.on('format-tab-title', ...)` body into a pure `M.render(tab, max_width)` function (no self-registration).
+2. Write `config/wezterm/chat_tabs_marvin.lua`: pure functions `read_chats(now, path, io_open, json_parse)` (cached, fail-closed), `chat_for_pane(chats, pane_id, now)` (applies the staleness window), `ticket_label(rec)`, and `render(rec, raw_title, max_width, truncate)` using the MARKS table (glyph/word/colour per state) from the Decision above.
+3. Write `config/wezterm/tab_title_marvin.lua`: the single `wezterm.on('format-tab-title', ...)` registration, wrapped in `pcall`, dispatching chat-render → helper-render → `nil`.
+4. Repoint `config/wezterm/marvin.lua:68` from `require('helper_tabs_marvin')` to `require('tab_title_marvin')`.
+5. Write `lib/tests/test_tab_title_marvin.py` covering tests 1–15 above, reusing `wezterm_cli.find_binary()`.
+6. Record the chosen mark/word/colour scheme and the bounded-staleness tradeoff in CONTEXT.md (or a short ADR), since #1075, #1078 and #1079 will build on this same vocabulary.

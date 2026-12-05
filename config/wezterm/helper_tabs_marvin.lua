@@ -3,8 +3,8 @@
 -- `helper-tab --install-wezterm`; lives in ~/.agents so every machine gets the same colours.
 local wezterm = require 'wezterm'
 
--- Tokyo Night accents, readable on the dark tab bar
-local palette = { '#7aa2f7', '#9ece6a', '#e0af68', '#bb9af7', '#7dcfff', '#f7768e', '#ff9e64', '#73daca' }
+-- Non-red/green palette from config/palette/wezterm.json (accessible, contrast-checked 2026-11-03)
+local palette = { '#8fb4ff', '#7fe0c8', '#cfd6e6', '#b89235', '#b6933f', '#b5ccff', '#ff9a5f', '#aef0de' }
 
 local function group_colour(group)
   local h = 0
@@ -12,7 +12,9 @@ local function group_colour(group)
   return palette[(h % #palette) + 1]
 end
 
-wezterm.on('format-tab-title', function(tab, _, _, _, _, max_width)
+local M = {}
+
+function M.render(tab, max_width)
   local title = tab.tab_title
   local group = title and title:match('^[●✓✗] (.-) · ')
   if not group then return nil end
@@ -22,4 +24,6 @@ wezterm.on('format-tab-title', function(tab, _, _, _, _, max_width)
     return { { Background = { Color = colour } }, { Foreground = { Color = '#1a1b26' } }, { Text = text } }
   end
   return { { Foreground = { Color = colour } }, { Text = text } }
-end)
+end
+
+return M

@@ -2221,3 +2221,36 @@ machine), power cycle once a smart plug is listed in `config/peer_care.json` und
    ~/.agents/bin/marvin-peer-unlock-setup <peer> <user>@<lan-ip>`). It installs the unlock script, adds
    a sudoers rule, and stores the peer's FileVault password in the System keychain. The locked fix then has what it
    needs to send the unlock command.
+
+## WezTerm tab titles — Chat and helper identification (built 2026-12-02, marvin#1071, #1075, #1078, #1079, PRD #1058)
+
+**Chat tab rendering** — when a Claude Code chat runs in a WezTerm pane, the tab title shows a mark (glyph) + a ticket label (if the cwd is a git repo with a recognized ticket in the branch) + the pane's current title (what Claude sets), all truncated to fit. Helper tabs (tabs running background work via `helper-tab` or one-off `claude -p`) keep their existing group-colour-coded appearance.
+
+- **Input**: reads from `~/.claude/logs/sessions-active.json` written by `lib/session_work.py`'s SessionStart hook, keyed by `(mac|socket|pane)`. Each chat record carries:
+  - `state`: one of `working`, `waiting`, `your-turn`, `done` (from Claude Code's hook order)
+  - `ticket`: extracted from the git branch name (or `0`/not-set if parsing fails)
+  - `repo`, `cwd`: for fallback labels when ticket parsing fails
+
+- **Mark scheme** (Option A from #1071 Decisions, adapted for accessibility):
+  - `● working` — orange `#ff6a1f` (in progress)
+  - `▲ waiting` — amber `#f0b32a` (Claude is thinking, not stalled)
+  - `◆ your-turn` — cyan `#7fe0c8` (needs human input)
+  - `✓ done` — moon `#cfd6e6` (complete/neutral)
+  All colours verified against `config/palette/wezterm.json`'s accessibility rule (#1062) — no red or green, all meet WCAG AAA or pixel-level contrast thresholds.
+
+- **Staleness window** (tradeoff, 5 minutes): a record older than this is ignored. Motivation: across a WezTerm GUI restart, the pane ID persists but `seen_at` stops updating until the next chat interaction. Without a window, an old record would show indefinitely (wrong state forever); with the window, state might be momentarily stale but heals itself quickly.
+
+- **Caching** (1 s TTL): the JSON file is read at most once per second, amortized across all tabs. WezTerm's `format-tab-title` callback fires on every display redraw; without caching, that would be hundreds of file reads per second.
+
+- **Fail-closed**: corrupt JSON, missing file, or bad schema returns `{}`, never crashes the tab bar. Helper tabs fall back cleanly if the chat lookup fails.
+
+- **Single registration** (Lua constraint): WezTerm only fires the first `wezterm.on('format-tab-title', ...)` registered; a second silently does nothing. The dispatcher (`config/wezterm/tab_title_marvin.lua`) is the one and only registration, wrapped in `pcall`, trying chat render → helper render → `nil` (WezTerm's default).
+
+- **Modules**:
+  - `config/wezterm/chat_tabs_marvin.lua`: pure functions `read_chats()`, `chat_for_pane()`, `ticket_label()`, `render()`
+  - `config/wezterm/helper_tabs_marvin.lua` (refactored): palette fixed (removed green `#9ece6a`, red `#f7768e`), handler extracted to pure `M.render(tab, max_width)` function
+  - `config/wezterm/tab_title_marvin.lua`: the dispatcher, registered from `config/wezterm/marvin.lua`
+
+- **Future extensions** (designed-for, not built): #1075 (search by ticket label), #1078 (sort tabs by state), #1079 (dashboard shows tab state) all reuse the same `MARKS` table and `chat_for_pane()` lookup.
+
+- **Resumes** (marvin#1086): the chat record carries `claude_version`, so a later feature can track Claude Code updates (a session that started on 0.42 and is still running when 0.43 ships will show the original version, letting UI warn "Claude updated but your session hasn't — resume to get it").
