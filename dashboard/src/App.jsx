@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import '@fontsource/share-tech-mono/400.css'
 import MetricsPage from '@components/MetricsPage.jsx'
 import MrReview from '@components/MrReview.jsx'
 import HealthDashboard from '@components/HealthDashboard.jsx'

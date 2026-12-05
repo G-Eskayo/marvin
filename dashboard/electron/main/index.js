@@ -397,7 +397,7 @@ function createWindow() {
     minHeight: 600,
     titleBarStyle: 'hiddenInset',
     trafficLightPosition: { x: 18, y: 18 },
-    backgroundColor: '#0f1117',
+    backgroundColor: '#000',
     vibrancy: 'under-window',
     show: false,
     webPreferences: {

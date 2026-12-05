@@ -12,7 +12,7 @@ import contrast  # noqa: E402
 import wezterm_look as wl  # noqa: E402
 
 REPO = Path(__file__).resolve().parents[2]
-PALETTE = json.loads((REPO / "config" / "palette" / "wezterm.json").read_text())
+PALETTE = json.loads((REPO / "config" / "palette" / "marvin.json").read_text())
 GILS = """local wezterm = require 'wezterm'
 local config = wezterm.config_builder()
 config.color_scheme = 'Tokyo Night'
@@ -156,7 +156,14 @@ def test_a_missing_font_falls_back_and_still_loads(tmp_path):
 
 def test_a_broken_palette_file_keeps_the_font_and_skips_the_colours(tmp_path):
     agents = _copy_agents(tmp_path)
-    (agents / "config" / "palette" / "wezterm.json").write_text("{not json")
+    (agents / "config" / "palette" / "marvin.json").write_text("{not json")
+    out = _fonts_used(tmp_path, agents)
+    assert "MARVIN Term Mono" in out
+
+
+def test_a_missing_palette_file_entirely_keeps_the_font_and_skips_the_colours(tmp_path):
+    agents = _copy_agents(tmp_path)
+    (agents / "config" / "palette" / "marvin.json").unlink()
     out = _fonts_used(tmp_path, agents)
     assert "MARVIN Term Mono" in out
 
