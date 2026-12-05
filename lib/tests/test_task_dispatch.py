@@ -127,6 +127,39 @@ def test_online_hosts_reads_peers_when_tailscale_answers(monkeypatch):
     assert td.tailscale_online_hosts_or_none() == {"gils-mac-mini", "mbp"}
 
 
+def test_mini_device_id_returns_first_desktop_device():
+    """mini_device_id returns the first device with kind=='desktop', or None."""
+    devices = {
+        "macbook-pro-1": {"kind": "laptop", "is_self": False},
+        "mac-mini-1": {"kind": "desktop", "is_self": False},
+        "mac-mini-2": {"kind": "desktop", "is_self": True},
+    }
+    result = td.mini_device_id(devices)
+    assert result == "mac-mini-1"
+
+
+def test_mini_device_id_returns_none_when_no_desktop():
+    """mini_device_id returns None when no device has kind=='desktop'."""
+    devices = {
+        "macbook-pro-1": {"kind": "laptop", "is_self": True},
+        "mbp-2": {"kind": "laptop", "is_self": False},
+    }
+    result = td.mini_device_id(devices)
+    assert result is None
+
+
+def test_mini_device_id_queries_candidates_when_given_none(monkeypatch):
+    """mini_device_id calls _candidates() when devices is None."""
+    seen = {}
+    def fake_candidates():
+        seen["called"] = True
+        return {"mini": {"kind": "desktop"}, "mbp": {"kind": "laptop"}}
+    monkeypatch.setattr(td, "_candidates", fake_candidates)
+    result = td.mini_device_id(None)
+    assert seen.get("called") is True
+    assert result == "mini"
+
+
 # ── error logging for hook failures ──────────────────────────────────────────────────────────────────────
 
 from unittest.mock import Mock, patch
