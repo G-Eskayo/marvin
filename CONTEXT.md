@@ -167,6 +167,10 @@ one job, starting with the history store.
   alive while WezTerm still lists the pane with that tty and its claude process runs; nothing ages it out. Helper
   tabs and one-off `claude -p` runs are not chat tabs. _Avoid_: calling it a "Chat" (the phone's typed surface) or a
   "Session" (the phone backend's rotations, or the Claude Code session id it carries).
+  - **Helper pane splitting** (marvin#1077): When a chat starts a helper, two new panes can split automatically: one
+    to tail the helper's transcript progress (live-rendered status), one to run this repo's test suite. Shell split is
+    Cmd+D; tests split is Cmd+Shift+T (native WezTerm keybindings, in `config/wezterm/marvin.lua`). Both are best-effort
+    (no failure if WezTerm isn't reachable) and silent (never shown as failures).
 - **Session** (in the MARVIN Mobile sense): one underlying Claude Code session behind a stretch of
   the Thread. The backend rotates to a fresh Session on topic shift or length, carrying a short
   summary forward; Gil sees one Thread, never the rotations. Every Session is a normal Claude

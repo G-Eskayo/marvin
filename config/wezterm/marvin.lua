@@ -65,6 +65,18 @@ function M.apply(config)
 
   config.scrollback_lines = math.max(config.scrollback_lines or 0, 10000)
 
+  -- Keybindings for chat helpers (marvin#1077)
+  local keys = config.keys or {}
+  table.insert(keys, { key = 'd', mods = 'CMD', action = wezterm.action.SplitPane { direction = 'Right' } })
+  table.insert(keys, { key = 't', mods = 'CMD|SHIFT',
+    action = wezterm.action.SplitPane {
+      direction = 'Right',
+      command = { args = { os.getenv('HOME') .. '/.agents/venv/bin/python',
+                           os.getenv('HOME') .. '/.agents/lib/chat_tests_split.py' } }
+    }
+  })
+  config.keys = keys
+
   pcall(function() require('helper_tabs_marvin') end)   -- group colours for helper tabs (#753)
   return config
 end
