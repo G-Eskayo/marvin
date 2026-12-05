@@ -1,0 +1,12 @@
+[
+  {"id": "mem1", "text": "MARVIN self-reliance: system must own its own state and not rely on external APIs for core logic"},
+  {"id": "mem2", "text": "Memory system persists across conversations in ~/.claude/projects/memory/ with MEMORY.md index"},
+  {"id": "mem3", "text": "Research skill loads epistemic framework from docs/research/epistemic-framework.md for confidence tiers"},
+  {"id": "mem4", "text": "Session start hook runs automated checks: handoffs, suggestions, quarantine, cron health, fixes, digests"},
+  {"id": "mem5", "text": "Portfolio updater project deploys to gileskayo.me using the GitHub Pages connector with marvin-show"},
+  {"id": "mem6", "text": "Dashboard file browser lets Gil browse recent files, with live view of commit diffs and PR status"},
+  {"id": "mem7", "text": "Ticket work happens in a worktree, never the shared checkout, to avoid blocking other sessions"},
+  {"id": "mem8", "text": "PR images for Seal app: use Debug config and -ClarityDemoTheme for simulator screenshots"},
+  {"id": "mem9", "text": "Marked down architecture patterns that recur: composability, ownership, low-cost experimentation"},
+  {"id": "mem10", "text": "Every PR names its ticket with Closes #N or Part of #N in the description"}
+]

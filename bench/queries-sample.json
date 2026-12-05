@@ -1,0 +1,12 @@
+[
+  {"text": "where should memory be stored across sessions", "gold": ["mem2"]},
+  {"text": "how do I research with confidence levels", "gold": ["mem3"]},
+  {"text": "what checks run at the start of a session", "gold": ["mem4"]},
+  {"text": "how should ticket work be organized", "gold": ["mem7"]},
+  {"text": "MARVIN should not depend on external APIs", "gold": ["mem1"]},
+  {"text": "how to take screenshots for the Seal app", "gold": ["mem8"]},
+  {"text": "what patterns have emerged from the codebase", "gold": ["mem9"]},
+  {"text": "every PR should reference which ticket", "gold": ["mem10"]},
+  {"text": "where is the portfolio deployed", "gold": ["mem5"]},
+  {"text": "how can Gil browse recent files and diffs", "gold": ["mem6"]}
+]
