@@ -144,6 +144,28 @@ def _last_row(f) -> dict | None:
     return None
 
 
+def tail_rows(path: Path | str, max_bytes: int = TAIL_BYTES) -> list[dict]:
+    """Every whole JSON row found in the last `max_bytes` of a file, oldest first.
+    Missing file or unreadable content returns []. O(1) time and space in the file's length."""
+    try:
+        with open(path, "rb") as f:
+            f.seek(0, os.SEEK_END)
+            size = f.tell()
+            f.seek(max(0, size - max_bytes))
+            text = f.read().decode("utf-8", errors="replace")
+    except OSError:
+        return []
+    out = []
+    for line in text.splitlines():
+        try:
+            doc = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(doc, dict):
+            out.append(doc)
+    return out
+
+
 def _changed(reading: dict, last: dict | None) -> bool:
     """A present window that differs from the last row, or a new hit. An absent window is no reading, not a change."""
     if last is None:

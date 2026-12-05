@@ -379,3 +379,36 @@ def test_report_with_no_file_anywhere_is_not_enough_data(tmp_path, monkeypatch):
     s = pu.report(now=NOW, ssh=Peers({}))
     assert s["status"] == "not_enough_data"
     json.dumps(s)  # the dashboard reads it as JSON
+
+
+# ---- tail_rows: generalizes _last_row to return all rows in the tail ----
+
+def test_tail_rows_returns_every_whole_json_row_in_the_tail(tmp_path):
+    log = tmp_path / "data.jsonl"
+    text = ""
+    for i in range(10):
+        text += json.dumps({"row": i, "ts": pu.iso(NOW + i * 100)}) + "\n"
+    log.write_text(text)
+    # Read last 500 bytes: should get the last ~3 rows
+    result = pu.tail_rows(log, max_bytes=500)
+    assert len(result) >= 2
+    assert all(isinstance(r, dict) and "row" in r for r in result)
+    assert [r["row"] for r in result] == sorted(r["row"] for r in result)  # oldest first
+
+
+def test_tail_rows_returns_empty_list_on_missing_file(tmp_path):
+    assert pu.tail_rows(tmp_path / "missing.jsonl") == []
+
+
+def test_tail_rows_handles_incomplete_json_at_boundaries(tmp_path):
+    log = tmp_path / "data.jsonl"
+    log.write_text(json.dumps({"valid": 1}) + "\n" + '{"partial')
+    result = pu.tail_rows(log, max_bytes=100)
+    assert [r.get("valid") for r in result] == [1]
+
+
+def test_tail_rows_with_max_bytes_zero_returns_empty(tmp_path):
+    log = tmp_path / "data.jsonl"
+    log.write_text(json.dumps({"row": 1}) + "\n")
+    result = pu.tail_rows(log, max_bytes=0)
+    assert result == []
