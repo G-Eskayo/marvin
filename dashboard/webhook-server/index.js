@@ -2,7 +2,7 @@ import { readFileSync } from 'fs'
 import os from 'os'
 import path from 'path'
 import { createServer } from 'http'
-import { mergePr, baselineFailsOnMain, mergesAhead, execWithGroupTimeout, runDiskFirstAid, memoryGuardCheck, withMergeMark, forgetQueuedMerge, readMergeReady, sweepGateClones, scheduleGateCloneSweeps, repoJobsDone, triggerTicketPipeline } from './merge.js'
+import { mergePr, baselineFailsOnMain, mergesAhead, execWithGroupTimeout, runDiskFirstAid, memoryGuardCheck, withMergeMark, forgetQueuedMerge, readMergeReady, sweepGateClones, repoJobsDone, triggerTicketPipeline } from './merge.js'
 import { createMergeQueue, createQueueStore } from './merge_queue.js'
 import { createUnbuiltCache, createFixTicketsCache, createQueueLoader, createBaseLookup, createFollowUpRequester, readMainHealth, readRepairFailures } from './merge_facts.js'
 import { pendingCheckHeads } from '../electron/main/mr_repos.js'
@@ -494,8 +494,6 @@ server.listen(PORT, () => {
   // marvin#866: ...and that merge's temporary clone (~660 MB) died with it, its finally never ran. Clear every clone no
   // live process owns (merge.js sweepGateClones).
   sweepGateClones({ label: 'startup sweep' }).catch((e) => console.warn(`[merge] startup sweep of gate copies failed: ${e?.message || e}`))
-  // marvin#1556: and on a timer, so a clone whose process died is gone within minutes, not at the next start.
-  scheduleGateCloneSweeps()
 
   // marvin#762: this Mac can merge again. Saved approvals (on this Mac's dashboard, and on the other Mac's, which
   // could not reach this one) are retried on this, not on a timer.

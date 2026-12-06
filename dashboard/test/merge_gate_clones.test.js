@@ -13,9 +13,8 @@ import {
   rebaseAndRetest,
   gateClones,
   sweepGateClones,
-  scheduleGateCloneSweeps,
+  baselineFailsOnMain,
   GATE_CLONE_MAX_AGE_MS,
-  GATE_CLONE_SWEEP_EVERY_MS,
   gateExec,
   execWithGroupTimeout
 } from '../webhook-server/merge.js'
@@ -261,31 +260,41 @@ describe('startup sweep of clones a dead process left behind', () => {
     expect(r.removed).toEqual([])
   })
 
-  it("the sweep also runs on a timer, so clones left between restarts do not wait for the next start", async () => {
-    const calls = []
-    const timer = { unref: vi.fn() }
-    const h = scheduleGateCloneSweeps({ sweep: async () => { calls.push(1); return { removed: [], kept: [] } }, setTimer: (fn, ms) => { timer.fn = fn; timer.ms = ms; return timer } })
-    expect(h).toBe(timer)
-    expect(timer.ms).toBe(GATE_CLONE_SWEEP_EVERY_MS)
-    expect(GATE_CLONE_SWEEP_EVERY_MS).toBeLessThanOrEqual(15 * 60_000)
-    expect(timer.unref).toHaveBeenCalled()      // never keeps the process alive on its own
-    await timer.fn(); await timer.fn()
-    expect(calls.length).toBe(2)
+  // marvin#1556, Triggers over polling: no timer. A restart's startup sweep clears every earlier dead pid's clones, and
+  // each new gate copy is preceded by a sweep, so a long-lived process clears leftovers before it adds one.
+  it('a new merge-gate run sweeps dead processes\' clones before it copies the repo, and before it measures the disk', async () => {
+    const leftover = make('mr-merge-gate-999999-deadxx', 0.02)
+    const seen = []
+    const exec = async (cmd, args) => { seen.push(`${cmd} ${args[0]}`); throw new Error('no network in this test') }
+    const freeBytes = async () => { seen.push(`free:${existsSync(leftover)}`); return 100 * 1024 ** 3 }
+    await expect(rebaseAndRetest('feature', exec, path.join(root, 'no-repo'), async () => ({ ok: true }), 'main', null, null, undefined, freeBytes)).rejects.toThrow('no network')
+    expect(existsSync(leftover)).toBe(false)
+    expect(seen.find((x) => x.startsWith('free:'))).toBe('free:false')   // the space it freed counts toward the disk check
+    expect(seen.indexOf('free:false')).toBeLessThan(seen.indexOf('git fetch'))
+    expect(readdirSync(scratch)).toEqual([])   // and the run's own clone went too
   })
 
-  it('a sweep that throws on the timer is logged, never crashes the server', async () => {
-    const warn = vi.fn()
-    let fn
-    scheduleGateCloneSweeps({ sweep: async () => { throw new Error('boom') }, setTimer: (f) => { fn = f; return { unref() {} } }, warn })
-    await fn()
-    expect(warn).toHaveBeenCalledWith(expect.stringContaining('boom'))
+  it('a baseline check sweeps dead processes\' clones before it copies main', async () => {
+    const leftover = make('mr-baseline-999999-deadyy', 0.02)
+    const exec = async () => { throw new Error('no network in this test') }
+    expect(await baselineFailsOnMain(['lib/tests/test_x.py::test_y'], exec, path.join(root, 'no-repo'))).toBe(null)
+    expect(existsSync(leftover)).toBe(false)
   })
 
-  it('the webhook starts the timed sweep', () => {
+  it('a sweep never takes this process\'s clone in the moment between its folder being made and it being marked in flight', async () => {
+    const making = make(`mr-merge-gate-${process.pid}-mkmkmk`, 0)   // just made, not yet in `live`
+    const leftover = make(`mr-merge-gate-${process.pid}-oldold`, 0.1) // 6 min old, not in flight: a leftover
+    await sweepGateClones({ isAlive: dead, repoPath: null })
+    expect(existsSync(making)).toBe(true)
+    expect(existsSync(leftover)).toBe(false)
+  })
+
+  it('the webhook sets no timer for the sweep (Triggers over polling)', () => {
     const here = path.dirname(fileURLToPath(import.meta.url))
     const src = readFileSync(path.join(here, '..', 'webhook-server', 'index.js'), 'utf-8')
-    const listen = src.slice(src.indexOf('server.listen('))
-    expect(listen).toMatch(/scheduleGateCloneSweeps\(/)
+    const merge = readFileSync(path.join(here, '..', 'webhook-server', 'merge.js'), 'utf-8')
+    expect(src).not.toMatch(/scheduleGateCloneSweeps/)
+    expect(merge).not.toMatch(/GATE_CLONE_SWEEP_EVERY_MS|scheduleGateCloneSweeps/)
   })
 
   it('the webhook runs the sweep when it starts', () => {

@@ -334,8 +334,8 @@ function testOutputOf(err) {
 //   - removed in a finally (git's record, then the folder, with retries), on success, failure, a throw or the gate's
 //     time limit;
 //   - and, if the process died first (a restart mid-merge never runs the finally), removed by sweepGateClones, which
-//     runs when the webhook starts AND every GATE_CLONE_SWEEP_EVERY_MS (marvin#1556): a clone goes as soon as nothing
-//     owns it. Owned = in flight here, or named for a live process that started BEFORE the clone was made (a pid the
+//     runs when the webhook starts AND before every new gate copy (marvin#1556; triggers, not a timer): a clone goes
+//     as soon as nothing owns it. Owned = in flight here, or named for a live process that started BEFORE the clone was made (a pid the
 //     OS has since reused for something else is not the owner). Only a name with no pid falls back to the
 //     GATE_CLONE_MAX_AGE_MS age limit. marvin#1556: the age limit used to apply to every clone, so a restart loop
 //     (one young clone per dead pid, ~670 MB each, 57 in 2 h on 2026-12-03) kept them all and the disk filled.
@@ -344,7 +344,9 @@ function testOutputOf(err) {
 // says a clone is still in use. `root` is the seam tests point at a temp folder; never the real $TMPDIR there.
 export const GATE_CLONE_PREFIXES = ['mr-merge-gate-', 'mr-baseline-']
 export const GATE_CLONE_MAX_AGE_MS = 2 * 60 * 60_000
-export const GATE_CLONE_SWEEP_EVERY_MS = 10 * 60_000
+// A clone named for this process but not (yet) in `live` is being made by a concurrent run (mkdtemp has returned, the
+// add to `live` hasn't); younger than this, the sweep leaves it.
+const GATE_CLONE_BEING_MADE_MS = 60_000
 export const gateClones = { root: () => tmpdir(), live: new Set() }
 const PID_IN_NAME = /^mr-(?:merge-gate|baseline)-(\d+)-/
 
@@ -406,6 +408,7 @@ export async function sweepGateClones({ root = gateClones.root(), live = gateClo
       try { began = await startedAt(pid) } catch { began = null }
       if (!Number.isFinite(began) || began <= made + START_CLOCK_SLACK_MS) why = `gate process ${pid} is still running`
     }
+    else if (pid === process.pid && now - st.mtimeMs < GATE_CLONE_BEING_MADE_MS) why = 'being made by a run in this process'
     else if (!pid && now - st.mtimeMs < maxAgeMs) why = 'younger than the age limit (no pid in its name)'
     if (why) { kept.push({ name, reason: why }); continue }
     try {
@@ -420,14 +423,14 @@ export async function sweepGateClones({ root = gateClones.root(), live = gateClo
   return { removed, kept }
 }
 
-// marvin#1556: the startup sweep alone missed a whole restart loop's clones (no start came after the loop ended). This
-// runs it on a timer as well. unref'd: the timer never keeps the process alive by itself. A failing sweep is logged
-// and the next tick tries again; it never reaches the server.
-export function scheduleGateCloneSweeps({ sweep = () => sweepGateClones({ label: 'timed sweep' }), everyMs = GATE_CLONE_SWEEP_EVERY_MS, setTimer = setInterval, warn = console.warn } = {}) {
-  const tick = () => Promise.resolve().then(sweep).catch((e) => warn(`[merge] timed sweep of gate copies failed: ${e?.message || e}`))
-  const h = setTimer(tick, everyMs)
-  h?.unref?.()
-  return h
+// marvin#1556: before a new gate copy, clear what dead processes left (a long-lived process would otherwise only clear
+// them at its next start). Triggers over polling: this and the startup sweep, no timer. Never throws.
+async function sweepBeforeNewClone(exec, repoPath) {
+  try {
+    await sweepGateClones({ exec, repoPath, label: 'sweep before a new gate copy' })
+  } catch (e) {
+    console.warn(`[merge] sweep of gate copies before a new one failed: ${e?.message || e}`)
+  }
 }
 
 // Which of these failing tests ALSO fail on a clean checkout of the base branch? If they do, the PR did not break them:
@@ -435,6 +438,7 @@ export function scheduleGateCloneSweeps({ sweep = () => sweepGateClones({ label:
 // ("cannot tell"), and the caller behaves as before. Used by the webhook; tests inject their own.
 export async function baselineFailsOnMain(names, exec = execFileAsync, repoPath = REPO_PATH, base = 'main') {
   if (!names.length || names.some((n) => !n.includes('::'))) return null
+  await sweepBeforeNewClone(exec, repoPath)
   const dir = await makeGateClone('mr-baseline-')
   try {
     await exec('git', ['fetch', 'origin', base], { cwd: repoPath })
@@ -560,6 +564,7 @@ export async function mergeInstead(exec, dir, headRef, base) {
 }
 
 export async function rebaseAndRetest(headRef, exec = execFileAsync, repoPath = REPO_PATH, runTests = _defaultRunTests, base = 'main', resolveConflicts = null, sleep = null, progress = noProgress, freeBytes = freeDiskBytes, firstAid = null, rerun = null) {
+  await sweepBeforeNewClone(exec, repoPath)   // first, so the space it frees counts toward the disk check
   let free = await freeBytes(tmpdir()).catch(() => null) // unreadable: carry on, as before this check
   const gb = (n) => `${(n / 1024 ** 3).toFixed(1)} GB`
   let aidNote = ''
