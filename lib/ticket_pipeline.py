@@ -132,28 +132,34 @@ def _rate_deferred(proc) -> bool:
 
 
 def _open_issues(repo: str = REPO) -> list[dict] | None:
-    """Every open ticket in `repo`, in one call (None when GitHub can't be read, with the reason in _UNREADABLE)."""
+    """Every open ticket in `repo` (None when GitHub can't be read, with the reason in _UNREADABLE). The list is read
+    with ETags (gh_etag_cache, marvin#1501): an unchanged page is a free 304. Any failure raises out of it, so a gate
+    deferral waits and retries here and anything else is recorded as unreadable, never as an empty queue."""
+    import gh_etag_cache
     waited = 0
     for attempt in range(LIST_RETRIES + 1):
-        proc = subprocess.run(
-            ["gh", "issue", "list", "--repo", repo, "--state", "open", "--limit", "1000",
-             "--json", "number,title,labels,createdAt,updatedAt,body"],
-            capture_output=True, text=True, timeout=30,
-        )
-        if proc.returncode == 0:
+        try:
+            issues = gh_etag_cache.cached_issue_list(repo, state="open", limit=1000)
+        except gh_etag_cache.GhListError as e:
+            said = (e.stderr or str(e)).strip().splitlines()[-1:] or [f"exit {e.returncode}"]
+            why = said[0]
+            if not _rate_deferred(e):
+                break
+            pause = min(LIST_WAIT_S * (attempt + 1), LIST_WAIT_CAP_S - waited) if attempt < LIST_RETRIES else 0
+            if pause <= 0:
+                why = f"{why} (still paused after waiting {waited}s)"
+                break
+            print(f"{LOG_PREFIX} {repo}: GitHub paused (rate limit), waiting {pause}s to read its tickets", file=sys.stderr)
+            time.sleep(pause)
+            waited += pause
+        except Exception as e:  # noqa: BLE001 — whatever it is, the scan must say the queue is unknown, not empty
+            why = f"{type(e).__name__}: {e}"
+            break
+        else:
             _UNREADABLE.pop(repo, None)
-            return json.loads(proc.stdout)
-        if not _rate_deferred(proc) or attempt == LIST_RETRIES:
-            break
-        pause = min(LIST_WAIT_S * (attempt + 1), LIST_WAIT_CAP_S - waited)
-        if pause <= 0:
-            break
-        print(f"{LOG_PREFIX} {repo}: GitHub paused (rate limit), waiting {pause}s to read its tickets", file=sys.stderr)
-        time.sleep(pause)
-        waited += pause
-    why = (proc.stderr or "").strip().splitlines()[-1:] or [f"exit {proc.returncode}"]
-    _UNREADABLE[repo] = why[0][:200]
-    print(f"{LOG_PREFIX} gh issue list failed: {proc.stderr[:300]}", file=sys.stderr)
+            return issues
+    _UNREADABLE[repo] = why[:200]
+    print(f"{LOG_PREFIX} {repo}: couldn't read its tickets: {why[:300]}", file=sys.stderr)
     return None
 
 

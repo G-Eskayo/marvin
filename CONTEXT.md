@@ -898,6 +898,16 @@ unbounded: any chat, either machine, raw `gh`, the GitHub UI). Polling stays onl
   commit statuses). A 304 is free; a 200 re-reads that repo's list only if the checks differ from what the
   list showed. A commit is dropped (etag forgotten) once the list no longer shows it pending. Its last
   probe is MR Review's "Last checked".
+- **Shared GitHub state, Python readers** (marvin#1499, 2026-12-03): the Python code paths
+  (`ticket_pipeline`, `ticket_queue`, `rework_status`) read issues and PRs once per ~5-minute window
+  instead of on every read. `lib/shared_github_state.py` reads from the webhook server's `github-feed.json`
+  if it's fresh (tolerance: 5 min), or falls back to `lib/gh_etag_cache.py` for a direct ETag-cached read
+  (which is free if the list hasn't changed). On the standby machine (the laptop) an older feed triggers
+  one SSH read of the producer's (Mini's) feed before attempting a direct read. All failure modes raise
+  `SharedStateError` (never return `[]`), carrying returncode and stderr so the caller can tell a rate-limit
+  deferral from other errors. A per-list lock prevents N concurrent callers from each hitting GitHub for
+  the same list in the same window. Saves ~470 `gh` calls per 30 min across both Macs; spends one SSH hop
+  (~2.6 MB) per ~5 min on the laptop instead (not counted against GitHub's rate limit).
 - **Merge progress** (marvin#568, 2026-10-21; replaces MR Review's 2 s `mergeState` re-read): the merge gate reports
   each stage (queued, fetching, rebasing, installing, tests with a live count, merging, after-merge checks, done) and
   the webhook pushes it on the Approve request's own response, streamed (it reaches the dashboard on whichever Mac

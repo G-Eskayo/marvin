@@ -384,3 +384,34 @@ def _no_real_tmutil(monkeypatch):
     # the stand-in answers every call with "no destinations", so the thin always skips. Tests inject run= instead.
     import cleanup_sweep
     monkeypatch.setattr(cleanup_sweep, "_tmutil", lambda *a: (1, "tests: no Time Machine destination\n"))
+
+
+@pytest.fixture(autouse=True)
+def _isolate_gh_etag_cache(tmp_path_factory, monkeypatch):
+    # gh_etag_cache saves pages under ~/.claude/cache/gh-etag/; no test may write the real cache.
+    try:
+        import gh_etag_cache
+        monkeypatch.setattr(gh_etag_cache, "CACHE_DIR", tmp_path_factory.mktemp("gh-etag-cache"))
+    except ImportError:
+        # Module may not exist yet; skip if not available
+        pass
+
+
+@pytest.fixture(autouse=True)
+def _isolate_shared_github_state(tmp_path_factory, monkeypatch):
+    # shared_github_state uses FEED_PATH and WRITE_BACK_DIR; no test may touch real files.
+    # Also stub _from_peer (SSH read) and _this_mac_is_producer so tests don't reach the Mini.
+    try:
+        import shared_github_state
+        write_back = tmp_path_factory.mktemp("write-back")
+        monkeypatch.setattr(shared_github_state, "FEED_PATH", tmp_path_factory.mktemp("feed") / "github-feed.json")
+        monkeypatch.setattr(shared_github_state, "WRITE_BACK_DIR", write_back)
+        # Lock dir is computed from WRITE_BACK_DIR, so update it too
+        monkeypatch.setattr(shared_github_state, "_LOCK_DIR", write_back / ".locks")
+        # Stub the peer fetch so no test tries SSH to the Mini
+        monkeypatch.setattr(shared_github_state, "_from_peer", lambda: None)
+        # Stub machine identity so tests treat this as the producer (no peer fallback)
+        monkeypatch.setattr(shared_github_state, "_this_mac_is_producer", lambda: True)
+    except ImportError:
+        # Module may not exist yet; skip if not available
+        pass

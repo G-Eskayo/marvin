@@ -65,12 +65,17 @@ def running_tickets(processes, fetch) -> list[dict]:
 
 
 def _fetch_open(repo: str) -> list[dict]:
-    import subprocess
-    p = subprocess.run(["gh", "issue", "list", "--repo", repo, "--state", "open", "--limit", "200", "--json", "number,title,labels"],
-                       capture_output=True, text=True, timeout=30)
-    if p.returncode != 0:
-        raise RuntimeError(p.stderr[:200])
-    return json.loads(p.stdout)
+    try:
+        import shared_github_state
+        return shared_github_state.open_issues(repo)
+    except ImportError:
+        # Fall back to direct call if shared_github_state isn't available (backward compat)
+        import subprocess
+        p = subprocess.run(["gh", "issue", "list", "--repo", repo, "--state", "open", "--limit", "200", "--json", "number,title,labels"],
+                           capture_output=True, text=True, timeout=30)
+        if p.returncode != 0:
+            raise RuntimeError(p.stderr[:200])
+        return json.loads(p.stdout)
 
 
 def current_queue() -> list[dict]:
