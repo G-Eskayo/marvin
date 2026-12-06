@@ -140,3 +140,8 @@ now:
   and the live two-project run (#199).
 - **Guard rails left to the scan:** a tripped circuit breaker already removes that project from the scan, and the tools check
   is `pp.missing_here` for this machine; `can_start_another` takes both as injected readers for the machine-level case.
+
+## Amendment (2026-12-05)
+
+**Decision D3 amended (2026-11-09):** the control lives in **Workshop ▸ Now**, as the Auto throttle card (ticket 1041's
+answer). The slot display moves with it. *(Amended 2026-12-05: pipeline activity and health are the Workshop's — Gil, 2026-11-09.)*
