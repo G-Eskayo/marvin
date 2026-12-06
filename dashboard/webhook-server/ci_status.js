@@ -5,6 +5,9 @@ import { MergeFailure, refusal } from './failure.js'
 
 const FAILED = new Set(['FAILURE', 'TIMED_OUT', 'CANCELLED', 'ACTION_REQUIRED', 'STARTUP_FAILURE'])
 
+export const CI_WAIT_TIMEOUT_MS = 65 * 60_000
+export const CI_WAIT_INTERVAL_MS = 30_000
+
 // What GitHub says about a PR's checks (`gh pr view --json statusCheckRollup`): none / passing / pending / failing.
 // Handles both kinds of entry: Actions check runs and the older commit statuses.
 // ignore (marvin#1099): names of checks the merge gate runs itself (gateChecks). GitHub's copy of those doesn't count:
@@ -68,6 +71,41 @@ export function checkRuns(rollup) {
   return [...byKey.values()].map(({ key, ...row }) => row)
 }
 
+// marvin#1094: state of the checks that branch protection requires. Returns the rollup's state
+// restricted to `names` only: each required name that is absent from the rollup, or is failed,
+// or is still running, is named. A name that never appears reads as pending (waiting for it).
+// Cancelled checks are treated as pending (inconclusive, not a real failure).
+export function requiredChecksState(rollup, names) {
+  if (!Array.isArray(names) || !names.length) return { state: 'none', failing: [], pending: [] }
+
+  const byKey = new Map()
+  for (const c of (rollup || [])) {
+    if (!c || typeof c !== 'object') continue
+    const row = checkRow(c)
+    const prev = byKey.get(row.key)
+    const selected = prev ? newer(prev.row, row) : row
+    const selectedOrig = selected === row ? c : prev.origEntry
+    byKey.set(row.key, { row: selected, origEntry: selectedOrig })
+  }
+
+  const byName = new Map()
+  for (const { row, origEntry } of byKey.values()) {
+    const isCancelled = origEntry?.__typename === 'CheckRun' && String(origEntry?.conclusion || '').toUpperCase() === 'CANCELLED'
+    byName.set(row.name, { ...row, _cancelled: isCancelled })
+  }
+
+  const failing = []
+  const pending = []
+  for (const name of names) {
+    const row = byName.get(name)
+    if (!row) pending.push(name)
+    else if (row.status === 'failed' && !row._cancelled) failing.push(name)
+    else if (!row.done || row.status === 'neutral' || row.status === 'skipped' || row._cancelled) pending.push(name)
+  }
+  const state = !names.length ? 'none' : failing.length ? 'failing' : pending.length ? 'pending' : 'passing'
+  return { state, failing, pending }
+}
+
 // Merging waits for the repo's own CI when it has one. Failing checks mean the code is wrong, so the PR goes back
 // for rework with the check names; running checks are only a reason to wait (the PR is not sent back). A repo
 // with no CI is unaffected, and a metadata hiccup does not block (the merge gate still retests locally).
@@ -112,6 +150,63 @@ export function requiredCheckNames(dir = path.join(os.homedir(), '.agents')) {
     return Array.isArray(checks) ? checks.filter((c) => c && typeof c.name === 'string').map((c) => c.name) : []
   } catch {
     return []
+  }
+}
+
+// marvin#1094: wait for all required checks to report their outcome on a pushed SHA. The push to origin may take
+// seconds for GitHub to see, so a first poll reporting the pre-push head (a stale view) is tolerated: keep polling.
+// But if a later poll reports a *third* different SHA (a newer push between the gate's push and now), that is
+// HEAD_MOVED: the merge must wait behind the newer push's gate. Never throws for GitHub errors (rate limit, etc.):
+// keeps polling and lets the caller see CI_TIMEOUT if the checks never report.
+export async function waitForRequiredChecks(prUrl, exec, { sha, names, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), now = Date.now, timeoutMs = CI_WAIT_TIMEOUT_MS, intervalMs = CI_WAIT_INTERVAL_MS } = {}) {
+  if (!sha || !Array.isArray(names) || !names.length) return
+  const start = now()
+  let seenTargetSha = false
+  while (true) {
+    try {
+      const { stdout } = await exec('gh', ['pr', 'view', prUrl, '--json', 'headRefOid,statusCheckRollup'])
+      const { headRefOid, statusCheckRollup } = JSON.parse(stdout)
+      const headSha = String(headRefOid || '').trim()
+      if (headSha && headSha !== sha) {
+        if (seenTargetSha) {
+          throw new MergeFailure(refusal('HEAD_MOVED', 'gate', 'this PR received a newer push while the gate was waiting for the previous push\'s checks',
+            'Approve again when the newer push\'s gate finishes. The PR was not sent back for rework.'))
+        }
+      } else if (headSha === sha) {
+        seenTargetSha = true
+        const { state, failing, pending } = requiredChecksState(statusCheckRollup, names)
+        if (state === 'failing') {
+          throw new MergeFailure(refusal('CI_FAILED', 'gate', `checks on this PR failed after the gate rebased: ${failing.join(', ')}`,
+            'Fix what the failing checks report. The PR is sent back for rework.', 'reengage'))
+        }
+        if (state === 'passing') return
+      }
+    } catch (e) {
+      if (e instanceof MergeFailure) throw e
+    }
+    if (now() - start > timeoutMs) {
+      try {
+        const { stdout } = await exec('gh', ['pr', 'view', prUrl, '--json', 'headRefOid,statusCheckRollup'])
+        const { headRefOid, statusCheckRollup } = JSON.parse(stdout)
+        const headSha = String(headRefOid || '').trim()
+        const { pending: stillPending } = requiredChecksState(statusCheckRollup, names)
+
+        // Check if the head moved to a different SHA (a newer push landed)
+        if (headSha && headSha !== sha) {
+          throw new MergeFailure(refusal('HEAD_MOVED', 'gate', 'this PR received a newer push while the gate was waiting for the previous push\'s checks',
+            'Approve again when the newer push\'s gate finishes. The PR was not sent back for rework.'))
+        }
+
+        // Head is either the target SHA or unknown: throw CI_TIMEOUT unconditionally
+        throw new MergeFailure(refusal('CI_TIMEOUT', 'gate', `checks on this PR did not finish within ${Math.max(1, Math.round(timeoutMs / 60000))} min${stillPending.length ? `: ${stillPending.join(', ')}` : ''}`,
+          'Wait for them to finish, then approve again. The PR was not sent back.'))
+      } catch (e) {
+        if (e instanceof MergeFailure) throw e
+        throw new MergeFailure(refusal('CI_TIMEOUT', 'gate', `checks on this PR did not finish within ${Math.max(1, Math.round(timeoutMs / 60000))} min`,
+          'Wait for them to finish, then approve again. The PR was not sent back.'))
+      }
+    }
+    await sleep(intervalMs)
   }
 }
 

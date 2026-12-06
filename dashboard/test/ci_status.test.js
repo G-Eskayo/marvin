@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest'
-import { ciState, assertChecksGreen } from '../webhook-server/ci_status.js'
+import { ciState, assertChecksGreen, requiredChecksState, waitForRequiredChecks, CI_WAIT_TIMEOUT_MS, CI_WAIT_INTERVAL_MS } from '../webhook-server/ci_status.js'
 import { MergeFailure } from '../webhook-server/failure.js'
 
 const run = (name, status, conclusion) => ({ __typename: 'CheckRun', name, status, conclusion })
@@ -145,5 +145,126 @@ describe('requiredCheckNames (marvin#1094): every name branch protection require
     expect(requiredCheckNames(d)).toEqual(['Rules', 'Secret scan'])
     expect(gateCheckNames(d)).toEqual(['Rules'])
     expect(requiredCheckNames(join(d, 'missing'))).toEqual([])
+  })
+})
+
+describe('requiredChecksState (marvin#1094): state of required checks only', () => {
+  it('all required names passing is passing', () => {
+    expect(requiredChecksState([run('Rules', 'COMPLETED', 'SUCCESS'), run('Secret', 'COMPLETED', 'SUCCESS')], ['Rules', 'Secret'])).toEqual({ state: 'passing', failing: [], pending: [] })
+  })
+  it('one failing by name is failing', () => {
+    expect(requiredChecksState([run('Rules', 'COMPLETED', 'FAILURE'), run('Secret', 'COMPLETED', 'SUCCESS')], ['Rules', 'Secret'])).toMatchObject({ state: 'failing', failing: ['Rules'] })
+  })
+  it('one still running is pending', () => {
+    expect(requiredChecksState([run('Rules', 'IN_PROGRESS', null), run('Secret', 'COMPLETED', 'SUCCESS')], ['Rules', 'Secret'])).toMatchObject({ state: 'pending', pending: ['Rules'] })
+  })
+  it('a required name absent entirely is pending (not silently passing)', () => {
+    expect(requiredChecksState([run('Secret', 'COMPLETED', 'SUCCESS')], ['Rules', 'Secret'])).toMatchObject({ state: 'pending', pending: ['Rules'] })
+  })
+  it('dedup: stale CANCELLED plus fresher FAILURE picks the fresher failure, not stuck pending', () => {
+    const rollup = [
+      { __typename: 'CheckRun', name: 'Tests', status: 'COMPLETED', conclusion: 'CANCELLED', startedAt: '2026-01-01T10:00:00Z' },
+      { __typename: 'CheckRun', name: 'Tests', status: 'COMPLETED', conclusion: 'FAILURE', startedAt: '2026-01-01T10:30:00Z' }
+    ]
+    expect(requiredChecksState(rollup, ['Tests'])).toMatchObject({ state: 'failing', failing: ['Tests'] })
+  })
+  it('dedup: stale FAILURE plus fresher CANCELLED picks the fresher one and resolves to pending, not stuck failing', () => {
+    const rollup = [
+      { __typename: 'CheckRun', name: 'Tests', status: 'COMPLETED', conclusion: 'FAILURE', startedAt: '2026-01-01T10:00:00Z' },
+      { __typename: 'CheckRun', name: 'Tests', status: 'COMPLETED', conclusion: 'CANCELLED', startedAt: '2026-01-01T10:30:00Z' }
+    ]
+    expect(requiredChecksState(rollup, ['Tests'])).toMatchObject({ state: 'pending', pending: ['Tests'] })
+  })
+  it('empty names list reads as none', () => {
+    expect(requiredChecksState([run('a', 'COMPLETED', 'SUCCESS')], [])).toEqual({ state: 'none', failing: [], pending: [] })
+  })
+})
+
+describe('waitForRequiredChecks (marvin#1094): poll until required checks pass or fail', () => {
+  const PR = 'https://github.com/G-Eskayo/marvin/pull/100'
+  const sha = 'a'.repeat(40)
+
+  it('resolves on first poll when already passing', async () => {
+    const exec = vi.fn(async () => ({ stdout: JSON.stringify({ headRefOid: sha, statusCheckRollup: [run('Tests', 'COMPLETED', 'SUCCESS')] }) }))
+    await expect(waitForRequiredChecks(PR, exec, { sha, names: ['Tests'] })).resolves.toBeUndefined()
+    expect(exec).toHaveBeenCalledOnce()
+  })
+
+  it('polls through pending then resolves once passing', async () => {
+    const calls = [
+      { stdout: JSON.stringify({ headRefOid: sha, statusCheckRollup: [run('Tests', 'IN_PROGRESS', null)] }) },
+      { stdout: JSON.stringify({ headRefOid: sha, statusCheckRollup: [run('Tests', 'COMPLETED', 'SUCCESS')] }) }
+    ]
+    const exec = vi.fn(async () => calls.shift())
+    await expect(waitForRequiredChecks(PR, exec, { sha, names: ['Tests'], sleep: () => Promise.resolve(), intervalMs: 1 })).resolves.toBeUndefined()
+    expect(exec).toHaveBeenCalledTimes(2)
+  })
+
+  it('throws CI_FAILED when a check fails, without polling further', async () => {
+    const exec = vi.fn(async () => ({ stdout: JSON.stringify({ headRefOid: sha, statusCheckRollup: [run('Tests', 'COMPLETED', 'FAILURE')] }) }))
+    await expect(waitForRequiredChecks(PR, exec, { sha, names: ['Tests'] })).rejects.toMatchObject({
+      payload: { code: 'CI_FAILED', action: 'reengage', message: expect.stringContaining('Tests') }
+    })
+    expect(exec).toHaveBeenCalledOnce()
+  })
+
+  it('throws CI_TIMEOUT naming pending checks once timeout elapses', async () => {
+    const exec = vi.fn(async () => ({ stdout: JSON.stringify({ headRefOid: sha, statusCheckRollup: [run('Tests', 'IN_PROGRESS', null)] }) }))
+    await expect(waitForRequiredChecks(PR, exec, { sha, names: ['Tests'], sleep: () => Promise.resolve(), intervalMs: 1, timeoutMs: 10 })).rejects.toMatchObject({
+      payload: { code: 'CI_TIMEOUT', action: 'escalate', message: expect.stringContaining('Tests') }
+    })
+  })
+
+  it('tolerates pre-push head SHA on first poll, keeps polling until it reports the pushed SHA', async () => {
+    const preSha = 'b'.repeat(40)
+    const calls = [
+      { stdout: JSON.stringify({ headRefOid: preSha, statusCheckRollup: [run('Tests', 'IN_PROGRESS', null)] }) },
+      { stdout: JSON.stringify({ headRefOid: sha, statusCheckRollup: [run('Tests', 'COMPLETED', 'SUCCESS')] }) }
+    ]
+    const exec = vi.fn(async () => calls.shift())
+    await expect(waitForRequiredChecks(PR, exec, { sha, names: ['Tests'], sleep: () => Promise.resolve(), intervalMs: 1 })).resolves.toBeUndefined()
+    expect(exec).toHaveBeenCalledTimes(2)
+  })
+
+  it('throws HEAD_MOVED when a later poll reports a third different SHA', async () => {
+    const preSha = 'b'.repeat(40)
+    const newerSha = 'c'.repeat(40)
+    const calls = [
+      { stdout: JSON.stringify({ headRefOid: preSha, statusCheckRollup: [run('Tests', 'IN_PROGRESS', null)] }) },
+      { stdout: JSON.stringify({ headRefOid: sha, statusCheckRollup: [run('Tests', 'IN_PROGRESS', null)] }) },
+      { stdout: JSON.stringify({ headRefOid: newerSha, statusCheckRollup: [run('Tests', 'IN_PROGRESS', null)] }) }
+    ]
+    const exec = vi.fn(async () => calls.shift())
+    await expect(waitForRequiredChecks(PR, exec, { sha, names: ['Tests'], sleep: () => Promise.resolve(), intervalMs: 1 })).rejects.toMatchObject({
+      payload: { code: 'HEAD_MOVED' }
+    })
+  })
+
+  it('tolerates GitHub errors, keeps polling and reaches CI_TIMEOUT or success', async () => {
+    let errorCount = 0
+    const exec = vi.fn(async () => {
+      if (errorCount++ < 2) throw new Error('403 rate limited')
+      return { stdout: JSON.stringify({ headRefOid: sha, statusCheckRollup: [run('Tests', 'COMPLETED', 'SUCCESS')] }) }
+    })
+    await expect(waitForRequiredChecks(PR, exec, { sha, names: ['Tests'], sleep: () => Promise.resolve(), intervalMs: 1 })).resolves.toBeUndefined()
+    expect(exec).toHaveBeenCalledTimes(3)
+  })
+
+  it('fails open immediately when sha is falsy', async () => {
+    const exec = vi.fn()
+    await expect(waitForRequiredChecks(PR, exec, { sha: '', names: ['Tests'] })).resolves.toBeUndefined()
+    expect(exec).not.toHaveBeenCalled()
+  })
+
+  it('fails open immediately when names is empty', async () => {
+    const exec = vi.fn()
+    await expect(waitForRequiredChecks(PR, exec, { sha, names: [] })).resolves.toBeUndefined()
+    expect(exec).not.toHaveBeenCalled()
+  })
+
+  it('fails open immediately when names is not an array', async () => {
+    const exec = vi.fn()
+    await expect(waitForRequiredChecks(PR, exec, { sha, names: null })).resolves.toBeUndefined()
+    expect(exec).not.toHaveBeenCalled()
   })
 })

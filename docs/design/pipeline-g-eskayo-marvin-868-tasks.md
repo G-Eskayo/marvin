@@ -1,0 +1,8 @@
+1. `ci_status.js`: add `requiredChecksState(rollup, names)`, built on the already-deduped `checkRuns()`.
+2. `ci_status.js`: add `waitForRequiredChecks(prUrl, exec, { sha, names, sleep, now, timeoutMs, intervalMs })` with exported `CI_WAIT_TIMEOUT_MS` (65 min) / `CI_WAIT_INTERVAL_MS` (30s) constants; implements the pre-push-SHA tolerance (finding #1), the `HEAD_MOVED`/`CI_FAILED`/`CI_TIMEOUT` refusals, and fails open on no `sha`/no `names`.
+3. Write the `ci_status.test.js` cases above (items 1–6) against that new code.
+4. `merge.js` `rebaseAndRetest`: after the successful push, `git rev-parse HEAD` in the scratch clone and include `sha` in both success return paths (plain rebase and the `mergeInstead` fallback).
+5. Update the existing `rebaseAndRetest` assertions in `merge.test.js` (item 7) for the new `sha` field.
+6. `merge.js`: import `requiredCheckNames, waitForRequiredChecks` from `ci_status.js`; track a `postRebaseSha` set from `result.sha` when the gate ran; after `stage('merging','started')`/`progress('merging','running')`, call `waitForRequiredChecks` when `postRebaseSha` is set, with a catch block mirroring the existing pre-rebase `CI_FAILED` handler (reengage only when `ticketNumber !== null`, rethrow otherwise).
+7. Write the `merge.test.js` integration cases above (items 8–12).
+8. Run the full dashboard test suite (`npx vitest run` in `dashboard/`), not just the touched files, per the full-suites-before-merge rule.

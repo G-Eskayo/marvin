@@ -14,7 +14,7 @@ import { sendFeedback } from './deny.js'
 import { parseTicketRef } from '../electron/main/mr_review.js'
 import { repoFromPrUrl, MARVIN_REPO } from '../electron/main/mr_repos.js'
 import { recordStage } from './ticket_stages.js'
-import { assertChecksGreen, gateCheckNames, postGateStatus } from './ci_status.js'
+import { assertChecksGreen, gateCheckNames, postGateStatus, requiredCheckNames, waitForRequiredChecks } from './ci_status.js'
 import { checkOpenPrs } from './post_merge_rebase.js'
 import { applyVersionBump } from './changelog.js'
 import { createCountParser, gateExtension, machineLoad } from './merge_progress.js'
@@ -595,7 +595,8 @@ export async function rebaseAndRetest(headRef, exec = execFileAsync, repoPath = 
       classify: (e) => classifyFailure({ stage: 'gate', error: e }),
       ...(sleep ? { sleep } : {})
     })
-    return { ok: true, ...(flaky ? { flaky } : {}), ...(merged ? { merged: true } : {}) }
+    const { stdout: sha } = await exec('git', ['rev-parse', 'HEAD'], { cwd: scratchDir })
+    return { ok: true, sha: sha.trim(), ...(flaky ? { flaky } : {}), ...(merged ? { merged: true } : {}) }
   } finally {
     await dropGateClone(scratchDir, exec, repoPath)
   }
@@ -926,6 +927,8 @@ async function mergePrUnqueued(
   if (!gate && behind) {
     stage('gate', 'passed', `no retest needed: behind ${ctx ? ctx.base : 'main'}, but ${ctx ? ctx.base : 'main'} changed none of this PR's files, so it merges directly (main-health re-runs the suite after the merge)`)
   }
+
+  let result = null
   if (gate) {
     const baseName = ctx ? ctx.base : 'main'
     const reason = shared.length ? `${baseName} changed files this PR also changes`
@@ -947,7 +950,7 @@ async function mergePrUnqueued(
     // with no per-command limit of their own and are killed through this signal when it finally runs out.
     const gateAbort = new AbortController()
     const run = gateExec(exec, gateAbort.signal)
-    const result = await withGateTimeout(
+    result = await withGateTimeout(
       Promise.resolve(ctx
         ? rebaseAndRetestFn(headRefName, run, ctx.clone, ctx.runTests, ctx.base, ctx.resolveConflicts, sleep ?? null, progress, undefined, diskFirstAid)
         : rebaseAndRetestFn(headRefName, run, REPO_PATH, marvinRunTests, 'main', generatedResolver(MARVIN_REPO, run), sleep ?? null, progress, undefined, diskFirstAid, rerunFailingTests)),
@@ -1016,8 +1019,28 @@ async function mergePrUnqueued(
   // No code review here: it runs in the build loop before the PR opens (sandbox_orchestration.execute_ticket).
   // Approve only checks the PR merges cleanly: CI, conflicts, retest after a rebase.
 
+  // marvin#1094: if the gate rebased, track the pushed SHA to wait for required checks after merge
+  const postRebaseSha = gate ? result?.sha : null
+
   stage('merging', 'started', '')
   progress('merging', 'running')
+
+  // marvin#1094: wait for required checks to pass on the rebased SHA before merging
+  if (postRebaseSha) {
+    try {
+      await waitForRequiredChecks(prUrl, exec, { sha: postRebaseSha, names: requiredCheckNames(ctx ? ctx.clone : REPO_PATH), sleep, now })
+    } catch (e) {
+      if (e instanceof MergeFailure && e.payload.code === 'CI_FAILED' && ticketNumber !== null) {
+        stage('gate', 'failed', `CI_FAILED: ${e.payload.message}`)
+        recordFailureFn({ ticket: ticketNumber, code: 'CI_FAILED', message: e.payload.message, project: repo, prUrl, stage: 'gate' })
+        const comment = `**CI: failing checks**\n\n${e.payload.message}\n\nFix what these report, then the ticket will be rebuilt.`
+        await reengage({ prUrl, ticketNumber, reasons: ['Regression/quality'], comment }, exec)
+        return { merged: false, reengaged: true, code: 'CI_FAILED', stage: 'gate', action: 'reengage', reason: comment }
+      }
+      throw e
+    }
+  }
+
   let mergeError = null
   // "Not mergeable" straight after our own rebase push is usually GitHub still recomputing the PR, not a conflict
   // (finance-os, clarity #66: a good PR was denied and its ticket wrongly sent back). So when merging says that, ask
