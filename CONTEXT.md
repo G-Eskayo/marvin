@@ -1615,6 +1615,11 @@ Mac has no push channel. Gil applies the hooks on each Mac with `marvin_hooks.py
 - **GitHub CI is the one judge of main (2026-12-02, marvin#1094):** "While main is red, only a PR that fixes main goes"
   now means GitHub's check-run status on main's current head is authoritative. The local `main_health.py` suite run
   (nightly and on-demand, display-only) does not hold merges. See ADR 0061, ADR 0064, ADR 0078.
+- **Red tickets: label main-red only (2026-12-04, marvin#1546):** `isRedTicket` and `is_red_ticket` now count only the
+  `main-red` label — removed the bug+p0+title path (`bug` + `priority:p0` + "Main red" in title). The title-based
+  detection let a priority bump on ticket #1094 itself hold all 20 open PRs for ~17h on 2026-12-03; the fix removes
+  that path rather than scoping it narrower. Only the merge gate and auto-merge now check red-ticket status; the
+  automated CI job (`lib/main_red.py`) creates the tickets with the label. Hand-filed tickets must also use the label.
 
 ## clarity-captions app-build check is now required (2026-10-05)
 

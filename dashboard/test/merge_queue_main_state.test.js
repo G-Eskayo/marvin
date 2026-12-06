@@ -39,11 +39,11 @@ describe('mainStateFrom: GitHub CI is the one judge of main', () => {
   it('CI failing on main (a cancelled run included) -> red', () => {
     expect(mainStateFrom({ headSha: HEAD, mainCi: 'failing' }).red).toBe(true)
   })
-  it('CI\'s main-red ticket (or a hand-filed bug+p0 "Main is red") makes main red whatever CI and the local check say', () => {
+  it('CI\'s main-red ticket makes main red whatever CI and the local check say', () => {
     const issues = [{ number: 992, title: 'Main is red at abc: fix forward', labels: ['bug', 'main-red', 'priority:p0'] }]
     expect(mainStateFrom({ issues, health: { ok: true, sha: HEAD }, headSha: HEAD, mainCi: 'passing' }).red).toBe(true)
-    const hand = [{ number: 993, title: 'Main is red', labels: ['bug', 'priority:p0'] }]
-    expect(mainStateFrom({ issues: hand, headSha: HEAD, mainCi: 'passing' }).red).toBe(true)
+    const noLabel = [{ number: 993, title: 'Main is red', labels: ['bug', 'priority:p0'] }]
+    expect(mainStateFrom({ issues: noLabel, headSha: HEAD, mainCi: 'passing' }).red).toBe(false)
   })
   it('GitHub unreachable -> pending (waits with a reason), never red, never green', () => {
     const m = mainStateFrom({ health: localRed, headSha: HEAD, mainCi: 'unreachable', now: NOW })
