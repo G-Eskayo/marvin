@@ -1938,3 +1938,59 @@ def test_the_floor_defaults_to_dispatchs_own_setting():
 
 def test_no_disk_reading_means_no_floor_check():
     assert "disk:build-floor" not in dict((k, s) for k, s, _ in hc.evaluate_machine_state(_mstate(), NOW, min_disk_gb=15))
+
+
+# ── Tests for health check visibility (marvin#1276) ──
+
+
+def test_box_lane_health_check_shows_idle_when_nothing_running(tmp_path, monkeypatch):
+    """Fix: check_box_build_lane now shows visibility when the box is idle.
+    When no builds are running and no lane-rest, the check says 'box idle; no eligible ticket'."""
+    import box_build
+    # Mock box_build.running to return empty (no builds in flight)
+    monkeypatch.setattr(box_build, "running", lambda: [])
+    # Mock box_build.lane_down to return None (no lane rest)
+    monkeypatch.setattr(box_build, "lane_down", lambda now=None, path=None: None)
+    # Mock box_build.LOG_PATH to point to temp log
+    log_path = tmp_path / "box-builds.jsonl"
+    monkeypatch.setattr(box_build, "LOG_PATH", log_path)
+
+    result = hc.check_box_build_lane()
+    assert result["severity"] == "green"
+    assert "idle" in result["detail"].lower()
+    assert "no eligible" in result["detail"].lower()
+
+
+def test_box_lane_health_check_shows_pass_fail_stats(tmp_path, monkeypatch):
+    """check_box_build_lane counts passed/sent-back/infra-excluded from recent builds."""
+    import box_build
+    # Mock to have one running build (so it doesn't return early with "idle")
+    monkeypatch.setattr(box_build, "running", lambda: [{"pid": 1, "ticket": 1}])
+    monkeypatch.setattr(box_build, "lane_down", lambda now=None, path=None: None)
+
+    log_path = tmp_path / "box-builds.jsonl"
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    # Write test log entries
+    log_path.write_text(
+        json.dumps({"ticket": "#123", "raised": True}) + "\n" +
+        json.dumps({"ticket": "#124", "raised": False, "rest": None}) + "\n" +
+        json.dumps({"ticket": "#125", "raised": False, "rest": "infra"}) + "\n"
+    )
+    monkeypatch.setattr(box_build, "LOG_PATH", log_path)
+
+    result = hc.check_box_build_lane()
+    assert "1 passed" in result["detail"]
+    assert "1 sent back" in result["detail"]
+    assert "1 infra-excluded" in result["detail"]
+
+
+def test_box_lane_health_check_shows_red_while_lane_rests(tmp_path, monkeypatch):
+    """check_box_build_lane shows red and the reason when the lane is resting."""
+    import box_build
+    # Mock lane_down to return a rest reason
+    rest_reason = "disk: 2 GB free for VM disks, minimum 15"
+    monkeypatch.setattr(box_build, "lane_down", lambda now=None, path=None: rest_reason)
+
+    result = hc.check_box_build_lane()
+    assert result["severity"] == "red"
+    assert rest_reason in result["detail"]
