@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { LineChart, Line, XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid } from 'recharts'
+import { windowDirection, isGapPoint } from '../lib/metric_trend.js'
 
 function formatTick(iso) {
   try {
@@ -15,43 +16,65 @@ function CustomTooltip({ active, payload, label }) {
     return (
       <div className="rounded border border-neutral-600 bg-neutral-800 p-2 text-xs text-neutral-100">
         <p>{formatTick(data.timestamp)}</p>
-        <p className="font-semibold">{payload[0].value}</p>
-        {data.machine && <p className="text-neutral-400">{data.machine}</p>}
+        {data.gap ? (
+          <p className="font-semibold text-neutral-400">not measured</p>
+        ) : (
+          <>
+            <p className="font-semibold">{payload[0].value}</p>
+            {data.machine && <p className="text-neutral-400">{data.machine}</p>}
+          </>
+        )}
       </div>
     )
   }
   return null
 }
 
-// One small chart per metric rather than one combined chart -- metrics on
-// wildly different scales (e.g. a percentage next to a token count) would
-// be unreadable stacked on shared axes, and "legible to a lay person" is
-// this ticket's own explicit acceptance bar.
-function MetricChart({ name, points, higherIsBetter }) {
-  const values = points.map((p) => p.value)
-  const trendUp = values.length >= 2 && values[values.length - 1] > values[0]
-  const trendGood = values.length >= 2 && (higherIsBetter ? trendUp : !trendUp)
+function transformPointsForChart(points) {
+  return points.map((p) => ({
+    ...p,
+    displayValue: isGapPoint(p.value) ? null : p.value
+  }))
+}
+
+export function MetricChart({ name, points, higherIsBetter }) {
+  const displayPoints = transformPointsForChart(points)
+  const validValues = displayPoints.filter((p) => !isGapPoint(p.value)).map((p) => p.value)
+
+  let direction = 'stable'
+  if (validValues.length >= 2) {
+    direction = windowDirection(validValues, 5, higherIsBetter)
+  }
+
+  const trendGood = direction !== 'stable' && (higherIsBetter ? direction === 'up' : direction === 'down')
 
   return (
     <div className="rounded-lg border border-neutral-800 bg-neutral-900 p-4">
       <div className="mb-2 flex items-center justify-between">
         <h4 className="font-mono text-sm text-neutral-200">{name}</h4>
-        {values.length >= 2 && (
+        {validValues.length >= 2 && direction !== 'stable' && (
           <span className={`text-xs ${trendGood ? 'text-green-400' : 'text-amber-400'}`}>
-            {trendUp ? '↑' : '↓'} {higherIsBetter ? '(higher is better)' : '(lower is better)'}
+            {direction === 'up' ? '↑' : '↓'} {higherIsBetter ? '(higher is better)' : '(lower is better)'}
           </span>
         )}
       </div>
-      {points.length === 1 ? (
-        <p className="font-mono text-2xl text-white">{points[0].value}</p>
+      {displayPoints.length === 1 ? (
+        <p className="font-mono text-2xl text-white">{displayPoints[0].gap ? 'not measured' : displayPoints[0].value}</p>
       ) : (
         <ResponsiveContainer width="100%" height={160}>
-          <LineChart data={points}>
+          <LineChart data={displayPoints}>
             <CartesianGrid strokeDasharray="3 3" stroke="#262626" />
             <XAxis dataKey="timestamp" tickFormatter={formatTick} stroke="#525252" fontSize={11} />
             <YAxis stroke="#525252" fontSize={11} width={40} />
             <Tooltip content={<CustomTooltip />} />
-            <Line type="monotone" dataKey="value" stroke="#60a5fa" strokeWidth={2} dot={{ r: 3 }} />
+            <Line
+              type="monotone"
+              dataKey="displayValue"
+              stroke="#60a5fa"
+              strokeWidth={2}
+              dot={{ r: 3 }}
+              connectNulls={false}
+            />
           </LineChart>
         </ResponsiveContainer>
       )}
@@ -98,12 +121,17 @@ export default function SubsystemDrilldown({ subsystem, onBack }) {
             .map((metricName) => {
               const points = history
                 .filter((snapshot) => metricName in snapshot.metrics)
-                .map((snapshot) => ({
-                  timestamp: snapshot.timestamp,
-                  value: snapshot.metrics[metricName].value,
-                  machine: snapshot.machine
-                }))
-              const higherIsBetter = history[history.length - 1].metrics[metricName].higher_is_better
+                .map((snapshot) => {
+                  const metric = snapshot.metrics[metricName]
+                  return {
+                    timestamp: snapshot.timestamp,
+                    value: metric.value,
+                    gap: metric.value === null,
+                    machine: snapshot.machine
+                  }
+                })
+              const newestWithMetric = [...history].reverse().find((s) => metricName in s.metrics)
+              const higherIsBetter = newestWithMetric?.metrics[metricName]?.higher_is_better ?? true
               return (
                 <MetricChart key={metricName} name={metricName} points={points} higherIsBetter={higherIsBetter} />
               )
