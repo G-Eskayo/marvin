@@ -27,6 +27,11 @@ export default defineConfig({
   },
   renderer: {
     root: '.',
+    server: {
+      fs: {
+        allow: [resolve(__dirname, '..')]
+      }
+    },
     build: {
       rollupOptions: {
         input: {

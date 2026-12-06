@@ -40,8 +40,10 @@ import { sendBackForOptions } from './decisions_submit.js'
 import { createLocalFirst, coalesce, createIssueReader, createRepoHeadCheck } from './local_first.js'
 import { createMrActions, denyNeedsConfirm } from './mr_actions.js'
 import { createInstanceHandlers } from './instance.js'
+import { readThemeBackground } from './theme.js'
 
 const mergeOps = createMergeOps()
+const themeBackground = readThemeBackground()
 // marvin#568: every change to a merge op is pushed to the renderer (the card subscribes; it reads once on mount).
 function pushMergeOp(url, op) {
   if (op) mainWindow?.webContents.send('mr:mergeEvent', url, op)
@@ -397,7 +399,7 @@ function createWindow() {
     minHeight: 600,
     titleBarStyle: 'hiddenInset',
     trafficLightPosition: { x: 18, y: 18 },
-    backgroundColor: '#0f1117',
+    backgroundColor: themeBackground,
     vibrancy: 'under-window',
     show: false,
     webPreferences: {
@@ -1195,7 +1197,8 @@ function registerMrReviewHandlers() {
   const mockupWindows = createMockupWindows({
     BrowserWindow,
     session,
-    source: createMockupSource({ exec: execFileAsync, resolveClone: (name) => resolveLocalClone(name) })
+    source: createMockupSource({ exec: execFileAsync, resolveClone: (name) => resolveLocalClone(name) }),
+    backgroundColor: themeBackground
   })
   ipcMain.handle('mr:openMockup', (_event, args) => mockupWindows.open(args || {}))
 
@@ -1337,7 +1340,8 @@ function registerShowHandlers() {
     // was moved to.
     WebContentsView,
     bounds: createBoundsStore(join(app.getPath('userData'), 'show-window-bounds.json')),
-    screenAreas: () => screen.getAllDisplays().map((d) => d.workArea)
+    screenAreas: () => screen.getAllDisplays().map((d) => d.workArea),
+    backgroundColor: themeBackground
   })
   ipcMain.handle('show:current', (event) => showWindows.current(event.sender))
   ipcMain.handle('show:read', (event) => showWindows.read(event.sender))

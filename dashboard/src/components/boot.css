@@ -1,6 +1,6 @@
 /* Boot sequence (#431). Ported from docs/design/celestial-navigation/boot.html (v7, #428). Scoped to .boot-root. */
 .boot-root {
-  --dash: #0f1117; --amber: #f0b32a; --orange: #ff6a1f; --red: #ff3b2f; --green: #54ff8a; --dim: #6b551f;
+  --dash: var(--marvin-bg); --amber: var(--marvin-text); --orange: var(--marvin-accent-orange); --red: var(--marvin-accent-red); --green: var(--marvin-accent-green); --dim: var(--marvin-text-dim);
   position: fixed; inset: 0; z-index: 9999; background: var(--dash); overflow: hidden; cursor: default; user-select: none;
 }
 .boot-root svg.boot-sky { position: absolute; inset: 0; width: 100%; height: 100%; }
@@ -22,7 +22,7 @@
 .boot-sum { position: absolute; left: 0; bottom: 0; font: 13px/1.9 'Share Tech Mono', ui-monospace, monospace; color: var(--amber); }
 .boot-sum div { opacity: 0; white-space: nowrap; }
 .boot-sum b { font-weight: 400; display: inline-block; min-width: 46px; text-align: center; margin-right: 10px;
-  border: 1px solid currentColor; border-radius: 2px; line-height: 1.3; font-size: 11px; }
+  border: 1px solid currentColor; border-radius: 0; line-height: 1.3; font-size: 11px; }
 .boot-root .green { color: var(--green); --c: var(--green); } .boot-root .yellow { color: var(--amber); --c: var(--amber); }
 .boot-root .red { color: var(--red); --c: var(--red); } .boot-root .lock { color: var(--orange); --c: var(--orange); }
 .boot-root i.green { background: var(--green); } .boot-root i.yellow { background: var(--amber); } .boot-root i.red { background: var(--red); }

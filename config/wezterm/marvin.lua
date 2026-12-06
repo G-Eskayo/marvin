@@ -16,7 +16,7 @@ local HERE = ((package.searchpath('marvin', package.path) or ''):match('(.*/)'))
 local AGENTS = HERE .. '../../'
 
 local function read_palette()
-  local f = io.open(AGENTS .. 'config/palette/wezterm.json', 'r')
+  local f = io.open(AGENTS .. 'config/palette/marvin.json', 'r')
   if not f then return nil end
   local text = f:read('*a')
   f:close()
