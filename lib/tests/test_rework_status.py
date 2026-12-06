@@ -130,3 +130,23 @@ def test_collect_reads_each_projects_open_issues_once(monkeypatch):
     assert len(calls) == 2
     assert set(out) == {"G-Eskayo/marvin#5", "G-Eskayo/clarity-captions#5"}
     assert out["G-Eskayo/marvin#5"]["state"] in {"queued", "not-queued", "blocked", "paused", "running", "held", "needs-person", "parked"}
+
+
+def test_collect_uses_github_issues_feed(monkeypatch):
+    """Test that collect() now uses github_issues_feed.open_issues."""
+    import github_issues_feed
+    import ticket_pipeline as tp
+
+    issues = [{"number": 5, "title": "Sent back", "labels": [{"name": "needs-reengagement"}], "body": "", "createdAt": "2026-10-01T00:00:00Z"}]
+
+    call_count = [0]
+    def fake_open_issues(repo):
+        call_count[0] += 1
+        return issues
+
+    monkeypatch.setattr(github_issues_feed, "open_issues", fake_open_issues)
+    monkeypatch.setattr(tp, "_attempts", lambda repo, n: 0)
+
+    out = rs.collect(repos=["G-Eskayo/marvin"])
+    assert call_count[0] == 1
+    assert "G-Eskayo/marvin#5" in out

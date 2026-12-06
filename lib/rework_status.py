@@ -105,6 +105,7 @@ def status_for(ticket: dict, ctx: dict) -> dict:
 def collect(repos: list[str] | None = None) -> dict:
     """{"<repo>#<n>": status} for every open ticket currently sent back, across the dispatchable projects."""
     import failure_breaker
+    import github_issues_feed
     import project_profile as pp
     import ticket_pipeline as tp
     import ticket_policy
@@ -114,7 +115,7 @@ def collect(repos: list[str] | None = None) -> dict:
     repos = repos or [tp.REPO, *pp.dispatchable_repos()]
     # The same order the scan uses: every eligible ticket across projects, by priority, then urgency, then age.
     # One read of each project's open tickets answers both the queue and which tickets were sent back (#324).
-    open_by_repo = {r: tp._open_issues(r) for r in repos}
+    open_by_repo = {r: github_issues_feed.open_issues(r) for r in repos}
     eligible = []
     for r in repos:
         if open_by_repo[r] is None:

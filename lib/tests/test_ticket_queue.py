@@ -115,3 +115,27 @@ def test_all_duplicate_tickets_across_multiple_identical_repos():
     assert len(q) == 2
     assert [r["number"] for r in q] == [7, 3]  # sorted by score descending
     assert [r["position"] for r in q] == [1, 2]
+
+
+def test_fetch_open_uses_github_issues_feed(monkeypatch):
+    """Test that _fetch_open now uses github_issues_feed.open_issues."""
+    import github_issues_feed
+
+    expected_issues = [{"number": 1, "title": "Issue 1"}]
+    monkeypatch.setattr(github_issues_feed, "open_issues", lambda repo: expected_issues)
+
+    result = tq._fetch_open("o/a")
+    assert result == expected_issues
+
+
+def test_fetch_open_raises_on_github_issues_feed_failure(monkeypatch):
+    """Test that _fetch_open raises when github_issues_feed.open_issues returns None."""
+    import github_issues_feed
+
+    monkeypatch.setattr(github_issues_feed, "open_issues", lambda repo: None)
+
+    try:
+        tq._fetch_open("o/a")
+        assert False, "Expected RuntimeError"
+    except RuntimeError as e:
+        assert "Failed to fetch open issues" in str(e)

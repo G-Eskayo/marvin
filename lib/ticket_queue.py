@@ -65,21 +65,21 @@ def running_tickets(processes, fetch) -> list[dict]:
 
 
 def _fetch_open(repo: str) -> list[dict]:
-    import subprocess
-    p = subprocess.run(["gh", "issue", "list", "--repo", repo, "--state", "open", "--limit", "200", "--json", "number,title,labels"],
-                       capture_output=True, text=True, timeout=30)
-    if p.returncode != 0:
-        raise RuntimeError(p.stderr[:200])
-    return json.loads(p.stdout)
+    import github_issues_feed
+    result = github_issues_feed.open_issues(repo)
+    if result is None:
+        raise RuntimeError(f"Failed to fetch open issues for {repo}")
+    return result
 
 
 def current_queue() -> list[dict]:
+    import github_issues_feed
     import project_profile as pp
     import ticket_pipeline as tp
     repos = list(dict.fromkeys([tp.REPO, *pp.dispatchable_repos()]))
     return build_queue(
         repos,
-        ready=lambda r: tp._unclaimed_ready_tickets(r),
+        ready=lambda r: tp._unclaimed_ready_tickets(r, issues=github_issues_feed.open_issues(r)),
         machines=lambda r: list(tp.MARVIN_MACHINES) if r == tp.REPO else pp.load_profile(r).get("machines", []))
 
 
