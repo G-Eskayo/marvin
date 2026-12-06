@@ -150,6 +150,44 @@ def test_the_rule_tests_are_the_content_rules_and_exist():
     assert {n.split("::")[0] for n in rc.RULE_TESTS} == {"lib/tests/test_instance.py", "lib/tests/test_instance_move.py"}
 
 
+# ── workflows check (marvin#1507) ───────────────────────────────────────────
+
+def test_workflow_problems_returns_empty_when_no_workflow_paths_staged(repo, tmp_path):
+    """Test that workflow_problems returns [] when no workflow files are staged."""
+    _stage(repo, "lib/x.py", "x = 1\n")
+    probs = rc.workflow_problems(repo, ["lib/x.py"])
+    assert probs == []
+
+
+def test_workflow_problems_returns_empty_when_zizmor_not_installed(repo, tmp_path):
+    """Test that workflow_problems returns [] silently when zizmor is not installed."""
+    from unittest import mock
+    _stage(repo, ".github/workflows/ci.yml", "name: test\njobs:\n  test:\n    runs-on: ubuntu-latest\n")
+    with mock.patch("zizmor_check.find_zizmor", return_value=None):
+        probs = rc.workflow_problems(repo, [".github/workflows/ci.yml"])
+        assert probs == []
+
+
+def test_workflow_problems_checks_github_workflows_paths(repo, tmp_path):
+    """Test that workflow_problems identifies .github/workflows paths."""
+    from unittest import mock
+    _stage(repo, ".github/workflows/ci.yml", "name: test\n")
+    with mock.patch("zizmor_check.find_zizmor", return_value="/usr/bin/zizmor"):
+        with mock.patch("zizmor_check.run_zizmor", return_value={"findings": []}):
+            probs = rc.workflow_problems(repo, [".github/workflows/ci.yml"])
+            assert probs == []
+
+
+def test_workflow_problems_checks_onboarding_templates(repo, tmp_path):
+    """Test that workflow_problems identifies config/onboarding/*/ci.yml paths."""
+    from unittest import mock
+    _stage(repo, "config/onboarding/python/ci.yml", "name: Python\njobs: {}\n")
+    with mock.patch("zizmor_check.find_zizmor", return_value="/usr/bin/zizmor"):
+        with mock.patch("zizmor_check.run_zizmor", return_value={"findings": []}):
+            probs = rc.workflow_problems(repo, ["config/onboarding/python/ci.yml"])
+            assert probs == []
+
+
 def test_a_repo_without_the_rule_tests_passes_that_part(tmp_path):
     assert rc.run_rule_tests(tmp_path) == (True, "no rule tests in this repo")
 

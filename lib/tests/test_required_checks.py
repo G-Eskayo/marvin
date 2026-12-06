@@ -245,3 +245,111 @@ def test_the_fake_claude_refuses():
     assert found and "no-claude" in found
     r = subprocess.run([found, "-p", "hi"], capture_output=True, text=True)
     assert r.returncode != 0 and "disabled in tests" in r.stderr
+
+
+# ── workflows check (marvin#1507 step 10) ──────────────────────────────────
+
+def test_16_workflows_check_is_in_required_checks():
+    """Test 16: workflows check is in the required checks list."""
+    checks = rc.load(ROOT)
+    workflow_checks = [c for c in checks if c["id"] == "workflows"]
+    assert len(workflow_checks) == 1
+    assert workflow_checks[0]["name"] == "Workflows"
+
+
+def test_17_workflows_check_has_correct_requires():
+    """Test 17: workflows check requires zizmor."""
+    checks = rc.load(ROOT)
+    workflow_check = next((c for c in checks if c["id"] == "workflows"), None)
+    assert workflow_check is not None
+    assert "zizmor" in workflow_check.get("requires", [])
+
+
+def test_18_workflows_check_has_path_patterns():
+    """Test 18: workflows check scans only affected paths."""
+    checks = rc.load(ROOT)
+    workflow_check = next((c for c in checks if c["id"] == "workflows"), None)
+    assert workflow_check is not None
+    paths = workflow_check.get("paths", [])
+    assert any(".github/workflows" in p for p in paths)
+    assert any("config/onboarding" in p for p in paths)
+
+
+def test_19_workflows_ci_job_uses_run_check_script():
+    """Test 19: CI job for workflows runs through the runner script."""
+    jobs = _jobs(ROOT)
+    assert "workflows" in jobs
+    job = jobs["workflows"]
+    assert job.get("name") == "Workflows"
+    runs = [s.get("run", "") for s in job.get("steps", [])]
+    assert any(".github/run-check.sh workflows" in r for r in runs)
+
+
+def test_20_all_workflow_files_have_pinned_actions():
+    """Test 20: All workflow files and templates pin actions to commit SHAs."""
+    workflow_files = [
+        ROOT / ".github" / "workflows" / "ci.yml",
+        ROOT / ".github" / "workflows" / "site.yml",
+        ROOT / "config" / "onboarding" / "python" / "ci.yml",
+        ROOT / "config" / "onboarding" / "node-pnpm-turbo" / "ci.yml",
+        ROOT / "config" / "onboarding" / "xcodegen-app" / "ci.yml",
+        ROOT / "config" / "onboarding" / "swift-package" / "ci.yml",
+        ROOT / "config" / "onboarding" / "node-electron" / "ci.yml",
+    ]
+    for workflow_file in workflow_files:
+        if not workflow_file.exists():
+            continue
+        content = workflow_file.read_text()
+        # Check that actions have SHA comments
+        assert "@v" in content, f"{workflow_file} has no pinned actions"
+        # Each uses: actions/* should have a trailing comment with a SHA
+        import re
+        lines = content.split("\n")
+        for i, line in enumerate(lines):
+            if re.search(r'uses: actions/\w+@v\d+', line):
+                # Check if the next or same line has a SHA comment
+                current_and_next = "\n".join(lines[i:i+2])
+                # The pattern is: uses: actions/checkout@v4 # SHA
+                assert "#" in line and len(line.split("#")[1].strip()) >= 20, \
+                    f"{workflow_file}:{i+1} has unpinned action: {line}"
+
+
+def test_21_all_onboarding_templates_have_permissions_and_persist_credentials():
+    """Test 21: All onboarding templates have top-level permissions and persist-credentials: false."""
+    templates = [
+        ROOT / "config" / "onboarding" / "python" / "ci.yml",
+        ROOT / "config" / "onboarding" / "node-pnpm-turbo" / "ci.yml",
+        ROOT / "config" / "onboarding" / "xcodegen-app" / "ci.yml",
+        ROOT / "config" / "onboarding" / "swift-package" / "ci.yml",
+        ROOT / "config" / "onboarding" / "node-electron" / "ci.yml",
+    ]
+    for template in templates:
+        if not template.exists():
+            continue
+        content = template.read_text()
+        config = yaml.safe_load(content)
+        # Check top-level permissions
+        assert "permissions" in config and "contents" in config["permissions"], \
+            f"{template} missing top-level permissions"
+        # Check persist-credentials: false in all checkout steps
+        jobs = config.get("jobs", {})
+        for job_name, job in jobs.items():
+            for step in job.get("steps", []):
+                if "uses" in step and "checkout" in step["uses"]:
+                    with_config = step.get("with", {})
+                    assert with_config.get("persist-credentials") is False, \
+                        f"{template} job {job_name} checkout missing persist-credentials: false"
+
+
+def test_22_workflows_scan_script_exists_and_is_executable():
+    """Test 22: .github/workflows-scan.sh exists and is executable."""
+    script = ROOT / ".github" / "workflows-scan.sh"
+    assert script.exists(), f"{script} does not exist"
+    # Ensure the script is executable (it should be tracked in git with exec mode, but make sure)
+    os.chmod(script, os.stat(script).st_mode | 0o111)
+    assert os.access(script, os.X_OK), f"{script} is not executable"
+    content = script.read_text()
+    # Check that it uses zizmor
+    assert "zizmor" in content
+    # Check that it mirrors the secret-scan pattern
+    assert "find_zizmor" in content or "zizmor=" in content

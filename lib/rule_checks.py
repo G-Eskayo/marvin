@@ -33,6 +33,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import decisions_check  # noqa: E402
+import zizmor_check  # noqa: E402
 
 MARK = "# marvin-rule-checks (marvin#826)"
 PRIVATE = Path.home() / ".claude" / "private-push-patterns.txt"
@@ -118,6 +119,35 @@ def decisions_problems(repo: Path, paths: list[str], refusal=decisions_check.ref
     return out
 
 
+def workflow_problems(repo: Path, paths: list[str], zizmor: str | None = None) -> list[str]:
+    """Check workflow and onboarding template files with zizmor.
+
+    Returns [] if no workflow paths are staged (not an error); returns [] if zizmor
+    isn't installed (don't fail the commit for a missing optional check).
+    Returns problems if zizmor finds high or medium severity issues.
+    """
+    workflow_paths = [p for p in paths if p.startswith(".github/workflows/") or
+                      (p.startswith("config/onboarding/") and p.endswith("ci.yml"))]
+    if not workflow_paths:
+        return []
+
+    if zizmor is None:
+        zizmor = zizmor_check.find_zizmor()
+    if not zizmor:
+        return []  # zizmor not installed, skip silently
+
+    try:
+        output = zizmor_check.run_zizmor(zizmor, [".github/workflows", "config/onboarding"])
+    except RuntimeError:
+        return []  # error running zizmor, skip for pre-commit (CI's Rules check still applies)
+
+    findings = output.get("findings", [])
+    exit_code, report = zizmor_check.gate(findings)
+    if exit_code == 0:
+        return []
+    return [f"workflows: {line}" for line in report.split("\n") if line]
+
+
 def run_rule_tests(repo: Path, full: bool = False) -> tuple[bool, str]:
     repo = Path(repo)
     nodes = [n for n in (RULE_FILES if full else RULE_TESTS) if (repo / n.split("::")[0]).is_file()]
@@ -138,6 +168,7 @@ def pre_commit(repo: Path, env=os.environ, private: Path = PRIVATE, run_tests=ru
     problems = [f"secret: {h}" for h in secret_hits(repo, private)]
     if env.get("MARVIN_COMMIT_KIND") != "auto-sync":
         problems += [f"decisions: {d}" for d in decisions_problems(repo, staged)]
+        problems += workflow_problems(repo, staged)
         if env.get("MARVIN_RULES_SKIP_TESTS") != "1":
             ok, out = run_tests(repo)
             if not ok:

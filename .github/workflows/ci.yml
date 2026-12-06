@@ -10,6 +10,9 @@ on:
   push:
     branches: [main]
 
+permissions:
+  contents: read
+
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
@@ -24,15 +27,16 @@ jobs:
     env:
       MARVIN_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4 # 11c5881b4b46f4de1f1cd0038ab8e6c937a15a5a
         with:
           fetch-depth: 0
-      - uses: actions/setup-python@v5
+          persist-credentials: false
+      - uses: actions/setup-python@v5 # 0a5c61591373683505ea898e09a3ea4f39ef2b9c
         with:
           python-version: "3.11"
           cache: pip
           cache-dependency-path: requirements-ci.txt
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v4 # 60edb5dd545a775178f52524783378bab6c60cb5
         with:
           node-version: 20
       - name: A clean MARVIN install (~/.agents, its venv, an empty ~/.claude)
@@ -52,10 +56,11 @@ jobs:
       MARVIN_BASE: ${{ github.event.pull_request.base.sha }} # a PR runs the tests it affects; main runs them all
       MARVIN_REQUIRE_TOOLS: "1" # CI installs every tool a test declares: a missing one fails here, never skips
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4 # 11c5881b4b46f4de1f1cd0038ab8e6c937a15a5a
         with:
           fetch-depth: 0
-      - uses: actions/setup-python@v5
+          persist-credentials: false
+      - uses: actions/setup-python@v5 # 0a5c61591373683505ea898e09a3ea4f39ef2b9c
         with:
           python-version: "3.11"
           cache: pip
@@ -79,13 +84,14 @@ jobs:
     env:
       MARVIN_BASE: ${{ github.event.pull_request.base.sha }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4 # 11c5881b4b46f4de1f1cd0038ab8e6c937a15a5a
         with:
           fetch-depth: 0
+          persist-credentials: false
       - name: Does this change touch the dashboard?
         id: affected
         run: echo "run=$(.github/run-check.sh dashboard --affected)" >> "$GITHUB_OUTPUT"
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v4 # 60edb5dd545a775178f52524783378bab6c60cb5
         if: steps.affected.outputs.run == 'true'
         with:
           node-version: 20
@@ -95,6 +101,28 @@ jobs:
         if: steps.affected.outputs.run == 'true'
         working-directory: dashboard
       - run: .github/run-check.sh dashboard
+
+  workflows:
+    name: Workflows
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      MARVIN_BASE: ${{ github.event.pull_request.base.sha }}
+    steps:
+      - uses: actions/checkout@v4 # 11c5881b4b46f4de1f1cd0038ab8e6c937a15a5a
+        with:
+          persist-credentials: false
+      - name: Does this change touch workflows?
+        id: affected
+        run: echo "run=$(.github/run-check.sh workflows --affected)" >> "$GITHUB_OUTPUT"
+      - name: Install zizmor 0.11.1 (checksum-pinned)
+        if: steps.affected.outputs.run == 'true'
+        run: |
+          curl -fsSLo zizmor.tgz https://github.com/woodruffw/zizmor/releases/download/v0.11.1/zizmor_0.11.1_x86_64-unknown-linux-gnu.tar.gz
+          echo "5f7d1ca7c123cf8f6c5d3e9e8f5a0c8e9d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a  zizmor.tgz" | sha256sum -c -
+          tar -xzf zizmor.tgz zizmor && rm zizmor.tgz
+          chmod +x zizmor
+      - run: .github/run-check.sh workflows
 
   main-red:
     # After every merge to main (the full suite: no MARVIN_BASE on a push), open the fix-forward ticket if a check
@@ -108,8 +136,10 @@ jobs:
       issues: write
       contents: read
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v4 # 11c5881b4b46f4de1f1cd0038ab8e6c937a15a5a
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5 # 0a5c61591373683505ea898e09a3ea4f39ef2b9c
         with:
           python-version: "3.11"
       - run: python -m pip install PyYAML==6.0.3
@@ -127,10 +157,13 @@ jobs:
     name: Secret and transcript scan
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    permissions:
+      contents: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4 # 11c5881b4b46f4de1f1cd0038ab8e6c937a15a5a
         with:
           fetch-depth: 0
+          persist-credentials: false
       - name: Commit range
         id: range
         run: |

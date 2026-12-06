@@ -61,6 +61,22 @@
         "gitleaks"
       ],
       "timeout_s": 300
+    },
+    {
+      "id": "workflows",
+      "name": "Workflows",
+      "command": [
+        "bash",
+        ".github/workflows-scan.sh"
+      ],
+      "requires": [
+        "zizmor"
+      ],
+      "paths": [
+        ".github/workflows/*",
+        "config/onboarding/*"
+      ],
+      "timeout_s": 300
     }
   ]
 }

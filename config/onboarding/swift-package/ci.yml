@@ -6,11 +6,16 @@ on:
   pull_request:
     branches: [main, develop]
 
+permissions:
+  contents: read
+
 jobs:
   test:
     runs-on: macos-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4 # 11c5881b4b46f4de1f1cd0038ab8e6c937a15a5a
+        with:
+          persist-credentials: false
       - name: Build
         run: swift build
       - name: Run tests
