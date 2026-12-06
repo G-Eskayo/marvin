@@ -46,6 +46,9 @@ export const ALLOWLIST = {
   'webhook-server/index.js': { interval: [3, `starts the one gh_watch change-detector tick, (marvin#231) ${CHECK_WATCH} for queued PRs only: nothing queued, no requests, and (marvin#954, primary only) ${CHECK_WATCH} over the box feed's pending PRs`] },
   'webhook-server/failure.js': { 'timeout-loop': [1, 'withRetry: bounded exponential backoff on a failed call, not a poll for change'] },
   'webhook-server/merge.js': { 'timeout-loop': [1, 'mergeableNow: GitHub computes mergeable lazily with no event; bounded 6 x 5 s'] },
+  'webhook-server/merge_lease.js': { ttl: [1, 'isLapsed(): on-demand lease expiration check at approval time, not a polling loop (#1546)'] },
+  'webhook-server/merge_lease.test.js': { ttl: [1, 'test constants for merge lease TTL verification, not a polling loop'] },
+  'webhook-server/merge_lease_handler.js': { ttl: [1, 'decideApproval(): on-demand lease TTL check triggered by approval requests, not polled (#1546)'] },
   'mobile-backend/dashboard_gh_api.js': { interval: [1, `starts ${CHECK_WATCH}`] },
   'mobile-backend/pending_actions.js': { 'timeout-loop': [1, 'waits on its own local store for an approval, bounded by the hook timeout; no network'] }
 }
