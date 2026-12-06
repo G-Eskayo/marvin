@@ -12,14 +12,15 @@ import { join } from 'path'
 import { FEED_PATH } from '../electron/main/github_feed.js'
 import { allowedPeerAddress } from './merge_stage_relay.js'
 
-export const COPY_NAMES = ['health-status', 'ticket-agent-proposals', 'dispatch-state', 'boards-registry', 'github-feed']
+export const COPY_NAMES = ['health-status', 'ticket-agent-proposals', 'dispatch-state', 'boards-registry', 'github-feed', 'vitals-latest']
 const HOME = homedir()
 export const COPY_PATHS = {
   'health-status': join(HOME, '.claude', 'logs', 'health-status.json'),
   'ticket-agent-proposals': join(HOME, '.claude', 'logs', 'ticket-agent-proposals.json'),
   'dispatch-state': join(HOME, '.claude', 'dispatch-state.json'),
   'boards-registry': join(HOME, '.claude', 'boards', 'registry.json'),
-  'github-feed': FEED_PATH
+  'github-feed': FEED_PATH,
+  'vitals-latest': join(HOME, '.claude', 'logs', 'vitals-latest.json')
 }
 const MAX_BYTES = 2 * 1024 * 1024
 

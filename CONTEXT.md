@@ -608,6 +608,17 @@ ever been closed unmerged. Gil approves almost everything; the wait is the cost.
 - **Machine health**: each computer's own load (CPU, GPU, memory, thermal) shown in Vitals per Mac. It belongs to
   MARVIN's health because the point is for the computers to work together as one; work should go to whichever Mac
   has room, and to the GPU where it can.
+- **Flight recorder**: the continuous time-series log of all system and process snapshots (`vitals-samples` stream in
+  `~/.claude/logs/vitals-samples.jsonl`), stored indefinitely after rollup. Supplies the scrubber with historical data,
+  lets Gil replay what the system looked like at any past minute. Retained at three tiers: 10-second resolution for
+  7 days, hourly summaries for 90 days, daily summaries forever.
+- **PID registry** (`~/.claude/pid-registry/registry.json`): a small live map of `{pid, label, kind, started_at}` for
+  each job, helper tab, pipeline builder, and spawned agent on this machine. Used to group processes under their owning
+  unit of work (so a build's helper launcher, its agent invocation, and its test runner all roll up under one row
+  labeled "Build #123"). Pruned of dead PIDs on each sampler run.
+- **MARVIN-aware grouping**: process rows in Vitals that roll up children under a parent (all processes spawned by a
+  job are summed under its row). Falls back to flat process list when no entry in the PID registry. Keeps the process
+  table readable when MARVIN spawns dozens of short-lived helpers.
 
 
 ## Health monitoring (in design, 2026-10-01)

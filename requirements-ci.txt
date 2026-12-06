@@ -7,6 +7,7 @@ networkx==3.6.1
 numpy==2.4.6
 pdfminer.six==20260107
 pillow==12.2.0
+psutil==5.9.8
 pytest==9.1.1
 pytest-timeout==2.4.0
 pytest-xdist==3.8.0

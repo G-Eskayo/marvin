@@ -3,6 +3,7 @@ export const TABS = [
   // Workshop (#862, ADR 0080) ships beside Activity and MR Review until it covers everything they show.
   { id: 'workshop', label: 'Workshop' },
   { id: 'mr-review', label: 'MR Review' },
+  { id: 'vitals', label: 'Vitals' },
   { id: 'health', label: 'Health' },
   { id: 'docs', label: 'Docs' },
   { id: 'activity', label: 'Activity' },

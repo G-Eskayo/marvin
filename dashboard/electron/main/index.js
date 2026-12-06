@@ -17,6 +17,7 @@ import { approveMrStream } from './approve_stream.js'
 import { readSeenNumbers, markSeen, computeReviewStatus } from './mr_seen.js'
 import { readDispatchStatus } from './dispatch_status.js'
 import { readHealthStatus, readHealthStatusFresh, runHealthCheckNow, rebuildCodeGraph } from './health.js'
+import { vitalsStatus, vitalsHistory, vitalsAct } from './vitals.js'
 import { createPeerCopies } from './peer_copy.js'
 import { createSafetyReviews } from './safety_reviews.js'
 import { buildBootData, createBootGate } from './boot_data.js'
@@ -598,6 +599,24 @@ function registerHealthHandlers() {
     }
     setDispatch(repo, value)
     return { done: true, cancelled: false }
+  })
+}
+
+function registerVitalsHandlers() {
+  ipcMain.handle('vitals:status', () => vitalsStatus(execFileAsync))
+  ipcMain.handle('vitals:history', (_event, stream, deviceId, tsStart, tsEnd) =>
+    vitalsHistory(execFileAsync, stream, deviceId, tsStart, tsEnd))
+  ipcMain.handle('vitals:act', async (_event, action, pid, options) => {
+    const { response } = await dialog.showMessageBox(mainWindow, {
+      type: 'warning',
+      buttons: ['Cancel', 'Confirm'],
+      defaultId: 0,
+      cancelId: 0,
+      message: `Confirm action: ${action} on PID ${pid}?`,
+      detail: 'This action cannot be undone.'
+    })
+    if (response !== 1) return { ok: false, cancelled: true }
+    return vitalsAct(execFileAsync, action, pid, options)
   })
 }
 
@@ -1392,6 +1411,7 @@ app.whenReady().then(() => {
   registerMrReviewHandlers()
   registerDispatchHandlers()
   registerHealthHandlers()
+  registerVitalsHandlers()
   registerSessionHandlers()
   registerInstanceHandlers()
   registerDocsHandlers()
