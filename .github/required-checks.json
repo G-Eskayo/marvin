@@ -17,6 +17,24 @@
       "timeout_s": 300
     },
     {
+      "id": "workflows",
+      "name": "Workflows",
+      "cwd": ".",
+      "command": [
+        "python",
+        "lib/zizmor_scan.py",
+        "ci"
+      ],
+      "requires": [
+        "zizmor"
+      ],
+      "paths": [
+        ".github/workflows/*",
+        "config/onboarding/*/ci.yml"
+      ],
+      "timeout_s": 120
+    },
+    {
       "id": "python",
       "name": "Python tests",
       "cwd": ".",

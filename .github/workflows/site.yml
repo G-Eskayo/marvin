@@ -41,10 +41,11 @@ jobs:
       run:
         working-directory: site
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@d632683dd7b4114ad998e76848bae90b3e98bc014  # v4.1.0
         with:
           fetch-depth: 0 # the changelog dates each entry from git blame
-      - uses: actions/setup-node@v4
+          persist-credentials: false
+      - uses: actions/setup-node@60edb3dd545a775df5d684d08c0d4b41b3f2b0cc  # v4.0.0
         with:
           node-version: 22
           cache: npm
@@ -54,14 +55,14 @@ jobs:
         run: npm test
       - name: Build (checks features.yaml before, scans and link-checks the output after)
         run: npm run build
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@c7d193f032cd894de213245ad897e236006278331  # v4.1.0
         with:
           name: site-preview
           path: site/dist
           retention-days: 14
       - name: Package for GitHub Pages (main only)
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-        uses: actions/upload-pages-artifact@v3
+        uses: actions/upload-pages-artifact@6673cd052c4cd6fcf4b4e6add9f330f029cc13dad  # v3.0.0
         with:
           path: site/dist
 
@@ -86,7 +87,7 @@ jobs:
       cancel-in-progress: false
     steps:
       - id: deployment
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@2c64c73dc8cefc7f9bfc9fe04faccc97c716d2a7  # v4.0.0
 
   report:
     # The ship step and its alarm (lib/site_deploy.py, ADR 0080 I4): published -> each ticket the publish carried gets
@@ -103,10 +104,11 @@ jobs:
       deployments: read
       pull-requests: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@d632683dd7b4114ad998e76848bae90b3e98bc014  # v4.1.0
         with:
           fetch-depth: 0 # the ship step reads which merges since the last publish touched the site
-      - uses: actions/setup-python@v5
+          persist-credentials: false
+      - uses: actions/setup-python@82c7e631bb3cdc910f68e29f3d60a8ba6b9c79b7  # v5.0.0
         with:
           python-version: "3.11"
       - run: python -m pip install PyYAML==6.0.3

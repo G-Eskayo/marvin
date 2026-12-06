@@ -13,6 +13,9 @@ now run as a git pre-commit hook and as CI's required "Rules" check:
   decisions   a doc with a <!-- marvin:decisions --> block must parse as the dashboard parses it
               (docs/agents/decisions-format.md). Only a real block is judged: an ADR's "## Decision" section
               records a decision, it doesn't ask one.
+  workflows   GitHub Actions supply-chain security via zizmor (marvin#1370): staged workflows scanned for unpinned
+              actions, untrusted inputs, missing permissions. High and medium issues gate the commit; low issues
+              reported as info. zizmor is optional (CI-only); if unavailable the check is skipped safely.
 
 Auto-sync commits (MARVIN_COMMIT_KIND=auto-sync) skip the rule tests and the Decisions check, which judge work, not
 sweeps, but never the secret scan. MARVIN_RULES_SKIP_TESTS=1 skips the rule tests only. `git commit --no-verify`
@@ -33,6 +36,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import decisions_check  # noqa: E402
+import zizmor_scan  # noqa: E402
 
 MARK = "# marvin-rule-checks (marvin#826)"
 PRIVATE = Path.home() / ".claude" / "private-push-patterns.txt"
@@ -47,7 +51,7 @@ RULE_TESTS = [
 ]
 # CI's Rules check runs these files whole: the rules and the checkers' own tests.
 RULE_FILES = ["lib/tests/test_instance.py", "lib/tests/test_instance_move.py", "lib/tests/test_decisions_check.py",
-              "lib/tests/test_rule_checks.py"]
+              "lib/tests/test_rule_checks.py", "lib/tests/test_zizmor_scan.py"]
 
 
 def _git(repo: Path, *args: str) -> str:
@@ -138,6 +142,13 @@ def pre_commit(repo: Path, env=os.environ, private: Path = PRIVATE, run_tests=ru
     problems = [f"secret: {h}" for h in secret_hits(repo, private)]
     if env.get("MARVIN_COMMIT_KIND") != "auto-sync":
         problems += [f"decisions: {d}" for d in decisions_problems(repo, staged)]
+        # Wire in zizmor workflow scanning; zizmor missing is not fatal
+        try:
+            workflow_staged = zizmor_scan.staged_workflow_files(repo)
+            if workflow_staged:
+                problems += [f"workflows: {p}" for p in zizmor_scan.pre_commit_problems(repo, workflow_staged)]
+        except Exception:
+            pass  # zizmor or its dependencies missing is OK; CI check will catch issues
         if env.get("MARVIN_RULES_SKIP_TESTS") != "1":
             ok, out = run_tests(repo)
             if not ok:

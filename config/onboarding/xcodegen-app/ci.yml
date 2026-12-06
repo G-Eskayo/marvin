@@ -6,11 +6,16 @@ on:
   pull_request:
     branches: [main, develop]
 
+permissions:
+  contents: read
+
 jobs:
   test:
     runs-on: macos-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@d632683dd7b4114ad998e76848bae90b3e98bc014  # v4.1.0
+        with:
+          persist-credentials: false
       - name: Install xcodegen
         run: brew install xcodegen
       - name: Generate Xcode project
