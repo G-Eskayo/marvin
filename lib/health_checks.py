@@ -790,6 +790,15 @@ def check_profile_parity() -> dict | None:
     return profile_parity.check()
 
 
+def check_features_coverage() -> dict | None:
+    """The owner's product features (instance config/features-catalog.json) match every surface: the site, README,
+    portfolio pages, etc. (marvin#1243). Amber names the surface and feature that drifted; a surface that couldn't be
+    read is never a pass. Nothing to report when the instance keeps no catalogue. The surfaces are read at most every
+    few hours (feature_parity.REFRESH_HOURS); between reads the last report shows."""
+    import feature_parity
+    return feature_parity.check()
+
+
 SEAL_BETA_STATUS_PATH = Path.home() / ".claude" / "seal-beta" / "status.json"
 SEAL_BETA_PLIST = "com.marvin.seal-beta-ingest.plist"
 SEAL_BETA_STALE_MINUTES = 60      # the job runs every 10 minutes
@@ -2021,6 +2030,7 @@ def default_checks(reach: dict[str, str] | None = None, reach_results: list[dict
         ("memory:lint", "Memory links and index are sound", check_memory_lint, CHECK_BUDGET_S),
         ("memory:claims", "Memory doesn't call finished work open", check_memory_claims, CHECK_BUDGET_S),
         ("profile:parity", "Public profile matches everywhere", check_profile_parity, CHECK_BUDGET_S),
+        ("features:coverage", "Features shown correctly on all surfaces", check_features_coverage, CHECK_BUDGET_S),
         ("site:published", "The site is published", check_site_published, CHECK_BUDGET_S),
         ("seal:beta-ingest", "Seal Speak beta reports are picked up", check_seal_beta_ingest, CHECK_BUDGET_S),
         ("brief:builder", "Morning brief builder", check_brief_builder, CHECK_BUDGET_S),
