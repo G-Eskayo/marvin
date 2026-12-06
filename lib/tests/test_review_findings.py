@@ -127,7 +127,7 @@ def test_format_open_findings_includes_hidden_block():
     """Formatted findings include the hidden HTML comment block."""
     findings = ["finding one", "finding two"]
     output = mr_raiser._format_open_findings(findings)
-    assert "<!-- marvin:review-findings -->" in output
+    assert "<!-- marvin:review-findings rounds=0 -->" in output   # the marker carries the round count since PR #1558's fixes
     assert "<!-- /marvin:review-findings -->" in output
     # Verify the block can be parsed back out
     parsed = mr_raiser.parse_open_findings(output)
@@ -137,7 +137,7 @@ def test_format_open_findings_includes_hidden_block():
 def test_format_open_findings_empty_list():
     """Formatting an empty list of findings produces valid output."""
     output = mr_raiser._format_open_findings([])
-    assert "<!-- marvin:review-findings -->" in output
+    assert "<!-- marvin:review-findings rounds=0 -->" in output
     assert mr_raiser.parse_open_findings(output) == []
 
 

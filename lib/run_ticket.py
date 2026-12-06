@@ -22,7 +22,7 @@ import machine_profile  # noqa: E402
 import project_profile as pp  # noqa: E402
 from build_type_measure import PairedMeasure, _suite_label, suite_timeout, test_command_for  # noqa: E402
 from evidence_capture import capture_dev_evidence, capture_test_results, ticket_touches_ui, TestTimedOut  # noqa: E402
-from mr_raiser import raise_mr, review_blocked_findings, parse_open_findings, REVIEW_FINDINGS_LABEL  # noqa: E402
+from mr_raiser import raise_mr, review_blocked_findings, parse_open_findings, review_rounds, REVIEW_FINDINGS_LABEL  # noqa: E402
 from sandbox_orchestration import execute_review_findings_ticket  # noqa: E402
 from sandbox_orchestration import execute_ticket, _default_executor, TaskListTooVague, ModelRunFailed  # noqa: E402
 from cleanup_sweep import drop_build_output  # noqa: E402
@@ -293,6 +293,74 @@ def run(issue_number: int, repo: str = REPO) -> dict:
     return settle(issue_number, outcome, findings, repo=repo, run_id=os.environ.get("MARVIN_RUN_ID"))
 
 
+# A review-held draft gets this many finishing rounds (Decision round_cap, option A: 3, like MAX_REENGAGE_ATTEMPTS and
+# max_iterations); then it is parked to a person with its findings instead of being re-dispatched forever.
+REVIEW_ROUND_CAP = 3
+
+
+def _ticket_now(issue_number: int, repo: str) -> dict | None:
+    """{"state", "labels": set} read fresh from GitHub, or None when it can't be read (the run goes on as before)."""
+    try:
+        r = subprocess.run(["gh", "issue", "view", str(issue_number), "--repo", repo, "--json", "state,labels"],
+                           capture_output=True, text=True, timeout=15, check=False)
+        data = json.loads(r.stdout) if r is not None and r.returncode == 0 and r.stdout else None
+    except (subprocess.TimeoutExpired, json.JSONDecodeError, ValueError, TypeError, AttributeError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    return {"state": data.get("state"), "labels": {l.get("name") for l in data.get("labels") or [] if isinstance(l, dict)}}
+
+
+def _findings_pr(branch: str, repo: str) -> tuple[str, dict | str | None]:
+    """The PR on a draft's branch: ("ok", {isDraft, state, body, url}), ("missing", None) when GitHub says there is
+    none, or ("unreadable", why) for anything else (a timeout, a 502, rate limits): try again next scan."""
+    try:
+        r = subprocess.run(["gh", "pr", "view", branch, "--repo", repo, "--json", "isDraft,state,body,url"],
+                           capture_output=True, text=True, timeout=15, check=False)
+    except subprocess.TimeoutExpired:
+        return "unreadable", "github pr lookup timed out"
+    if r is None:
+        return "unreadable", "github pr lookup returned nothing"
+    if r.returncode != 0:
+        err = (r.stderr or "").strip()
+        return ("missing", None) if "no pull requests found" in err.lower() else ("unreadable", err[:200] or f"exit {r.returncode}")
+    try:
+        return "ok", json.loads(r.stdout)
+    except (json.JSONDecodeError, ValueError, TypeError):
+        return "unreadable", "github pr lookup gave unreadable JSON"
+
+
+def _review_work(issue_number: int, repo: str, ticket_ref: str) -> tuple[tuple[list[str], int] | None, dict | None]:
+    """For a ticket labelled review-findings: ((findings, rounds done), None) to run a finishing round, or (None, an
+    outcome) when there's nothing to run. Stale label (no open draft): cleared, released, no strike. GitHub unreadable:
+    released, try next scan, label kept. No findings to read, or the round cap reached: parked to a person."""
+    from sandbox_orchestration import _branch_for
+    branch = _branch_for(ticket_ref)
+    kind, pr = _findings_pr(branch, repo)
+    if kind == "unreadable":
+        return None, {"raised": False, "pr_url": None, "reason": f"github pr lookup failed: {pr}", "dependency_failure": True}
+    if kind == "missing" or not (isinstance(pr, dict) and pr.get("state") == "OPEN" and pr.get("isDraft")):
+        subprocess.run(["gh", "issue", "edit", str(issue_number), "--repo", repo, "--remove-label", REVIEW_FINDINGS_LABEL],
+                       capture_output=True, text=True, timeout=15, check=False)
+        return None, {"raised": False, "pr_url": None, "stale_label": True,
+                      "reason": f"review-findings label, but no open draft PR on {branch}: label cleared"}
+    body = pr.get("body") or ""
+    findings, done = parse_open_findings(body), review_rounds(body)
+    if not findings:
+        _park_stuck_ticket(issue_number, 1, repo=repo, reason="its draft PR lists no findings this run can read",
+                           headline="**A review-held draft lists no findings MARVIN can read**, so it was not guessed at: "
+                                    f"parked for a person. The draft: {pr.get('url', branch)}")
+        return None, {"raised": False, "pr_url": None, "parked": True, "reason": "no findings in the draft PR"}
+    if done >= REVIEW_ROUND_CAP:
+        _park_stuck_ticket(issue_number, done, repo=repo, findings=findings,
+                           reason=f"{done} finishing rounds and code review still finds must-fix issues",
+                           headline=f"**{done} finishing rounds and the draft still has must-fix findings**, so it is "
+                                    f"parked for a person instead of another round. The draft: {pr.get('url', branch)}")
+        return None, {"raised": False, "pr_url": None, "parked": True, "findings": findings,
+                      "reason": f"review round cap ({REVIEW_ROUND_CAP}) reached"}
+    return (findings, done), None
+
+
 def build(issue_number: int, repo: str = REPO) -> tuple[dict, list[str]]:
     """execute_ticket -> raise_mr, never raising: (outcome, the last must-fix findings). The outcome is
     {raised, pr_url, reason} plus at most one kind flag (env_missing, timed_out, model_unavailable, too_vague) that
@@ -306,134 +374,36 @@ def build(issue_number: int, repo: str = REPO) -> tuple[dict, list[str]]:
     worktree_path = None
     findings: list[str] = []  # the last must-fix review findings, for the park comment
 
-    # Fetch ticket state to check if it's closed or has review-findings
-    is_closed = False
-    label_names = set()
-    try:
-        ticket_check = subprocess.run(
-            ["gh", "issue", "view", str(issue_number), "--repo", repo, "--json", "state,labels"],
-            capture_output=True, text=True, timeout=15, check=False
-        )
-        if ticket_check and ticket_check.returncode == 0:
-            try:
-                ticket_state = json.loads(ticket_check.stdout)
-                is_closed = ticket_state.get("state") == "CLOSED"
-                label_names = {l.get("name") for l in ticket_state.get("labels", []) if isinstance(l, dict)} if ticket_state else set()
-            except (json.JSONDecodeError, ValueError, AttributeError):
-                pass
-    except subprocess.TimeoutExpired:
-        # Timeout is not a failure: treat as unreadable and proceed
-        pass
-
-    # If ticket is closed, don't run
-    if is_closed:
-        return {"raised": False, "pr_url": None, "reason": f"ticket {repo}#{issue_number} is closed"}, []
-
-    # Check for review-findings label
-    has_review_findings = REVIEW_FINDINGS_LABEL in label_names
+    # The ticket as it is now, not as it was when the scan picked it (a label or the state may have changed since).
+    now_ = _ticket_now(issue_number, repo)
+    if now_ and now_.get("state") == "CLOSED":
+        return {"raised": False, "pr_url": None, "reason": f"ticket {ticket_ref} is closed", "no_run": True}, []
+    review = None   # (findings, rounds done) for a review-held draft (#1542): finish it on its branch, never rebuild
+    if now_ and REVIEW_FINDINGS_LABEL in now_.get("labels", set()):
+        review, early = _review_work(issue_number, repo, ticket_ref)
+        if early is not None:
+            return early, list(early.get("findings") or [])
 
     try:
-        # Handle review-findings tickets: fetch the PR to get the findings
-        if has_review_findings:
-            from sandbox_orchestration import _branch_for
-            branch = _branch_for(ticket_ref)
-            try:
-                pr_check = subprocess.run(
-                    ["gh", "pr", "view", branch, "--repo", repo, "--json", "isDraft,state,body,url",
-                     "--jq", "."],
-                    capture_output=True, text=True, timeout=15, check=False
-                )
-            except subprocess.TimeoutExpired:
-                # GitHub is slow; this is not a failure of the ticket, just a dependency failure
-                return {"raised": False, "pr_url": None, "reason": "github pr lookup timed out", "dependency_failure": True}, []
-
-            if not pr_check or pr_check.returncode != 0:
-                # Distinguish between "PR not found" (404) and dependency failures
-                stderr = (pr_check.stderr if pr_check else "") or ""
-                if "not found" in stderr.lower() or (pr_check and pr_check.returncode == 404):
-                    # PR truly doesn't exist; clear the stale label and bail
-                    subprocess.run(["gh", "issue", "edit", str(issue_number), "--repo", repo,
-                                   "--remove-label", REVIEW_FINDINGS_LABEL],
-                                  capture_output=True, text=True, timeout=15, check=False)
-                    return {"raised": False, "pr_url": None, "reason": f"review-findings label present but PR on {branch} not found"}, []
-                else:
-                    # Some other error (network, rate limit, etc.); dependency failure, not a ticket problem
-                    return {"raised": False, "pr_url": None, "reason": f"github pr lookup failed: {stderr[:200]}", "dependency_failure": True}, []
-
-            try:
-                pr_data = json.loads(pr_check.stdout) if (pr_check and pr_check.stdout) else {}
-            except (json.JSONDecodeError, ValueError):
-                return {"raised": False, "pr_url": None, "reason": f"could not parse PR data for {branch}"}, []
-
-            # Check if PR is open and draft
-            is_draft = pr_data.get("isDraft", False)
-            is_open = pr_data.get("state") == "OPEN"
-
-            if not (is_open and is_draft):
-                # PR is not in the right state; clear the label and bail (no strike)
-                subprocess.run(["gh", "issue", "edit", str(issue_number), "--repo", repo,
-                               "--remove-label", REVIEW_FINDINGS_LABEL],
-                              capture_output=True, text=True, timeout=15, check=False)
-                return {"raised": False, "pr_url": None, "reason": f"review-findings label present but PR on {branch} is not open+draft", "stale_label": True}, []
-
-            # Parse the findings from the PR body
-            pr_body = pr_data.get("body", "")
-            parsed_findings = parse_open_findings(pr_body)
-
-            if not parsed_findings:
-                # No findings found; park to a person (no strike)
-                _park_stuck_ticket(issue_number, 1, repo=repo, reason="review-findings label present but no findings found in PR body",
-                                 headline="**Review-findings ticket has no findings to work from**, parked for a person to investigate.")
-                return {"raised": False, "pr_url": None, "reason": "no findings in review-findings PR", "stale_label": True}, []
-
-            # Execute review-findings ticket
-            if profile is None:
-                marvin_measure = PairedMeasure()
-                result = execute_review_findings_ticket(ticket_ref, subsystem, marvin_measure, parsed_findings)
-            else:
-                clone = pp.resolve_clone(profile, _load_catalog(), ensure=True)
-                if clone is None:
-                    raise RuntimeError(f"no local clone of {repo} found on this machine (catalog and clone_hints)")
-                measurer = pp.Measurer(profile)
-                result = execute_review_findings_ticket(
-                    ticket_ref, subsystem, measurer, parsed_findings,
-                    executor=functools.partial(_default_executor, profile=profile, clone=clone, env=measurer.env),
-                    repo_path=clone, base_branch=profile["base_branch"],
-                )
-
-            worktree_path = result.get("worktree_path")
-            findings = list((result.get("final_comparison") or {}).get("fix_these") or [])
-
-            # Same evidence collection as regular tickets
-            test_results = None
-            dev_evidence = None
-            if result["passing"] or review_blocked_findings(result):
-                if measurer is None:
-                    test_results = marvin_measure.test_results() if marvin_measure is not None else None
-                    if test_results is None:
-                        command = test_command_for(worktree_path)
-                        test_results = capture_test_results(worktree_path, command,
-                                                            timeout_s=suite_timeout(worktree_path, _suite_label(command)))
-                    dev_evidence = capture_dev_evidence(worktree_path, ticket_touches_ui(worktree_path))
-                else:
-                    test_results, dev_evidence = measurer.evidence(worktree_path)
-                    if test_results is not None:
-                        test_results["notes"] = measurer.pr_note()
-
-            outcome = raise_mr(ticket_ref, result, test_results=test_results, dev_evidence=dev_evidence)
-        elif other and profile is None:
+        if other and profile is None:
             outcome = {"raised": False, "pr_url": None, "reason": f"{repo} has no execution profile (config/projects/), so the pipeline cannot run its tickets"}
         else:
+            # One path for a new build and a finishing round: the same measure, executor, evidence and raise_mr. Only
+            # the start differs (a fresh tree on the base vs the draft's branch with its findings as round 1's feedback).
+            if review is None:
+                run = execute_ticket
+            else:
+                run = functools.partial(execute_review_findings_ticket, findings=review[0], review_round=review[1] + 1)
             if profile is None:
                 # marvin#1152: the tests the change can affect, the same set on the base and on the change
                 marvin_measure = PairedMeasure()
-                result = execute_ticket(ticket_ref, subsystem, marvin_measure)
+                result = run(ticket_ref, subsystem, marvin_measure)
             else:
                 clone = pp.resolve_clone(profile, _load_catalog(), ensure=True)
                 if clone is None:
                     raise RuntimeError(f"no local clone of {repo} found on this machine (catalog and clone_hints)")
                 measurer = pp.Measurer(profile)
-                result = execute_ticket(
+                result = run(
                     ticket_ref, subsystem, measurer,
                     executor=functools.partial(_default_executor, profile=profile, clone=clone, env=measurer.env),
                     repo_path=clone, base_branch=profile["base_branch"],
@@ -458,7 +428,13 @@ def build(issue_number: int, repo: str = REPO) -> tuple[dict, list[str]]:
                     if test_results is not None:
                         test_results["notes"] = measurer.pr_note()
 
-            outcome = raise_mr(ticket_ref, result, test_results=test_results, dev_evidence=dev_evidence)
+            if result.get("branch_unavailable"):
+                # The draft's branch couldn't be checked out safely, or its base couldn't be measured: nothing was
+                # built, so nothing is raised. Not the ticket's fault: settle() releases it with no strike.
+                outcome = {"raised": False, "pr_url": None, "reason": result.get("explanation") or "branch unavailable",
+                           "branch_unavailable": True}
+            else:
+                outcome = raise_mr(ticket_ref, result, test_results=test_results, dev_evidence=dev_evidence)
     except pp.EnvMissing as exc:
         # This machine lacks a tool the project's required check needs. That is about the machine, not the
         # ticket: no comment, no strike, no breaker entry; the claim goes back so a capable machine can take it.
@@ -504,21 +480,20 @@ def settle(issue_number: int, outcome: dict, findings: list[str] | tuple = (), r
     findings = list(findings or [])
 
     if not outcome["raised"]:
-        if outcome.get("branch_unavailable"):
+        if outcome.get("branch_unavailable") or outcome.get("stale_label") or outcome.get("dependency_failure"):
+            # Nothing was built and it isn't the ticket's fault: the draft's branch couldn't be checked out safely or its
+            # base measured, the label was stale (already cleared by build), or GitHub didn't answer. Release, no strike,
+            # and keep review-findings (bar a stale one): without it the scan reads the draft as someone's work in flight
+            # and never dispatches the ticket again.
             _release_claim(issue_number, **kw, **lab, run_id=run_id)
-            # Remove the review-findings label since the branch isn't available
-            subprocess.run(["gh", "issue", "edit", str(issue_number), "--repo", repo,
-                           "--remove-label", REVIEW_FINDINGS_LABEL],
-                          capture_output=True, text=True, timeout=15, check=False)
             ts.record_stage(issue_number, "done", "failed", outcome["reason"][:300], **kw)
             _trigger_redispatch()
             return outcome
-        if outcome.get("stale_label") or outcome.get("dependency_failure"):
-            # Stale label (PR not in right state) or dependency failure (GitHub unavailable)
-            # = no strike, just release and redispatch
+        if outcome.get("parked") or outcome.get("no_run"):
+            # Parked to a person by build (no readable findings, or the round cap) or the ticket closed meanwhile: the
+            # claim goes, no strike, and nothing re-dispatches it.
             _release_claim(issue_number, **kw, **lab, run_id=run_id)
             ts.record_stage(issue_number, "done", "failed", outcome["reason"][:300], **kw)
-            _trigger_redispatch()
             return outcome
         if outcome.get("env_missing"):
             _release_claim(issue_number, **kw, **lab, run_id=run_id)

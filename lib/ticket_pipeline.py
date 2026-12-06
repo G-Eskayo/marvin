@@ -203,7 +203,7 @@ def _unclaimed_ready_tickets(repo: str = REPO, issues: list[dict] | None = None)
             if is_review_findings:
                 # Strip the ticket's own-branch open-pr evidence: the draft PR is the work in progress
                 # and doesn't block a re-dispatch the same way an open PR normally does.
-                ticket_branch = _branch_for(f"G-Eskayo/marvin#{i['number']}" if repo == REPO else f"{repo}#{i['number']}")
+                ticket_branch = _branch_for(f"{repo}#{i['number']}")
                 ev = [e for e in ev if not (e["kind"] == "open-pr" and e.get("branch") == ticket_branch)]
             if sent_back:
                 # Its open PR / branch / rescue ref ARE the first attempt, which is what a rework replaces
@@ -232,8 +232,7 @@ def _unclaimed_ready_tickets(repo: str = REPO, issues: list[dict] | None = None)
             branch = _branch_for(ticket_ref)
             try:
                 pr_check = subprocess.run(
-                    ["gh", "pr", "view", branch, "--repo", repo, "--json", "isDraft,mergeable,state",
-                     "--jq", "."],
+                    ["gh", "pr", "view", branch, "--repo", repo, "--json", "isDraft,mergeable,state"],
                     capture_output=True, text=True, timeout=15, check=False
                 )
             except subprocess.TimeoutExpired:
@@ -243,7 +242,7 @@ def _unclaimed_ready_tickets(repo: str = REPO, issues: list[dict] | None = None)
 
             if pr_check.returncode != 0:
                 stderr = pr_check.stderr or ""
-                if "not found" in stderr.lower() or pr_check.returncode == 404:
+                if "no pull requests found" in stderr.lower():   # gh's words for a branch with no PR
                     # PR truly doesn't exist; drop and clean up label
                     subprocess.run(["gh", "issue", "edit", str(i["number"]), "--repo", repo,
                                    "--remove-label", REVIEW_FINDINGS_LABEL],
@@ -279,14 +278,26 @@ def _unclaimed_ready_tickets(repo: str = REPO, issues: list[dict] | None = None)
     ready = [i for i in ready if i["number"] not in review_findings_to_drop]
 
     ready.sort(key=_order_key)
-    # Research tickets (label `research`): their own lane, one at a time, next to build work (Gil 2026-12-01, #1470).
-    # Until then research waited for an empty build queue, which with hundreds of builds ready meant it never ran.
-    def is_research(i):
-        return "research" in ticket_policy.label_names(i)
-    builds = [i for i in ready if not is_research(i)]
-    research_running = any(is_research(i) and any(n.startswith("claimed:") for n in ticket_policy.label_names(i)) for i in issues)
-    next_research = [] if research_running else [i for i in ready if is_research(i)][:1]
-    return next_research + builds
+    return _lanes(ready, issues)
+
+
+def _lanes(ready: list[dict], issues: list[dict]) -> list[dict]:
+    """The dispatch order across lanes, each lane one ticket at a time beside the builds:
+      - finishing (label review-findings, #1542): a review-held draft goes first. Gil's rule, "finish old work before
+        new" (2026-12-03: "if we are just doing new on top of new we aren't building the foundation"), answers the
+        ticket's lane Decision with B. One at a time, so a pile of drafts can't take every slot;
+      - research (label `research`, Gil 2026-12-01, #1470): until it had a lane, research waited for an empty build
+        queue, which with hundreds of builds ready meant it never ran;
+      - builds: everything else, in the order given (ticket_pipeline._order_key)."""
+    def has(i, label):
+        return label in ticket_policy.label_names(i)
+
+    def running(label):
+        return any(has(i, label) and any(n.startswith("claimed:") for n in ticket_policy.label_names(i)) for i in issues)
+    finishing = [i for i in ready if has(i, REVIEW_FINDINGS_LABEL)]
+    research = [i for i in ready if has(i, "research") and not has(i, REVIEW_FINDINGS_LABEL)]
+    builds = [i for i in ready if not has(i, REVIEW_FINDINGS_LABEL) and not has(i, "research")]
+    return ([] if running(REVIEW_FINDINGS_LABEL) else finishing[:1]) + ([] if running("research") else research[:1]) + builds
 
 
 MAX_REENGAGE_ATTEMPTS = 3
@@ -472,10 +483,10 @@ def _requeue_conflicted_prs(repo: str) -> list[int]:
         pr_labels = {l.get("name") for l in pr.get("labels", []) if isinstance(l, dict)}
         is_review_findings = REVIEW_FINDINGS_LABEL in pr_labels
 
-        if is_review_findings:
-            m = m_part_of  # review-findings PRs must use "Part of"
-        else:
-            m = m_closes or m_part_of  # regular PRs can use either
+        # A review-held draft says "Part of" (the ticket stays open until the finished PR merges); any other PR is
+        # matched by "Closes" only, as before: a "Part of" PR is partial work, and sending its ticket back would rebuild
+        # the whole ticket over it.
+        m = m_part_of if is_review_findings else m_closes
 
         red = _failing_checks(pr.get("statusCheckRollup"))
         if not m or not (pr.get("mergeable") == "CONFLICTING" or red):
@@ -485,24 +496,30 @@ def _requeue_conflicted_prs(repo: str) -> list[int]:
         if names is None or names & HOLD_LABELS or ticket_policy.needs_person(names):
             continue  # a person's: no send-back, no paid repair, no comment (#605: #81/#218 were re-sent every scan)
 
-        if is_review_findings and pr.get("mergeable") == "CONFLICTING" and not red:
-            # Review-findings PRs with conflicts: attempt repair
+        if is_review_findings:
+            # A review-held draft is never sent back for a rebuild (#1542): its finishing round fixes red checks along
+            # with its findings. A conflict gets one cheap repair per pushed head, and a failure is reported once per
+            # head (the #605 rule: never re-sent every scan), using the same record as hand-made PRs.
+            if pr.get("mergeable") != "CONFLICTING":
+                continue
+            url, sha = pr.get("url") or f"{repo}#{pr['number']}", pr.get("headRefOid") or ""
+            if _flagged_before(url, sha):
+                continue
             fix = _try_conflict_repair(repo, pr)
             ts.record_stage(n, "gate", "passed" if fix["outcome"] == "repaired" else "failed",
-                           detail=fix.get("detail", fix.get("reason", "")),
-                           cost_usd=fix.get("cost_usd", 0.0), repo=repo)
+                            detail=fix.get("detail", fix.get("reason", "")),
+                            cost_usd=fix.get("cost_usd", 0.0), repo=repo)
             if fix["outcome"] == "repaired":
                 gh("pr", "comment", str(pr["number"]), "--repo", repo, "--body",
                    f"Conflict with main resolved automatically: {fix.get('detail', '')} Rebased onto main and pushed.")
                 print(f"{LOG_PREFIX} {repo}#{n}: review-findings PR #{pr['number']} conflict repaired", file=sys.stderr)
-            elif fix["outcome"] == "later":
-                # Out of repair budget; leave it for next scan
-                pass
-            else:
-                # Repair failed, comment but don't send back (review-findings PRs aren't sent back)
+            elif fix["outcome"] != "later":   # "later": out of repair budget this scan, so try again next scan
+                files = fix.get("files") or []
                 gh("pr", "comment", str(pr["number"]), "--repo", repo, "--body",
-                   f"This PR conflicts with main, and the conflict could not be resolved automatically. "
-                   f"Fix the conflict on this branch and push, or mark it ready when resolved.")
+                   f"This draft conflicts with main{' in ' + ', '.join(files) if files else ''}, and the conflict could not be "
+                   f"resolved automatically. It is not rebuilt: rebase it onto main (or ask MARVIN to), and its next "
+                   f"finishing round goes on from there.")
+                _mark_flagged(url, sha)
             continue
 
         if "needs-reengagement" in names:

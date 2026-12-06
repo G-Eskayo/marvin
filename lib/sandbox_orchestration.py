@@ -28,6 +28,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import subprocess
 import time
 import sys
@@ -528,31 +529,46 @@ def _fetch_base(repo_path: Path, base_branch: str, attempts: int = 2) -> None:
     raise RuntimeError(f"git fetch origin {base_branch} failed after {attempts} tries (exit {proc.returncode}): {(proc.stderr or '').strip()[-300:]}")
 
 
+_MEASURE_HERE = object()
+
+
 def _iterate(worktree_path: Path, ticket_ref: str, subsystem: str, measure: Callable[[Path], dict],
               executor: Callable[[Path, str, dict | None], str], max_iterations: int,
               base_branch: str = "main", reviewer: Callable[[Path, str], dict] | None = None,
-              feedback: dict | None = None, pre_recorded_baseline: bool = False) -> dict:
+              feedback: dict | None = None, baseline=_MEASURE_HERE) -> dict:
     """The iteration loop for a ticket: feedback-driven rounds until passing or max_iterations exhausted.
     Returns {"passing", "iterations", "final_comparison"}.
 
-    When pre_recorded_baseline=True, the baseline has already been recorded (for review-findings tickets
-    where we measure the base branch separately)."""
-    baseline = None
-    if not pre_recorded_baseline:
+    baseline: by default the untouched worktree is measured here (execute_ticket's fresh tree IS the base). A caller
+    whose tree already holds the change (a review-held draft) measures the base itself and passes the reading in; it
+    is never None, so a comparison never runs against nothing."""
+    # A paired measure (build_type_measure.PairedMeasure, marvin#1152) measures the base on the same tests as each
+    # reading, since which tests a change can affect isn't known until the change exists; its first call only pins
+    # the base. Any other measure keeps this one up-front baseline.
+    if baseline is _MEASURE_HERE:
         baseline = measure(worktree_path)
-        paired = getattr(measure, "paired_baseline", None)
-        if paired is None:
-            mr.record(subsystem, baseline)
+    if getattr(measure, "paired_baseline", None) is None:
+        mr.record(subsystem, baseline)
 
     paired = getattr(measure, "paired_baseline", None)
     recorded = None
 
     comparison = None
     for iteration in range(1, max_iterations + 1):
+        # One event per phase, not per iteration sub-step -- `executor()`
+        # covers plan+exec as a single opaque call (see _default_executor's
+        # own two nested claude -p calls), so "executing" is the finest
+        # grain available without changing that call shape too. Iteration
+        # number lives in `detail` so a 3-retry ticket's timeline is still
+        # legible, not three indistinguishable "executing" rows. The default executor plans only in round 1;
+        # later rounds reuse that plan and get this round's feedback (#605).
         _stage(ticket_ref, "executing", "started", f"iteration {iteration}/{max_iterations}")
         try:
             executor(worktree_path, ticket_ref, feedback)
         except subprocess.TimeoutExpired as exc:
+            # One slow model call costs this round, never the run (2026-11-09: ~3% of planner and executor calls hit
+            # the limit on both Macs, and each one used to end the run as "Unhandled exception", so tickets like #1156
+            # were parked after 3 runs that never got their 2nd round). The tree keeps what the round got done.
             secs = int(exc.timeout or 0)
             _stage(ticket_ref, "executing", "failed", f"ran out of time after {secs} s (iteration {iteration}/{max_iterations})")
             feedback = comparison = {"verdict": "ran out of time", "timed_out": True, "seconds": secs, "passing": False}
@@ -572,10 +588,14 @@ def _iterate(worktree_path: Path, ticket_ref: str, subsystem: str, measure: Call
         comparison = _with_real_change(mr.compare(subsystem, baseline, current), worktree_path, base_branch, ticket_ref)
 
         if comparison["passing"]:
+            # ADR 0063 gate 2 (#336): code that changed without a test changing doesn't pass, whatever the metrics say
             tests_ok, why = test_change_rule.check_worktree(worktree_path, base_branch, _test_rules(ticket_ref))
             if not tests_ok:
                 comparison = {**comparison, "passing": False, "verdict": "no tests changed", "tests": why}
         if comparison["passing"]:
+            # Code review happens here, before a PR exists, so must-fix findings go back to the builder in this
+            # run; Approve only checks the PR merges cleanly. A review that can't run doesn't block the build:
+            # the PR says it wasn't reviewed.
             review = _review(reviewer or _default_reviewer, worktree_path, base_branch)
             comparison = {**comparison, "code_review": review}
             if review.get("clean") is False:
@@ -771,7 +791,8 @@ def _create_worktree_from_branch(repo_path: Path, ticket_ref: str, base_branch: 
 def execute_review_findings_ticket(ticket_ref: str, subsystem: str, measure: Callable[[Path], dict],
                                    findings: list[str], executor: Callable[[Path, str, dict | None], str] | None = None,
                                    repo_path: Path | None = None, max_iterations: int = 3,
-                                   base_branch: str = "main", reviewer: Callable[[Path, str], dict] | None = None) -> dict:
+                                   base_branch: str = "main", reviewer: Callable[[Path, str], dict] | None = None,
+                                   review_round: int = 1) -> dict:
     """Execute a review-findings ticket: create a worktree from the existing branch and iterate on the findings.
     Returns {"passing", "worktree_path", "iterations", "final_comparison", "explanation", "branch_unavailable"}."""
     executor = executor or _default_executor
@@ -789,41 +810,13 @@ def execute_review_findings_ticket(ticket_ref: str, subsystem: str, measure: Cal
             "branch_unavailable": True,
         }
 
-    # For review-findings tickets, we need to measure the ORIGINAL base branch as the baseline,
-    # not the already-modified branch in the worktree. Create a temporary worktree for the base.
-    baseline_worktree = None
-    try:
-        _fetch_base(repo_path, base_branch)
-        # Create a temp worktree on the base branch to measure the baseline
-        branch = _branch_for(ticket_ref)
-        baseline_path = WORKTREES_ROOT / (branch.replace("/", "-").replace("#", "-") + "-baseline")
-        baseline_path.mkdir(parents=True, exist_ok=True)
-
-        # Clean up any existing baseline worktree
-        subprocess.run(["git", "worktree", "remove", str(baseline_path)], cwd=repo_path, capture_output=True, check=False)
-
-        proc = subprocess.run(
-            ["git", "worktree", "add", str(baseline_path), f"origin/{base_branch}"],
-            cwd=repo_path, capture_output=True, text=True, check=False,
-        )
-        if proc.returncode == 0:
-            baseline_worktree = baseline_path
-            baseline = measure(baseline_worktree)
-            # Record the baseline for PairedMeasure
-            paired = getattr(measure, "paired_baseline", None)
-            if paired is None:
-                mr.record(subsystem, baseline)
-        else:
-            baseline = None
-    except Exception:
-        baseline = None
-    finally:
-        # Clean up the temporary baseline worktree
-        if baseline_worktree:
-            try:
-                subprocess.run(["git", "worktree", "remove", str(baseline_worktree)], cwd=repo_path, capture_output=True, check=False)
-            except Exception:
-                pass
+    # The tree already holds the draft's change, so the base is measured on a throwaway tree at the commit the draft
+    # was built on (its merge-base with the base branch: main may have moved since). A base that can't be measured
+    # stops the run, no strike: measuring the branch as its own baseline would make every delta zero.
+    baseline, why = _measure_base(repo_path, ticket_ref, base_branch, measure)
+    if why:
+        return {"passing": False, "worktree_path": worktree_path, "iterations": 0, "final_comparison": None,
+                "explanation": f"could not measure the baseline: {why}", "branch_unavailable": True}
 
     # Start with feedback about the review findings
     initial_feedback = {
@@ -834,7 +827,10 @@ def execute_review_findings_ticket(ticket_ref: str, subsystem: str, measure: Cal
 
     # Run the iteration loop with optional pre-recorded baseline
     result = _iterate(worktree_path, ticket_ref, subsystem, measure, executor, max_iterations, base_branch, reviewer,
-                      feedback=initial_feedback, pre_recorded_baseline=(baseline is not None))
+                      feedback=initial_feedback, baseline=baseline)
+    if isinstance(result.get("final_comparison"), dict):
+        # Carried to the draft PR's findings block (mr_raiser), which run_ticket reads to cap finishing rounds.
+        result["final_comparison"] = {**result["final_comparison"], "review_rounds": review_round}
 
     return {
         "passing": result["passing"],
@@ -847,3 +843,34 @@ def execute_review_findings_ticket(ticket_ref: str, subsystem: str, measure: Cal
         ),
         "branch_unavailable": False,
     }
+
+
+def _measure_base(repo_path: Path, ticket_ref: str, base_branch: str, measure: Callable[[Path], dict]) -> tuple[dict | None, str | None]:
+    """Measure the commit a draft was built on, in a throwaway detached tree that is always removed (ADR 0065: it is
+    disposable). Returns (reading, None) or (None, why). Never `git worktree prune`: the repo is shared, and worktrees
+    moved to the cold drive would lose their records."""
+    branch = _branch_for(ticket_ref)
+    path = WORKTREES_ROOT / (branch.replace("/", "-").replace("#", "-") + "-baseline")
+
+    def drop():
+        subprocess.run(["git", "worktree", "remove", "--force", str(path)], cwd=repo_path, capture_output=True, check=False)
+        shutil.rmtree(path, ignore_errors=True)
+
+    split = subprocess.run(["git", "merge-base", f"origin/{base_branch}", f"origin/{branch}"], cwd=repo_path,
+                           capture_output=True, text=True, check=False)
+    sha = (split.stdout or "").strip()
+    if split.returncode != 0 or not sha:
+        return None, f"no merge-base of origin/{base_branch} and origin/{branch}: {(split.stderr or '').strip()[:200]}"
+    drop()   # a leftover from a crashed run
+    WORKTREES_ROOT.mkdir(parents=True, exist_ok=True)
+    try:
+        added = subprocess.run(["git", "worktree", "add", "--detach", str(path), sha], cwd=repo_path,
+                               capture_output=True, text=True, check=False)
+        if added.returncode != 0:
+            return None, f"git worktree add failed: {(added.stderr or '').strip()[-200:]}"
+        try:
+            return measure(path), None
+        except Exception as exc:  # noqa: BLE001 -- any failure to read the base is "no baseline", reported, not raised
+            return None, f"{type(exc).__name__}: {str(exc)[:200]}"
+    finally:
+        drop()

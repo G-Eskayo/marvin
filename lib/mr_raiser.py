@@ -198,33 +198,54 @@ def review_blocked_findings(execution_result: dict) -> list[str]:
     return [str(f).strip() for f in comparison.get("fix_these") or [] if str(f).strip()]
 
 
+_FINDINGS_BLOCK = re.compile(r"<!-- marvin:review-findings(?: rounds=(\S*))? -->(.*?)<!-- /marvin:review-findings -->", re.DOTALL)
+# Drafts raised before the block existed (2026-12-03/04, ~30 of them) carry only the visible list under this sentence.
+_LEGACY_LEAD = "Fix these on this branch, then mark the PR ready:"
+
+
+def _bullets(text: str) -> list[str]:
+    return [line.strip()[2:].strip() for line in text.splitlines() if line.strip().startswith("- ") and line.strip()[2:].strip()]
+
+
 def parse_open_findings(pr_body: str) -> list[str]:
-    """Extract the hidden findings block from a PR body. The block is marked with
-    <!-- marvin:review-findings --> and contains a list of findings that couldn't
-    be fixed in an automated round."""
+    """The must-fix findings a review-held draft lists, in order. Reads the marked block, else the list a draft raised
+    before the block existed shows under its lead sentence (the bullets right after it, up to the first other line).
+    Nothing recognisable: [] (the caller parks it to a person rather than guess)."""
     if not pr_body:
         return []
-    # Look for the hidden HTML comment block
-    match = re.search(r"<!-- marvin:review-findings -->(.*?)<!-- /marvin:review-findings -->", pr_body, re.DOTALL)
-    if not match:
+    m = _FINDINGS_BLOCK.search(pr_body)
+    if m:
+        return _bullets(m.group(2))
+    at = pr_body.find(_LEGACY_LEAD)
+    if at < 0:
         return []
-    block = match.group(1).strip()
-    # Parse the findings: each line starting with "- " is a finding
-    findings = []
-    for line in block.split("\n"):
-        line = line.strip()
-        if line.startswith("- "):
-            findings.append(line[2:].strip())
-    return findings
+    found: list[str] = []
+    for line in pr_body[at + len(_LEGACY_LEAD):].splitlines():
+        stripped = line.strip()
+        if stripped.startswith("- ") and stripped[2:].strip():
+            found.append(stripped[2:].strip())
+        elif stripped or found:
+            break
+    return found
 
 
-def _format_open_findings(findings: list[str]) -> str:
-    findings_block = "\n".join(f"- {f}" for f in findings)
-    # Return both the display text and the hidden block
-    display = ("⚠ **Not ready to merge: code review left must-fix findings the builder could not clear in its rounds.** "
-               "The tests and metrics passed. Fix these on this branch, then mark the PR ready:\n\n" + findings_block)
-    hidden_block = f"\n\n<!-- marvin:review-findings -->\n{findings_block}\n<!-- /marvin:review-findings -->"
-    return display + hidden_block
+def review_rounds(pr_body: str) -> int:
+    """How many finishing rounds a review-held draft has had (the block's `rounds=`). A draft from before rounds were
+    counted, or a junk value, is 0."""
+    m = _FINDINGS_BLOCK.search(pr_body or "")
+    try:
+        return max(0, int(m.group(1))) if m and m.group(1) else 0
+    except ValueError:
+        return 0
+
+
+def _format_open_findings(findings: list[str], rounds: int = 0) -> str:
+    """The visible list IS the machine-readable block (markers around it, invisible on GitHub), so each finding shows
+    once. `rounds` counts finishing rounds for the cap (run_ticket.REVIEW_ROUND_CAP)."""
+    listed = "\n".join(f"- {f}" for f in findings)
+    return ("⚠ **Not ready to merge: code review left must-fix findings the builder could not clear in its rounds.** "
+            f"The tests and metrics passed. {_LEGACY_LEAD}\n\n"
+            f"<!-- marvin:review-findings rounds={int(rounds)} -->\n{listed}\n<!-- /marvin:review-findings -->")
 
 
 def _format_device() -> str:
@@ -290,8 +311,7 @@ def _default_open_pr(
     is_draft = False
     url = None
     try:
-        pr_view = subprocess.run(["gh", "pr", "view", branch, *repo_args, "--json", "isDraft,url", "-q", ".",
-                                 "--jq", "."],
+        pr_view = subprocess.run(["gh", "pr", "view", branch, *repo_args, "--json", "isDraft,url"],
                                 capture_output=True, text=True, timeout=10, check=False)
         if pr_view.returncode == 0:
             try:
@@ -341,7 +361,7 @@ def _default_open_draft_pr(ticket_ref: str, branch: str, comparison: dict, findi
     body = _pr_body(f"Part of {ticket_ref}",
                     "Built by the MR pipeline: tests and metrics passed, code review did not. Draft until the findings "
                     "below are fixed.", ticket_ref, branch, comparison, test_results, dev_evidence,
-                    _format_open_findings(findings))
+                    _format_open_findings(findings, rounds=int((comparison or {}).get("review_rounds") or 0)))
     repo = _repo_of(ticket_ref)
     repo_args = ["--repo", repo] if repo else []
     try:
