@@ -462,6 +462,7 @@ _marvin_end() {{ trap - TERM INT HUP; if [ -n "$!" ]; then pkill -TERM -P "$!" 2
 trap '_marvin_end 143' TERM
 trap '_marvin_end 130' INT
 trap '_marvin_end 129' HUP
+export MARVIN_WORK_UNIT="dispatch"
 (
 {command}
 ) <&0 &
@@ -528,15 +529,16 @@ def _run_local(script: str, mode: str, timeout: int, stdin: str | None = None) -
     tmp.write_text(script)
     tmp.chmod(0o755)
     self_id = registry_id()
+    env = {**os.environ, "MARVIN_WORK_UNIT": "dispatch"}
     try:
         if mode == "async":
             subprocess.Popen(
                 ["/bin/bash", str(tmp)],
                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL,
-                start_new_session=True,
+                start_new_session=True, env=env,
             )
             return DispatchResult(ok=True, device_id=self_id, output=None)
-        proc = subprocess.run(["/bin/bash", str(tmp)], capture_output=True, text=True, timeout=timeout, input=stdin)
+        proc = subprocess.run(["/bin/bash", str(tmp)], capture_output=True, text=True, timeout=timeout, input=stdin, env=env)
         if proc.returncode != 0:
             return DispatchResult(ok=False, device_id=self_id, error=f"exit {proc.returncode}: {proc.stderr[:500]}")
         return DispatchResult(ok=True, device_id=self_id, output=proc.stdout, stderr=proc.stderr)

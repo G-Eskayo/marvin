@@ -76,6 +76,22 @@ _SCHEMA = [
         offset INTEGER NOT NULL,
         fingerprint BLOB NOT NULL,
         PRIMARY KEY(device, path))""",
+    # Vitals flight recorder (#1227): 7-day raw, 90-day hourly, indefinite daily
+    """CREATE TABLE IF NOT EXISTS vitals_samples(
+        id INTEGER PRIMARY KEY,
+        timestamp REAL NOT NULL,
+        sample_data TEXT NOT NULL)""",
+    "CREATE INDEX IF NOT EXISTS vitals_samples_timestamp ON vitals_samples(timestamp)",
+    """CREATE TABLE IF NOT EXISTS vitals_hourly(
+        id INTEGER PRIMARY KEY,
+        hour_timestamp REAL NOT NULL,
+        sample_data TEXT NOT NULL)""",
+    "CREATE INDEX IF NOT EXISTS vitals_hourly_timestamp ON vitals_hourly(hour_timestamp)",
+    """CREATE TABLE IF NOT EXISTS vitals_daily(
+        id INTEGER PRIMARY KEY,
+        day_timestamp REAL NOT NULL,
+        sample_data TEXT NOT NULL)""",
+    "CREATE INDEX IF NOT EXISTS vitals_daily_timestamp ON vitals_daily(day_timestamp)",
 ]
 # A virtual column (computed on read, no extra bytes per row, nothing to backfill or ship) so (ticket) can be indexed.
 # json_valid first: a malformed line is still stored, and json_extract on it would raise.
@@ -590,10 +606,79 @@ def default_sources(stream: str) -> list[tuple[str, str, Callable]]:
     return sources
 
 
+def rollup_vitals(conn: sqlite3.Connection, now: float | None = None) -> dict:
+    """Aggregate raw vitals samples into hourly and daily buckets, prune old data.
+
+    7-day raw: keep samples for 7 days
+    90-day hourly: aggregate to hourly, keep for 90 days
+    indefinite daily: aggregate to daily, keep forever
+    """
+    import time
+    import json as _json
+    now = now or time.time()
+    seven_days_ago = now - 7 * 86400
+    ninety_days_ago = now - 90 * 86400
+
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        # Prune old raw samples (> 7 days)
+        conn.execute("DELETE FROM vitals_samples WHERE timestamp < ?", (seven_days_ago,))
+
+        # Aggregate raw samples to hourly (past 90 days) if not already aggregated
+        samples_to_aggregate = conn.execute(
+            "SELECT timestamp, sample_data FROM vitals_samples WHERE timestamp > ? ORDER BY timestamp",
+            (ninety_days_ago,)
+        ).fetchall()
+
+        for ts, data in samples_to_aggregate:
+            hour_ts = int(ts // 3600) * 3600
+            existing = conn.execute(
+                "SELECT COUNT(*) FROM vitals_hourly WHERE hour_timestamp = ?",
+                (hour_ts,)
+            ).fetchone()[0]
+            if not existing:
+                conn.execute(
+                    "INSERT INTO vitals_hourly(hour_timestamp, sample_data) VALUES (?, ?)",
+                    (float(hour_ts), data)
+                )
+
+        # Aggregate hourly to daily
+        hourly_to_aggregate = conn.execute(
+            "SELECT hour_timestamp, sample_data FROM vitals_hourly ORDER BY hour_timestamp"
+        ).fetchall()
+
+        for hour_ts, data in hourly_to_aggregate:
+            day_ts = int(hour_ts // 86400) * 86400
+            existing = conn.execute(
+                "SELECT COUNT(*) FROM vitals_daily WHERE day_timestamp = ?",
+                (day_ts,)
+            ).fetchone()[0]
+            if not existing:
+                conn.execute(
+                    "INSERT INTO vitals_daily(day_timestamp, sample_data) VALUES (?, ?)",
+                    (float(day_ts), data)
+                )
+
+        # Prune hourly data older than 90 days
+        conn.execute("DELETE FROM vitals_hourly WHERE hour_timestamp < ?", (ninety_days_ago,))
+
+        conn.execute("COMMIT")
+        return {"raw_pruned": True, "hourly_aggregated": True, "daily_aggregated": True}
+    except BaseException:
+        conn.execute("ROLLBACK")
+        raise
+
+
 def run(streams: list[str] | None = None, db_path: Path | None = None) -> dict:
     conn = connect(db_path)
     try:
-        return {stream: load_sources(conn, stream, default_sources(stream)) for stream in (streams or DEFAULT_STREAMS)}
+        result = {stream: load_sources(conn, stream, default_sources(stream)) for stream in (streams or DEFAULT_STREAMS)}
+        # Rollup vitals after loading
+        try:
+            result["vitals_rollup"] = rollup_vitals(conn)
+        except Exception as e:
+            result["vitals_rollup"] = {"error": str(e)}
+        return result
     finally:
         conn.close()
 

@@ -95,12 +95,14 @@ def run_helper(group: str, title: str, command: list[str], on_exit: str | None =
     try:
         if keep_claude_env:
             env = {**os.environ, "MARVIN_DOWNLOAD_CACHE": str(download_cache.cache_dir()),
-                   "MARVIN_HELPER_TAB": "1"}
+                   "MARVIN_HELPER_TAB": "1",
+                   "MARVIN_WORK_UNIT": f"helper:{group}"}
         else:
             env = {k: v for k, v in os.environ.items()
                    if not (k.startswith("CLAUDE_CODE_") or k in ("CLAUDECODE", "CLAUDE_EFFORT"))}
             env.update({"MARVIN_DOWNLOAD_CACHE": str(download_cache.cache_dir()),
-                        "MARVIN_HELPER_TAB": "1"})
+                        "MARVIN_HELPER_TAB": "1",
+                        "MARVIN_WORK_UNIT": f"helper:{group}"})
         with job_events.job_run(job_name(group, title), f"{group}: {title}", jobs_dir) as run:
             rc = subprocess.run(command, env=env).returncode
             if rc:
