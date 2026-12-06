@@ -9,6 +9,37 @@ function formatTick(iso) {
   }
 }
 
+// Compare last K vs previous K values to judge trend direction (marvin#1241)
+function windowDirection(points, k = 5, higherIsBetter = true) {
+  if (points.length < 2 * k) return null
+
+  const lastWindow = points.slice(-k)
+  const prevWindow = points.slice(-2 * k, -k)
+
+  const lastAvg = lastWindow.reduce((sum, v) => sum + v, 0) / lastWindow.length
+  const prevAvg = prevWindow.reduce((sum, v) => sum + v, 0) / prevWindow.length
+
+  // Small change tolerance: if change < 1%, call it stable
+  let direction
+  if (prevAvg > 0) {
+    const relChange = Math.abs(lastAvg - prevAvg) / prevAvg
+    if (relChange < 0.01) {
+      direction = 'stable'
+    } else {
+      direction = (lastAvg > prevAvg) === higherIsBetter ? 'up' : 'down'
+    }
+  } else {
+    // Can't compare percentages to 0; use absolute change
+    if (Math.abs(lastAvg - prevAvg) < 0.001) {
+      direction = 'stable'
+    } else {
+      direction = (lastAvg > prevAvg) === higherIsBetter ? 'up' : 'down'
+    }
+  }
+
+  return { direction, lastAvg, prevAvg }
+}
+
 function CustomTooltip({ active, payload, label }) {
   if (active && payload && payload.length) {
     const data = payload[0].payload
@@ -28,30 +59,67 @@ function CustomTooltip({ active, payload, label }) {
 // be unreadable stacked on shared axes, and "legible to a lay person" is
 // this ticket's own explicit acceptance bar.
 function MetricChart({ name, points, higherIsBetter }) {
-  const values = points.map((p) => p.value)
-  const trendUp = values.length >= 2 && values[values.length - 1] > values[0]
-  const trendGood = values.length >= 2 && (higherIsBetter ? trendUp : !trendUp)
+  // Filter to points with actual values (exclude gaps)
+  const validValues = points
+    .filter((p) => typeof p.value === 'number' && !('gap' in p))
+    .map((p) => p.value)
+
+  // Compute windowed trend using last 5 vs previous 5
+  let trendGood = false
+  let trendDir = null
+  if (validValues.length >= 10) {
+    const trend = windowDirection(validValues, 5, higherIsBetter)
+    if (trend) {
+      trendDir = trend.direction
+      trendGood = trend.direction === 'up' && higherIsBetter
+      trendGood = trendGood || (trend.direction === 'down' && !higherIsBetter)
+    }
+  } else if (validValues.length >= 2) {
+    // Fall back to first vs last if not enough points for windowing
+    const trendUp = validValues[validValues.length - 1] > validValues[0]
+    trendGood = higherIsBetter ? trendUp : !trendUp
+    trendDir = trendUp ? 'up' : 'down'
+  }
+
+  // Prepare chart data: include gaps as visual breaks (no connecting line)
+  const chartPoints = points.map((p, idx) => ({
+    timestamp: p.timestamp,
+    value: p.value,
+    gap: 'gap' in p,
+    machine: p.machine,
+    _idx: idx
+  }))
 
   return (
     <div className="rounded-lg border border-neutral-800 bg-neutral-900 p-4">
       <div className="mb-2 flex items-center justify-between">
         <h4 className="font-mono text-sm text-neutral-200">{name}</h4>
-        {values.length >= 2 && (
+        {validValues.length >= 2 && trendDir && (
           <span className={`text-xs ${trendGood ? 'text-green-400' : 'text-amber-400'}`}>
-            {trendUp ? '↑' : '↓'} {higherIsBetter ? '(higher is better)' : '(lower is better)'}
+            {trendDir === 'up' ? '↑' : trendDir === 'down' ? '↓' : '→'} {higherIsBetter ? '(higher is better)' : '(lower is better)'}
           </span>
         )}
       </div>
-      {points.length === 1 ? (
-        <p className="font-mono text-2xl text-white">{points[0].value}</p>
+      {validValues.length === 0 ? (
+        <p className="font-mono text-sm text-neutral-500">No measured values yet</p>
+      ) : validValues.length === 1 ? (
+        <p className="font-mono text-2xl text-white">{validValues[0]}</p>
       ) : (
         <ResponsiveContainer width="100%" height={160}>
-          <LineChart data={points}>
+          <LineChart data={chartPoints}>
             <CartesianGrid strokeDasharray="3 3" stroke="#262626" />
             <XAxis dataKey="timestamp" tickFormatter={formatTick} stroke="#525252" fontSize={11} />
             <YAxis stroke="#525252" fontSize={11} width={40} />
             <Tooltip content={<CustomTooltip />} />
-            <Line type="monotone" dataKey="value" stroke="#60a5fa" strokeWidth={2} dot={{ r: 3 }} />
+            <Line
+              type="monotone"
+              dataKey="value"
+              stroke="#60a5fa"
+              strokeWidth={2}
+              dot={{ r: 3 }}
+              isAnimationActive={false}
+              connectNulls={false}
+            />
           </LineChart>
         </ResponsiveContainer>
       )}
@@ -98,11 +166,18 @@ export default function SubsystemDrilldown({ subsystem, onBack }) {
             .map((metricName) => {
               const points = history
                 .filter((snapshot) => metricName in snapshot.metrics)
-                .map((snapshot) => ({
-                  timestamp: snapshot.timestamp,
-                  value: snapshot.metrics[metricName].value,
-                  machine: snapshot.machine
-                }))
+                .map((snapshot) => {
+                  const metric = snapshot.metrics[metricName]
+                  const point = {
+                    timestamp: snapshot.timestamp,
+                    value: metric.value,
+                    machine: snapshot.machine
+                  }
+                  if (metric.gap) {
+                    point.gap = metric.gap
+                  }
+                  return point
+                })
               const higherIsBetter = history[history.length - 1].metrics[metricName].higher_is_better
               return (
                 <MetricChart key={metricName} name={metricName} points={points} higherIsBetter={higherIsBetter} />

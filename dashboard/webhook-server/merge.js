@@ -33,6 +33,7 @@ const VENV_PYTHON = path.resolve(__dirname, '..', '..', 'venv', 'bin', 'python')
 const PROFILE_SCRIPT = path.resolve(__dirname, '..', '..', 'lib', 'project_profile.py')
 const GENERATED_SCRIPT = path.resolve(__dirname, '..', '..', 'lib', 'generated_paths.py')
 const PURPOSE_METRICS_SCRIPT = path.resolve(__dirname, '..', '..', 'lib', 'purpose_metrics.py')
+const VALUE_METRICS_SCRIPT = path.resolve(__dirname, '..', '..', 'lib', 'value_metrics.py')
 const NODE_MODULES_SEED_SCRIPT = path.resolve(__dirname, '..', '..', 'lib', 'node_modules_seed.py')
 const BOX_RUNNER_SCRIPT = path.resolve(__dirname, '..', '..', 'lib', 'box_runner.py')
 
@@ -1085,7 +1086,7 @@ async function mergePrUnqueued(
   const check = (head) => conflictsWithBase(head, exec, ctx ? ctx.clone : REPO_PATH, ctx ? ctx.base : 'main')
   inRepoQueue(integrateRepo, () => rebaseOpen({ repo: integrateRepo, mergedPrUrl: prUrl, base: ctx ? ctx.base : 'main', exec, check }))
     .catch((e) => console.error(`[post-merge] ${integrateRepo}: after ${prUrl}: ${String(e?.message || e).slice(0, 300)}`))
-    .then(() => redispatch())
+    .then(() => redispatch(prUrl))
   progress('after', 'done')
   stage('done', 'passed', `merged: ${prUrl}`)
   return { merged: true, reengaged: false, reason: null }
@@ -1124,6 +1125,12 @@ export async function triggerRebuildIfDashboardChanged(prUrl, exec = execFileAsy
 // touched, it's about a machine having freed up.
 export function triggerTicketPipeline(spawnFn = spawn) {
   spawnFn(VENV_PYTHON, [TICKET_PIPELINE_SCRIPT], { detached: true, stdio: 'ignore' }).unref()
+}
+
+// marvin#1241: measure value metrics on-merge (tokens per PR, cycle time, etc). Pass the PR URL for eligibility checking.
+// Fire-and-forget: a failed metric collection should not undo the merge that already succeeded.
+export function triggerValueMetrics(prUrl, spawnFn = spawn) {
+  spawnFn(VENV_PYTHON, [VALUE_METRICS_SCRIPT, 'after-merge', '--pr-url', prUrl], { detached: true, stdio: 'ignore' }).unref()
 }
 
 // marvin#765: a merge is also when the space its work used can come back. Every Mac removes the worktrees of merged
@@ -1196,8 +1203,8 @@ export function triggerDiskCleanup(spawnFn = spawn) {
 
 // What a merge starts once the other open PRs are checked: the pipeline scan and the disk cleanup. Each is started on
 // its own, so one failing to spawn never stops the other.
-export function triggerAfterMerge(spawnFn = spawn) {
-  for (const start of [triggerTicketPipeline, triggerDiskCleanup]) {
+export function triggerAfterMerge(prUrl, spawnFn = spawn) {
+  for (const start of [triggerTicketPipeline, triggerDiskCleanup, (fn) => triggerValueMetrics(prUrl, fn)]) {
     try { start(spawnFn) } catch (e) { console.error(`[post-merge] ${start.name}: ${String(e?.message || e).slice(0, 200)}`) }
   }
 }

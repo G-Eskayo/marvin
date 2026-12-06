@@ -1,0 +1,16 @@
+1. `lib/value_metrics.py`: catalogue schema (name, meaning, unit, `direction` of `up`/`down`/`band`(+target range), `source` pointer, `trigger` (`on-merge`/`nightly`), `evidence_scope` descriptor) and `validate_catalogue()`.
+2. Pure functions: `window_direction(points, k, higher_is_better)` and `is_public_eligible(history, …)` per the chosen `evidence-bar` Decision threshold.
+3. Measure functions reusing existing local data: `_first_pass_rate` / `_send_back_rate` and `_cycle_time_days` from `ticket_stages` (`claimed`/`rebuilding`/`done` events); `_tests_on_main_pass_rate` from `main_health.STATE`'s `summary`; `_tokens_and_cost_per_merged_pr` from `session_usage.aggregate()["by_ticket"]` + `ticket_stages`' `cost_usd`; `_route_holdout_accuracy` from `bench/validate_holdout.py`'s `_classify_row`/`HOLDOUT_FIXTURE`.
+4. Delegating wrappers (no new logic): `github-calls-per-day` → `purpose_metrics.MEASURES["github-calls-per-day"]`; `stale-claims-leaked` → `purpose_metrics._stale_relay("leaked")`.
+5. Stub entries per the `scope-now` Decision for `local-model-tokens-per-s` (#1212) and `machine-utilisation-within-ceiling` (#1198/#1227): declared in the catalogue, measure raises a clear "source not shipped yet," caught by step 6 as a gap.
+6. `measure_and_record(name, now=None)`: runs one entry's measure, validates the value, writes via `metrics_registry.record("value-metrics", …)`; catches and logs per-metric failures as gaps, never crashes the run.
+7. `after_merge(pr_url)`: dedupe-by-`pr_url` marker (reusing the `_flagged_before`/`_mark_flagged` shape), runs every `on-merge` metric, then checks eligibility/change and calls `inbox.add("public-metrics", …)` once per genuine eligible change.
+8. `run_nightly()`: runs every `nightly` metric.
+9. CLI matching `purpose_metrics.py`'s shape: `value_metrics.py catalogue|measure <name>|after-merge --pr-url <url>|nightly`.
+10. Wire the merge hook: thread `prUrl` through `redispatch(prUrl)` → `triggerAfterMerge(prUrl, spawnFn)` → new `triggerValueMetrics(prUrl, spawnFn)` in `dashboard/webhook-server/merge.js`.
+11. Wire the nightly hook: add `value_metrics.run_nightly()` beside the existing `purpose_metrics.run()` call in `lib/cleanup_sweep.py`.
+12. Dashboard fix: change `SubsystemDrilldown.jsx`'s `MetricChart` trend-direction to a windowed comparison (last-K vs previous-K, default K=5) instead of first-vs-last-ever, and render a gap/"not measured" break instead of connecting through a missing point.
+13. Confirm the `value-metrics` subsystem card's display label reads "Value metrics" (not the raw key) in `MetricsScorecard.jsx` — smallest viable change, likely a one-line label map.
+14. Write all tests from the list above first (`lib/tests/test_value_metrics.py`, plus a small `dashboard/test/` fixture for the windowed-trend chart fix).
+15. Small CONTEXT.md glossary addition for "value metric," "evidence bar," and the chosen threshold, once the Decisions are answered.
+16. PR: "Closes #1241"; note it's partially blocked by #1146 (hand-off has nothing to consume yet), #1198/#1227/#1212 (two catalogue entries stay "not measured" until they ship).

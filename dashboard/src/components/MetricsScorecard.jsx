@@ -27,6 +27,17 @@ function EmptyState() {
   )
 }
 
+const SUBSYSTEM_LABELS = {
+  'value-metrics': 'Value metrics',
+  'health-monitor': 'Health monitor',
+  'main-health': 'Main health',
+  // ... add more as needed
+}
+
+function formatSubsystemLabel(key) {
+  return SUBSYSTEM_LABELS[key] || key.split('-').map(w => w.charAt(0).toUpperCase() + w.slice(1)).join(' ')
+}
+
 function SubsystemCard({ subsystem, snapshot, onClick }) {
   const metricNames = Object.keys(snapshot.metrics)
   return (
@@ -35,7 +46,7 @@ function SubsystemCard({ subsystem, snapshot, onClick }) {
       className="flex flex-col gap-3 rounded-lg border border-neutral-800 bg-neutral-900 p-4 text-left transition-colors hover:border-neutral-600"
     >
       <div className="flex items-center justify-between">
-        <h3 className="font-mono text-sm font-semibold text-white">{subsystem}</h3>
+        <h3 className="font-mono text-sm font-semibold text-white">{formatSubsystemLabel(subsystem)}</h3>
         <span className="text-xs text-neutral-500">{metricNames.length} metric{metricNames.length === 1 ? '' : 's'}</span>
       </div>
       <dl className="grid grid-cols-2 gap-x-4 gap-y-1 text-sm">

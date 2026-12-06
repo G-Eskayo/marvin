@@ -1040,6 +1040,12 @@ def _default_outcome_check() -> None:
     except Exception as exc:  # noqa: BLE001 -- never let it stop the sweep; retried tomorrow
         print(f"[cleanup-sweep] outcome check failed: {exc}", file=sys.stderr)
     try:
+        # Value metrics: system health signals measured nightly (marvin#1241)
+        import value_metrics
+        value_metrics.run_nightly()
+    except Exception as exc:  # noqa: BLE001
+        print(f"[cleanup-sweep] value metrics failed: {exc}", file=sys.stderr)
+    try:
         # Ticket promotion: the consumer the analysts' suggestions never had (marvin#305), top few per day.
         import output_contracts
         output_contracts.run_promotion()

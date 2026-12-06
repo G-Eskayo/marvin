@@ -2247,3 +2247,25 @@ machine), power cycle once a smart plug is listed in `config/peer_care.json` und
    ~/.agents/bin/marvin-peer-unlock-setup <peer> <user>@<lan-ip>`). It installs the unlock script, adds
    a sudoers rule, and stores the peer's FileVault password in the System keychain. The locked fix then has what it
    needs to send the unlock command.
+
+## Value metrics (marvin#1241)
+
+Quality signals for MARVIN's own fitness, measured continuously and used to decide what's worth shipping publicly and
+flag regressions. Unlike **purpose metrics** (tied to tickets' promised effects), value metrics track system health:
+first-pass rate (PRs merged on first try), cycle time, test reliability, token efficiency.
+
+- **Value metric**: a named measurement of system health (e.g., `first-pass-rate`, `cycle-time-days`). Each metric
+  has a **direction** (`up`/`down`/`band`), a **source** (where the data comes from: `ticket_stages`, `main_health`,
+  `session_usage`, etc.), and a **trigger** (`on-merge` or `nightly`) indicating when to measure. Metrics with a gap
+  (source not shipped yet) are recorded with a `gap` field explaining the blocker (ADR 0085, examples: local-model
+  tokens per second, machine utilization) — the dashboard displays them transparently.
+
+- **Evidence bar**: the threshold for deciding when a metric's history is "old and stable enough to publish" —
+  conservative (> 7 days old, stable trend), moderate (> 3 days), or liberal (> 1 day). Chosen per ticket's decision.
+  Windowed trend comparison (last K vs previous K, default K=5) replaces first-vs-last, so a local regression shows
+  up faster than a global trend would.
+
+- **Windowed trend**: comparing the average of the last K measurements against the average of the K measurements
+  before that (not first ever vs last ever), to catch performance regressions happening within a narrow stretch of
+  time. If the window is too small to fill (fewer than 2*K points), falls back to first vs last. Marked stable when
+  the relative change is < 1% and the magnitude is > 0, to avoid noise flipping the signal.
