@@ -1,5 +1,7 @@
 # Changelog
 
+- Merge server restart loop: PR 1528 interrupted 446 times at the test stage ([#1577](https://github.com/G-Eskayo/marvin/pull/1577))
+
 - helper-tab: a Claude session launched from inside another one saves no transcript (inherits CLAUDE_CODE_CHILD_SESSION) ([#1561](https://github.com/G-Eskayo/marvin/pull/1561))
 
 - Dashboard is slow across the board: measure, then fix the slowest calls ([#1557](https://github.com/G-Eskayo/marvin/pull/1557))
