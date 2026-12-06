@@ -24,6 +24,10 @@ import { deriveStageStrip } from './stage_strip.js'
 export const SECTIONS = ['stuck', 'yours', 'marvin', 'next', 'waiting']
 // I5: MARVIN's stuck steps restart after 30 min.
 export const MARVIN_STUCK_MS = 30 * 60_000
+// A PR problem the pipeline's scan acts on (failing checks and conflicts: ticket_pipeline._requeue_conflicted_prs)
+// waits at most one scan. The scan is hourly (launchd com.marvin.ticket-pipeline, StartInterval 3600), so a problem
+// is MARVIN's for one interval plus slack after its last change, then Stuck unless something real holds it.
+export const SCAN_GRACE_MS = 90 * 60_000
 
 const PRIORITY_RE = /^(?:priority:)?(p[0-3])$/
 export function priorityOf(labels = []) {
@@ -130,7 +134,8 @@ export function ticketStep(t, ctx = {}) {
   return step('nobody', labels.has('needs-triage') ? 'Needs triage' : 'Not triaged', 'waiting')
 }
 
-// One PR's next step, from MR Review's own ranking (describePrState) and the merge queue's line.
+// One PR's next step, from MR Review's own ranking (describePrState) and the merge queue's line. ctx as ticketStep's,
+// plus tickets: Map<key, ticket> (the PR's own ticket: whether it was parked to the owner).
 export function prStep(pr, ctx = {}) {
   const now = ctx.now ?? Date.now()
   const mq = pr.mergeQueue || null
@@ -146,6 +151,29 @@ export function prStep(pr, ctx = {}) {
     }
     return step('marvin', verb, 'marvin', { phase })
   }
+  // Gil, 2026-12-06: "MARVIN is on it" must mean something is. A problem MARVIN owes a fix for is shown by what holds
+  // it, in this order: a live run on its ticket (MARVIN's, Stuck once quiet), the ticket handed to the owner
+  // (ready-for-human, or parked after failed builds with a question: his move), its place in the pipeline's queue
+  // (Up next), the next scan (within SCAN_GRACE_MS of the last change). Nothing else -> Stuck, saying what's wrong.
+  // PR 1553 sat as "Being fixed" for 3 days while its ticket had been parked to the owner.
+  const t = ticketKey ? ctx.tickets?.get(ticketKey) || null : null
+  const tLabels = new Set(t?.labels || [])
+  const owed = (problem, verb, phase, changedAt = null) => {
+    if (live) return mine(verb, phase)
+    if (tLabels.has('ready-for-human') || (tLabels.has('needs-info') && /^Pipeline failed/.test(t?.reason || '')))
+      return step('owner', `${problem}: parked to you`, 'yours')
+    const pos = ticketKey ? ctx.queued?.get(ticketKey) : null
+    if (pos != null) return step('marvin', `${verb}: ${pos === 1 ? 'next' : 'in line'}`, 'next')
+    const last = Math.max(...[ms(pr.createdAt), lastAt(events), changedAt].filter(Number.isFinite), -Infinity)
+    if (Number.isFinite(last) && now - last <= SCAN_GRACE_MS) return mine(verb, phase)
+    return step('nobody', `${problem}: nothing is fixing it`, 'stuck', { stuckSince: Number.isFinite(last) ? last : null })
+  }
+  // When the newest failing check finished: a re-run that failed again restarts the grace.
+  const failedAt = () => {
+    const runs = Array.isArray(pr.checks?.runs) ? pr.checks.runs : []
+    const times = runs.filter((r) => r && r.status === 'failed').map((r) => ms(r.completedAt)).filter(Number.isFinite)
+    return times.length ? Math.max(...times) : null
+  }
 
   if (kind === 'merging') return mine('Merging', 'ship')
   if (kind === 'in-queue') return mine('In the merge queue', 'ship')
@@ -157,20 +185,23 @@ export function prStep(pr, ctx = {}) {
     if (n) return step('owner', `Answer ${n} decision${n === 1 ? '' : 's'}`, 'yours')
     if (mq?.unbuilt) return mine('Building your answers', 'build')
   }
-  if (kind === 'sent-back') return mine(live ? 'Being fixed' : 'Sent back', 'build')
+  if (kind === 'sent-back') return live ? mine('Being fixed', 'build') : owed('Sent back', 'Sent back', 'build')
   if (kind === 'ticket-closed') return step('owner', 'Close it', 'yours')
   if (kind === 'conflict') {
     if (/needs a rebuild/.test(mq?.reason || '')) return step('nobody', 'Needs a rebuild', 'stuck', { stuckSince: ms(pr.createdAt) })
-    return mine('Fixing a conflict', 'review')
+    return owed('Conflicts with main', 'Fixing a conflict', 'review')
   }
-  if (kind === 'checks-failed') return mine('Being fixed', 'build')
-  if (kind === 'needs-images') return mine('Adding images', 'review')
+  if (kind === 'checks-failed') return owed('Checks failing', 'Being fixed', 'build', failedAt())
+  // Nothing retakes a failed screenshot yet: past the grace this is Stuck, as MR Review already groups it.
+  if (kind === 'needs-images') return owed('Screenshots missing', 'Adding images', 'review')
   if (kind === 'waiting-checks') return mine('Checks running', 'review')
   // marvin#1214: a draft offers no Approve (#848), so it is never the owner's move by itself. Since #1502 a build that
   // code review held is kept as a draft labelled review-findings: MARVIN's while a run works its ticket, else it waits.
   if (kind === 'draft') {
     if (live) return mine('Fixing review findings', 'review')
-    return step('nobody', (pr.labels || []).includes('review-findings') ? 'Draft: review findings open' : 'Draft', 'waiting')
+    // A review-held draft is work MARVIN owes; a plain draft is a person's work in progress and just waits.
+    if ((pr.labels || []).includes('review-findings')) return owed('Review findings open', 'Fixing review findings', 'review')
+    return step('nobody', 'Draft', 'waiting')
   }
   if (kind === 'wrong-base') return step('owner', 'Change the base', 'yours')
   if (kind === 'error' || kind === 'tests-after-rebase') return step('owner', 'Approve again', 'yours')
@@ -221,8 +252,8 @@ export function buildNow(sources = {}, now = Date.now()) {
     const k = keyOf(r.repo, r.number)
     if (!queued.has(k) || r.position < queued.get(k)) queued.set(k, r.position)
   }
-  const ctx = { live, events, queued, now }
   const ticketByKey = new Map(tickets.map((t) => [keyOf(t.repo, t.number), t]))
+  const ctx = { live, events, queued, now, tickets: ticketByKey }
   const items = []
   const covered = new Set()
 
