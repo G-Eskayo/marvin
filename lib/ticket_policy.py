@@ -406,3 +406,50 @@ def is_revisit_due(revisit: dict | None, now: datetime, ref_issue_state: dict | 
             if ref_info and isinstance(ref_info, dict):
                 return ref_info.get("state") == "CLOSED"
     return False
+
+
+if __name__ == "__main__":
+    import argparse
+    import json
+    import sys
+    import os
+    from pathlib import Path
+
+    parser = argparse.ArgumentParser(description="Triage verdict: get the triage state for an issue")
+    parser.add_argument("command", choices=["verdict"], help="Command to run")
+    parser.add_argument("--repo", required=True, help="Repository (owner/name)")
+    parser.add_argument("--issue", type=int, required=True, help="Issue number")
+    parser.add_argument("--recheck", action="store_true", help="Recheck a needs-info ticket")
+    parser.add_argument("--json", action="store_true", help="Output as JSON")
+    args = parser.parse_args()
+
+    if args.command == "verdict":
+        # Mark this call as background for the gh gate's priority system
+        import gh_env
+        gh_env.mark_background()
+
+        # Use the gate wrapper instead of bare gh
+        sys.path.insert(0, str(Path(__file__).resolve().parents[0]))
+        try:
+            import subprocess
+            result = subprocess.run(
+                [str(Path(__file__).resolve().parents[1] / "bin" / "gh"), "issue", "view", str(args.issue),
+                 "--repo", args.repo, "--json", "number,title,labels,body,createdAt,updatedAt"],
+                capture_output=True, text=True, check=False, env=gh_env.env()
+            )
+            if result.returncode != 0:
+                print(f"Error fetching issue: {result.stderr.strip()}", file=sys.stderr)
+                sys.exit(1)
+            try:
+                issue = json.loads(result.stdout)
+            except json.JSONDecodeError as e:
+                print(f"Error parsing issue JSON: {e}", file=sys.stderr)
+                sys.exit(1)
+            verdict = triage_verdict(issue, recheck=args.recheck)
+            if args.json:
+                print(json.dumps(verdict, default=str))
+            else:
+                print(json.dumps(verdict, default=str, indent=2))
+        except Exception as e:
+            print(f"Error: {e}", file=sys.stderr)
+            sys.exit(1)
