@@ -1279,19 +1279,15 @@ def _box_route(repo: str, ticket: dict, settings: dict) -> tuple[bool, str | Non
 
 
 def _box_fallback(repo, rest, settings, step, summary, fail, dry_run) -> dict | None:
-    """The first ticket in `rest` (queue order) the box builds now, dispatched; None when there is none. Only tickets
-    labelled linux-ok are asked about (a label check is free; routes reads the registry and Tailscale), and a refusal
-    that isn't about the ticket itself (box offline, slot taken, lane resting) ends the search: no later ticket fits
-    either. O(len(rest)) label checks, at most one routes call per linux-ok ticket until the first box-wide refusal."""
+    """The first ticket in `rest` (queue order) the box builds now, dispatched; None when there is none. Tickets are
+    asked about in order (via _box_route), which now auto-decides linux-safety from text when no label is present.
+    A refusal that isn't about the ticket itself (box offline, slot taken, lane resting) ends the search: no later
+    ticket fits either. O(len(rest)) routes calls until the first box-wide refusal."""
     try:
         import box_build
-        label = box_build.LINUX_LABEL
-        names = box_build._label_names
     except Exception:  # noqa: BLE001 -- the box lane is extra: it must never stop the Macs' dispatch
         return None
     for ticket in rest:
-        if label not in names(ticket):
-            continue
         ok, why = _box_route(repo, ticket, settings)
         if ok:
             return ticket if _dispatch_to_box(repo, ticket, step, summary, fail, dry_run) == "started" else None
