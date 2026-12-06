@@ -1,0 +1,298 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Show Tabs UI: mock-up (marvin#1162)</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<!-- Mock-up only (marvin#1162): the real dashboard is untouched until the owner signs off. Every tab operation
+     comes from show_tabs.js, tested in dashboard/test/show_tabs_proto.test.js. No server, no build, no network.
+     Link a state with the hash, e.g. index.html#scene=normal&chrome=a&overflow=scroll
+     Decisions: chrome (a|b) · overflow (scroll|shrink|menu) · close (hover|always) -->
+<link rel="stylesheet" href="../../dashboard/src/assets/show_window.css">
+<style>
+  :root {
+    color-scheme: dark;
+    --bg: #05040A; --green: #54ff8a; --amber: #f0b32a; --line: #7a5a14; --orange: #ff6a1f; --red: #ff3b2f;
+    --dim: #6b551f; --moon: #cfd6e6; --panel: #ffffff05; --well: #ffffff09; --mute: #8a8fa0; --sky: #6cc4ff;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--moon); font: 13px/1.45 ui-monospace, Menlo, monospace; }
+  button, a { font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; text-align: left; }
+
+  .mockbar { display: flex; flex-wrap: wrap; gap: 8px 18px; align-items: center; padding: 10px 16px; border-bottom: 1px dashed #3a3f4f; color: var(--mute); }
+  .mockbar .grp { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+  .mockbar button { border: 1px dashed #3a3f4f; color: var(--mute); border-radius: 4px; padding: 3px 8px; font-size: 12px; }
+  .mockbar button[aria-pressed=true] { border-style: solid; border-color: var(--moon); color: var(--moon); }
+  .mockbar .tag { margin-left: auto; letter-spacing: 2px; text-transform: uppercase; font-size: 11px; }
+  .caption { margin: 0; padding: 8px 16px; border-bottom: 1px dashed #3a3f4f; color: var(--mute); font-size: 12px; }
+
+  /* Chrome frame (Decision A: fully redrawn) */
+  .chrome-a { display: flex; flex-direction: column; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+  .chrome-a .header { display: flex; align-items: center; gap: 8px; padding: 8px 12px; background: var(--panel); border-bottom: 1px solid var(--line); }
+  .chrome-a .controls { display: flex; gap: 6px; }
+  .chrome-a .btn { width: 12px; height: 12px; border-radius: 2px; background: var(--dim); }
+  .chrome-a .btn.close { background: var(--red); }
+  .chrome-a .btn.min { background: var(--amber); }
+  .chrome-a .btn.max { background: var(--green); }
+
+  /* Chrome frame (Decision B: native traffic lights inset) */
+  .chrome-b { display: flex; flex-direction: column; border: 1px solid var(--line); border-radius: 0; overflow: hidden; }
+  .chrome-b .header { display: flex; align-items: center; gap: 8px; padding: 10px 12px; background: linear-gradient(to bottom, #ffffff07 0 1px, #0000 1px 3px), var(--panel); border-bottom: 1px solid var(--line); }
+  .chrome-b .controls { display: flex; gap: 8px; margin-right: auto; }
+  .chrome-b .btn { width: 13px; height: 13px; border-radius: 50%; }
+  .chrome-b .btn.close { background: #ed6158; }
+  .chrome-b .btn.min { background: #fcc02e; }
+  .chrome-b .btn.max { background: #5fc038; }
+
+  .tabs-container { display: flex; align-items: center; gap: 0; padding: 0 12px; min-height: 40px; border-bottom: 1px solid var(--line); background: var(--well); position: relative; }
+  .tabs-container.overflow-scroll { overflow-x: auto; position: relative; }
+  .tabs-container.overflow-scroll::before { content: '→'; position: absolute; right: 4px; top: 50%; transform: translateY(-50%); opacity: 0.3; font-size: 12px; pointer-events: none; }
+
+  .tab { display: inline-flex; align-items: center; gap: 6px; padding: 8px 12px; min-width: 80px; max-width: 180px; white-space: nowrap; color: var(--dim); border: 1px solid transparent; border-radius: 2px; cursor: pointer; transition: color 150ms; }
+  .tab:hover { color: var(--moon); background: rgba(255, 255, 255, 0.05); }
+  .tab.active { color: var(--amber); border-bottom: 2px solid var(--amber); }
+  .tab.close-hover .close { opacity: 0; pointer-events: none; }
+  .tab.close-hover:hover .close { opacity: 0.5; pointer-events: auto; }
+  .tab.close-always .close { opacity: 0.5; pointer-events: auto; }
+  .tab .label { flex: 1; overflow: hidden; text-overflow: ellipsis; }
+  .tab .kind { font-size: 10px; padding: 1px 4px; background: var(--line); border-radius: 1px; color: var(--dim); letter-spacing: 0.5px; }
+  .tab .close { width: 14px; height: 14px; display: flex; align-items: center; justify-content: center; color: var(--dim); transition: opacity 150ms; }
+  .tab .close:hover { opacity: 1; color: var(--red); }
+
+  .tab-overflow-menu { margin-left: auto; padding: 0 4px; color: var(--dim); }
+  .tab-overflow-menu:hover { color: var(--amber); }
+
+  .scene-info { padding: 12px 16px; border-bottom: 1px dashed #3a3f4f; color: var(--mute); font-size: 12px; }
+  .demo { padding: 20px; min-height: 200px; }
+</style>
+</head>
+<body>
+
+<div class="mockbar">
+  <div class="grp">
+    <span>Scene:</span>
+    <button aria-pressed="true" data-scene="normal">3 tabs</button>
+    <button data-scene="twenty">20+ overflow</button>
+    <button data-scene="duplicate">re-show</button>
+    <button data-scene="deleted">deleted file</button>
+    <button data-scene="loading">close while loading</button>
+    <button data-scene="long">long filename</button>
+    <button data-scene="focus-ring">keyboard focus</button>
+  </div>
+</div>
+
+<div class="mockbar">
+  <div class="grp">
+    <span>chrome:</span>
+    <button aria-pressed="true" data-decision="chrome" data-value="a">A: fully redrawn</button>
+    <button data-decision="chrome" data-value="b">B: native inset</button>
+  </div>
+  <div class="grp">
+    <span>overflow:</span>
+    <button aria-pressed="true" data-decision="overflow" data-value="scroll">A: scroll</button>
+    <button data-decision="overflow" data-value="shrink">B: shrink</button>
+    <button data-decision="overflow" data-value="menu">C: menu</button>
+  </div>
+  <div class="grp">
+    <span>close:</span>
+    <button aria-pressed="true" data-decision="close" data-value="hover">A: on hover</button>
+    <button data-decision="close" data-value="always">B: always</button>
+  </div>
+  <div class="tag" id="tag">chrome=A · overflow=scroll · close=hover</div>
+</div>
+
+<div class="caption" id="scene-label">Normal (3 tabs) — typical state</div>
+
+<div class="demo" id="demo">
+  <div id="frame" class="chrome-a" style="max-width: 600px; margin: 20px auto;">
+    <div class="header">
+      <div class="controls">
+        <div class="btn close"></div>
+        <div class="btn min"></div>
+        <div class="btn max"></div>
+      </div>
+      <div style="flex: 1; padding-left: 8px; font-size: 12px; color: var(--mute);">MARVIN</div>
+    </div>
+    <div class="tabs-container" id="tabs-container">
+      <!-- Tabs will render here -->
+    </div>
+  </div>
+</div>
+
+<script src="show_tabs.js"></script>
+<script>
+  const S = globalThis.ShowTabs
+
+  const SCENES = {
+    normal: { title: 'Normal (3 tabs) — typical state', tabs: [
+      { id: 'file-a', label: 'config.json', kind: 'file', state: 'ready' },
+      { id: 'file-b', label: 'App.tsx', kind: 'file', state: 'ready' },
+      { id: 'file-c', label: 'styles.css', kind: 'file', state: 'ready' }
+    ], activeId: 'file-b' },
+    twenty: { title: 'Twenty tabs — overflow test', tabs: Array.from({ length: 20 }, (_, i) => ({
+      id: `file-${i}`, label: `file-${i}.tsx`, kind: 'file', state: 'ready'
+    })), activeId: 'file-5' },
+    duplicate: { title: 'Re-show (tab refocus) — same id opened twice', tabs: [
+      { id: 'chat-1', label: 'task #1248', kind: 'chat', state: 'ready' },
+      { id: 'file-a', label: 'show_window.js', kind: 'file', state: 'ready' }
+    ], activeId: 'chat-1', action: { type: 'openTab', spec: { id: 'file-a', label: 'show_window.js', kind: 'file' } } },
+    deleted: { title: 'Deleted file — tab with error state stays open', tabs: [
+      { id: 'file-a', label: 'removed-file.js', kind: 'file', state: 'error' },
+      { id: 'file-b', label: 'App.tsx', kind: 'file', state: 'ready' }
+    ], activeId: 'file-a' },
+    loading: { title: 'Close while loading — pending tab closed cleanly', tabs: [
+      { id: 'file-a', label: 'config.json', kind: 'file', state: 'ready' },
+      { id: 'file-b', label: 'Loading...', kind: 'file', state: 'pending' },
+      { id: 'file-c', label: 'styles.css', kind: 'file', state: 'ready' }
+    ], activeId: 'file-b', action: { type: 'closeTab', id: 'file-b' } },
+    long: { title: 'Long filename — truncated, no crash', tabs: [
+      { id: 'file-a', label: 'config.json', kind: 'file' },
+      { id: 'file-b', label: 'this-is-a-very-long-file-name-with-many-parts-and-nested-directories-that-could-break-layout-src-components-pages-dashboard-features-workshop-integration-tests-fixtures-data.ts', kind: 'file' },
+      { id: 'file-c', label: 'styles.css', kind: 'file' }
+    ], activeId: 'file-b' },
+    'focus-ring': { title: 'Keyboard focus ring — arrow keys move focus', tabs: [
+      { id: 'file-a', label: 'package.json', kind: 'file' },
+      { id: 'file-b', label: 'App.tsx', kind: 'file' },
+      { id: 'file-c', label: 'styles.css', kind: 'file' },
+      { id: 'chat-1', label: 'task #1248', kind: 'chat' }
+    ], activeId: 'file-b' }
+  }
+
+  let decisions = { chrome: 'a', overflow: 'scroll', close: 'hover' }
+  let currentScene = 'normal'
+  let state = { tabs: SCENES[currentScene].tabs, activeId: SCENES[currentScene].activeId }
+
+  const readHashParams = () => {
+    const hash = window.location.hash.slice(1)
+    const params = new URLSearchParams(hash)
+
+    if (params.has('scene')) {
+      const scene = params.get('scene')
+      if (SCENES[scene]) currentScene = scene
+    }
+    if (params.has('chrome')) {
+      const chrome = params.get('chrome')
+      if (['a', 'b'].includes(chrome)) decisions.chrome = chrome
+    }
+    if (params.has('overflow')) {
+      const overflow = params.get('overflow')
+      if (['scroll', 'shrink', 'menu'].includes(overflow)) decisions.overflow = overflow
+    }
+    if (params.has('close')) {
+      const close = params.get('close')
+      if (['hover', 'always'].includes(close)) decisions.close = close
+    }
+  }
+
+  const updateTag = () => {
+    const chromeLabel = decisions.chrome === 'a' ? 'A: fully redrawn' : 'B: native inset'
+    const overflowLabel = { scroll: 'A: scroll', shrink: 'B: shrink', menu: 'C: menu' }[decisions.overflow]
+    const closeLabel = decisions.close === 'hover' ? 'A: on hover' : 'B: always'
+    document.getElementById('tag').textContent = `chrome=${decisions.chrome.toUpperCase()} · overflow=${decisions.overflow} · close=${decisions.close}`
+  }
+
+  const renderTabs = () => {
+    const container = document.getElementById('tabs-container')
+    const tabClass = `chrome-${decisions.chrome}`
+    container.className = `tabs-container chrome-${decisions.chrome} overflow-${decisions.overflow} close-${decisions.close}`
+
+    const containerWidth = container.offsetWidth - 24 // subtract padding
+    const { visible, overflow } = S.visibleTabs(state.tabs, decisions.overflow, containerWidth)
+
+    container.innerHTML = visible.map(tab => `
+      <div class="tab ${tab.id === state.activeId ? 'active' : ''} close-${decisions.close}" data-id="${tab.id}">
+        <span class="label">${tab.label}</span>
+        <span class="kind">${tab.kind}</span>
+        <span class="close" data-close="${tab.id}">×</span>
+      </div>
+    `).join('')
+
+    if (overflow.length > 0 && decisions.overflow === 'menu') {
+      container.innerHTML += `<span class="tab-overflow-menu" title="${overflow.map(t => t.label).join(', ')}">+${overflow.length}</span>`
+    }
+
+    // Wire click handlers
+    container.querySelectorAll('[data-close]').forEach(btn => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation()
+        const id = btn.dataset.close
+        const result = S.closeTab(state.tabs, id, state.activeId)
+        state = result
+        renderTabs()
+      })
+    })
+
+    container.querySelectorAll('[data-id]').forEach(tab => {
+      tab.addEventListener('click', () => {
+        const result = S.focusTab(state.tabs, tab.dataset.id, state.activeId)
+        state = result
+        renderTabs()
+      })
+    })
+
+    window.__ready = true
+  }
+
+  const switchScene = (sceneName) => {
+    currentScene = sceneName
+    state = { tabs: SCENES[sceneName].tabs.map(t => ({ ...t })), activeId: SCENES[sceneName].activeId }
+
+    if (SCENES[sceneName].action) {
+      const a = SCENES[sceneName].action
+      if (a.type === 'openTab') {
+        const result = S.openTab(state.tabs, a.spec, state.activeId)
+        state = result
+      } else if (a.type === 'closeTab') {
+        const result = S.closeTab(state.tabs, a.id, state.activeId)
+        state = result
+      }
+    }
+
+    document.getElementById('scene-label').textContent = SCENES[sceneName].title
+    document.querySelectorAll('.mockbar button[data-scene]').forEach(btn => {
+      btn.setAttribute('aria-pressed', btn.dataset.scene === sceneName)
+    })
+    renderTabs()
+  }
+
+  document.querySelectorAll('[data-scene]').forEach(btn => {
+    btn.addEventListener('click', () => switchScene(btn.dataset.scene))
+  })
+
+  document.querySelectorAll('[data-decision]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const decision = btn.dataset.decision
+      const value = btn.dataset.value
+      decisions[decision] = value
+      document.querySelectorAll(`[data-decision="${decision}"]`).forEach(b => {
+        b.setAttribute('aria-pressed', b.dataset.value === value)
+      })
+      updateTag()
+      renderTabs()
+    })
+  })
+
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'ArrowLeft') {
+      const result = S.moveFocus(state.tabs, state.activeId, 'left')
+      state = result
+      renderTabs()
+    } else if (e.key === 'ArrowRight') {
+      const result = S.moveFocus(state.tabs, state.activeId, 'right')
+      state = result
+      renderTabs()
+    } else if (e.key === 'w' && (e.metaKey || e.ctrlKey)) {
+      e.preventDefault()
+      const result = S.closeTab(state.tabs, state.activeId, state.activeId)
+      state = result
+      renderTabs()
+    }
+  })
+
+  readHashParams()
+  updateTag()
+  switchScene(currentScene)
+</script>
+
+</body>
+</html>
