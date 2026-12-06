@@ -330,6 +330,7 @@ function TicketDrilldown({ repo: boardRepo, card, boardCards, onBack, onOpenMr, 
             key={JSON.stringify(ticketDecisions.questions)}
             repo={repo}
             number={card.number}
+            ticketNumber={card.number}
             decisions={ticketDecisions}
             onSubmitted={() => window.api.boards.ticket(repo, card.number).then(setDetail).catch(() => {})}
           />

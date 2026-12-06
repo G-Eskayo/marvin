@@ -36,3 +36,19 @@ export function imageRefsFor(question, images) {
   })
   return refs
 }
+
+// Render changed answers as `id: answer` lines for chat: single → label, multi → joined labels, text → raw text.
+export function decisionAnswerLines(questions, answers) {
+  const lines = []
+  for (const q of questions || []) {
+    const ans = answers[q.id]
+    if (!ans) continue
+    if (q.kind === 'text') {
+      lines.push(`${q.id}: ${ans.text || ''}`)
+    } else {
+      const labels = (ans.choices || []).join(', ')
+      lines.push(`${q.id}: ${labels}`)
+    }
+  }
+  return lines.join('\n')
+}
