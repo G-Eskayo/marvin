@@ -144,7 +144,8 @@ MAX_PARK_FINDINGS = 15
 
 
 def _park_stuck_ticket(issue_number: int, streak: int, repo: str = REPO, reason: str = "",
-                       findings: list[str] | tuple = (), headline: str | None = None, label: str | None = None) -> None:
+                       findings: list[str] | tuple = (), headline: str | None = None, label: str | None = None,
+                       ask_body: str | None = None) -> None:
     """Stop re-dispatching a ticket that keeps failing, and hand it to a person WITH the cause.
 
     needs-info is added before ready-for-agent comes off, so the ticket is never stateless: the triage agent treats
@@ -152,19 +153,7 @@ def _park_stuck_ticket(issue_number: int, streak: int, repo: str = REPO, reason:
     round of builds; this comment, a hand-off, ends the failure streak) or bury the cause under a template complaint (#133,
     2026-10-09). Triage only re-checks needs-info it set itself, so this one stays until a person acts."""
     label = label or _label_for_device(machine_profile.registry_id())
-    subprocess.run(
-        ["gh", "issue", "edit", str(issue_number), "--repo", repo, "--add-label", "needs-info"],
-        capture_output=True, text=True, timeout=15, check=False,
-    )
-    subprocess.run(
-        ["gh", "issue", "edit", str(issue_number), "--repo", repo,
-         "--remove-label", "ready-for-agent",
-         "--remove-label", f"claimed:{label}"],
-        capture_output=True, text=True, timeout=15, check=False,
-    )
-    # The claim is dropped too, not only ready-for-agent: ticket_pipeline only
-    # dispatches ready-for-agent tickets with no claimed:* label, so a parked
-    # ticket that kept its claim could never be revived by re-adding the label.
+
     shown = list(findings)[:MAX_PARK_FINDINGS]
     more = len(findings) - len(shown)
     lines = [headline or f"**{PARKED_MARKER}** ({streak} in a row), so it stops being re-dispatched.", "",
@@ -175,17 +164,60 @@ def _park_stuck_ticket(issue_number: int, streak: int, repo: str = REPO, reason:
             lines.append(f"- ... and {more} more")
     lines += ["", "**What it needs:** re-scope or split it, answer what's unclear, or build it by hand. "
               "To send it back to the pipeline, remove `needs-info` and add `ready-for-agent`.", ticket_policy.HANDOFF_MARKER]
+
+    edit_env = os.environ.copy()
+    ask_file = None
+    edit_args = ["gh", "issue", "edit", str(issue_number), "--repo", repo, "--add-label", "needs-info"]
+
+    if ask_body:
+        import tempfile
+        ask_file = tempfile.NamedTemporaryFile(mode="w", delete=False, suffix=".md")
+        ask_file.write(ask_body)
+        ask_file.close()
+        edit_args.extend(["--body-file", ask_file.name])
+    else:
+        edit_env["MARVIN_ASK_OK"] = "park_stuck_ticket (no question specified)"
+
+    try:
+        edit_result = subprocess.run(
+            edit_args,
+            capture_output=True, text=True, timeout=15, check=False,
+            env=edit_env,
+        )
+        if ask_body and edit_result.returncode != 0:
+            ask_file.close() if ask_file else None
+            Path(ask_file.name).unlink(missing_ok=True) if ask_file else None
+            subprocess.run(
+                ["gh", "issue", "edit", str(issue_number), "--repo", repo, "--add-label", "needs-info"],
+                capture_output=True, text=True, timeout=15, check=False,
+                env={**os.environ, "MARVIN_ASK_OK": "park_stuck_ticket (ask_body was invalid)"},
+            )
+    finally:
+        if ask_file:
+            Path(ask_file.name).unlink(missing_ok=True)
+
+    subprocess.run(
+        ["gh", "issue", "edit", str(issue_number), "--repo", repo,
+         "--remove-label", "ready-for-agent",
+         "--remove-label", f"claimed:{label}"],
+        capture_output=True, text=True, timeout=15, check=False,
+    )
+    # The claim is dropped too, not only ready-for-agent: ticket_pipeline only
+    # dispatches ready-for-agent tickets with no claimed:* label, so a parked
+    # ticket that kept its claim could never be revived by re-adding the label.
     subprocess.run(
         ["gh", "issue", "comment", str(issue_number), "--repo", repo, "--body", "\n".join(lines)],
         capture_output=True, text=True, timeout=15, check=False,
     )
     # It is in the dashboard's Needs you now (needs-info); say so where Gil will see it, not only on the ticket.
-    try:
-        import mr_notification
-        mr_notification.notify_needs_you(f"{repo.split('/')[-1]}#{issue_number}", reason or "parked",
-                                         f"https://github.com/{repo}/issues/{issue_number}")
-    except Exception as exc:  # noqa: BLE001 -- a notification must never break the run's cleanup
-        print(f"[run_ticket] needs-you notification failed: {exc}", file=sys.stderr)
+    # Only notify if we have an ask_body; otherwise the gate refused it and we're using the override.
+    if ask_body:
+        try:
+            import mr_notification
+            mr_notification.notify_needs_you(f"{repo.split('/')[-1]}#{issue_number}", reason or "parked",
+                                             f"https://github.com/{repo}/issues/{issue_number}")
+        except Exception as exc:  # noqa: BLE001 -- a notification must never break the run's cleanup
+            print(f"[run_ticket] needs-you notification failed: {exc}", file=sys.stderr)
 
 
 def _release_claim(issue_number: int, repo: str = REPO, run_id: str | None = None, label: str | None = None) -> None:
