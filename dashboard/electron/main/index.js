@@ -40,6 +40,7 @@ import { sendBackForOptions } from './decisions_submit.js'
 import { createLocalFirst, coalesce, createIssueReader, createRepoHeadCheck } from './local_first.js'
 import { createMrActions, denyNeedsConfirm } from './mr_actions.js'
 import { createInstanceHandlers } from './instance.js'
+import { getThemeBackground } from './theme.js'
 
 const mergeOps = createMergeOps()
 // marvin#568: every change to a merge op is pushed to the renderer (the card subscribes; it reads once on mount).
@@ -397,7 +398,7 @@ function createWindow() {
     minHeight: 600,
     titleBarStyle: 'hiddenInset',
     trafficLightPosition: { x: 18, y: 18 },
-    backgroundColor: '#0f1117',
+    backgroundColor: getThemeBackground(),
     vibrancy: 'under-window',
     show: false,
     webPreferences: {
@@ -447,6 +448,18 @@ function registerDispatchHandlers() {
   ipcMain.handle('dispatch:scanNow', () => scanNow())
   // The header indicator: dispatched task + every background agent that is mid-run, on this machine.
   ipcMain.handle('working:now', () => buildWorkingNow({ dispatch: readDispatchStatus(), jobs: listJobs() }))
+}
+
+function registerPaletteHandlers() {
+  ipcMain.handle('palette:marvin', () => {
+    try {
+      const palette = JSON.parse(readFileSync(join(__dirname, '../../../config/palette/marvin.json'), 'utf8'))
+      return palette
+    } catch (e) {
+      console.warn('palette:marvin: Failed to read palette:', e.message)
+      return null
+    }
+  })
 }
 
 function registerSessionHandlers() {
@@ -1391,6 +1404,7 @@ app.whenReady().then(() => {
   registerMetricsHandlers()
   registerMrReviewHandlers()
   registerDispatchHandlers()
+  registerPaletteHandlers()
   registerHealthHandlers()
   registerSessionHandlers()
   registerInstanceHandlers()

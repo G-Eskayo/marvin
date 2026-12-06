@@ -1,6 +1,7 @@
 import { randomBytes } from 'crypto'
 import path from 'path'
 import { MOCKUP_SCHEME, MOCKUP_CSP, cleanPagePath, mockupRequestAllowed, resolveMockupPath } from './mockups.js'
+import { getThemeBackground } from './theme.js'
 
 // The mock-up window (G-Eskayo/marvin#938): a PR's clickable mock-up opened inside MARVIN, read from the PR's head
 // commit through the marvin-mockup:// protocol. It runs on its own session partition, sandboxed, with no preload (so
@@ -33,7 +34,11 @@ const sameMockup = (url, id) => {
 
 const notFound = (text, status = 404) => new Response(text, { status, headers: { 'content-type': 'text/plain; charset=utf-8', 'content-security-policy': MOCKUP_CSP } })
 
-export function createMockupWindows({ BrowserWindow, session, source, partition = MOCKUP_PARTITION, newId = () => randomBytes(12).toString('hex'), backgroundColor = '#0f1117' }) {
+export function createMockupWindows({ BrowserWindow, session, source, partition = MOCKUP_PARTITION, newId = () => randomBytes(12).toString('hex'), backgroundColor = null }) {
+  // Use theme background if not explicitly provided
+  if (!backgroundColor) {
+    backgroundColor = getThemeBackground()
+  }
   const open = new Map() // id -> { target, dir, page, key, win }
   let ses = null
 
