@@ -301,9 +301,43 @@
     return out
   }
 
+  // Merge real data into sample data: overlay real items/history on the sample, keeping sample's structure.
+  function mergeReal(sample, real) {
+    if (!real || typeof real !== 'object') return sample
+    const merged = { ...sample }
+    if (real.projects && Array.isArray(real.projects)) {
+      merged.projects = (sample.projects || []).map((p) => {
+        const rp = real.projects.find((r) => r.id === p.id)
+        return rp ? { ...p, ...rp, items: list(rp.items).length > 0 ? rp.items : p.items } : p
+      })
+    }
+    if (real.history && Array.isArray(real.history)) {
+      merged.history = real.history
+    }
+    if (real.proposals && Array.isArray(real.proposals)) {
+      merged.proposals = real.proposals
+    }
+    return merged
+  }
+
+  // Switch between sample and real data: `mode: 'sample'` returns sample unchanged, `'real'` returns real if valid.
+  function pickDataset(mode, sample, real) {
+    if (mode === 'real' && real && typeof real === 'object' && !Array.isArray(real)) {
+      const hasValidField =
+        (real.projects && Array.isArray(real.projects)) ||
+        (real.history && Array.isArray(real.history)) ||
+        (real.proposals && Array.isArray(real.proposals))
+      if (hasValidField) {
+        return real
+      }
+    }
+    return sample
+  }
+
   root.ProjectsShipped = {
     STAGES, NOW_SECTIONS, TIERS_935, OTHER,
     countsOf, stateOf, moveLine, yoursLine, orderProjects, isCollapsed, sectionsOf, lanesOf, trackOf, stripOf, shortGoal, lede,
-    liveLine, shippedDays, pageOf, shippedLede, perDay
+    liveLine, shippedDays, pageOf, shippedLede, perDay,
+    pickDataset, mergeReal
   }
 })(typeof globalThis !== 'undefined' ? globalThis : window)

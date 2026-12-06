@@ -243,6 +243,7 @@
 <div class="toast" id="toast" role="status"></div>
 <script src="projects_shipped.js"></script>
 <script src="sample_data.js"></script>
+<script src="real_data.js"></script>
 <script>
 (function () {
   'use strict'
@@ -254,7 +255,7 @@
   const from = (kind, text) => `<span class="from ${kind}">${e(text)}</span>`
 
   // ── state, linkable through the hash ─────────────────────────────────────────────────────────────────────────────
-  const DEFAULTS = { view: 'projects', scene: 'normal', words: 'now', lanes: 'line', macro: 'track', ship: 'i4', missing: 'say', board: '', page: '0', open: '', closed: '', rest: '0', tags: '1' }
+  const DEFAULTS = { view: 'projects', scene: 'normal', words: 'now', lanes: 'line', macro: 'track', ship: 'i4', missing: 'say', board: '', page: '0', open: '', closed: '', rest: '0', tags: '1', data: 'sample' }
   const st = { ...DEFAULTS }
   function readHash() {
     const h = new URLSearchParams(location.hash.slice(1))
@@ -278,7 +279,7 @@
   }
 
   // ── chrome ──────────────────────────────────────────────────────────────────────────────────────────────────────
-  const allYours = () => S.projects.reduce((n, p) => n + P.countsOf(p).yours, 0)
+  const allYours = (D) => D.projects.reduce((n, p) => n + P.countsOf(p).yours, 0)
   function hud(tabs, on, badge) {
     return `<div class="hud"><span class="brand">MARVIN</span>${tabs.map(([id, label, cls = '']) =>
       `<span class="tab ${id === on ? 'on' : ''} ${cls}">${e(label)}${id === 'workshop' && badge ? `<span class="badge">${badge}</span>` : ''}</span>`).join('')}</div>`
@@ -292,22 +293,23 @@
   }
 
   function mockbar() {
-    const g = (label, key, opts) => `<span class="grp">${label}${opts.map(([v, t]) => `<button data-set="${key}" data-val="${v}" aria-pressed="${st[key] === v}">${t}</button>`).join('')}</span>`
-    const parts = [g('Show:', 'view', [['projects', 'Projects'], ['shipped', 'Shipped'], ['now', 'Now (throttle)'], ['proposals', 'Proposals'], ['gone', 'What goes away']])]
-    if (st.view === 'projects') {
-      parts.push(g('Scene:', 'scene', [['normal', 'today'], ['edges', 'edge cases']]))
-      parts.push(g('tiers:', 'words', [['now', 'Now’s words'], ['935', '#935’s words']]))
-      parts.push(g('lanes:', 'lanes', [['line', 'line + tags'], ['groups', 'sub-groups'], ['board', 'board only']]))
-      parts.push(g('macro:', 'macro', [['track', 'life track + ships'], ['ships', 'ships only'], ['burnup', 'burn-up']]))
-      parts.push(g('', 'tags', [['1', 'show where each part comes from'], ['0', 'hide']]))
+    const g = (label, key, opts) => `<span class=”grp”>${label}${opts.map(([v, t]) => `<button data-set=”${key}” data-val=”${v}” aria-pressed=”${st[key] === v}”>${t}</button>`).join(‘’)}</span>`
+    const parts = [g(‘Show:’, ‘view’, [[‘projects’, ‘Projects’], [‘shipped’, ‘Shipped’], [‘now’, ‘Now (throttle)’], [‘proposals’, ‘Proposals’], [‘gone’, ‘What goes away’]])]
+    if (st.view === ‘projects’) {
+      parts.push(g(‘Scene:’, ‘scene’, [[‘normal’, ‘today’], [‘edges’, ‘edge cases’]]))
+      parts.push(g(‘tiers:’, ‘words’, [[‘now’, ‘Now’s words’], [‘935’, ‘#935’s words’]]))
+      parts.push(g(‘lanes:’, ‘lanes’, [[‘line’, ‘line + tags’], [‘groups’, ‘sub-groups’], [‘board’, ‘board only’]]))
+      parts.push(g(‘macro:’, ‘macro’, [[‘track’, ‘life track + ships’], [‘ships’, ‘ships only’], [‘burnup’, ‘burn-up’]]))
+      parts.push(g(‘’, ‘tags’, [[‘1’, ‘show where each part comes from’], [‘0’, ‘hide’]]))
     }
-    if (st.view === 'shipped') {
-      parts.push(g('Ship steps:', 'ship', [['today', 'today (none yet)'], ['i4', 'once I4 lands']]))
-      parts.push(g('live:', 'missing', [['say', 'say “no ship step yet”'], ['hide', 'leave it blank']]))
-      parts.push(`<span class="grp"><button data-act="arrive">▶ A merge arrives</button></span>`)
+    if (st.view === ‘shipped’) {
+      parts.push(g(‘Ship steps:’, ‘ship’, [[‘today’, ‘today (none yet)’], [‘i4’, ‘once I4 lands’]]))
+      parts.push(g(‘live:’, ‘missing’, [[‘say’, ‘say “no ship step yet”’], [‘hide’, ‘leave it blank’]]))
+      parts.push(`<span class=”grp”><button data-act=”arrive”>▶ A merge arrives</button></span>`)
     }
-    parts.push('<span class="tag">Mock-up · sample data</span>')
-    document.getElementById('mockbar').innerHTML = parts.join('')
+    parts.push(g(‘Data:’, ‘data’, [[‘sample’, ‘sample’], [‘real’, ‘MARVIN’s real data’]]))
+    parts.push(‘<span class=”tag”>Mock-up</span>’)
+    document.getElementById(‘mockbar’).innerHTML = parts.join(‘’)
   }
 
   const CAPTIONS = {
@@ -363,8 +365,8 @@
     const pts = (a) => a.map((v, i) => `${(i / 29) * 200},${36 - (v / max) * 34}`).join(' ')
     return `<div class="ships burn"><svg width="200" height="38" viewBox="0 -1 200 38" aria-label="opened vs shipped, 30 days"><polyline points="${pts(o)}" fill="none" stroke="#8a8fa0" stroke-width="1.2"/><polyline points="${pts(s)}" fill="none" stroke="#54ff8a" stroke-width="1.6"/></svg><span>opened <span style="color:var(--mute)">—</span> vs shipped <span style="color:var(--green)">—</span> · 30 days</span></div>`
   }
-  function macro(p) {
-    const rows = shippedRows().filter((r) => r.project === p.id)
+  function macro(p, D) {
+    const rows = shippedRows(D).filter((r) => r.project === p.id)
     const ships = `<div class="ships">${bars(rows, st.macro === 'ships')}<span>${rows.filter((r) => r.kind === 'merged' && r.ago * S.MIN < 14 * S.D).length ? 'ships · last 14 days' : 'no ships in 14 days'}</span></div>`
     if (st.macro === 'ships') return `<div class="macro">${ships}${tag('new', 'new: ships per day')}</div>`
     if (st.macro === 'burnup') return `<div class="macro">${burnup(p)}${tag('new', 'new: burn-up')}</div>`
@@ -402,43 +404,43 @@
     if (st.scene === 'edges' && P.countsOf(p).total) return true
     return !P.isCollapsed(p, {})
   }
-  function projectBox(p, first) {
+  function projectBox(p, first, D) {
     const open = isOpen(p) && P.countsOf(p).total > 0
     const state = P.stateOf(p)
     const c = P.countsOf(p)
     const isOther = p.id === P.OTHER
     const goal = isOther
-      ? `<div class="why">Can’t tell which project: ${e(p.why)}${tag('mr', 'from #935: Other, with why')}</div>`
+      ? `<div class="why">Can’t tell which project: ${e(p.why)}${tag(‘mr’, ‘from #935: Other, with why’)}</div>`
       : p.goal
-        ? `<div class="pgoal"><span class="muted">Goal:</span> <span class="g" title="${e(p.goal)}">${e(P.shortGoal(p.goal))}</span>${(p.signals || []).slice(0, 3).map((s) => `<span class="sig" title="not measured yet">${e(signalText(s))}</span>`).join('')}${(p.signals || []).length > 3 ? `<span class="sig">+${p.signals.length - 3}</span>` : ''}${first ? tag('act', 'from Activity: goal + signals') : ''}</div>`
-        : `<div class="pgoal muted">No goal set yet: it goes in the project profile${first ? '' : ''}</div>`
-    const foot = isOther ? '' : `<div class="pfoot">${p.hasBoard ? `<button class="link" data-board="${e(p.id)}">Open the board ▸</button>` : '<span class="muted">No board yet: the hourly scan makes one</span>'}<span class="muted">Docs ▸</span>${p.due ? `<span class="muted">due ${e(p.due)}</span>` : ''}${first ? tag('act', 'from Activity: board cards') : ''}</div>`
-    return `<section class="proj ${open ? '' : 'quiet'} ${isOther ? 'otherp' : ''}" data-project="${e(p.id)}">
+        ? `<div class="pgoal"><span class="muted">Goal:</span> <span class="g" title="${e(p.goal)}">${e(P.shortGoal(p.goal))}</span>${(p.signals || []).slice(0, 3).map((s) => `<span class="sig" title="not measured yet">${e(signalText(s))}</span>`).join(‘’)}${(p.signals || []).length > 3 ? `<span class="sig">+${p.signals.length - 3}</span>` : ‘’}${first ? tag(‘act’, ‘from Activity: goal + signals’) : ‘’}</div>`
+        : `<div class="pgoal muted">No goal set yet: it goes in the project profile${first ? ‘’ : ‘’}</div>`
+    const foot = isOther ? ‘’ : `<div class="pfoot">${p.hasBoard ? `<button class="link" data-board="${e(p.id)}">Open the board ▸</button>` : ‘<span class="muted">No board yet: the hourly scan makes one</span>’}<span class="muted">Docs ▸</span>${p.due ? `<span class="muted">due ${e(p.due)}</span>` : ‘’}${first ? tag(‘act’, ‘from Activity: board cards’) : ‘’}</div>`
+    return `<section class="proj ${open ? ‘’ : ‘quiet’} ${isOther ? ‘otherp’ : ‘’}" data-project="${e(p.id)}">
       <button class="ph" data-toggle="${e(p.id)}" aria-expanded="${open}">
-        <span class="arrow">${c.total ? (open ? '▾' : '▸') : '·'}</span>
+        <span class="arrow">${c.total ? (open ? ‘▾’ : ‘▸’) : ‘·’}</span>
         <span class="pname">${e(p.name)}</span>
         <span class="pmove">${moveHtml(p)}</span>
-        ${first ? tag('mr', 'from #935: name = toggle, saved') : ''}
-        <span class="pstate"><span class="t-${state.tone}">${e(state.text)}</span>${p.mergedWeek ? `<span class="rate">${p.mergedWeek} PRs/wk</span>` : ''}</span>
+        ${first ? tag(‘mr’, ‘from #935: name = toggle, saved’) : ‘’}
+        <span class="pstate"><span class="t-${state.tone}">${e(state.text)}</span>${p.mergedWeek ? `<span class="rate">${p.mergedWeek} PRs/wk</span>` : ‘’}</span>
       </button>
       <div class="pbody">
-        ${c.yours ? `<div class="yours">${e(P.yoursLine(p))}${first ? tag('mr', 'from #935: what’s yours') : ''}</div>` : ''}
+        ${c.yours ? `<div class="yours">${e(P.yoursLine(p))}${first ? tag(‘mr’, ‘from #935: what’s yours’) : ‘’}</div>` : ‘’}
         ${goal}
-        ${isOther ? '' : macro(p)}
-        ${isOther ? '' : lanesLine(p)}
-        ${open ? `<div class="items">${itemsOf(p)}</div>` : ''}
+        ${isOther ? ‘’ : macro(p, D)}
+        ${isOther ? ‘’ : lanesLine(p)}
+        ${open ? `<div class="items">${itemsOf(p)}</div>` : ‘’}
         ${foot}
       </div>
     </section>`
   }
-  function projectsView() {
-    const { active, rest } = P.orderProjects(S.projects)
-    const restOpen = st.rest === '1' || st.scene === 'edges'
-    const stale = st.scene === 'edges'
+  function projectsView(D) {
+    const { active, rest } = P.orderProjects(D.projects)
+    const restOpen = st.rest === ‘1’ || st.scene === ‘edges’
+    const stale = st.scene === ‘edges’
     return `${control()}
-      ${stale ? '<p class="note">Can’t read GitHub right now: showing the last known list, as of Nov 3 14:02.' + tag('mr', 'from Now / MR Review') + '</p>' : ''}
-      <p class="lede">${e(P.lede(active))} · <span class="muted">most for you first</span>${tag('mr', 'from #935: order + lede')}</p>
-      ${active.map((p, i) => projectBox(p, i === 0)).join('')}
+      ${stale ? ‘<p class="note">Can’t read GitHub right now: showing the last known list, as of Nov 3 14:02.’ + tag(‘mr’, ‘from Now / MR Review’) + ‘</p>’ : ‘’}
+      <p class="lede">${e(P.lede(active))} · <span class="muted">most for you first</span>${tag(‘mr’, ‘from #935: order + lede’)}</p>
+      ${active.map((p, i) => projectBox(p, i === 0, D)).join(‘’)}
       <button class="fold" data-act="rest">${restOpen ? '▾' : '▸'} ${rest.length} parked or done ${tag('act', 'from Activity')}</button>
       ${restOpen ? `<div class="restlist">${rest.map((p) => `<section class="proj quiet"><div class="ph"><span class="arrow">·</span><span class="pname">${e(p.name)}</span><span class="pmove">${e(p.status[0].toUpperCase() + p.status.slice(1))}</span><span class="pstate t-dim">—</span></div><div class="pbody"><div class="pfoot">${p.hasBoard ? '<span class="link">Open the board ▸</span>' : ''}</div></div></section>`).join('')}</div>` : ''}
       ${stale
@@ -448,9 +450,9 @@
   }
 
   const COL_OF = (it) => (it.section === 'waiting' && /hold/i.test((it.meta || []).join(' ')) ? 'blocked' : it.stage >= 4 ? 'review' : it.stage === 3 || it.isDraft ? 'progress' : it.section === 'next' ? 'ready' : it.stage <= 0 ? 'backlog' : 'progress')
-  function boardView(p) {
+  function boardView(p, D) {
     const COLS = [['backlog', 'Backlog'], ['ready', 'Ready'], ['blocked', 'Blocked'], ['progress', 'In progress'], ['review', 'In review / testing'], ['done', 'Done']]
-    const done = S.history.filter((r) => r.project === p.id && r.kind === 'merged').slice(0, 3)
+    const done = D.history.filter((r) => r.project === p.id && r.kind === 'merged').slice(0, 3)
     const cols = COLS.map(([id, label]) => {
       const cards = id === 'done'
         ? done.map((r) => `<div class="card"><span class="num">#${r.number}</span> ${e(r.title)}</div>`)
@@ -468,10 +470,10 @@
   }
 
   // ── Shipped ─────────────────────────────────────────────────────────────────────────────────────────────────────
-  const NAMES = Object.fromEntries(S.projects.map((p) => [p.id, p.name]))
-  function shippedRows() {
-    const rows = S.history.map((r) => ({ ...r, at: new Date(NOW - r.ago * S.MIN).toISOString() }))
-    if (arrived) rows.push({ ...S.arriving, at: new Date(NOW - 20000).toISOString(), fresh: true })
+  function getNAMES(D) { return Object.fromEntries(D.projects.map((p) => [p.id, p.name])) }
+  function shippedRows(D) {
+    const rows = D.history.map((r) => ({ ...r, at: new Date(NOW - r.ago * S.MIN).toISOString() }))
+    if (arrived) rows.push({ ...D.arriving, at: new Date(NOW - 20000).toISOString(), fresh: true })
     return rows
   }
   function liveCell(r, ships) {
@@ -482,9 +484,10 @@
     const pulse = r.shipping ? ' pulse' : ''
     return `<span class="live">${l.marks.map((m) => `<i class="mk ${m.on ? 'on' : `off${pulse}`}" title="${e(m.name)}"></i>`).join('')}<span class="t-${l.tone}">${e(l.text)}</span></span>`
   }
-  function shippedView() {
-    const ships = st.ship === 'i4' ? S.shipsI4 : {}
-    const rows = shippedRows()
+  function shippedView(D) {
+    const ships = st.ship === 'i4' ? D.shipsI4 : {}
+    const rows = shippedRows(D)
+    const NAMES = getNAMES(D)
     const days = P.shippedDays(rows, NOW)
     const pg = P.pageOf(days, Number(st.page))
     const anyStep = Object.keys(ships).length > 0
@@ -509,8 +512,8 @@
   }
 
   // ── Now (only the throttle's place), Proposals, What goes away ──────────────────────────────────────────────────
-  function nowView() {
-    const all = { items: S.projects.flatMap((p) => p.items || []) }
+  function nowView(D) {
+    const all = { items: D.projects.flatMap((p) => p.items || []) }
     const secs = P.sectionsOf(all, 'now')
     return `${control()}
       <div class="throttle"><span class="sw" aria-hidden="true"></span><span class="tname">Auto throttle<small style="display:block;margin-top:4px;font:11px var(--mono);letter-spacing:1px;color:var(--dim);text-transform:none">#1041, as designed there</small></span>
@@ -518,10 +521,22 @@
       <div class="ghost">${secs.map((s) => `<div class="ihead">▸ ${e(s.label)} · ${s.items.length}</div>`).join('')}</div>
       <p class="foot">Was: the parallel toggle on Activity. The card’s look and words are #1041’s; this only shows where it lands. Machines and helpers’ health: Vitals.</p>`
   }
-  function proposalsView() {
-    return `${control()}${S.proposals.map((x) => `<div class="prop"><h3>${e(x.title)}</h3><div class="sigs" style="margin:0 0 8px"><span>${e(x.size)}</span><span>${e(x.star)}</span></div>
-      <p><b>Problem:</b> ${e(x.problem)}</p><p><b>Fix:</b> ${e(x.fix)}</p><p><b>Why it matters:</b> ${e(x.why)}</p>
-      <div class="acts"><span>Make it a ticket</span><span>Snooze</span><span>Ask MARVIN</span><span>Dismiss…</span></div></div>`).join('')}
+  function proposalsView(D) {
+    const propCard = (p) => {
+      const tags = [p.size, p.area, `★ ${p.north_star_name}`].filter(Boolean)
+      const returned = p.returned ? `<p class="note bad" style="margin-bottom:12px">Back again: ${e(p.returned)}</p>` : ''
+      const header = `<div style="display:flex;justify-content:space-between;gap:16px;margin-bottom:12px"><h3 style="margin:0;flex:1">${e(p.title)}</h3><span style="font-size:12px;color:var(--mute);white-space:nowrap">${[p.source, p.added ? new Date(p.added).toLocaleDateString('en', { month: 'short', day: 'numeric' }) : ''].filter(Boolean).join(' · ')}</span></div>`
+      const rows = `<div style="display:grid;grid-template-columns:7rem 1fr;gap:12px;font-size:13px;margin:12px 0;color:var(--mute)">
+        <span style="color:var(--dim)">Problem</span><span>${e(p.problem)}</span>
+        <span style="color:var(--dim)">Fix</span><span>${e(p.fix)}</span>
+        <span style="color:var(--dim)">Why it matters</span><span>${e(p.why)}</span>
+      </div>`
+      const tagRow = `<div style="display:flex;flex-wrap:wrap;gap:6px;margin:12px 0">${tags.map((t) => `<span class="tag" style="display:inline-block;padding:3px 8px;background:#ffffff12;border-radius:4px;font-size:11px;color:var(--mute);border:1px solid #3a3f4f">${e(t)}</span>`).join('')}</div>`
+      const technical = p.technical ? `<div style="margin:12px 0"><button onclick="const d=this.parentElement.querySelector('[data-technical]');d.style.display=d.style.display==='none'?'block':'none'" style="font-size:12px;color:var(--mute);text-decoration:underline">▸ Technical details</button><pre data-technical style="display:none;margin-top:8px;padding:8px 12px;background:var(--bg);border-radius:4px;font-size:11px;color:#9fe8b6;overflow-x:auto">${e(p.technical)}</pre></div>` : ''
+      const actions = `<div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:12px"><button style="padding:4px 12px;background:#3a7fff;border-radius:4px;border:0;color:white;font-size:12px;cursor:pointer">Make it a ticket</button><button style="padding:4px 12px;border:1px solid #3a3f4f;border-radius:4px;background:0;color:var(--moon);font-size:12px;cursor:pointer">Ask MARVIN</button><button style="padding:4px 12px;border:1px solid #3a3f4f;border-radius:4px;background:0;color:var(--moon);font-size:12px;cursor:pointer">Snooze ▾</button><button style="padding:4px 12px;border:1px solid #3a3f4f;border-radius:4px;background:0;color:var(--moon);font-size:12px;cursor:pointer">Dismiss ▾</button></div>`
+      return `<div class="prop">${header}${returned}${rows}${tagRow}${technical}${actions}</div>`
+    }
+    return `${control()}${D.proposals.map((p) => propCard(p)).join('')}
       <p class="foot">ProposalsSection as it is today; only its place changes.</p>`
   }
   const INV = [
@@ -559,11 +574,11 @@
     ['navigate(“activity”, { repo }) / { repo, ticketNumber }', 'Activity board / ticket', 'Workshop ▸ Projects ▸ board / the item page', 'later', '#864 build'],
     ['navigate(“mr-review”, { view: “merged” | “proposals” })', 'MR Review views', 'Workshop ▸ Shipped / Proposals', 'later', '#864 build']
   ]
-  function goneView() {
+  function goneView(D) {
     const cls = { built: 'st-built', here: 'st-here', later: 'st-later' }
     const word = { built: 'built', here: 'this mock-up', later: 'later' }
     return `<div class="ba"><p>Before</p>${hud(BEFORE, 'workshop', 0)}</div>
-      <div class="ba"><p>After</p>${hud(AFTER, 'workshop', allYours())}</div>
+      <div class="ba"><p>After</p>${hud(AFTER, 'workshop', allYours(D))}</div>
       <table class="inv"><thead><tr><th>Panel</th><th>Was</th><th>Lives in after</th><th>Where it’s done</th></tr></thead><tbody>
       ${INV.map((r) => (r.length === 1 ? `<tr class="grp"><td colspan="4">${e(r[0])}</td></tr>` : `<tr><td>${e(r[0])}</td><td>${e(r[1])}</td><td>${e(r[2])}</td><td class="${cls[r[3]]}">${e(r[4])}</td></tr>`)).join('')}
       </tbody></table>
@@ -573,11 +588,12 @@
   // ── render + events ─────────────────────────────────────────────────────────────────────────────────────────────
   function render() {
     mockbar()
-    const board = st.view === 'projects' && st.board ? S.projects.find((p) => p.id === st.board) : null
+    const D = P.pickDataset(st.data, S, globalThis.RealMarvin)
+    const board = st.view === 'projects' && st.board ? D.projects.find((p) => p.id === st.board) : null
     document.getElementById('caption').innerHTML = CAPTIONS[board ? 'board' : st.view]
     const views = { projects: projectsView, shipped: shippedView, now: nowView, proposals: proposalsView }
-    const main = st.view === 'gone' ? goneView() : board ? boardView(board) : views[st.view]()
-    document.getElementById('app').innerHTML = (st.view === 'gone' ? '' : hud(AFTER, 'workshop', allYours())) + `<main>${main}</main>`
+    const main = st.view === 'gone' ? goneView(D) : board ? boardView(board, D) : views[st.view](D)
+    document.getElementById('app').innerHTML = (st.view === 'gone' ? '' : hud(AFTER, 'workshop', allYours(D))) + `<main>${main}</main>`
   }
   document.addEventListener('click', (ev) => {
     const b = ev.target.closest('button')

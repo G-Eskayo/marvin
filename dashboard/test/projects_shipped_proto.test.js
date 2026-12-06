@@ -211,3 +211,75 @@ describe('Shipped: days, pages, the lede', () => {
     expect(bars.reduce((s, b) => s + b.n, 0)).toBe(3)
   })
 })
+
+describe('pickDataset: sample / real data toggle', () => {
+  const sample = {
+    projects: [project('a', [item('yours')]), project('b', [item('marvin')])],
+    history: [{ kind: 'merged', number: 100 }],
+    proposals: [{ id: 'prop-1', title: 'Sample proposal' }]
+  }
+  const real = {
+    projects: [project('a', [item('stuck')])],
+    history: [{ kind: 'merged', number: 50 }],
+    proposals: [{ id: 'prop-2', title: 'Real proposal' }]
+  }
+
+  it('returns sample unchanged when mode is "sample"', () => {
+    const got = P.pickDataset('sample', sample, real)
+    expect(got).toEqual(sample)
+  })
+
+  it('merges real into sample when mode is "real"', () => {
+    const got = P.pickDataset('real', sample, real)
+    expect(got.projects).toEqual(real.projects)
+    expect(got.history).toEqual(real.history)
+    expect(got.proposals).toEqual(real.proposals)
+  })
+
+  it('returns sample if real is null or undefined', () => {
+    expect(P.pickDataset('real', sample, null)).toEqual(sample)
+    expect(P.pickDataset('real', sample, undefined)).toEqual(sample)
+  })
+
+  it('survives invalid real data gracefully', () => {
+    expect(P.pickDataset('real', sample, 'not an object')).toEqual(sample)
+    expect(P.pickDataset('real', sample, { projects: 'not an array' })).toEqual(sample)
+  })
+})
+
+describe('mergeReal: overlay real data on sample', () => {
+  const sample = {
+    projects: [project('a', [item('yours')]), project('b', [item('marvin')])],
+    history: [{ kind: 'merged', number: 100 }, { kind: 'merged', number: 101 }],
+    proposals: [{ id: 'prop-1', title: 'Sample proposal' }]
+  }
+
+  it('replaces projects by id while keeping those not in real', () => {
+    const real = { projects: [project('a', [item('stuck')])] }
+    const got = P.mergeReal(sample, real)
+    expect(got.projects[0].items[0].section).toBe('stuck')
+    expect(got.projects[1]).toEqual(sample.projects[1])
+  })
+
+  it('replaces history and proposals entirely if real has them', () => {
+    const real = {
+      projects: [],
+      history: [{ kind: 'merged', number: 50 }],
+      proposals: [{ id: 'prop-2' }]
+    }
+    const got = P.mergeReal(sample, real)
+    expect(got.history).toEqual([{ kind: 'merged', number: 50 }])
+    expect(got.proposals).toEqual([{ id: 'prop-2' }])
+  })
+
+  it('keeps items if real project has empty items array', () => {
+    const real = { projects: [{ id: 'a', name: 'A Real', items: [] }] }
+    const got = P.mergeReal(sample, real)
+    expect(got.projects[0].items).toEqual(sample.projects[0].items)
+  })
+
+  it('handles null or missing real gracefully', () => {
+    expect(P.mergeReal(sample, null)).toEqual(sample)
+    expect(P.mergeReal(sample, undefined)).toEqual(sample)
+  })
+})

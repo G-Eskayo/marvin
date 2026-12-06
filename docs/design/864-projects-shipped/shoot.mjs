@@ -29,10 +29,13 @@ const SHOTS = [
   ['08-shipped-i4-860', 'view=shipped&ship=i4', 860],
   ['09-shipped-today-860', 'view=shipped&ship=today', 860],
   ['10-now-throttle-860', 'view=now', 860],
-  ['11-gone-1440', 'view=gone', 1440],
-  ['12-gone-390', 'view=gone', 390],
-  ['13-projects-390', 'view=projects&tags=0', 390],
-  ['14-shipped-390', 'view=shipped', 390]
+  ['11-proposals-1440', 'view=proposals', 1440],
+  ['12-proposals-1080', 'view=proposals', 1080],
+  ['13-proposals-860', 'view=proposals', 860],
+  ['14-gone-1440', 'view=gone', 1440],
+  ['15-gone-390', 'view=gone', 390],
+  ['16-projects-390', 'view=projects&tags=0', 390],
+  ['17-shipped-390', 'view=shipped', 390]
 ]
 const browser = await chromium.launch({ executablePath: CHROME, headless: true })
 try {

@@ -22,9 +22,20 @@ comment on #864: do the Projects mock-up together with #1028's design).
   (ADR 0080 I4: both Macs pulled, a TestFlight build, a site published). **▶ A merge arrives** plays the merge motion
   and a ship step running.
 - **Now**: built (#1030). Shown only for where #1041's Auto throttle card sits (its `place` was answered: Workshop ▸ Now).
-- **Proposals**: unchanged (ADR 0068). Only its place moves.
+- **Proposals**: ProposalsSection as today (ADR 0068), showing big north-star ideas written for a lay reader. Each proposal card displays:
+  - Title, source (Projects queue, your idea in chat, etc.) and when it was added.
+  - Problem / Fix / Why it matters (three rows).
+  - Tags for size, area and north-star goal.
+  - Optional "Back again" note (returned from a prior round).
+  - Expandable technical details section.
+  - Action buttons: Make it a ticket, Ask MARVIN, Snooze, Dismiss.
+  - Only its place moves from MR Review to Workshop.
 - **What goes away**: before / after tabs, and every panel the old tabs show with where it lives after (the ticket's
   "nothing lost" checklist).
+
+## Real data toggle
+
+The dashed **Data** button at the top lets you switch between **sample** (synthetic, testing-safe data) and **MARVIN's real data** (fetched once and committed as `real_data.js`). When set to "real", the view overlays MARVIN's open issues, merged PRs and proposals on the sample's structure, so you see the actual state of the projects (names, goals, work items, shipping history) with all the mock-up's layout logic running against live data. The toggle is MARVIN-only: real data never appears in public repos or screenshots.
 
 ## Where each part comes from
 
@@ -43,8 +54,7 @@ Inside MARVIN: the PR's **Try the mock-up** button (#938), or
 each Decision's options. Link a state with the hash: `index.html#view=projects&words=935&lanes=groups`,
 `#view=shipped&ship=today`, `#view=gone`.
 
-`node docs/design/864-projects-shipped/shoot.mjs <outDir>` takes the PR's screenshots and warns if a width scrolls
-sideways.
+`node docs/design/864-projects-shipped/shoot.mjs <outDir>` takes the PR's screenshots at 1440 (desktop), 1080, 860 (tablet) and 390 (phone) widths and warns if any width scrolls sideways. Proposals shots are at the new 860, 1080 and 1440 breakpoints.
 
 ## How it's made
 
