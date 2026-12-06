@@ -1,5 +1,7 @@
 # Changelog
 
+- Merge gate: a ticket's title and labels alone must not hold every merge ([#1567](https://github.com/G-Eskayo/marvin/pull/1567))
+
 - Merge server restart loop: PR 1528 interrupted 446 times at the test stage ([#1577](https://github.com/G-Eskayo/marvin/pull/1577))
 
 - helper-tab: a Claude session launched from inside another one saves no transcript (inherits CLAUDE_CODE_CHILD_SESSION) ([#1561](https://github.com/G-Eskayo/marvin/pull/1561))
