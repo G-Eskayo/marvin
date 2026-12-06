@@ -57,10 +57,16 @@ function ago(s) {
   return `${Math.floor(s / 86400)} days ago`
 }
 
+function registryLabel(dev, registry = {}) {
+  const info = registry?.[dev]
+  if (!info) return null
+  return info.label || info.display_name || info.display || info.name || null
+}
+
 export function describeCopy(copy, registry = {}, { thisMac = null } = {}) {
   if (!copy || copy.missing) return 'no data yet'
   const dev = producerOf(copy, registry)
-  const who = dev == null ? (thisMac ? 'this Mac (unstamped)' : 'an unknown Mac (unstamped)') : registry?.[dev]?.label || dev
+  const who = dev == null ? (thisMac ? 'this Mac (unstamped)' : 'an unknown Mac (unstamped)') : registryLabel(dev, registry) || dev
   return `${who}, as of ${ago(copy.ageS)}${copy.stale ? ' · stale' : ''}`
 }
 
