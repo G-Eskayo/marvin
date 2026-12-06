@@ -8,7 +8,7 @@ import path from 'path'
 import { createShowWindows, installShowSession, showRequestOk, showFrameCsp, SHOW_PARTITION } from '../electron/main/show_window.js'
 import { readFileForView, fileFromBuffer } from '../electron/main/outbox.js'
 import { checkShowPath } from '../electron/main/show.js'
-import { SHOW_WEB_PARTITION } from '../electron/main/show_web.js'
+import { SHOW_WEB_PARTITION, GITHUB_PARTITION, partitionFor } from '../electron/main/show_web.js'
 import { createBoundsStore } from '../electron/main/show_bounds.js'
 
 let root
@@ -39,6 +39,8 @@ function fakeSession() {
   ses.protocol = { handle: vi.fn((scheme, fn) => { ses.scheme = scheme; ses.handler = fn }) }
   ses.setPermissionRequestHandler = vi.fn((fn) => { ses.permission = fn })
   ses.setPermissionCheckHandler = vi.fn((fn) => { ses.permissionCheck = fn })
+  ses.clearStorageData = vi.fn(async () => {})
+  ses.cookies = { on: vi.fn((event, fn) => { ses.onCookieChange = fn }), get: vi.fn(async () => []) }
   return ses
 }
 
@@ -520,5 +522,70 @@ describe('a new window opens where the last one was moved', () => {
     w.destroyed = true
     w.emit('moved')
     expect(bounds.save).not.toHaveBeenCalled()
+  })
+})
+
+describe('GitHub session management', () => {
+  it('a GitHub URL opens in the persistent partition, a non-GitHub URL in the ephemeral one', async () => {
+    const { sw, sessions } = make({ WebContentsView: class FakeView { constructor() { this.webContents = new EventEmitter(); this.webContents.loadURL = vi.fn(() => Promise.resolve()); this.setBounds = vi.fn() } } })
+    await sw.show({ kind: 'url', url: 'https://github.com/G-Eskayo/marvin' })
+    expect(sessions[GITHUB_PARTITION]).toBeDefined()
+    await sw.show({ kind: 'url', url: 'https://example.com/' })
+    expect(sessions[SHOW_WEB_PARTITION]).toBeDefined()
+  })
+
+  it('githubStatus() reports signed-in state based on logged_in cookie', async () => {
+    const { sw, sessions } = make()
+    // Ensure the GitHub session is created first
+    await sw.githubStatus()
+    const gitSes = sessions[GITHUB_PARTITION]
+    gitSes.cookies.get = vi.fn(async () => [{ value: 'yes' }])
+    const status = await sw.githubStatus()
+    expect(status.signedIn).toBe(true)
+    gitSes.cookies.get = vi.fn(async () => [])
+    const status2 = await sw.githubStatus()
+    expect(status2.signedIn).toBe(false)
+  })
+
+  it('githubStatus() fails closed on dependency errors', async () => {
+    const { sw, sessions } = make({ WebContentsView: class FakeView { constructor() { this.webContents = new EventEmitter(); this.webContents.loadURL = vi.fn(() => Promise.resolve()); this.setBounds = vi.fn() } } })
+    // First create the GitHub session by showing a GitHub URL
+    await sw.show({ kind: 'url', url: 'https://github.com/G-Eskayo/marvin', project: 'marvin' })
+    const gitSes = sessions[GITHUB_PARTITION]
+    gitSes.cookies.get = vi.fn(async () => { throw new Error('cookies unavailable') })
+    const status = await sw.githubStatus()
+    expect(status.signedIn).toBe(false)
+  })
+
+  it('githubSignOut() clears the partition storage and broadcasts to all windows', async () => {
+    const { sw, windows, sessions } = make({ WebContentsView: class FakeView { constructor() { this.webContents = new EventEmitter(); this.webContents.loadURL = vi.fn(() => Promise.resolve()); this.setBounds = vi.fn() } } })
+    await sw.show({ kind: 'url', url: 'https://github.com/G-Eskayo/marvin', project: 'marvin' })
+    windows[0].ready()
+    const gitSes = sessions[GITHUB_PARTITION]
+    expect(gitSes).toBeDefined()
+    gitSes.clearStorageData = vi.fn(async () => {})
+    await sw.githubSignOut()
+    expect(gitSes.clearStorageData).toHaveBeenCalled()
+    expect(windows[0].webContents.send).toHaveBeenCalledWith('show:github', { signedIn: false })
+  })
+
+  it('githubSignOut() twice back-to-back is safe', async () => {
+    const { sw } = make()
+    await expect(Promise.resolve().then(() => sw.githubSignOut()).then(() => sw.githubSignOut())).resolves.toBeUndefined()
+  })
+
+  it('cookie-change listener broadcasts to all show windows', async () => {
+    const { sw, windows, sessions } = make({ WebContentsView: class FakeView { constructor() { this.webContents = new EventEmitter(); this.webContents.loadURL = vi.fn(() => Promise.resolve()); this.setBounds = vi.fn() } } })
+    await sw.show({ kind: 'url', url: 'https://github.com/G-Eskayo/marvin', project: 'marvin' })
+    windows[0].ready()
+    const gitSes = sessions[GITHUB_PARTITION]
+    expect(gitSes).toBeDefined()
+    expect(gitSes.onCookieChange).toBeDefined()
+    gitSes.cookies.get = vi.fn(async () => [{ value: 'yes' }])
+    const initialCallCount = windows[0].webContents.send.mock.calls.length
+    await gitSes.onCookieChange()
+    // Check if send was called with show:github after the cookie change
+    const hasGithubUpdate = windows[0].webContents.send.mock.calls.slice(initialCallCount).some((call) => call[0] === 'show:github')
+    expect(hasGithubUpdate).toBe(true)
   })
 })
