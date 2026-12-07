@@ -1,0 +1,7 @@
+#!/bin/sh
+# marvin-exam: quiet this Mac for a proctored test (Tailscale off, MARVIN paused) and put it back.
+#   marvin-exam on | off | status      See lib/exam_mode.py. Ticket 1620.
+HERE="$(cd "$(dirname "$0")/.." && pwd)"
+PY="$HOME/.agents/venv/bin/python"
+[ -x "$PY" ] || PY="$(command -v python3)"
+exec "$PY" "$HERE/lib/exam_mode.py" "$@"
