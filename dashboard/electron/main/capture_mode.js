@@ -7,6 +7,14 @@ export function isEvidenceCapture(env) {
   return typeof env?.MARVIN_EVIDENCE_CAPTURE === 'string' && env.MARVIN_EVIDENCE_CAPTURE.trim() === '1'
 }
 
+export function isEvidenceVisible(env) {
+  return typeof env?.MARVIN_EVIDENCE_VISIBLE === 'string' && env.MARVIN_EVIDENCE_VISIBLE.trim() === '1'
+}
+
+export function hiddenCapture(env) {
+  return isEvidenceCapture(env) && !isEvidenceVisible(env)
+}
+
 function describe(err) {
   if (err instanceof Error) return err.stack || err.message
   return String(err)

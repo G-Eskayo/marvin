@@ -161,7 +161,7 @@ import { listJobs } from './jobs.js'
 import { readTicketAgents, readTicketAgentsFresh } from './ticket_agents.js'
 import { getUsageReport } from './usage_report.js'
 import { startRefreshServer, parseRefreshPort } from './refresh_server.js'
-import { isEvidenceCapture, installCaptureGuard } from './capture_mode.js'
+import { isEvidenceCapture, hiddenCapture, installCaptureGuard } from './capture_mode.js'
 import { adoptLoginShellPath, adoptSharedGhToken, useGhGate } from './path.js'
 import { postTicketInput } from './ticket_input.js'
 import { createImageLoader, mediaFileFor } from './pr_images.js'
@@ -184,6 +184,7 @@ import { createLoops } from './loops.js'
 
 // The pipeline's screenshot copy runs unattended beside the real dashboard: log, never show a modal (#384).
 if (isEvidenceCapture(process.env)) installCaptureGuard(process)
+if (hiddenCapture(process.env)) app.dock?.hide()
 
 // Every IPC handler below is timed into ~/.claude/logs/dashboard-timing.jsonl (#236); must run before any is registered.
 instrumentIpc(ipcMain)
@@ -390,6 +391,7 @@ function loadAppPage(win, hash = '') {
 }
 
 function createWindow() {
+  const hidden = hiddenCapture(process.env)
   mainWindow = new BrowserWindow({
     width: 1280,
     height: 820,
@@ -400,16 +402,18 @@ function createWindow() {
     backgroundColor: '#0f1117',
     vibrancy: 'under-window',
     show: false,
+    ...(hidden && { paintWhenInitiallyHidden: true }),
     webPreferences: {
       preload: preloadPath(),
       nodeIntegration: false,
       contextIsolation: true,
-      sandbox: false
+      sandbox: false,
+      ...(hidden && { backgroundThrottling: false })
     }
   })
 
   mainWindow.on('ready-to-show', () => {
-    mainWindow.show()
+    if (!hidden) mainWindow.show()
   })
   // Closed while the app keeps running (macOS; a `marvin show` window still open, #715): every later
   // `mainWindow?.webContents.send` must find no window, not a destroyed one ("Object has been destroyed").
@@ -1321,7 +1325,7 @@ function registerShowHandlers() {
     },
     readFileForView,
     fileFromBuffer,
-    focusApp: () => app.focus({ steal: true }),
+    focusApp: hiddenCapture(process.env) ? () => {} : () => app.focus({ steal: true }),
     devOrigin: process.env['ELECTRON_RENDERER_URL'] || null,
     // Each project's earlier items (the history strip), per machine: ~/.agents/var/show-history.json.
     history: {
