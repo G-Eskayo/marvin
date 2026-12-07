@@ -1,5 +1,7 @@
 # Changelog
 
+- GitHub calls, part 4: the dashboard refreshes on webhooks and reads the shared state ([#1615](https://github.com/G-Eskayo/marvin/pull/1615))
+
 - Workshop: "MARVIN is on it" only when something is; parked PRs are the owner's move, the rest Stuck with the reason ([#1600](https://github.com/G-Eskayo/marvin/pull/1600))
 
 - Build vitest runs sized to free memory: an unsized run panicked the Mac mini (2026-12-07) ([#1630](https://github.com/G-Eskayo/marvin/pull/1630))
