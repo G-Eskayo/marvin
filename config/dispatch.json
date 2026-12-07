@@ -12,8 +12,10 @@
   },
   "guards": {
     "min_disk_gb": 15,
-    "min_github_budget_pct": 20
+    "min_github_budget_pct": 20,
+    "park_margin_gb": 5
   },
+  "park_candidates": [],
   "box_builds": {
     "slots": 1,
     "memory_mb": 6144,

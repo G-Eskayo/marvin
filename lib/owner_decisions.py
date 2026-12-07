@@ -540,6 +540,39 @@ def _describe(s: dict) -> str:
     return f"{repo}PR #{s['number']} {s['title']} ({flag}decisions in {s['age_hours']:.0f} h ago)"
 
 
+def file_escalation(repo: str, number: int, reason: str) -> str:
+    """File a Decisions ticket for a stuck item that needs owner action.
+
+    This creates a follow-up ticket marking the item as needing human review.
+    Called by restart_action.py when an item is stuck and needs escalation.
+
+    Returns: a status string describing what happened.
+    """
+    try:
+        # Use the existing _file machinery to file a follow-up ticket
+        followup_body = f"**Item needing action**: {repo}#{number}\n\n**Reason**: {reason}\n\n"
+        followup_body += f"This was escalated from stuck-sweep.py at {datetime.now(timezone.utc).isoformat()}\n"
+
+        import tempfile
+        with tempfile.NamedTemporaryFile("w", suffix=".md", delete=False) as fh:
+            fh.write(followup_body)
+            body_file = fh.name
+
+        try:
+            args = ["issue", "create", "--repo", repo, "--title", f"Escalation: stuck item #{number} needs action",
+                   "--body-file", body_file, "--label", "stuck-escalation"]
+            result = _gh(args, subprocess.run)
+            os.unlink(body_file)
+            if result.returncode != 0:
+                return f"failed: {result.stderr.strip()[:120]}"
+            return "filed " + result.stdout.strip()
+        finally:
+            if Path(body_file).exists():
+                os.unlink(body_file)
+    except Exception as e:
+        return f"error: {str(e)[:100]}"
+
+
 def main(argv=None) -> int:
     argv = sys.argv[1:] if argv is None else argv
     if argv[:1] == ["waiting"]:

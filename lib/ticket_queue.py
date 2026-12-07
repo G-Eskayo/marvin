@@ -85,6 +85,17 @@ def current() -> dict:
     return {"running": running_tickets(rt.current(), _fetch_open), "queue": current_queue()}
 
 
+def mark_for_retry(repo: str, number: int, delay_until=None) -> None:
+    """Mark a ticket for retry after a transient failure (called by restart_action.py).
+
+    This is a placeholder that lets restart_action.py queue a ticket for another attempt
+    after a backoff delay. In a full implementation, this would update a retry queue or
+    reschedule the ticket in the pipeline.
+    """
+    import ticket_pipeline
+    ticket_pipeline._mark_retry(repo, number, delay_until)
+
+
 if __name__ == "__main__":
     gh_env.mark_background()  # this run's gh calls are background for the gate unless the caller chose (marvin#1463)
     print(json.dumps(current()))

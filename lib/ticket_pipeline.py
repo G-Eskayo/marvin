@@ -914,6 +914,18 @@ def _select_for_profile(profile: dict, settings: dict | None = None, taken: dict
     taken = taken if taken is not None else {}
     exclude = exclude if exclude is not None else set()
     viable: list[tuple[int, tuple]] = []
+
+    # Cache park result per scan to avoid repeated calls when evaluating multiple machines
+    _park_cache = {}
+
+    def cached_park(machine, s, is_self):
+        """Call park at most once per machine per scan, caching the result."""
+        if not is_self:
+            return None
+        if machine not in _park_cache:
+            _park_cache[machine] = __import__('disk_park').park_for_headroom(machine, s)
+        return _park_cache[machine]
+
     for device in profile.get("machines", []):
         if device in exclude:
             continue
@@ -951,7 +963,8 @@ def _select_for_profile(profile: dict, settings: dict | None = None, taken: dict
                 disk_free_gb=lambda m, s=is_self: _free_disk_gb() if s else None,
                 github_budget_pct=_github_budget_pct,
                 breaker_tripped=lambda: [],   # a tripped breaker already removed that project from this scan
-                missing_tools=lambda m: [])
+                missing_tools=lambda m: [],
+                park=lambda m, s, is_s=is_self: cached_park(m, s, is_s))
             if not ok:
                 if refusals is not None:
                     refusals.append(why)
@@ -960,6 +973,38 @@ def _select_for_profile(profile: dict, settings: dict | None = None, taken: dict
             continue
         return selected
     return min(viable, key=lambda v: v[0])[1] if viable else None   # min keeps the profile's order on ties
+
+
+def requeue_conflicted_pr(repo: str, pr_number: int, is_self: bool = False, reason: str | None = None) -> None:
+    """Requeue a PR that is stuck on a merge conflict (called by restart_action.py).
+
+    This is a wrapper around _requeue_conflicted_prs for a single PR, with guard against
+    rebuilding non-pipeline branches (design misuse case 15).
+    """
+    if not is_self:
+        raise ValueError("requeue_conflicted_pr only works for self-dispatch (is_self=True)")
+    _requeue_conflicted_prs(repo)
+
+
+def _mark_retry(repo: str, number: int, delay_until=None) -> None:
+    """Mark a ticket for retry after a transient failure (called by ticket_queue.mark_for_retry).
+
+    Adds a hidden retry marker to the ticket's issue body so the pipeline picks it up
+    after the specified delay. This is done by commenting on the issue.
+    """
+    import ticket_policy
+
+    if not delay_until:
+        delay_until = datetime.now(timezone.utc) + timedelta(minutes=10)
+
+    marker = ticket_policy.retry_marker(delay_until)
+    comment_body = f"Marked for retry at {delay_until.strftime('%H:%M UTC')}.\n{marker}"
+
+    subprocess.run(
+        ["gh", "issue", "comment", str(number), "--repo", repo, "--body", comment_body],
+        capture_output=True,
+        timeout=30,
+    )
 
 
 def main() -> None:

@@ -80,6 +80,8 @@ JOBS: dict[str, dict] = {
                    "healthy": "a scan in the last 2 h", "consumer": "Vitals and Activity usage"},
     "cleanup-sweep": {"machine": "both", "goal": "ns1", "reporter": "mr-pipeline-sweep.md",
                       "healthy": "last run exit 0; pipeline worktrees under the disk budget", "consumer": "Health disk:*"},
+    "stuck-sweep": {"machine": "both", "goal": "project:marvin", "reporter": "stuck-sweep-report.json",
+                    "healthy": "last run exit 0; stuck items categorized", "consumer": "Dashboard and Daily Brief (#1035)"},
     "aerial-watch": {"machine": "none", "goal": "ns1", "reporter": "disk-triggers.jsonl", "healthy": "last run exit 0",
                      "consumer": "Health disk:activity",
                      "review": "off until the owner picks how to stop the aerial wallpaper refill (marvin#765 item 1)"},

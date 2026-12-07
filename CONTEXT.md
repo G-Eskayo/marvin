@@ -2247,3 +2247,37 @@ machine), power cycle once a smart plug is listed in `config/peer_care.json` und
    ~/.agents/bin/marvin-peer-unlock-setup <peer> <user>@<lan-ip>`). It installs the unlock script, adds
    a sudoers rule, and stores the peer's FileVault password in the System keychain. The locked fix then has what it
    needs to send the unlock command.
+
+## Stuck sweep: detection and recovery (marvin#1035, built 2026-12-06)
+
+A stuck item is a ticket or PR where nobody's move is imminent but progress is stalled: a live claim with no
+updates for 30 min (MARVIN stalled), a failed build parked but nobody acted on it, a PR waiting for a rebuild,
+or a decision the owner should have answered but hasn't.
+
+- **Detection (lib/stuck_sweep.py)**: the Workshop's Now view logic (dashboard/src/lib/next_step.js, **buildNow**)
+  already categorizes every open item (stuck, yours, marvin, next, waiting). `stuck_sweep` runs daily (4:35 AM,
+  after `cleanup-sweep`), collects tickets/PRs/events from each board, calls the Node CLI to invoke `buildNow`,
+  then classifies each stuck item: **dead_claim** (claimed but no live process), **transient** (a known-transient
+  failure signature), **needs_rebuild** (PR on a merge conflict), **needs_person** (decision/author action awaited),
+  **other** (review and decide). Liveness data come from `ticket_queue.current()`, `dispatch_concurrency.slots_in_use()`,
+  pipeline-failures log, and merge-queue JSON.
+- **CLI bridge (dashboard/src/lib/stuck_cli.js)**: thin wrapper that reads JSON (tickets, PRs, events, running, queue)
+  on stdin, calls `buildNow()`, outputs the stuck section with original context (reason, mergeQueue data) for Python
+  sub-classification. Node process, so Python can invoke it cleanly via subprocess without needing dashboard app running.
+- **Restart actions (lib/restart_action.py)**: public functions called by stuck_sweep (now) and later by dashboard button
+  (#1035 phase 2). **release_dead_claim** (removes claim label), **requeue_after_transient** (marks for retry with backoff),
+  **escalate_needs_person** (files Decisions ticket or pings PR author), **rebuild_path** (wrapper around
+  `ticket_pipeline._requeue_conflicted_prs`, pipeline-branch-only). All are idempotent via dedup state file
+  (`~/.claude/logs/restart-actions.json`); calling twice on the same item produces the same result.
+- **Disk parking (lib/disk_park.py)**: when a machine's disk drops between `min_disk_gb` and `min_disk_gb + park_margin_gb`,
+  the ticket pipeline can optionally park items to cold storage. Merges already-parked items with `config/dispatch.json`
+  `park_candidates`, sorts largest-first, parks until target freed; stops on cold-host unreachable. Called from
+  `dispatch_concurrency.can_start_another` as optional `park=` parameter, gated by `is_self` (self-dispatch only).
+- **Config and scheduling**: `config/dispatch.json` adds `guards.park_margin_gb` (default 5) and `park_candidates: []`
+  (populated per Decision 2 from #1035). Job runs on both machines via `config/jobs/stuck-sweep.json` at 4:35 AM,
+  low priority. Writes report to `~/.claude/logs/stuck-sweep-report.json` (stamped, tolerance 1 hour); report merged
+  into dashboard facts bundle for rendering. Catalog entry `job_catalog.py:stuck-sweep` documents it's for project:marvin.
+- **Reuse note**: functions in `lib/restart_action.py` are designed for reuse — #1035's dashboard button (phase 2)
+  calls these same functions, and any future rebuild pathway uses `rebuild_path()` rather than duplicating
+  `_requeue_conflicted_prs` logic. All restart actions return `ActionResult` namedtuples (action, repo, number, success, detail)
+  for consistent logging and serialization.

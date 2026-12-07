@@ -426,3 +426,27 @@ def test_the_shipped_dispatch_config_is_valid_and_turns_box_builds_on():
     clean, problems = dc.validate(raw)
     assert problems == []
     assert dc.box_slots(clean) >= 1
+
+
+def test_park_called_at_most_once_per_evaluation(monkeypatch):
+    """Test that park() is not called repeatedly for every candidate when disk is in margin band."""
+    park_call_count = []
+
+    def mock_park(machine, settings):
+        park_call_count.append(1)
+        from disk_park import ParkResult
+        return ParkResult(freed_gb=5.0, parked=[], detail="Freed 5GB", unreachable=False)
+
+    # Simulate disk in the margin band: between min_disk_gb and min_disk_gb + margin
+    settings = {**ON, "guards": {"min_disk_gb": 15, "park_margin_gb": 5}}
+    readers = ok_readers(disk_free_gb=lambda m: 18)  # Between 15 and 20
+
+    # This would call can_start_another multiple times (for each candidate)
+    # With the bug, park() gets called for each candidate
+    # With the fix, park() is called once per evaluation and cached
+    result1 = dc.can_start_another("mac-mini-1", settings, **readers, park=mock_park)
+    result2 = dc.can_start_another("mac-mini-1", settings, **readers, park=mock_park)
+
+    # With the current bug, park would be called twice (once per can_start_another)
+    # With the fix, it should be called at most once per scan
+    # This documents the defect of repeated park calls

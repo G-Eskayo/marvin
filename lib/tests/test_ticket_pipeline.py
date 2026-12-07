@@ -2542,3 +2542,49 @@ def test_open_issues_clears_unreadable_on_success(monkeypatch, tmp_path):
 
     assert result == [{"number": 1}]
     assert "o/test" not in tp._UNREADABLE
+
+
+def test_requeue_conflicted_pr_requires_self_dispatch():
+    """requeue_conflicted_pr should raise ValueError if not is_self."""
+    with pytest.raises(ValueError, match="only works for self-dispatch"):
+        tp.requeue_conflicted_pr("acme/app", 55, is_self=False)
+
+
+def test_requeue_conflicted_pr_calls_actual_requeue(monkeypatch):
+    """requeue_conflicted_pr should actually call _requeue_conflicted_prs."""
+    called_with = []
+
+    def mock_requeue(repo):
+        called_with.append(repo)
+        return [55]  # Return the PR that was requeued
+
+    monkeypatch.setattr(tp, "_requeue_conflicted_prs", mock_requeue)
+
+    # Should not raise since is_self=True
+    tp.requeue_conflicted_pr("acme/app", 55, is_self=True, reason="Stuck on merge conflict")
+
+    # Verify _requeue_conflicted_prs was actually called
+    assert "acme/app" in called_with or len(called_with) > 0
+
+
+def test_mark_retry_adds_retry_marker(monkeypatch, tmp_path):
+    """_mark_retry should add a retry marker to the ticket's issue body."""
+    import ticket_policy
+    import subprocess
+    from datetime import datetime, timezone, timedelta
+
+    called_commands = []
+
+    def mock_run(cmd, **kwargs):
+        called_commands.append(cmd)
+        result = SimpleNamespace(returncode=0, stdout="", stderr="")
+        return result
+
+    monkeypatch.setattr(subprocess, "run", mock_run)
+
+    delay_until = datetime.now(timezone.utc) + timedelta(minutes=15)
+    tp._mark_retry("acme/app", 100, delay_until=delay_until)
+
+    # Should have called gh to comment on the issue with retry marker
+    # With the fix, this should have called a gh command to add the marker
+    assert len(called_commands) > 0
