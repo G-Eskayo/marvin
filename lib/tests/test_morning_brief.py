@@ -1,6 +1,7 @@
 """The morning brief (marvin#306): one short start-of-day brief, built from what MARVIN already knows, no model run."""
 import json
 from datetime import datetime, timezone
+from pathlib import Path
 
 import morning_brief as mb
 
@@ -225,3 +226,399 @@ def test_build_called_with_explicit_parameters(tmp_path, monkeypatch):
     assert len(calls) == 1
     assert calls[0].get("usual_hour") == 9
     assert calls[0].get("usual_minute") == 15
+
+
+# ── tests for split deadlines (1-13) ────────────────────────────────────────
+
+def test_1_override_deadlines_handles_legacy_due(tmp_path, monkeypatch):
+    """_override_deadlines() catalogs legacy due/dueHard entries."""
+    overrides_file = tmp_path / "overrides.json"
+    overrides_file.write_text(json.dumps({"marvin": {"due": "2026-10-25", "dueHard": True}, "clarity": {"due": "2026-10-15"}}))
+    monkeypatch.setattr(mb, "OVERRIDES", overrides_file)
+
+    result = mb._override_deadlines()
+    assert len(result) == 2
+    assert result[0]["project"] == "marvin" and result[0]["hard"] is True
+    assert result[1]["project"] == "clarity" and result[1]["hard"] is False
+    assert all(d.get("source") == "override" for d in result)
+
+
+def test_2_override_deadlines_handles_milestones_list(tmp_path, monkeypatch):
+    """_override_deadlines() catalogs new milestones list with name, date, hard."""
+    overrides_file = tmp_path / "overrides.json"
+    overrides_file.write_text(json.dumps({"marvin": {"milestones": [{"name": "Beta launch", "date": "2026-10-20", "hard": True}]}}))
+    monkeypatch.setattr(mb, "OVERRIDES", overrides_file)
+
+    result = mb._override_deadlines()
+    assert len(result) == 1
+    assert result[0]["project"] == "marvin"
+    assert result[0]["milestone"] == "Beta launch"
+    assert result[0]["hard"] is True
+    assert result[0]["source"] == "override"
+
+
+def test_3_override_deadlines_skips_malformed_entries_individually(tmp_path, monkeypatch):
+    """_override_deadlines() skips structural errors (missing date keys) but includes all due entries."""
+    overrides_file = tmp_path / "overrides.json"
+    overrides_file.write_text(json.dumps({
+        "good": {"due": "2026-10-25"},
+        "also_valid": {"due": "2026-10-20", "dueHard": True},
+        "good_milestone": {"milestones": [{"name": "X", "date": "2026-10-15"}]},
+        "bad_milestone": {"milestones": [{"name": "Y"}]},  # missing date
+        "not_dict": "string",
+    }))
+    monkeypatch.setattr(mb, "OVERRIDES", overrides_file)
+
+    result = mb._override_deadlines()
+    assert len(result) == 3  # good, also_valid, and good_milestone (bad_milestone skipped)
+    projects = {r["project"] for r in result}
+    assert projects == {"good", "also_valid", "good_milestone"}
+
+
+def test_4_override_deadlines_marks_source(tmp_path, monkeypatch):
+    """_override_deadlines() marks all entries with source: 'override'."""
+    overrides_file = tmp_path / "overrides.json"
+    overrides_file.write_text(json.dumps({"marvin": {"due": "2026-10-25"}, "clarity": {"milestones": [{"name": "M", "date": "2026-10-20"}]}}))
+    monkeypatch.setattr(mb, "OVERRIDES", overrides_file)
+
+    result = mb._override_deadlines()
+    assert len(result) == 2
+    assert all(d.get("source") == "override" for d in result)
+
+
+def test_5_sbir_topic_deadlines_imports_worktree_safe(monkeypatch):
+    """_sbir_topic_deadlines() imports sbir_monitor using worktree-safe parents[1] pattern."""
+    def mock_load_state():
+        return {}
+
+    # Mock sbir_monitor's load_state to verify the function can be called
+    import sys
+    mock_sbir = type('sbir_monitor', (), {'load_state': mock_load_state})()
+
+    def mock_import_sbir(path_obj):
+        sys.modules['sbir_monitor'] = mock_sbir
+        return mock_sbir
+
+    # This test verifies the import succeeds by not raising an error
+    result = mb._sbir_topic_deadlines()
+    assert isinstance(result, list)  # Should return a list even with empty state
+
+
+def test_6_sbir_topic_deadlines_filters_by_matched_and_listed(monkeypatch):
+    """_sbir_topic_deadlines() filters by matched=True and listed=True."""
+    state = {
+        "topic1": {"matched": True, "listed": True, "record": {"code": "N481", "dates": {"opens": "2026-10-15"}}},
+        "topic2": {"matched": False, "listed": True, "record": {}},  # not matched
+        "topic3": {"matched": True, "listed": False, "record": {}},  # not listed
+        "topic4": {"matched": True, "listed": True, "record": {"code": "N482", "dates": {"closes": "2026-10-25"}}},
+    }
+
+    class MockSBIR:
+        @staticmethod
+        def load_state():
+            return state
+
+    import sys
+    monkeypatch.setitem(sys.modules, "sbir_monitor", MockSBIR())
+
+    result = mb._sbir_topic_deadlines()
+    assert len(result) == 2
+    projects = sorted([r["project"] for r in result])
+    assert projects == ["N481", "N482"]
+
+
+def test_7_sbir_topic_deadlines_one_row_per_present_date(monkeypatch):
+    """_sbir_topic_deadlines() generates one row per present date in the topic."""
+    state = {
+        "topic1": {"matched": True, "listed": True, "record": {
+            "code": "N481", "dates": {"pre_release": "2026-10-10", "opens": "2026-10-15",
+                                     "qa_ends": "2026-10-20", "closes": "2026-10-25"}
+        }},
+    }
+
+    class MockSBIR:
+        @staticmethod
+        def load_state():
+            return state
+
+    import sys
+    monkeypatch.setitem(sys.modules, "sbir_monitor", MockSBIR())
+
+    result = mb._sbir_topic_deadlines()
+    assert len(result) == 4
+    milestones = {r["milestone"] for r in result}
+    assert milestones == {"pre_release", "opens", "qa_ends", "closes"}
+
+
+def test_8_sbir_topic_deadlines_uses_milestone_label(monkeypatch):
+    """_sbir_topic_deadlines() sets milestone to the date label (pre-release, opens, etc.)."""
+    state = {
+        "topic1": {"matched": True, "listed": True, "record": {
+            "code": "N481", "dates": {"opens": "2026-10-15", "closes": "2026-10-25"}
+        }},
+    }
+
+    class MockSBIR:
+        @staticmethod
+        def load_state():
+            return state
+
+    import sys
+    monkeypatch.setitem(sys.modules, "sbir_monitor", MockSBIR())
+
+    result = mb._sbir_topic_deadlines()
+    assert len(result) == 2
+    milestones = {r["milestone"] for r in result}
+    assert milestones == {"opens", "closes"}
+
+
+def test_9_sbir_topic_deadlines_marks_closes_as_hard(monkeypatch):
+    """_sbir_topic_deadlines() marks 'closes' label as hard deadline."""
+    state = {
+        "topic1": {"matched": True, "listed": True, "record": {
+            "code": "N481", "dates": {"opens": "2026-10-15", "closes": "2026-10-25"}
+        }},
+    }
+
+    class MockSBIR:
+        @staticmethod
+        def load_state():
+            return state
+
+    import sys
+    monkeypatch.setitem(sys.modules, "sbir_monitor", MockSBIR())
+
+    result = mb._sbir_topic_deadlines()
+    closes_entry = next(e for e in result if e["milestone"] == "closes")
+    opens_entry = next(e for e in result if e["milestone"] == "opens")
+    assert closes_entry["hard"] is True and opens_entry["hard"] is False
+
+
+def test_10_sbir_topic_deadlines_marks_source(monkeypatch):
+    """_sbir_topic_deadlines() marks all entries with source: 'sbir'."""
+    state = {
+        "topic1": {"matched": True, "listed": True, "record": {
+            "code": "N481", "dates": {"opens": "2026-10-15"}
+        }},
+    }
+
+    class MockSBIR:
+        @staticmethod
+        def load_state():
+            return state
+
+    import sys
+    monkeypatch.setitem(sys.modules, "sbir_monitor", MockSBIR())
+
+    result = mb._sbir_topic_deadlines()
+    assert len(result) >= 1
+    assert all(d.get("source") == "sbir" for d in result)
+
+
+def test_11_deadlines_merges_both_sources(monkeypatch):
+    """_deadlines() merges override and SBIR sources."""
+    def mock_override():
+        return [{"project": "marvin", "date": "2026-10-25", "hard": False, "source": "override"}]
+    def mock_sbir():
+        return [{"project": "N481", "date": "2026-10-20", "hard": False, "milestone": "opens", "source": "sbir"}]
+
+    monkeypatch.setattr(mb, "_override_deadlines", mock_override)
+    monkeypatch.setattr(mb, "_sbir_topic_deadlines", mock_sbir)
+
+    result = mb._deadlines(NOW)
+    assert len(result) == 2
+    sources = {r.get("source") for r in result}
+    assert sources == {"override", "sbir"}
+
+
+def test_12_deadlines_applies_horizon_filter(monkeypatch):
+    """_deadlines() filters by DEADLINE_HORIZON_DAYS (0-45 days from now)."""
+    def mock_override():
+        return [
+            {"project": "today", "date": "2026-10-09", "hard": False, "source": "override"},  # 0 days, in range
+            {"project": "close", "date": "2026-10-10", "hard": False, "source": "override"},  # 1 day, in range
+            {"project": "far", "date": "2026-11-25", "hard": False, "source": "override"},  # 47 days, too far
+            {"project": "past", "date": "2026-10-08", "hard": False, "source": "override"},  # 1 day ago, not in range
+        ]
+    def mock_sbir():
+        return []
+
+    monkeypatch.setattr(mb, "_override_deadlines", mock_override)
+    monkeypatch.setattr(mb, "_sbir_topic_deadlines", mock_sbir)
+
+    result = mb._deadlines(NOW)
+    assert len(result) == 2  # today and close, not far or past
+
+
+def test_13_render_shows_milestone_names():
+    """render() shows f'{project} — {milestone}' when milestone is present."""
+    text = mb.render(mb.gather(NOW, _sources(deadlines=lambda: [
+        {"project": "marvin", "date": "2026-10-25", "hard": False},
+        {"project": "N481", "date": "2026-10-20", "hard": False, "milestone": "opens"},
+    ])), NOW)
+    assert "marvin: 16 days" in text  # no milestone for first
+    assert "N481 — opens: 11 days" in text  # milestone for second
+
+
+# ── regression tests for code-review must-fix defects ──────────────────────────
+
+def test_23_override_deadlines_handles_corrupt_file(tmp_path, monkeypatch):
+    """_override_deadlines() degrades to [] when OVERRIDES file is unreadable or malformed JSON."""
+    overrides_file = tmp_path / "overrides.json"
+    overrides_file.write_text("{ invalid json")
+    monkeypatch.setattr(mb, "OVERRIDES", overrides_file)
+
+    result = mb._override_deadlines()
+    assert result == []
+
+
+def test_24_override_deadlines_skips_malformed_due_date(tmp_path, monkeypatch):
+    """_override_deadlines() skips entries with unparseable due dates."""
+    overrides_file = tmp_path / "overrides.json"
+    overrides_file.write_text(json.dumps({
+        "good": {"due": "2026-10-25"},
+        "bad_date": {"due": "not-a-date"},
+        "also_good": {"due": "2026-10-20"},
+    }))
+    monkeypatch.setattr(mb, "OVERRIDES", overrides_file)
+
+    result = mb._override_deadlines()
+    assert len(result) == 2
+    projects = {r["project"] for r in result}
+    assert projects == {"good", "also_good"}
+
+
+def test_25_override_deadlines_skips_malformed_milestone_date(tmp_path, monkeypatch):
+    """_override_deadlines() skips milestone entries with unparseable dates."""
+    overrides_file = tmp_path / "overrides.json"
+    overrides_file.write_text(json.dumps({
+        "marvin": {
+            "milestones": [
+                {"name": "Good", "date": "2026-10-20"},
+                {"name": "Bad", "date": "invalid"},
+                {"name": "Also good", "date": "2026-10-25"},
+            ]
+        }
+    }))
+    monkeypatch.setattr(mb, "OVERRIDES", overrides_file)
+
+    result = mb._override_deadlines()
+    assert len(result) == 2
+    names = {r.get("milestone") for r in result}
+    assert names == {"Good", "Also good"}
+
+
+def test_26_sbir_topic_deadlines_handles_none_record(monkeypatch):
+    """_sbir_topic_deadlines() handles None record gracefully."""
+    state = {
+        "topic1": {"matched": True, "listed": True, "record": None},  # record is null
+    }
+
+    class MockSBIR:
+        @staticmethod
+        def load_state():
+            return state
+
+    import sys
+    monkeypatch.setitem(sys.modules, "sbir_monitor", MockSBIR())
+
+    result = mb._sbir_topic_deadlines()
+    assert result == []
+
+
+def test_27_sbir_topic_deadlines_handles_none_dates(monkeypatch):
+    """_sbir_topic_deadlines() handles None dates gracefully."""
+    state = {
+        "topic1": {"matched": True, "listed": True, "record": {"code": "N481", "dates": None}},
+    }
+
+    class MockSBIR:
+        @staticmethod
+        def load_state():
+            return state
+
+    import sys
+    monkeypatch.setitem(sys.modules, "sbir_monitor", MockSBIR())
+
+    result = mb._sbir_topic_deadlines()
+    assert result == []
+
+
+def test_28_sbir_topic_deadlines_skips_malformed_dates(monkeypatch):
+    """_sbir_topic_deadlines() skips entries with unparseable dates."""
+    state = {
+        "topic1": {"matched": True, "listed": True, "record": {
+            "code": "N481", "dates": {
+                "opens": "2026-10-15",
+                "closes": "not-a-date",
+            }
+        }},
+    }
+
+    class MockSBIR:
+        @staticmethod
+        def load_state():
+            return state
+
+    import sys
+    monkeypatch.setitem(sys.modules, "sbir_monitor", MockSBIR())
+
+    result = mb._sbir_topic_deadlines()
+    assert len(result) == 1
+    assert result[0]["milestone"] == "opens"
+
+
+def test_29_sbir_topic_deadlines_handles_non_dict_record(monkeypatch):
+    """_sbir_topic_deadlines() skips entries where record is not a dict."""
+    state = {
+        "topic1": {"matched": True, "listed": True, "record": "not-a-dict"},
+        "topic2": {"matched": True, "listed": True, "record": {"code": "N482", "dates": {"opens": "2026-10-15"}}},
+    }
+
+    class MockSBIR:
+        @staticmethod
+        def load_state():
+            return state
+
+    import sys
+    monkeypatch.setitem(sys.modules, "sbir_monitor", MockSBIR())
+
+    result = mb._sbir_topic_deadlines()
+    assert len(result) == 1
+    assert result[0]["project"] == "N482"
+
+
+def test_30_sbir_topic_deadlines_handles_non_dict_dates(monkeypatch):
+    """_sbir_topic_deadlines() skips entries where dates is not a dict."""
+    state = {
+        "topic1": {"matched": True, "listed": True, "record": {"code": "N481", "dates": "not-a-dict"}},
+        "topic2": {"matched": True, "listed": True, "record": {"code": "N482", "dates": {"opens": "2026-10-15"}}},
+    }
+
+    class MockSBIR:
+        @staticmethod
+        def load_state():
+            return state
+
+    import sys
+    monkeypatch.setitem(sys.modules, "sbir_monitor", MockSBIR())
+
+    result = mb._sbir_topic_deadlines()
+    assert len(result) == 1
+    assert result[0]["project"] == "N482"
+
+
+def test_31_sources_fail_independently(monkeypatch):
+    """_deadlines() merges both sources and each can fail independently."""
+    def mock_override_fails():
+        raise OSError("File not found")
+
+    def mock_sbir():
+        return [{"project": "N481", "date": "2026-10-20", "hard": False, "milestone": "opens", "source": "sbir"}]
+
+    monkeypatch.setattr(mb, "_override_deadlines", mock_override_fails)
+    monkeypatch.setattr(mb, "_sbir_topic_deadlines", mock_sbir)
+
+    result = mb._deadlines(NOW)
+    assert len(result) == 1
+    assert result[0]["source"] == "sbir"

@@ -548,3 +548,31 @@ def test_planned_actions_are_sorted_by_apply_order_using_rank_by(tmp_path):
     assert "triage" in agent_sequence, f"triage not found in {agent_sequence}"
     assert agent_sequence.index("stale_claims") < agent_sequence.index("triage"),\
         f"stale_claims should come before triage in {agent_sequence}"
+
+
+# ── characterization test for due_for_repo (14) ────────────────────────────────
+
+def test_14_due_for_repo_reads_catalog_overrides(tmp_path):
+    """Characterization test: due_for_repo() reads legacy due/dueHard from overrides.json."""
+    overrides_path = tmp_path / "overrides.json"
+
+    # Legacy due/dueHard (project ID is last part of repo path, lowercased, non-alphanumeric -> dash)
+    overrides = {
+        "marvin": {"due": "2026-10-25", "dueHard": True},
+        "clarity-captions": {"due": "2026-10-15", "dueHard": False},
+    }
+    overrides_path.write_text(json.dumps(overrides))
+
+    result = ta.due_for_repo("G-Eskayo/marvin", overrides_path)
+    assert result == {"date": "2026-10-25", "hard": True, "excludes": []}
+
+    result = ta.due_for_repo("G-Eskayo/clarity-captions", overrides_path)
+    assert result == {"date": "2026-10-15", "hard": False, "excludes": []}
+
+    # Non-existent project
+    result = ta.due_for_repo("G-Eskayo/nonexistent", overrides_path)
+    assert result is None
+
+    # Corrupt file
+    result = ta.due_for_repo("G-Eskayo/marvin", tmp_path / "missing.json")
+    assert result is None

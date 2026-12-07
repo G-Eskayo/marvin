@@ -10,6 +10,10 @@ Written to ~/.claude/briefs/<day>.md (private, synced) after the digests, and sh
 Showing it marks it read (<day>.read), which is how the output contracts know the brief, and through it the
 digests, were consumed.
 
+Deadlines merge three sources: hand-built catalog overrides (legacy `due`/`dueHard` and new `milestones` list),
+SBIR/STTR topics from the DoD monitor, and a future compliance/deadline stream. SBIR items use "target" labels
+(pre-release, opens, Q&A ends, closes) rather than repo names, since they don't belong to a single project.
+
     morning_brief.py build   # write today's brief (scheduled after the digests)
     morning_brief.py show    # print it and mark it read
 """
@@ -106,14 +110,83 @@ def _days_until(date: str, now: datetime) -> int:
     return (datetime.fromisoformat(date).date() - now.astimezone().date()).days
 
 
-def _deadlines(now: datetime) -> list[dict]:
-    data = json.loads(OVERRIDES.read_text()) if OVERRIDES.exists() else {}
+def _override_deadlines() -> list[dict]:
+    """Catalog overrides: legacy due/dueHard plus new milestones list. Each malformed entry skipped individually."""
+    try:
+        data = json.loads(OVERRIDES.read_text()) if OVERRIDES.exists() else {}
+    except (OSError, json.JSONDecodeError):
+        return []
     out = []
     for project, o in data.items():
-        if isinstance(o, dict) and o.get("due"):
-            days = _days_until(o["due"], now)
-            if 0 <= days <= DEADLINE_HORIZON_DAYS:
-                out.append({"project": project, "date": o["due"], "hard": bool(o.get("dueHard"))})
+        if not isinstance(o, dict):
+            continue
+        if o.get("due"):
+            try:
+                datetime.fromisoformat(o["due"])
+                out.append({"project": project, "date": o["due"], "hard": bool(o.get("dueHard")), "source": "override"})
+            except (ValueError, TypeError, KeyError):
+                continue
+        milestones = o.get("milestones")
+        if isinstance(milestones, list):
+            for m in milestones:
+                if not isinstance(m, dict):
+                    continue
+                try:
+                    datetime.fromisoformat(m["date"])
+                    out.append({"project": project, "date": m["date"], "hard": bool(m.get("hard")),
+                               "milestone": m.get("name"), "source": "override"})
+                except (ValueError, TypeError, KeyError):
+                    continue
+    return out
+
+
+def _sbir_topic_deadlines() -> list[dict]:
+    """SBIR/STTR topics from DoD monitor: one row per present date for each matched topic."""
+    try:
+        ENGINE = Path(__file__).resolve().parents[1]
+        sys.path.insert(0, str(ENGINE / "skills" / "research-colony" / "scripts"))
+        import sbir_monitor
+        state = sbir_monitor.load_state()
+    except Exception:
+        return []
+
+    out = []
+    for tid, entry in state.items():
+        if not isinstance(entry, dict) or not entry.get("matched") or not entry.get("listed"):
+            continue
+        rec = entry.get("record")
+        if not isinstance(rec, dict):
+            continue
+        dates_dict = rec.get("dates")
+        if not isinstance(dates_dict, dict):
+            continue
+        for label, date in dates_dict.items():
+            if date:
+                try:
+                    datetime.fromisoformat(date)
+                    out.append({"project": rec.get("code", "SBIR"), "date": date, "hard": label == "closes",
+                               "milestone": label, "source": "sbir"})
+                except (ValueError, TypeError):
+                    continue
+    return out
+
+
+def _deadlines(now: datetime) -> list[dict]:
+    """Merge override and SBIR deadlines, apply horizon filter."""
+    all_deadlines = []
+    try:
+        all_deadlines.extend(_override_deadlines())
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        all_deadlines.extend(_sbir_topic_deadlines())
+    except Exception:  # noqa: BLE001
+        pass
+    out = []
+    for d in all_deadlines:
+        days = _days_until(d["date"], now)
+        if 0 <= days <= DEADLINE_HORIZON_DAYS:
+            out.append(d)
     return sorted(out, key=lambda d: d["date"])
 
 
@@ -272,7 +345,9 @@ def render(brief: dict, now: datetime) -> str:
     today = []
     for d in brief.get("deadlines") or []:
         days = _days_until(d["date"], now)
-        today.append(f"- {d['project']}: {days} days ({d['date']}{', hard deadline' if d['hard'] else ''})")
+        milestone = d.get("milestone")
+        label = f"{d['project']} — {milestone}" if milestone else d['project']
+        today.append(f"- {label}: {days} days ({d['date']}{', hard deadline' if d['hard'] else ''})")
     today += [f"- {t['priority']}: {_ref(t)}" for t in brief.get("top_tickets") or []]
     lines += ["## Today", "", *(today or ["- No deadlines close and nothing marked p0/p1."]), ""]
 
