@@ -295,8 +295,8 @@ def test_box_rows_label_vm_builds_and_pending_settles_from_the_real_reader(monke
     monkeypatch.setattr(box_build, "active_tickets", lambda: active)
     got = _real_default_box_tickets()
     assert got == [
-        {"id": "box:G-Eskayo/marvin#677", "label": "marvin#677 (VM build)", "started_at": "2026-12-02T05:00:00+00:00"},
-        {"id": "box:G-Eskayo/marvin#961", "label": "marvin#961 (settle pending)", "started_at": "2026-12-02T06:31:00+00:00"},
+        {"id": "box:G-Eskayo/marvin#677", "label": "marvin#677 (VM build)", "started_at": "2026-12-02T05:00:00+00:00", "pending_settle": False},
+        {"id": "box:G-Eskayo/marvin#961", "label": "marvin#961 (settle pending)", "started_at": "2026-12-02T06:31:00+00:00", "pending_settle": True},
     ]
     def boom():
         raise box_build.SettleQueueUnreadable("denied")
@@ -318,3 +318,82 @@ def test_no_box_work_adds_no_tickets_key():
     r = {x["id"]: x for x in ds.device_statuses(DEVICES, "mac-mini-1", lambda: {"busy": False}, lambda: {"mac-mini-2012"},
                                                  lambda h: {"busy": False}, box_tickets=[])}
     assert "tickets" not in r["mac-mini-2012"]
+
+
+# ── pending_settle override idle to busy (ADR 0074 amendment) ──────────────────────────────────────
+
+def test_pending_settle_field_added_by_default_box_tickets(monkeypatch):
+    import box_build
+    active = {("G-Eskayo/marvin", 961): {"ticket": 961, "repo": "G-Eskayo/marvin", "pending_settle": True,
+                                          "first_queued_at": "2026-12-02T06:31:00+00:00"},
+              ("G-Eskayo/marvin", 677): {"ticket": 677, "repo": "G-Eskayo/marvin", "started": "2026-12-02T05:00:00+00:00"}}
+    monkeypatch.setattr(box_build, "active_tickets", lambda: active)
+    got = _real_default_box_tickets()
+    assert got[0]["pending_settle"] is False  # VM build: 677
+    assert got[1]["pending_settle"] is True   # settle pending: 961
+
+
+def test_idle_box_with_settle_pending_only_stays_idle():
+    t = [{"id": "box:G-Eskayo/marvin#961", "label": "marvin#961 (settle pending)", "started_at": "2026-12-02T06:31:00+00:00", "pending_settle": True}]
+    r = {x["id"]: x for x in ds.device_statuses(DEVICES, "mac-mini-1", lambda: {"busy": False}, lambda: {"mac-mini-2012"},
+                                                lambda h: {"busy": False}, box_tickets=t)}
+    assert r["mac-mini-2012"]["state"] == "idle"
+    assert "task" not in r["mac-mini-2012"] or r["mac-mini-2012"]["task"] is None
+
+
+def test_idle_box_with_vm_build_in_progress_becomes_busy():
+    t = [{"id": "box:G-Eskayo/marvin#677", "label": "marvin#677 (VM build)", "started_at": "2026-12-02T05:00:00+00:00", "pending_settle": False}]
+    r = {x["id"]: x for x in ds.device_statuses(DEVICES, "mac-mini-1", lambda: {"busy": False}, lambda: {"mac-mini-2012"},
+                                                lambda h: {"busy": False}, box_tickets=t)}
+    assert r["mac-mini-2012"]["state"] == "busy"
+    assert r["mac-mini-2012"]["task"] == "marvin#677 (VM build)"
+    assert r["mac-mini-2012"]["startedAt"] == "2026-12-02T05:00:00+00:00"
+
+
+def test_multiple_vm_builds_selects_oldest():
+    t = [
+        {"id": "box:G-Eskayo/marvin#677", "label": "marvin#677 (VM build)", "started_at": "2026-12-02T05:30:00+00:00", "pending_settle": False},
+        {"id": "box:G-Eskayo/marvin#700", "label": "marvin#700 (VM build)", "started_at": "2026-12-02T05:00:00+00:00", "pending_settle": False},
+    ]
+    r = {x["id"]: x for x in ds.device_statuses(DEVICES, "mac-mini-1", lambda: {"busy": False}, lambda: {"mac-mini-2012"},
+                                                lambda h: {"busy": False}, box_tickets=t)}
+    assert r["mac-mini-2012"]["state"] == "busy"
+    assert r["mac-mini-2012"]["task"] == "marvin#700 (VM build)"
+    assert r["mac-mini-2012"]["startedAt"] == "2026-12-02T05:00:00+00:00"
+
+
+def test_mixed_settle_pending_and_vm_builds_uses_vm_build():
+    t = [
+        {"id": "box:G-Eskayo/marvin#961", "label": "marvin#961 (settle pending)", "started_at": "2026-12-02T06:31:00+00:00", "pending_settle": True},
+        {"id": "box:G-Eskayo/marvin#677", "label": "marvin#677 (VM build)", "started_at": "2026-12-02T05:00:00+00:00", "pending_settle": False},
+    ]
+    r = {x["id"]: x for x in ds.device_statuses(DEVICES, "mac-mini-1", lambda: {"busy": False}, lambda: {"mac-mini-2012"},
+                                                lambda h: {"busy": False}, box_tickets=t)}
+    assert r["mac-mini-2012"]["state"] == "busy"
+    assert r["mac-mini-2012"]["task"] == "marvin#677 (VM build)"
+    assert r["mac-mini-2012"]["startedAt"] == "2026-12-02T05:00:00+00:00"
+
+
+def test_already_busy_box_keeps_host_job_despite_pending_settle():
+    t = [{"id": "box:G-Eskayo/marvin#961", "label": "marvin#961 (settle pending)", "started_at": "2026-12-02T06:31:00+00:00", "pending_settle": True}]
+    r = {x["id"]: x for x in ds.device_statuses(DEVICES, "mac-mini-1", lambda: {"busy": False}, lambda: {"mac-mini-2012"},
+                                                lambda h: {"busy": True, "task": "host job", "started_at": "2026-12-02T04:00:00+00:00"},
+                                                box_tickets=t)}
+    assert r["mac-mini-2012"]["state"] == "busy"
+    assert r["mac-mini-2012"]["task"] == "host job"
+    assert r["mac-mini-2012"]["startedAt"] == "2026-12-02T04:00:00+00:00"
+
+
+def test_missing_pending_settle_field_treated_as_false():
+    t = [{"id": "box:G-Eskayo/marvin#677", "label": "marvin#677 (VM build)", "started_at": "2026-12-02T05:00:00+00:00"}]
+    r = {x["id"]: x for x in ds.device_statuses(DEVICES, "mac-mini-1", lambda: {"busy": False}, lambda: {"mac-mini-2012"},
+                                                lambda h: {"busy": False}, box_tickets=t)}
+    assert r["mac-mini-2012"]["state"] == "busy"
+    assert r["mac-mini-2012"]["task"] == "marvin#677 (VM build)"
+
+
+def test_unreachable_box_stays_unreachable_despite_vm_build():
+    t = [{"id": "box:G-Eskayo/marvin#677", "label": "marvin#677 (VM build)", "started_at": "2026-12-02T05:00:00+00:00", "pending_settle": False}]
+    r = {x["id"]: x for x in ds.device_statuses(DEVICES, "mac-mini-1", lambda: {"busy": False}, lambda: set(),
+                                                lambda h: {"busy": False}, box_tickets=t)}
+    assert r["mac-mini-2012"]["state"] == "unreachable"

@@ -1,0 +1,9 @@
+1. `lib/device_status.py`: add `"pending_settle": pending` to each row built by `_default_box_tickets()` (line ~67).
+2. `lib/device_status.py`: in `device_statuses()`, after merging `box_tickets` into the `BOX_ID` row's `tickets` (line ~135), if `row["state"] == "idle"` and at least one merged ticket has `pending_settle` falsy (guarding non-dict entries with `isinstance(t, dict)`), set `state="busy"`, `task`/`startedAt` from the oldest such ticket.
+3. `lib/tests/test_device_status.py`: write tests 1–9 above; run and confirm green, including the existing full file.
+4. `dashboard/electron/main/devices.js`: read `MARVIN_DEVICE_FIXTURE` in `defaultRun()`, returning the file's contents directly via `readFileSync`, bypassing `execFile` — mirroring `dashboard/electron/main/index.js:106`'s `MARVIN_MR_FIXTURE` handling.
+5. `dashboard/test/devices.test.js`: write tests 10–11 above; run and confirm green.
+6. `dashboard/scripts/device_box_busy_evidence.mjs`: new evidence-capture script following `gate_low_disk_evidence.mjs`'s pattern — write a fixture devices array (box row busy, ~48 min elapsed, matching the 2026-12-02 incident), launch the built Electron app with `MARVIN_DEVICE_FIXTURE` set, **click the "Activity" tab button first** (it is not the default tab), then wait for and screenshot the `mac-mini-2012` card in `[data-testid=device-columns]`.
+7. Run it (`npm run build` then the script) and `marvin-show` the resulting PNG as the AC's fixture-only screenshot evidence.
+8. `CONTEXT.md`: extend the line-1510 note on `device_status.py` to record that a live box record now also overrides a device's own idle reading.
+9. Run the full Python and dashboard suites (per the repo's hand-merge rule) before marking ready.

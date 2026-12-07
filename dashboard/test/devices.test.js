@@ -1,4 +1,7 @@
 import { describe, it, expect } from 'vitest'
+import { mkdtempSync, writeFileSync } from 'fs'
+import path from 'path'
+import os from 'os'
 import { getDeviceStatuses, clearDeviceCache } from '../electron/main/devices.js'
 import { describeDevice, slotsLabel } from '../src/components/DeviceColumns.jsx'
 
@@ -37,5 +40,63 @@ describe('slotsLabel', () => {
   it('formats slots as "used of total"', () => {
     expect(slotsLabel({ id: 'mac-mini-1', slotsUsed: 2, slotsTotal: 4 })).toBe('2 of 4 slots')
     expect(slotsLabel({ id: 'mac-mini-1', slotsUsed: 0, slotsTotal: 2 })).toBe('0 of 2 slots')
+  })
+})
+
+describe('fixture reading', () => {
+  it('reads fixture when MARVIN_DEVICE_FIXTURE is set', async () => {
+    clearDeviceCache()
+    const tmpdir = mkdtempSync(path.join(os.tmpdir(), 'marvin-device-test-'))
+    const fixtureFile = path.join(tmpdir, 'devices.json')
+    const devices = [
+      { id: 'mac-mini-2012', state: 'busy', task: 'marvin#677 (VM build)', startedAt: '2026-12-02T05:00:00Z' }
+    ]
+    writeFileSync(fixtureFile, JSON.stringify(devices))
+
+    const prevEnv = process.env.MARVIN_DEVICE_FIXTURE
+    process.env.MARVIN_DEVICE_FIXTURE = fixtureFile
+    try {
+      const result = await getDeviceStatuses({ now: 1000 })
+      expect(result.devices).toEqual(devices)
+      expect(result.error).toBeNull()
+    } finally {
+      if (prevEnv === undefined) delete process.env.MARVIN_DEVICE_FIXTURE
+      else process.env.MARVIN_DEVICE_FIXTURE = prevEnv
+      clearDeviceCache()
+    }
+  })
+
+  it('handles fixture file errors gracefully', async () => {
+    clearDeviceCache()
+    const prevEnv = process.env.MARVIN_DEVICE_FIXTURE
+    process.env.MARVIN_DEVICE_FIXTURE = '/nonexistent/path/fixture.json'
+    try {
+      const result = await getDeviceStatuses({ now: 1000 })
+      expect(result.devices).toEqual([])
+      expect(result.error).toBeTruthy()
+    } finally {
+      if (prevEnv === undefined) delete process.env.MARVIN_DEVICE_FIXTURE
+      else process.env.MARVIN_DEVICE_FIXTURE = prevEnv
+      clearDeviceCache()
+    }
+  })
+
+  it('handles malformed fixture JSON gracefully', async () => {
+    clearDeviceCache()
+    const tmpdir = mkdtempSync(path.join(os.tmpdir(), 'marvin-device-test-'))
+    const fixtureFile = path.join(tmpdir, 'devices.json')
+    writeFileSync(fixtureFile, 'not valid json {]')
+
+    const prevEnv = process.env.MARVIN_DEVICE_FIXTURE
+    process.env.MARVIN_DEVICE_FIXTURE = fixtureFile
+    try {
+      const result = await getDeviceStatuses({ now: 1000 })
+      expect(result.devices).toEqual([])
+      expect(result.error).toMatch(/Unexpected token|not valid/)
+    } finally {
+      if (prevEnv === undefined) delete process.env.MARVIN_DEVICE_FIXTURE
+      else process.env.MARVIN_DEVICE_FIXTURE = prevEnv
+      clearDeviceCache()
+    }
   })
 })

@@ -1507,7 +1507,7 @@ Status, corrected 2026-10-26 (marvin#699):
 
 ## Device columns on Activity (2026-10-05)
 
-`lib/device_status.py` gives one row per device in `marvin-network.json`: idle / busy (task) / unreachable. It reuses task_dispatch's readers, but a failed SSH read is *unreachable*, not idle (task_dispatch's own reader treats failure as idle, which is right for picking a machine and wrong for a status view). The dashboard shows them above the boards (`DeviceColumns.jsx`, cached 8s); this machine's column embeds `DispatchStatusBadge`. Closes #115 and #117.
+`lib/device_status.py` gives one row per device in `marvin-network.json`: idle / busy (task) / unreachable. It reuses task_dispatch's readers, but a failed SSH read is *unreachable*, not idle (task_dispatch's own reader treats failure as idle, which is right for picking a machine and wrong for a status view). It merges box_build tickets (`_default_box_tickets()`); a live box record (VM build in progress, `pending_settle=False`) overrides an idle device row to busy with that build's task, so the box's local activity becomes visible alongside the device's own host jobs. The override only fires when the row is already idle — unreachable rows stay unreachable, and rows already busy from the device's own jobs keep that task. The dashboard shows them above the boards (`DeviceColumns.jsx`, cached 8s); this machine's column embeds `DispatchStatusBadge`. Closes #115 and #117.
 
 ## Chat helpers in Activity (2026-10-22, #612)
 
