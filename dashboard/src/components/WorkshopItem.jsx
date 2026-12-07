@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { ApproveDenyActions } from './MrReview.jsx'
-import { SummarySection, PrEvidenceSections, NeedsImages, DECISIONS_ANCHOR, GALLERY, GALLERY_LIMIT } from './MrDetail.jsx'
+import { SummarySection, PrEvidenceSections, NeedsImages, DECISIONS_ANCHOR, GALLERY, GALLERY_LIMIT, LinkedIssue } from './MrDetail.jsx'
 import { HumanTaskPanel, TicketReply } from './ProjectBoard.jsx'
 import Decisions from './Decisions.jsx'
 import PrImages, { showImage } from './PrImages.jsx'
@@ -12,6 +12,7 @@ import { imageRefsFor } from '../lib/decision_refs.js'
 import { summarizeDecisions } from '../../webhook-server/decisions.js'
 import { parseHumanTask } from '../lib/human_task.js'
 import { resolveItem, lifeStages, historyRows, barText, barWho, pinnedSha } from '../lib/workshop_item.js'
+import { projectIdOf } from '../lib/projects.js'
 import { clock } from './WorkshopTab.jsx'
 
 // The Workshop's item page (#863, ADR 0080): one page per unit of work, a ticket and its PRs, whichever you came from.
@@ -137,7 +138,7 @@ function useRead(read, key, initial) {
 
 // target: { repo, pr?, ticket? } (workshop_item.itemTarget). feed: useWorkshopNow()'s value. `initial` seeds the reads
 // (the tests render one frame with no IPC).
-export default function WorkshopItem({ target, feed, onBack, onOpenItem, onOpenDocs, now = Date.now(), initial = {} }) {
+export default function WorkshopItem({ target, feed, onBack, onOpenItem, onOpenDocs, onOpenBoard, now = Date.now(), initial = {} }) {
   const api = globalThis.window?.api
   const value = feed?.value ? { ...feed.value, events: feed.events } : null
   const item = useMemo(() => (value ? resolveItem(target, value, now) : null), [feed?.value, feed?.events, target.repo, target.pr, target.ticket])
@@ -146,6 +147,7 @@ export default function WorkshopItem({ target, feed, onBack, onOpenItem, onOpenD
   const refresh = feed?.at ?? 0
 
   const ticketRead = useRead(ticketNumber != null && api?.boards?.ticket ? () => api.boards.ticket(repo, ticketNumber) : null, `${repo}#${ticketNumber}|${refresh}`, initial.ticket)
+  const contextRead = useRead(ticketNumber != null && api?.mr?.ticketContext ? () => api.mr.ticketContext(ticketNumber, repo) : null, `${repo}#${ticketNumber}|${refresh}`, initial.context)
   const closedRead = useRead(item?.closedPr != null && api?.mr?.historyDetail ? () => api.mr.historyDetail(`https://github.com/${repo}/pull/${item.closedPr}`) : null, `${repo}#${item?.closedPr}`, initial.closedPr)
   const eventsRead = useRead(ticketNumber != null && api?.activity?.timeline ? () => api.activity.timeline(ticketNumber, repo) : null, `${repo}#${ticketNumber}|${refresh}`, initial.events)
   const rel = useRelated(() => (initial.rel ? Promise.resolve(initial.rel) : target.pr != null ? api.relations.pr(repo, target.pr) : api.relations.ticket(repo, target.ticket)), [repo, target.pr, target.ticket])
@@ -216,6 +218,26 @@ export default function WorkshopItem({ target, feed, onBack, onOpenItem, onOpenD
           ))}
           {ticketNumber == null && pr && <span>· no ticket</span>}
         </p>
+        {(onOpenDocs || onOpenBoard || ticketHasDecisions) && (
+          <p className="mt-1 text-xs text-neutral-500">
+            {onOpenDocs && (
+              <button onClick={() => onOpenDocs(projectIdOf(repo))} className="text-neutral-400 hover:text-white">
+                Docs →
+              </button>
+            )}
+            {onOpenBoard && (
+              <button onClick={() => onOpenBoard(repo)} className="ml-2 text-neutral-400 hover:text-white">
+                Board →
+              </button>
+            )}
+            {ticketHasDecisions && (
+              <button data-jump-decisions="1" onClick={() => document.getElementById(DECISIONS_ANCHOR)?.scrollIntoView({ behavior: 'smooth', block: 'start' })}
+                className="ml-2 text-sky-400 hover:text-sky-300">
+                Jump to the Decisions ↓
+              </button>
+            )}
+          </p>
+        )}
       </div>
 
       <LifeStrip stages={stages} />
@@ -255,6 +277,18 @@ export default function WorkshopItem({ target, feed, onBack, onOpenItem, onOpenD
       {ticketNumber != null && (
         <TicketCard repo={repo} number={ticketNumber} detail={detail} error={ticketRead.error && !detail ? ticketRead.error : null}
           stripDecisions={!!ticketDecisions?.present} onLink={onLink} onSent={reload} />
+      )}
+
+      {ticketNumber != null && (
+        <Card title="Design & Architecture (parent PRD)" testid="item-parent-prd">
+          {contextRead.error ? (
+            <p className="text-sm text-red-400">Failed to load: {contextRead.error}</p>
+          ) : contextRead.value === null ? (
+            <p className="text-sm text-neutral-500">Loading…</p>
+          ) : (
+            <LinkedIssue label="Parent" issue={contextRead.value?.parent} repo={repo} onOpenTicket={(r, n) => onOpenItem?.({ repo: r, ticket: n })} onOpenDocs={onOpenDocs} />
+          )}
+        </Card>
       )}
 
       {pr && <PrDetails pr={pr} onOpenTicket={(r, n) => onOpenItem?.({ repo: r, ticket: n })} onOpenDocs={onOpenDocs} />}

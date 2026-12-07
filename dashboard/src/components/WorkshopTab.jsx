@@ -336,7 +336,7 @@ export default function WorkshopTab({ feed, navigate, nav = null }) {
   if (target) {
     return (
       <WorkshopItem key={targetKey(target)} target={target} feed={feed} onBack={() => setTarget(null)} onOpenItem={setTarget}
-        onOpenDocs={(projectId, path) => navigate('docs', { projectId, path })} />
+        onOpenDocs={(projectId, path) => navigate('docs', { projectId, path })} onOpenBoard={(repo) => navigate('activity', { repo })} />
     )
   }
   return (
