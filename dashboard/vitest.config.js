@@ -1,6 +1,6 @@
 import { resolve } from 'node:path'
 import { makeTestHome, removeTestHome } from './test/support/temp_home.js'
-import { takeSlotForVitest } from './webhook-server/test_slot.js'
+import { takeSlotForVitest, vitestWorkers } from './webhook-server/test_slot.js'
 
 
 // Tests never touch the real ~/.claude (test/support/temp_home.js). Set here, in the main process, before any worker
@@ -16,7 +16,10 @@ if (!process.env.MARVIN_TEST_HOME) {
 // here, before any worker starts; a run of one file never waits. Inside the merge gate the slot is already held.
 export default async () => {
   await takeSlotForVitest()
-  return config
+  // marvin#1628: every run, wherever it starts, gets a worker count sized to free memory at a vitest worker's real
+  // footprint (1.5-4.4 GB each, measured 2026-12-07) -- never vitest's one-per-core default, which panicked the Mini.
+  const n = await vitestWorkers()
+  return { ...config, test: { ...config.test, minWorkers: 1, maxWorkers: n } }
 }
 
 // Tests render React components to static HTML (react-dom/server); the app's own build uses the
@@ -30,9 +33,7 @@ const config = {
     // A hung test fails fast, by name (pipeline review 2026-10-21, F3). Vitest's own defaults, stated so nobody
     // raises them without seeing this: 5 s per test (a test that needs longer says so itself), 10 s per hook.
     testTimeout: 5_000,
-    hookTimeout: 10_000,
-    // marvin#940: inside the merge gate, the worker count sized to free memory (MARVIN_TEST_WORKERS); otherwise
-    // vitest's own default.
-    ...(/^[1-9]\d*$/.test(process.env.MARVIN_TEST_WORKERS || '') ? { minWorkers: 1, maxWorkers: Number(process.env.MARVIN_TEST_WORKERS) } : {})
+    hookTimeout: 10_000
+    // Workers: set in the default export above (marvin#940, #1628).
   }
 }
