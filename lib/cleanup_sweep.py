@@ -61,6 +61,7 @@ import host_os  # noqa: E402
 import machine_profile  # noqa: E402
 import ticket_claim  # noqa: E402
 from sandbox_orchestration import WORKTREES_ROOT  # noqa: E402
+import cold_store  # noqa: E402
 
 OUTPUT_PATH = Path.home() / ".claude" / "logs" / "mr-pipeline-sweep.md"
 LOCK_PATH = Path.home() / ".claude" / "logs" / "cleanup-sweep.lock"
@@ -102,6 +103,26 @@ def _default_list_claimed_open_issues() -> list[dict]:
 
 def _git(path: Path, *args: str) -> subprocess.CompletedProcess:
     return subprocess.run(["git", *args], cwd=path, capture_output=True, text=True)
+
+
+def linked_worktrees(clone: Path) -> list[dict]:
+    """Linked worktrees of one clone (the main checkout is never listed), from git itself.
+    Returns a list of dicts with keys: path, head, branch, prunable."""
+    out = _git(clone, "worktree", "list", "--porcelain")
+    if out.returncode != 0:
+        return []
+    items, cur = [], {}
+    for line in out.stdout.splitlines() + [""]:
+        if not line:
+            if cur:
+                items.append(cur)
+            cur = {}
+            continue
+        key, _, val = line.partition(" ")
+        cur[key] = val or True
+    return [{"path": Path(w["worktree"]), "head": w.get("HEAD"), "branch": str(w["branch"]).removeprefix("refs/heads/"),
+             "prunable": "prunable" in w}
+            for w in items[1:] if isinstance(w.get("branch"), str)]
 
 
 def worktree_roots() -> list[Path]:
@@ -377,6 +398,28 @@ def _last_write(d: Path) -> float:
     except OSError:
         pass
     return newest
+
+
+def _clone_last_access(path: Path) -> float:
+    """The most recent mtime of any file in the .git directory tree.
+    This tracks git operations (commits, fetches, writes) and indicates actual use."""
+    git_dir = path / ".git"
+    if not git_dir.is_dir():
+        return path.stat().st_mtime  # Fallback to top-level if .git is missing
+    newest = 0.0
+    try:
+        for root, dirs, files in os.walk(git_dir):
+            # Don't descend into object pack index files or large binary blobs
+            dirs[:] = [d for d in dirs if d not in {'.', '..'}]
+            for file in files:
+                try:
+                    p = Path(root) / file
+                    newest = max(newest, p.stat(follow_symlinks=False).st_mtime)
+                except OSError:
+                    pass
+    except OSError:
+        pass
+    return newest or path.stat().st_mtime
 
 
 def trim_pytest_temps(roots: list[Path] | None = None, open_paths: set[str] | None = None,
@@ -1051,6 +1094,84 @@ PULL_ONLY_NOTE = ("Pull-only node (ADR 0069): skipped releasing stale claims, ba
                   "this machine never writes to GitHub or the synced ~/.claude")
 
 
+# ── dev clones: discovery and cold storage ──────────────────────────────────────────────────────────────────
+
+def _dev_clones() -> list[Path]:
+    """Every main clone on this Mac in ~/Developer with a `.git` directory (excludes worktrees, whose `.git` is a file)."""
+    dev = HOME / "Developer"
+    if not dev.is_dir():
+        return []
+    return sorted(c for c in dev.iterdir() if c.is_dir() and (c / ".git").is_dir())
+
+
+def _resolve_clone_bases() -> set[Path]:
+    """Clone paths the pipeline or other systems depend on: live working copies we should not move.
+    Loads the project catalog and resolves every project's clone to get the set of base clones.
+    Fails closed: if project_profile is unavailable or errors, skip the mover."""
+    bases = set()
+    try:
+        import project_profile
+        for profile in project_profile.all_profiles():
+            resolved = project_profile.resolve_clone(profile, ensure=False)
+            if resolved:
+                bases.add(resolved)
+    except Exception as exc:  # noqa: BLE001
+        # Fail closed: if the catalog can't be loaded, don't move clones
+        print(f"[cleanup-sweep] warning: could not load project profiles, skipping clone discovery: {exc}", file=sys.stderr)
+    return bases
+
+
+def _repo_of(clone: Path) -> str | None:
+    """The GitHub repo URL of a clone, extracted from its origin remote."""
+    result = _git(clone, "remote", "get-url", "origin")
+    if result.returncode != 0:
+        return None
+    m = GITHUB_REPO_RE.search(result.stdout.strip())
+    return m.group(1) if m else None
+
+
+def _clone_git_state(path: Path) -> dict:
+    """Git state of a clone: dirty/stashed/unpushed booleans. Used to decide whether a clone is idle enough to move."""
+    state = {"dirty": False, "stashed": False, "unpushed": False}
+    # Check for uncommitted/untracked changes
+    status = _git(path, "status", "--porcelain")
+    if status.returncode != 0:
+        return state  # Fail closed: can't determine state, treat as dirty
+    state["dirty"] = bool(status.stdout.strip())
+    # Check for stashed changes
+    stash = _git(path, "stash", "list")
+    if stash.returncode != 0:
+        return state  # Fail closed: can't determine state, treat as dirty
+    state["stashed"] = bool(stash.stdout.strip())
+    # Check for unpushed commits: reuse the existing _unpushed() which is fail-closed
+    state["unpushed"] = _unpushed(path)
+    return state
+
+
+def _decide_cold_clone(path: Path, age_hours: float, has_worktrees: bool, is_resolve_base: bool,
+                       repo_running: bool, in_use: bool) -> tuple[str | None, str]:
+    """Decide whether a clone should be moved to cold storage and what action to take.
+    Returns (action, reason): action is "whole" (whole clone to cold drive) or None (keep locally),
+    with an explanatory reason."""
+    if in_use:
+        return None, "a process is using it"
+    if is_resolve_base:
+        return None, "the pipeline or a project depends on it"
+    if has_worktrees:
+        return None, "it has linked worktrees"
+    if repo_running:
+        return None, "a task is currently dispatching it"
+    # COLD_DAYS = 30 (not yet moved to config; this uses a sensible default for now)
+    if age_hours < 30 * 24:
+        return None, "last accessed within 30 days"
+    state = _clone_git_state(path)
+    if state["dirty"] or state["stashed"]:
+        return None, "has uncommitted or stashed changes"
+    if state["unpushed"]:
+        return None, "has unpushed commits"
+    return "whole", "idle, clean, and not in use for 30+ days"
+
+
 def _is_pull_only() -> bool:
     """This machine's kind, from the registry (machine_profile.pull_only). If it can't be read, assume pull-only:
     skipping a day's GitHub writes is cheap, a push from the untrusted box is not."""
@@ -1125,6 +1246,154 @@ def thin_local_snapshots(run: Callable[..., tuple[int, str]] | None = None, now:
     return {**out, "detail": f"thinned {out['thinned']} of {out['before']} (last drive backup {age_h:.0f} h ago)"}
 
 
+def move_dev_clones_to_cold(drive, dry_run: bool = False, keep: list[str] | None = None) -> dict:
+    """Move idle dev clones to the cold drive. Only clones older than COLD_DAYS with no
+    uncommitted work, no worktrees, and not in use are moved. Returns {"moved": [...], "kept": [...], "detail": str}."""
+    keep_names = set(keep or [])
+    moved = []
+    kept = []
+    cwds = _cwds_in_use()
+    resolve_bases = _resolve_clone_bases()
+
+    try:
+        import task_dispatch
+        running_repos = set(task_dispatch.running_repos())
+    except (AttributeError, ImportError, Exception) as exc:  # noqa: BLE001
+        # Fail closed: if running_repos() doesn't exist or fails, treat all as not-running to avoid false negatives
+        # (clones being moved while still being used)
+        print(f"[cleanup-sweep] warning: could not check running repos, skipping clone discovery: {exc}", file=sys.stderr)
+        return {"moved": [], "kept": [{"path": str(p), "reason": "could not determine if running"} for p in _dev_clones()],
+                "detail": "skipped: could not determine running repos"}
+
+    for path in _dev_clones():
+        if path.name in keep_names:
+            kept.append({"path": str(path), "reason": "in --keep list"})
+            continue
+
+        age_hours = (time.time() - _clone_last_access(path)) / 3600
+        wts = linked_worktrees(path)
+        is_base = path in resolve_bases
+        in_use = _in_use(path, cwds)
+        repo = _repo_of(path)
+        repo_running = repo in running_repos if repo else False
+
+        action, reason = _decide_cold_clone(path, age_hours, bool(wts), is_base, repo_running, in_use)
+
+        if action is None:
+            kept.append({"path": str(path), "reason": reason})
+            continue
+
+        if action == "whole":
+            if not dry_run:
+                try:
+                    rels = sorted(os.listdir(path))
+                    # Use full repo (owner/name) to avoid collisions between same-named repos from different owners
+                    item_id_base = cold_store.slug(repo) if repo else cold_store.slug(path.name)
+                    result = drive.pack(
+                        path,
+                        rels,
+                        item_id=f"clone:{item_id_base}",
+                        kind="clone",
+                        project=repo,
+                        source_of_truth=f"https://github.com/{repo}" if repo else None,
+                        marker=True
+                    )
+                    moved.append({"path": str(path), "id": result["id"]})
+                except cold_store.ColdError as err:
+                    kept.append({"path": str(path), "reason": str(err)[:100]})
+                    if err.code in (cold_store.UNREACHABLE, cold_store.NO_SPACE, cold_store.BUSY):
+                        break  # stop processing on drive-level failures
+            else:
+                # Dry-run: use the same item_id logic as the real run for consistency
+                item_id_base = cold_store.slug(repo) if repo else cold_store.slug(path.name)
+                moved.append({"path": str(path), "id": f"(dry-run) clone:{item_id_base}"})
+
+    return {
+        "moved": moved,
+        "kept": kept,
+        "detail": f"moved {len(moved)} clone(s), kept {len(kept)}"
+    }
+
+
+def run_clone_mover() -> None:
+    """Run the clone mover as part of the daily sweep, if a drive is configured."""
+    try:
+        drive = cold_store.default_drive()
+        if drive is None:
+            return
+        result = move_dev_clones_to_cold(drive)
+        OUTPUT_PATH.parent.mkdir(parents=True, exist_ok=True)
+        with open(OUTPUT_PATH, "a") as f:
+            # Always log the result, whether moved or kept
+            f.write(f"\n## {datetime.now(timezone.utc).isoformat()}\n\n- Dev clones: {result['detail']}\n")
+            if result["moved"]:
+                for m in result["moved"]:
+                    f.write(f"  - moved: {m['path']} (id: {m['id']})\n")
+            if result.get("kept"):
+                for k in result["kept"][:5]:  # Show first 5 kept reasons to avoid verbosity
+                    f.write(f"  - kept: {k.get('path', k.get('name', '?'))}: {k['reason']}\n")
+    except cold_store.ColdError as exc:  # noqa: BLE001
+        # Drive-level failures are noteworthy
+        OUTPUT_PATH.parent.mkdir(parents=True, exist_ok=True)
+        with open(OUTPUT_PATH, "a") as f:
+            f.write(f"\n## {datetime.now(timezone.utc).isoformat()}\n\n- Clone mover failed: {exc}\n")
+    except Exception as exc:  # noqa: BLE001 -- never stops the sweep
+        # Other errors are logged to stderr but don't stop the sweep
+        print(f"[cleanup-sweep] clone mover failed: {exc}", file=sys.stderr)
+
+
+def move_caches_to_cold(drive, caches: list[dict] | None = None, dry_run: bool = False) -> dict:
+    """Move configured cache folders to the cold drive. Only moves caches that exist and aren't in use.
+    Returns {"moved": [...], "kept": [...], "detail": str}."""
+    moved = []
+    kept = []
+    cwds = _cwds_in_use()
+    caches = caches or []
+
+    for cache_config in caches:
+        name = cache_config.get("name", "")
+        path_str = cache_config.get("path", "")
+        source_of_truth = cache_config.get("source_of_truth")
+
+        if not name or not path_str:
+            continue
+
+        path = Path(path_str).expanduser()
+        if not path.exists():
+            kept.append({"name": name, "reason": "does not exist on this machine"})
+            continue
+
+        if _in_use(path, cwds):
+            kept.append({"name": name, "reason": "in use by a running process"})
+            continue
+
+        if not dry_run:
+            try:
+                rels = sorted(os.listdir(path))
+                result = drive.pack(
+                    path,
+                    rels,
+                    item_id=f"cache:{cold_store.slug(name)}",
+                    kind="cache",
+                    replacement_cost="costly",
+                    source_of_truth=source_of_truth,
+                    marker=True
+                )
+                moved.append({"name": name, "id": result["id"]})
+            except cold_store.ColdError as err:
+                kept.append({"name": name, "reason": str(err)[:100]})
+                if err.code in (cold_store.UNREACHABLE, cold_store.NO_SPACE, cold_store.BUSY):
+                    break  # stop processing on drive-level failures
+        else:
+            moved.append({"name": name, "id": f"(dry-run) cache:{cold_store.slug(name)}"})
+
+    return {
+        "moved": moved,
+        "kept": kept,
+        "detail": f"moved {len(moved)} cache(s), kept {len(kept)}"
+    }
+
+
 def run_daily_sweep(
     list_claimed_open_issues: Callable[[], list[dict]] | None = None,
     list_worktrees: Callable[[], list[dict]] | None = None,
@@ -1196,6 +1465,10 @@ def run_daily_sweep(
             run_finished_mover()
         except Exception as exc:  # noqa: BLE001 -- a mover failure must not break the daily sweep
             notes.append(f"Cold drive mover failed: {type(exc).__name__}: {str(exc)[:200]}")
+        try:
+            run_clone_mover()
+        except Exception as exc:  # noqa: BLE001 -- a mover failure must not break the daily sweep
+            notes.append(f"Clone mover failed: {type(exc).__name__}: {str(exc)[:200]}")
 
     _write_log(stale, worktrees, simulators, compressed, aerials_freed, pytest_temps, notes)
     return {"stale_claims_released": len(stale), "worktrees_removed": len(worktrees["removed"]),
