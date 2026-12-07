@@ -1,5 +1,7 @@
 # Changelog
 
+- Main is red at 4fda164: fix forward ([#1626](https://github.com/G-Eskayo/marvin/pull/1626))
+
 - Exam mode: one command quiets a Mac for a proctored test (Tailscale off, MARVIN paused) and puts it back ([#1621](https://github.com/G-Eskayo/marvin/pull/1621))
 
 - Improvement sweep: stop re-queuing the same findings (line-number drift) ([#1566](https://github.com/G-Eskayo/marvin/pull/1566))
