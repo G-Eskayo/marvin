@@ -1,5 +1,7 @@
 # Changelog
 
+- Exam mode: one command quiets a Mac for a proctored test (Tailscale off, MARVIN paused) and puts it back ([#1621](https://github.com/G-Eskayo/marvin/pull/1621))
+
 - Improvement sweep: stop re-queuing the same findings (line-number drift) ([#1566](https://github.com/G-Eskayo/marvin/pull/1566))
 
 - Merge gate: a ticket's title and labels alone must not hold every merge ([#1567](https://github.com/G-Eskayo/marvin/pull/1567))
