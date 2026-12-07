@@ -166,9 +166,17 @@ function describeState(pr, { status = 'idle', errorMessage = null, progress = fa
   if (ci.state === 'pending') {
     // Gil, 2026-10-21: with each check known, the progress view (N of M done, what's running, last checked) replaces
     // the sentence. Without the rows (older data), the sentence stays.
-    return base('waiting-checks', 'wait', 'Waiting for GitHub checks',
-      hasRuns ? null : `${ci.pending.join(', ')} still running. Approve becomes available when they finish.`, 'disabled', 'enabled',
-      { checkProgress: hasRuns })
+    // marvin#1117: prefer "not started" messaging when pending is empty but notStarted isn't.
+    if (hasRuns) {
+      return base('waiting-checks', 'wait', 'Waiting for GitHub checks', null, 'disabled', 'enabled', { checkProgress: true })
+    }
+    if (ci.pending.length) {
+      return base('waiting-checks', 'wait', 'Waiting for GitHub checks', `${ci.pending.join(', ')} still running.`, 'disabled', 'enabled')
+    }
+    if (ci.notStarted?.length) {
+      return base('waiting-checks', 'wait', 'Waiting for GitHub checks', `${ci.notStarted.join(', ')} didn't start (no runner available).`, 'disabled', 'enabled')
+    }
+    return base('waiting-checks', 'wait', 'Waiting for GitHub checks', 'Unknown checks still running.', 'disabled', 'enabled')
   }
 
   if (status === 'error' && /^GITHUB_OUTAGE\b/.test(errorMessage || '')) {

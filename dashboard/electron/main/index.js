@@ -13,6 +13,7 @@ import { createGithubState, repoOfSource, gateCooldownUntil } from './github_sta
 import { startCheckWatch, createCheckProbe, createTreeProbe, startChangeWatch, createGithubProbe } from '../../webhook-server/gh_watch.js'
 import { createStackRetarget } from './stack_retarget.js'
 import { prsForOrderCheck, listPipelinePrs, denyMr, fetchTicketContext, sentBackKeys, clearSentBackLabel } from './mr_review.js'
+import { markNeverStarted, gateCheckNames } from '../../webhook-server/ci_status.js'
 import { approveMrStream } from './approve_stream.js'
 import { readSeenNumbers, markSeen, computeReviewStatus } from './mr_seen.js'
 import { readDispatchStatus } from './dispatch_status.js'
@@ -1053,7 +1054,7 @@ function registerMrReviewHandlers() {
     if (!repo) throw new Error('not a PR url')
     const stdout = await ghOut(['pr', 'view', url, '--json', 'number,title,url,body,files,baseRefName,headRefName,headRefOid,mergeable,statusCheckRollup,state,mergedAt'])
     const raw = { ...JSON.parse(stdout), repo }
-    const [pr] = await listPipelinePrs(async () => [raw], { canMerge: () => false, uiPathsFor: (r) => readUiPaths(r) })
+    const [pr] = await listPipelinePrs(async () => [raw], { canMerge: () => false, uiPathsFor: (r) => readUiPaths(r), neverStartedChecks })
     return { ...pr, readOnly: true, state: raw.state, mergedAt: raw.mergedAt || null }
   })
 
@@ -1092,6 +1093,9 @@ function registerMrReviewHandlers() {
   }
   // A repo's open tickets from the boards already in memory (main-red, incident, sent back): no extra GitHub read.
   const boardIssuesFor = (repo) => (remembered('board').find((b) => b.repo === repo)?.value?.issues || []).filter((i) => i && i.state === 'OPEN')
+  // marvin#1117: detect and re-run CANCELLED checks that never started (no runners available)
+  const attemptedReruns = new Set()
+  const neverStartedChecks = async (rollup) => markNeverStarted(rollup, execFileAsync, { ignore: gateCheckNames(), attempted: attemptedReruns })
   // Safety net for stacked PRs whose parent merged without the post-merge move (stack_retarget.js). Reads the PR list
   // already in memory; asks GitHub only about an orphaned PR, at most every 5 minutes each.
   const stackRetarget = createStackRetarget({
@@ -1129,12 +1133,13 @@ function registerMrReviewHandlers() {
       autoMergeShadow: getAutoMergeShadow,
       uiPathsFor: (repo) => readUiPaths(repo),
       mergeQueue: getMergeQueue,
-      issuesFor: boardIssuesFor
+      issuesFor: boardIssuesFor,
+      neverStartedChecks
     })
     return cards.find((p) => p.url === url) || null
   }
   const mrList = coalesce(
-    () => listPipelinePrs(fixturePrs || (() => listOpenPrs({ background: true })), { canMerge: (repo) => canMergeHere(pullOnly, canMergeFromDashboard(repo, readMergeableRepos())), sentBackTickets, reworkStatus: reworkFromMemory, rebaseStatus: getRebaseStatus, closedTickets, autoMergeShadow: getAutoMergeShadow, uiPathsFor: (repo) => readUiPaths(repo), mergeQueue: getMergeQueue, issuesFor: boardIssuesFor })
+    () => listPipelinePrs(fixturePrs || (() => listOpenPrs({ background: true })), { canMerge: (repo) => canMergeHere(pullOnly, canMergeFromDashboard(repo, readMergeableRepos())), sentBackTickets, reworkStatus: reworkFromMemory, rebaseStatus: getRebaseStatus, closedTickets, autoMergeShadow: getAutoMergeShadow, uiPathsFor: (repo) => readUiPaths(repo), mergeQueue: getMergeQueue, issuesFor: boardIssuesFor, neverStartedChecks })
       .then((prs) => withReadOnlyReason(prs, pullOnly)),
     () => `${githubState.localSeq()}:${githubState._genOf(null)}`
   )

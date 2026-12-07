@@ -1,8 +1,8 @@
 import { describe, it, expect, vi } from 'vitest'
-import { ciState, assertChecksGreen } from '../webhook-server/ci_status.js'
+import { ciState, assertChecksGreen, jobIdFromDetailsUrl, fetchJobSteps, markNeverStarted } from '../webhook-server/ci_status.js'
 import { MergeFailure } from '../webhook-server/failure.js'
 
-const run = (name, status, conclusion) => ({ __typename: 'CheckRun', name, status, conclusion })
+const run = (name, status, conclusion, detailsUrl = null) => ({ __typename: 'CheckRun', name, status, conclusion, detailsUrl })
 const ctx = (name, state) => ({ __typename: 'StatusContext', context: name, state })
 
 describe('ciState: what GitHub says about a PR\'s checks', () => {
@@ -145,5 +145,125 @@ describe('requiredCheckNames (marvin#1094): every name branch protection require
     expect(requiredCheckNames(d)).toEqual(['Rules', 'Secret scan'])
     expect(gateCheckNames(d)).toEqual(['Rules'])
     expect(requiredCheckNames(join(d, 'missing'))).toEqual([])
+  })
+})
+
+describe('jobIdFromDetailsUrl: parse GitHub Actions URLs for repo and job ID', () => {
+  it('extracts repo and job ID from a valid GitHub Actions URL', () => {
+    expect(jobIdFromDetailsUrl('https://github.com/G-Eskayo/marvin/actions/runs/12345/job/67890')).toEqual({ repo: 'G-Eskayo/marvin', id: '67890' })
+    expect(jobIdFromDetailsUrl('https://github.com/owner/repo/actions/runs/999/job/111')).toEqual({ repo: 'owner/repo', id: '111' })
+  })
+  it('returns null for non-GitHub URLs', () => {
+    expect(jobIdFromDetailsUrl('https://example.com/actions/runs/123/job/456')).toBe(null)
+  })
+  it('returns null for GitHub URLs without the job path pattern', () => {
+    expect(jobIdFromDetailsUrl('https://github.com/G-Eskayo/marvin/actions/runs/12345')).toBe(null)
+    expect(jobIdFromDetailsUrl('https://github.com/G-Eskayo/marvin')).toBe(null)
+  })
+  it('returns null for malformed URLs', () => {
+    expect(jobIdFromDetailsUrl('not a url')).toBe(null)
+    expect(jobIdFromDetailsUrl('')).toBe(null)
+    expect(jobIdFromDetailsUrl(null)).toBe(null)
+  })
+  it('requires numeric run and job IDs', () => {
+    expect(jobIdFromDetailsUrl('https://github.com/G-Eskayo/marvin/actions/runs/abc/job/def')).toBe(null)
+    expect(jobIdFromDetailsUrl('https://github.com/G-Eskayo/marvin/actions/runs/12345/job/xyz')).toBe(null)
+  })
+})
+
+describe('fetchJobSteps: fetch job steps via gh API', () => {
+  it('calls gh api with correct repo and job ID', async () => {
+    const calls = []
+    const exec = vi.fn(async (cmd, args) => {
+      calls.push({ cmd, args })
+      return { stdout: JSON.stringify({ steps: [{ name: 'Setup', status: 'completed' }] }) }
+    })
+    const steps = await fetchJobSteps('G-Eskayo/marvin', '67890', exec)
+    expect(steps).toEqual([{ name: 'Setup', status: 'completed' }])
+    expect(exec).toHaveBeenCalledWith('gh', ['api', 'repos/G-Eskayo/marvin/actions/jobs/67890'])
+  })
+  it('throws when gh api fails', async () => {
+    const exec = vi.fn(async () => { throw new Error('gh failed') })
+    await expect(fetchJobSteps('G-Eskayo/marvin', '67890', exec)).rejects.toThrow('gh failed')
+  })
+  it('throws when response is not valid JSON', async () => {
+    const exec = vi.fn(async () => ({ stdout: 'not json' }))
+    await expect(fetchJobSteps('G-Eskayo/marvin', '67890', exec)).rejects.toThrow()
+  })
+})
+
+describe('markNeverStarted: detect and re-run CANCELLED checks that never started', () => {
+  it('detects a CANCELLED check with 0 steps as never started', async () => {
+    const exec = vi.fn(async (cmd, args) => {
+      if (args[0] === 'api') return { stdout: JSON.stringify({ steps: [] }) }
+      return {}
+    })
+    const rollup = [run('build', 'COMPLETED', 'CANCELLED', 'https://github.com/G-Eskayo/marvin/actions/runs/123/job/456')]
+    const result = await markNeverStarted(rollup, exec)
+    expect(result[0].neverStarted).toBe(true)
+  })
+  it('leaves CANCELLED checks with steps as not marked', async () => {
+    const exec = vi.fn(async (cmd, args) => {
+      if (args[0] === 'api') return { stdout: JSON.stringify({ steps: [{ name: 'Setup' }] }) }
+      return {}
+    })
+    const rollup = [run('build', 'COMPLETED', 'CANCELLED', 'https://github.com/G-Eskayo/marvin/actions/runs/123/job/456')]
+    const result = await markNeverStarted(rollup, exec)
+    expect(result[0].neverStarted).toBeUndefined()
+  })
+  it('ignores checks in the ignore list', async () => {
+    const exec = vi.fn()
+    const rollup = [run('python-tests', 'COMPLETED', 'CANCELLED', 'https://github.com/G-Eskayo/marvin/actions/runs/123/job/456')]
+    const result = await markNeverStarted(rollup, exec, { ignore: ['python-tests'] })
+    expect(result[0].neverStarted).toBeUndefined()
+    expect(exec).not.toHaveBeenCalled()
+  })
+  it('attempts re-run when neverStarted is true and not in attempted', async () => {
+    const exec = vi.fn(async (cmd, args) => {
+      if (args[0] === 'api' && args[1]?.includes('jobs/456')) return { stdout: JSON.stringify({ steps: [] }) }
+      return {}
+    })
+    const rollup = [run('build', 'COMPLETED', 'CANCELLED', 'https://github.com/G-Eskayo/marvin/actions/runs/123/job/456')]
+    const attempted = new Set()
+    await markNeverStarted(rollup, exec, { attempted })
+    expect(attempted.size).toBe(1)
+  })
+  it('falls back gracefully on fetch failure', async () => {
+    const exec = vi.fn(async (cmd, args) => {
+      if (args[0] === 'api') throw new Error('failed')
+      return {}
+    })
+    const rollup = [run('build', 'COMPLETED', 'CANCELLED', 'https://github.com/G-Eskayo/marvin/actions/runs/123/job/456')]
+    const result = await markNeverStarted(rollup, exec)
+    expect(result[0]).toEqual(rollup[0])
+  })
+  it('preserves non-CANCELLED checks unchanged', async () => {
+    const exec = vi.fn()
+    const rollup = [
+      run('build', 'COMPLETED', 'SUCCESS'),
+      run('tests', 'IN_PROGRESS', null),
+      run('lint', 'COMPLETED', 'FAILURE')
+    ]
+    const result = await markNeverStarted(rollup, exec)
+    expect(result).toEqual(rollup)
+  })
+})
+
+describe('ciState with notStarted checks (marvin#1117)', () => {
+  it('separates CANCELLED+neverStarted into notStarted array', () => {
+    const r = { ...run('build', 'COMPLETED', 'CANCELLED'), neverStarted: true }
+    const result = ciState([r, run('ok', 'COMPLETED', 'SUCCESS')])
+    expect(result).toMatchObject({ state: 'pending', pending: [], notStarted: ['build'] })
+  })
+  it('state is pending when notStarted is not empty', () => {
+    expect(ciState([{ ...run('build', 'COMPLETED', 'CANCELLED'), neverStarted: true }]).state).toBe('pending')
+  })
+  it('neverStarted is ignored if present but false', () => {
+    const result = ciState([{ ...run('build', 'COMPLETED', 'CANCELLED'), neverStarted: false }])
+    expect(result.state).toBe('failing')
+    expect(result.notStarted).toBeUndefined()
+  })
+  it('regular failures are not affected', () => {
+    expect(ciState([run('build', 'COMPLETED', 'FAILURE')]).state).toBe('failing')
   })
 })

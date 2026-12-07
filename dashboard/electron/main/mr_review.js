@@ -1,6 +1,6 @@
 import { MARVIN_REPO, prKey, canMergeFromDashboard, repoFromPrUrl } from './mr_repos.js'
 import { waitingOn, baseProblem } from './pr_order.js'
-import { ciState, checkRuns } from '../../webhook-server/ci_status.js'
+import { ciState, checkRuns, markNeverStarted } from '../../webhook-server/ci_status.js'
 import { uiFiles, hasImage, unpinnedImages } from '../../webhook-server/ui_evidence.js'
 import { parsePrImages } from './pr_images.js'
 import { detectMockups } from './mockups.js'
@@ -320,7 +320,7 @@ export function queueLines(prs, { queue = null, issuesFor = () => [], sentBackKe
   return out
 }
 
-export async function listPipelinePrs(listOpenPrs, { canMerge = canMergeFromDashboard, sentBackTickets = null, reworkStatus = null, rebaseStatus = null, closedTickets = null, autoMergeShadow = null, uiPathsFor = () => [], mergeQueue = null, issuesFor = null } = {}) {
+export async function listPipelinePrs(listOpenPrs, { canMerge = canMergeFromDashboard, sentBackTickets = null, reworkStatus = null, rebaseStatus = null, closedTickets = null, autoMergeShadow = null, uiPathsFor = () => [], mergeQueue = null, issuesFor = null, neverStartedChecks = null } = {}) {
   const prs = await listOpenPrs()
   // The webhook's post-merge rebase results, by PR url (#225). Best effort: without them a card just doesn't say.
   let rebased = {}
@@ -379,10 +379,18 @@ export async function listPipelinePrs(listOpenPrs, { canMerge = canMergeFromDash
     try { queue = await mergeQueue() } catch { queue = null }
     try { lines = queueLines(prs, { queue, issuesFor: issuesFor || (() => []), sentBackKeys, rebased }) } catch { lines = {} }
   }
-  return prs.map((pr) => {
+  return Promise.all(prs.map(async (pr) => {
     const ticketRef = parseTicketRef(pr.body || '', pr.repo || MARVIN_REPO)
     const hasSchema = hasEvidenceSchema(pr.body)
     const evidence = hasSchema ? parseEvidence(pr.body) : null
+    let rollup = pr.statusCheckRollup
+    if (neverStartedChecks) {
+      try {
+        rollup = await neverStartedChecks(rollup)
+      } catch {
+        // best-effort: on failure, use rollup as-is
+      }
+    }
     return {
       number: pr.number,
       title: pr.title,
@@ -401,7 +409,7 @@ export async function listPipelinePrs(listOpenPrs, { canMerge = canMergeFromDash
       autoMerge: shadow[pr.url]?.current || null,
       // Each check's own state and times, and when GitHub was last asked (the check watch's probe, else the list read):
       // MR Review's progress bar, drill-down and "Last checked" (marvin#555).
-      checks: { ...ciState(pr.statusCheckRollup), runs: checkRuns(pr.statusCheckRollup), checkedAt: pr.checkedAt ?? pr.listedAt ?? null },
+      checks: { ...ciState(rollup), runs: checkRuns(rollup), checkedAt: pr.checkedAt ?? pr.listedAt ?? null },
       needsImages: needsImages(pr, uiPathsFor),
       // Choices the PR asks the owner to make (its Decisions section), and whether it asks in prose with nowhere to
       // answer (2026-10-09): either one holds Approve until it is answered or restated.
@@ -434,7 +442,7 @@ export async function listPipelinePrs(listOpenPrs, { canMerge = canMergeFromDash
       // truncates its own display slice for the compact list card.
       rawBody: hasSchema ? null : pr.body || ''
     }
-  })
+  }))
 }
 
 // Turns the webhook's structured failure body into a message that says what broke, where,

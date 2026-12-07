@@ -1,0 +1,49 @@
+## North-star fit
+
+**Reuses:** `ci_status.js`'s existing `ciState()`/`checkRuns()` pure-classification pair (marvin#1099/#555) and the "best-effort optional dependency" idiom already used throughout `electron/main/mr_review.js::listPipelinePrs` (`sentBackTickets`, `closedTickets`, `autoMergeShadow`, `reworkStatus`, `mergeQueue` — each an injectable async read that degrades to "leave it as it looked before" on failure). The new code is one more entry in that same pattern, not a new mechanism. It also reuses the already-existing `ignore`/`gateCheckNames()` split (marvin#1099): checks the local merge gate reruns itself are already fully defused for marvin's own repo by #1117 (moved `python-tests` to `ubuntu-latest`, closed 2026-11-04) — confirmed in `.github/workflows/ci.yml`'s own comment and `.github/required-checks.json`. **Simplest sufficient approach:** classification stays a pure, synchronous function (`ciState`/`checkRow` read one new boolean field already present on the rollup entry); only the one place that must talk to GitHub (confirming "no steps ran" via the REST Jobs API, and firing the one rerun) is async, isolated in a single new function, matching `assertChecksGreen`'s existing `(prUrl, exec, …)` shape. **Resources:** the extra `gh api` read fires only when a check's conclusion is already `CANCELLED` — a rare event (3 times in the ticket's own history) — never on every poll of every check; the rerun itself is capped at one per job (an in-memory `attempted` Set), so a repeated no-runner cancellation never loops. **Capability:** this removes a ~20 min dead wait where nothing MARVIN or Gil does moves the PR forward, and stops a GitHub capacity hiccup from being misread as "your code is broken" — strictly more capable, nothing is being done *for* Gil that he'd learn from doing himself.
+
+No owner Decision is needed: the two things that looked like open design choices resolved from the codebase itself — (a) *where does the fix run* is already settled by marvin#555's precedent: `mr_repos.js`/`mr_review.js`'s existing GitHub-poll loop in `electron/main` is explicitly built to keep check state fresh in the background already (`"Last checked 20 s ago"`), the same loop this reuses; (b) *what happens on a second no-runner cancellation* is already answered by the ticket's own words, "one rerun, then say so" — cap at one, keep reporting "not started" (never silently re-promote it to "failed").
+
+## Tests first
+
+In `dashboard/test/ci_status.test.js` (new `describe('markNeverStarted')` + extending existing `ciState`/`checkRow` cases):
+1. A `CANCELLED` run whose job has a non-empty `steps` list (real cancel) → `neverStarted: false`; `ciState` still buckets it `failing`; `checkRow` still returns `status: 'failed'` — **unchanged from today, the ticket's explicit "must still read as cancelled" case.**
+2. A `CANCELLED` run whose job has `steps: []` → `neverStarted: true`; `ciState` buckets it into a new `notStarted` array, **not** `failing`; overall `state` is `'pending'`, not `'failing'`.
+3. **Five PRs pushed at once:** five independent rollups, each with one never-started job (five distinct job ids) → each reruns exactly once; the `attempted` tracking is keyed by `(repo, jobId)`, never by PR, so none interfere with another.
+4. **One job hit twice** (same job id seen on two consecutive polls, still cancelled/no-steps both times, e.g. the rerun hasn't posted a new status yet) → only **one** `gh api .../rerun` POST fires across both calls when the same `attempted` Set is reused.
+5. **Concurrent calls sharing one `attempted` Set** for the same job id → still only one rerun (synchronous check-then-add before the first await).
+6. `detailsUrl` missing, or not matching `github.com/<owner>/<repo>/actions/runs/<digits>/job/<digits>` (malformed, wrong host, non-numeric ids, an injection-shaped string) → never passed to `gh api`; treated as "can't tell", falls through to today's `failing` classification (fail safe, never silently reclassified as safe-to-ignore).
+7. The Jobs-API read throws (network error, 404 — job purged, rate-limited) → same fail-safe fallback as #6, no crash, no rerun attempted.
+8. The Jobs-API read returns malformed JSON / `steps` not an array → same fail-safe fallback.
+9. The rerun POST itself fails (403 — token lacks `actions:write`; or GitHub refuses because the run is >30 days old) → caught, best-effort; the check is still correctly classified `notStarted: true` for display even though the retry didn't actually fire.
+10. A check in the gate's own `ignore` list (e.g. marvin's `Python tests`) that comes back `CANCELLED` → never even queried for steps, never rerun — the gate already reruns it locally, so this would be wasted API calls (keeps today's `ciState([...], {ignore: GATE})` → `state: 'none'` behavior exactly as tested today).
+11. `rollup` is `null`/`undefined`/not an array / contains `null`/non-object entries → `markNeverStarted` returns `[]`/passes through safely, same contract `checkRuns`/`ciState` already hold for bad input.
+
+In `dashboard/test/pr_state.test.js`:
+12. `pr.checks = { state: 'pending', failing: [], pending: [], notStarted: ['App builds (iOS)'] }` → `describePrState` headline is **not** "GitHub checks failed"; it reads as waiting, and `detail` (when there are no `runs` rows) says something to the effect of "GitHub didn't start App builds (iOS) (no runner)" rather than "… still running" (since it never ran).
+13. A PR with both a genuinely `pending` (still running) check and a `notStarted` one → still one combined "Waiting for GitHub checks" card, not two competing headlines (same single-headline rule the file's header comment already enforces).
+
+In `dashboard/test/check_runs.test.js`:
+14. `checkRow()` for `{conclusion: 'CANCELLED', neverStarted: true}` → `status: 'not-started'`, `done: false` (it's being retried, not finished).
+15. `checkRow()` for `{conclusion: 'CANCELLED', neverStarted: false}` / `neverStarted` absent → unchanged, `status: 'failed'`, `done: true` (today's existing tested case must keep passing untouched).
+
+In `dashboard/test/check_progress_view.test.jsx`:
+16. A row with `status: 'not-started'` renders its own icon/tone (not `✗`/red) and a `title` tooltip carrying the no-runner explanation.
+
+## Decisions
+
+None needed — see North-star fit above for why both apparent open questions already resolve from existing code and the ticket's own wording.
+
+## Task List
+
+1. `dashboard/webhook-server/ci_status.js`: add `jobIdFromDetailsUrl(url)` — strict regex match on `github.com/<owner>/<repo>/actions/runs/<digits>/job/<digits>`, returns `{repo, id}` or `null` (never a loose parse).
+2. `ci_status.js`: add `fetchJobSteps(repo, jobId, exec)` — `gh api repos/${repo}/actions/jobs/${jobId}` via the injected `exec`, returns `.steps` or throws.
+3. `ci_status.js`: add `markNeverStarted(rollup, exec, { ignore, rerun = true, attempted } = {})` — for each `CANCELLED` `CheckRun` not in `ignore`: resolve job id, fetch steps, set `neverStarted = steps.length === 0`; if true and not already in `attempted`, POST `gh api repos/${repo}/actions/jobs/${jobId}/rerun -X POST` (best-effort) and record it in `attempted`. Returns a new rollup array (original entries untouched except the added field); every failure path falls back to leaving the entry exactly as given (no `neverStarted` field → today's behavior).
+4. `ci_status.js`: extend `ciState()` to read `c.neverStarted` on a `CANCELLED` entry — route it to a new `notStarted` array instead of `failing`; `state` is `'pending'` when `pending.length || notStarted.length` and nothing is failing. Return shape gains `notStarted: []`.
+5. `ci_status.js`: extend `checkRow()` — `CANCELLED` + `neverStarted: true` → `{status: 'not-started', done: false, reason: "GitHub didn't start this check (no runner)"}`; everything else unchanged.
+6. `ci_status.js`: extend `assertChecksGreen()`'s `state === 'pending'` branch to mention `notStarted` names with the no-runner wording when `pending` is empty but `notStarted` isn't (mirrors the existing `CI_PENDING` refusal shape).
+7. `dashboard/src/lib/prState.js`: in the `ci.state === 'pending'` branch, when `hasRuns` is false, prefer `ci.notStarted` wording over the generic "still running" sentence when `ci.pending` is empty.
+8. `dashboard/src/components/CheckProgress.jsx`: add `'not-started'` to `ICON`/`ICON_TONE`; render `title={r.reason || r.name}` on the row so the tooltip carries the explanation; thread `reason` through `summarizeChecks()` in `dashboard/src/lib/check_progress.js` (currently drops unknown fields in its row map).
+9. `dashboard/electron/main/mr_review.js::listPipelinePrs`: add an optional injected dependency (e.g. `neverStartedChecks`, mirroring `sentBackTickets`/`closedTickets`'s shape) that calls `markNeverStarted` per PR's `statusCheckRollup` with a module-level `attempted` Set from `ci_status.js`; wire the real implementation (backed by `execFileAsync`) at the real call site in `dashboard/electron/main/index.js` (the `mrList`/`coalesce(...)` call around line 1137), passing `ignore: gateCheckNames()` so gate-covered checks are never queried or rerun. Best-effort: a failure here leaves `pr.checks` exactly as it is today.
+10. Write/extend the tests listed above (1–16) before touching the corresponding production code, per TDD.
+11. Update the PR body to cite #1117 as the existing, already-landed half of acceptance criterion 2 (cause recorded, fix in place for marvin's own CI) and describe this PR as the general cross-project fix (the remaining half, for checks like other projects' required macOS/iOS builds that can't move to `ubuntu-latest`).
