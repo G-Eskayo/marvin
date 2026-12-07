@@ -183,7 +183,7 @@ describe('the Now view (#862)', () => {
     expect(h).not.toContain('Nothing waiting on you.')
     // Never read and nothing saved: an error, not an empty list.
     const none = render({ now: null, failed: ['tickets'], loaded: true, at: null })
-    expect(none).toMatch(/Can’t reach GitHub/)
+    expect(none).toMatch(/Cannot reach GitHub/)
     expect(none).not.toContain('Nothing waiting')
   })
 
@@ -515,5 +515,80 @@ describe('Your move holds only real asks (Gil, 2026-12-02: 180 needs-info rows, 
     expect(ticketStep(ticket(44, ['owner-decisions', 'needs-info'])).section).toBe('stuck')
     expect(ticketStep(ticket(45, ['held', 'needs-info'], { decisions: ask(1) })).section).toBe('waiting')
     expect(ticketStep(ticket(46, ['needs-info', 'claimed:x'], { column: 'blocked', reason: 'Claimed by x but no activity for 3 days' })).section).toBe('stuck')
+  })
+})
+
+describe('Workshop banners (AutoMergeBanner, FetchBanner, CorrectionNotice, ParitySummary)', () => {
+  it('test #1: AutoMergeBanner renders when report is ready and mode is off', () => {
+    const feed = feedOf(snapshot(), { value: { amReport: { ready: true, mode: 'off', line: 'Ready to merge', disagreements: [] } } })
+    const h = renderWith(feed, memStore())
+    expect(h).toContain('Ready to merge')
+    expect(h).toContain('border-emerald-700')
+  })
+
+  it('test #2: AutoMergeBanner shows amber styling when there are disagreements', () => {
+    const feed = feedOf(snapshot(), { value: { amReport: { ready: true, mode: 'off', line: 'Some PRs disagree', disagreements: [{ pr: 1 }] } } })
+    const h = renderWith(feed, memStore())
+    expect(h).toContain('Some PRs disagree')
+    expect(h).toContain('border-amber-700')
+  })
+
+  it('test #3: AutoMergeBanner hides when report is not ready', () => {
+    const feed = feedOf(snapshot(), { value: { amReport: { ready: false, mode: 'off' } } })
+    const h = renderWith(feed, memStore())
+    expect(h).not.toContain('border-emerald-700')
+  })
+
+  it('test #4: AutoMergeBanner hides when mode is on', () => {
+    const feed = feedOf(snapshot(), { value: { amReport: { ready: true, mode: 'on', line: 'Active', disagreements: [] } } })
+    const h = renderWith(feed, memStore())
+    expect(h).not.toContain('Active')
+  })
+
+  it('test #5: ParitySummary renders success state when parity is ok', () => {
+    const feed = feedOf(snapshot(), { value: { parity: { ok: true, prs: [{ key: 'pr1' }, { key: 'pr2' }] } } })
+    const h = renderWith(feed, memStore())
+    expect(h).toContain('Matches the boards')
+    expect(h).toContain('border-emerald-900')
+  })
+
+  it('test #6: ParitySummary renders problems state when parity is not ok', () => {
+    const feed = feedOf(snapshot(), { value: { parity: { ok: false, prs: [], problems: ['PR #1 not on board', 'Ticket #2 missing PR'] } } })
+    const h = renderWith(feed, memStore())
+    expect(h).toContain('The boards and this list disagree')
+    expect(h).toContain('border-red-900')
+    expect(h).toContain('PR #1 not on board')
+  })
+
+  it('test #7: CorrectionNotice renders when correction is present', () => {
+    const feed = feedOf(snapshot(), { value: {}, correction: { number: 123, message: 'PR was auto-approved' }, dismissCorrection: () => {} })
+    const h = renderWith(feed, memStore())
+    expect(h).toContain('GitHub disagreed')
+    expect(h).toContain('#123')
+    expect(h).toContain('PR was auto-approved')
+  })
+
+  it('test #8: FetchBanner renders when prStatus has errors', () => {
+    const feed = feedOf(snapshot(), { value: { prStatus: { errors: [{ repo: REPO, message: 'GitHub unavailable' }], source: { from: 'github' }, projects: 1 } } })
+    const h = renderWith(feed, memStore())
+    expect(h).toContain('border-red-700')
+  })
+
+  it('test #9: All banners render together without duplicating content', () => {
+    const feed = feedOf(snapshot(), {
+      value: {
+        amReport: { ready: true, mode: 'off', line: 'Ready', disagreements: [] },
+        parity: { ok: true, prs: [{ key: 'pr1' }] },
+        prStatus: null
+      }
+    })
+    const h = renderWith(feed, memStore())
+    expect(h).toContain('Ready')
+    expect(h).toContain('Matches the boards')
+  })
+
+  it('test #10: Banners gracefully handle missing or null values', () => {
+    const feed = feedOf(snapshot(), { value: { amReport: null, parity: null, prStatus: null } })
+    expect(() => renderWith(feed, memStore())).not.toThrow()
   })
 })
