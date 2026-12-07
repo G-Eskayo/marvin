@@ -300,11 +300,32 @@ def open_session(ticket: int | None, repo: str = "G-Eskayo/marvin", proposal: st
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("command", choices=["open"])
+    parser.add_argument("command", choices=["open", "focus"])
     parser.add_argument("--ticket", type=int)
     parser.add_argument("--repo", default="G-Eskayo/marvin")
     parser.add_argument("--proposal")
+    parser.add_argument("--id", help="chat id (for focus command)")
     args = parser.parse_args(argv)
+
+    if args.command == "focus":
+        if not args.id:
+            print(json.dumps({"ok": False, "error": "focus requires --id"}))
+            return 1
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        import session_work
+        try:
+            chats_list = session_work.list_chats()
+            chat = next((c for c in chats_list if c.get("id") == args.id), None)
+            if not chat:
+                print(json.dumps({"ok": False, "error": "chat not found"}))
+                return 1
+            focus_chat(chat)
+            print(json.dumps({"ok": True}))
+            return 0
+        except Exception as exc:
+            print(json.dumps({"ok": False, "error": str(exc)}))
+            return 1
+
     try:
         directory, chat = _open(args.ticket, args.repo, args.proposal, None, None)
     except (SessionError, subprocess.TimeoutExpired) as exc:

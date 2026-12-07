@@ -158,3 +158,47 @@ describe('sending into a chat (marvin#1067)', async () => {
     expect((await send(MAIN, { id: ID, text: 'x' })).ok).toBe(false)
   })
 })
+
+describe('looking up a chat by id (marvin#1066)', async () => {
+  const { createOriginOf } = await import('../electron/main/chat_tabs.js')
+  const ID = '0123456789abcdef'
+  const mockListLocal = async () => ({
+    wezterm: true,
+    chats: [
+      { id: ID, ticket: 1066, repo: 'G-Eskayo/marvin', title: 'chat title', mac: 'macbook-pro', pane: 16 },
+      { id: 'ffffffffffffffff', ticket: 1067, repo: 'G-Eskayo/seal', title: 'other chat', mac: 'macbook-pro', pane: 17 }
+    ]
+  })
+
+  it('finds a chat by its 16-char hex id', async () => {
+    const originOf = createOriginOf({ listLocal: mockListLocal })
+    const result = await originOf(ID)
+    expect(result).toEqual({ id: ID, ticket: 1066, repo: 'G-Eskayo/marvin', title: 'chat title' })
+  })
+
+  it('returns null for a valid but non-existent id', async () => {
+    const originOf = createOriginOf({ listLocal: mockListLocal })
+    const result = await originOf('0000000000000000')
+    expect(result).toBeNull()
+  })
+
+  it('returns null for a malformed id', async () => {
+    const originOf = createOriginOf({ listLocal: mockListLocal })
+    for (const bad of ['not-hex', '0123456789abcde', '0123456789abcdef0', '', '0123456789ABCDEF', null, undefined]) {
+      const result = await originOf(bad)
+      expect(result, `id=${JSON.stringify(bad)}`).toBeNull()
+    }
+  })
+
+  it('returns null if listLocal throws', async () => {
+    const originOf = createOriginOf({ listLocal: async () => { throw new Error('socket closed') } })
+    const result = await originOf(ID)
+    expect(result).toBeNull()
+  })
+
+  it('returns null if the response is malformed', async () => {
+    const originOf = createOriginOf({ listLocal: async () => ({ wezterm: true, chats: 'not-an-array' }) })
+    const result = await originOf(ID)
+    expect(result).toBeNull()
+  })
+})

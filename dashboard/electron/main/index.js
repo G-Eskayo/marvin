@@ -175,7 +175,7 @@ import { readFileForView, fileFromBuffer } from './outbox.js'
 import { resolveLocalClone } from './docs_local.js'
 import { resolveServiceDefaults, resolveDeviceId, peerHosts, primaryDeviceId, isPrimaryHost, primaryHostTailscaleName } from './device_identity.js'
 import { createHelpersReader } from './chat_helpers.js'
-import { createChatsReader, createChatSender } from './chat_tabs.js'
+import { createChatsReader, createChatSender, createOriginOf } from './chat_tabs.js'
 import { isPullOnlyNode, createFeedSource, createRemoteFeedSource, feedOnlyGh, readNetworkRegistry, assertActsHere as assertPullOnlyActs, canMergeHere, withReadOnlyReason } from './github_feed.js'
 import { createGithubReads, readOpenPrsList, createFollowUp } from './github_reads.js'
 import { createAccounts } from './accounts.js'
@@ -1302,6 +1302,23 @@ function registerMrReviewHandlers() {
 // reached through the local refresh server's POST /show. lib/marvin_show.py is the CLI.
 function registerShowHandlers() {
   const projects = () => readCatalog({ deviceId: deviceId() })?.projects || []
+  const originOf = createOriginOf()
+  const focusChat = (id) => {
+    const marvinSessionPy = join(homedir(), '.agents/lib/marvin_session.py')
+    return new Promise((resolve, reject) => {
+      execFile(join(homedir(), '.agents/venv/bin/python'), [marvinSessionPy, 'focus', '--id', String(id)],
+        { timeout: 5000 }, (err, stdout) => {
+          if (err) return reject(err)
+          try {
+            const result = JSON.parse(String(stdout).trim().split('\n').pop())
+            if (result.ok) resolve()
+            else reject(new Error(result.error || 'Focus failed'))
+          } catch (e) {
+            reject(e)
+          }
+        })
+    })
+  }
   const showWindows = createShowWindows({
     BrowserWindow,
     session,
@@ -1337,13 +1354,16 @@ function registerShowHandlers() {
     // was moved to.
     WebContentsView,
     bounds: createBoundsStore(join(app.getPath('userData'), 'show-window-bounds.json')),
-    screenAreas: () => screen.getAllDisplays().map((d) => d.workArea)
+    screenAreas: () => screen.getAllDisplays().map((d) => d.workArea),
+    originOf,
+    focusChat
   })
   ipcMain.handle('show:current', (event) => showWindows.current(event.sender))
   ipcMain.handle('show:read', (event) => showWindows.read(event.sender))
   ipcMain.handle('show:select', (event, id) => showWindows.select(event.sender, String(id || '')))
   ipcMain.handle('show:image', (event, src) => showWindows.image(event.sender, src))
   ipcMain.handle('show:webBounds', (event, rect) => showWindows.setWebBounds(event.sender, rect))
+  ipcMain.handle('show:jumpBack', (event) => showWindows.jumpBack(event.sender))
   ipcMain.handle('show:openLink', (_event, url) => openLink(String(url || ''), { openExternal: shell.openExternal }))
   // "Open in Docs": the main window comes forward on the Docs tab at this item (an outbox file as its deliverable, a
   // clone file as its doc, anything else at its project).
