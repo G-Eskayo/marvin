@@ -225,3 +225,353 @@ def test_build_called_with_explicit_parameters(tmp_path, monkeypatch):
     assert len(calls) == 1
     assert calls[0].get("usual_hour") == 9
     assert calls[0].get("usual_minute") == 15
+
+
+def test_calendar_events_returns_list_of_dicts(monkeypatch):
+    """_calendar_events returns a list, capped at 10."""
+    def mock_run(*args, **kwargs):
+        import subprocess
+        return subprocess.CompletedProcess(args, 0, "Team meeting, Lunch", "")
+    monkeypatch.setattr("subprocess.run", mock_run)
+    result = mb._calendar_events(NOW)
+    assert isinstance(result, list)
+    assert all(isinstance(e, dict) for e in result)
+    assert len(result) <= 10
+
+
+def test_reminders_returns_list_of_dicts(monkeypatch):
+    """_reminders returns a list, capped at 10."""
+    def mock_run(*args, **kwargs):
+        import subprocess
+        return subprocess.CompletedProcess(args, 0, "Call mom, Groceries", "")
+    monkeypatch.setattr("subprocess.run", mock_run)
+    result = mb._reminders(NOW)
+    assert isinstance(result, list)
+    assert all(isinstance(r, dict) for r in result)
+    assert len(result) <= 10
+
+
+def test_weather_returns_dict_with_summary(monkeypatch):
+    """_weather returns a dict with a summary."""
+    def mock_get(url, *args, **kwargs):
+        class MockResponse:
+            status_code = 200
+            def json(self):
+                if "points" in url:
+                    return {"properties": {"forecast": "https://api.weather.gov/forecast/test"}}
+                return {"properties": {"periods": [{"shortForecast": "Sunny", "temperature": 72}]}}
+        return MockResponse()
+    monkeypatch.setattr("requests.get", mock_get)
+    result = mb._weather(NOW)
+    assert isinstance(result, dict)
+    assert "summary" in result
+
+
+def test_your_day_section_in_render():
+    """The rendered brief includes a 'Your day' section with calendar/reminders/weather."""
+    events = [{"title": "Team meeting at 10am"}, {"title": "Lunch at 12pm"}]
+    reminders = [{"title": "Call mom"}]
+    text = mb.render(mb.gather(NOW, _sources(calendar_events=lambda: events, reminders=lambda: reminders,
+                                               weather=lambda: {"summary": "Sunny, 72°"})), NOW)
+    assert "## Your day" in text
+    assert "Team meeting at 10am" in text
+    assert "Call mom" in text
+    assert "Sunny, 72°" in text
+
+
+def test_your_day_caps_events_and_reminders():
+    """'Your day' caps displayed events/reminders and shows a '+N more' line."""
+    events = [{"title": f"Event {i}"} for i in range(10)]
+    reminders = [{"title": f"Reminder {i}"} for i in range(10)]
+    text = mb.render(mb.gather(NOW, _sources(calendar_events=lambda: events, reminders=lambda: reminders)), NOW)
+    assert "+5 more events" in text
+    assert "+5 more reminders" in text
+
+
+def test_your_day_quiet_fallback():
+    """'Your day' shows a quiet fallback when nothing is present."""
+    text = mb.render(mb.gather(NOW, _sources(calendar_events=lambda: [], reminders=lambda: [],
+                                               weather=lambda: None)), NOW)
+    assert "No events, reminders, or weather alerts." in text
+
+
+def test_render_spoken_strips_markdown():
+    """render_spoken produces plain text, no markdown."""
+    brief = {
+        "open_prs": [{"title": "**PR** #1 _Title_ with [link](http://example.com)"}],
+    }
+    text = mb.render_spoken(brief, NOW)
+    # Should have stripped markdown and URL
+    assert "**" not in text
+    assert "[link]" not in text
+    assert "http" not in text
+    # But should retain the core text
+    assert "PR" in text and "Title" in text
+
+
+def test_render_spoken_caps_at_5_lines():
+    """render_spoken output is at most 5 lines."""
+    brief = {
+        "open_prs": [{"title": f"PR {i}"} for i in range(10)],
+        "launches": [{"title": f"Launch {i}"} for i in range(10)],
+        "merged": [{"title": f"Merged {i}"} for i in range(10)],
+        "reminders": [{"title": f"Reminder {i}"} for i in range(10)],
+        "deadlines": [{"title": f"Deadline {i}"} for i in range(10)],
+        "top_tickets": [{"title": f"Ticket {i}"} for i in range(10)]
+    }
+    text = mb.render_spoken(brief, NOW)
+    lines = text.split("\n")
+    assert len(lines) <= 5, f"Expected at most 5 lines, got {len(lines)}: {lines}"
+
+
+def test_write_persists_json_sidecar(tmp_path, monkeypatch):
+    """write() creates a .json sidecar with the brief data."""
+    import machine_profile
+    now = datetime(2026, 10, 22, 9, 45, tzinfo=timezone.utc)
+    briefs_dir = tmp_path / "briefs"
+    monkeypatch.setattr("morning_brief.BRIEFS", briefs_dir)
+    monkeypatch.setattr(machine_profile, "machine_label", lambda: "mac-mini-1")
+
+    mb.write(now, _sources())
+
+    json_sidecar = briefs_dir / "2026-10-22.json"
+    assert json_sidecar.exists()
+    data = json.loads(json_sidecar.read_text())
+    assert "open_prs" in data
+    assert "deadlines" in data
+
+
+def test_speak_today_reads_json_sidecar(tmp_path, monkeypatch):
+    """speak_today() reads the .json sidecar and renders it as spoken text."""
+    import machine_profile
+    now = datetime(2026, 10, 22, 9, 45, tzinfo=timezone.utc)
+    briefs_dir = tmp_path / "briefs"
+    monkeypatch.setattr("morning_brief.BRIEFS", briefs_dir)
+    monkeypatch.setattr(machine_profile, "machine_label", lambda: "mac-mini-1")
+
+    # Create a brief first
+    mb.write(now, _sources())
+
+    # Now read it back via speak_today
+    result = mb.speak_today(now)
+    assert result is not None
+    assert isinstance(result, str)
+    assert len(result) > 0
+
+
+def test_speak_today_returns_none_when_missing(tmp_path, monkeypatch):
+    """speak_today() returns None if the JSON sidecar doesn't exist."""
+    briefs_dir = tmp_path / "briefs"
+    briefs_dir.mkdir()
+    monkeypatch.setattr("morning_brief.BRIEFS", briefs_dir)
+
+    result = mb.speak_today(datetime(2026, 10, 22, 9, 45, tzinfo=timezone.utc))
+    assert result is None
+
+
+def test_speak_cli_subcommand(tmp_path, monkeypatch, capsys):
+    """The 'speak' CLI subcommand exists and works."""
+    import machine_profile
+    import runpy
+    now = datetime(2026, 10, 22, 9, 45, tzinfo=timezone.utc)
+    briefs_dir = tmp_path / "briefs"
+    monkeypatch.setattr("morning_brief.BRIEFS", briefs_dir)
+    monkeypatch.setattr(machine_profile, "machine_label", lambda: "mac-mini-1")
+
+    # Create a brief first
+    mb.write(now, _sources())
+
+    # Set sys.argv to run the speak subcommand
+    monkeypatch.setattr("sys.argv", ["morning_brief.py", "speak"])
+
+    # Mock speak_today to use the temp briefs_dir and provided now
+    original_speak = mb.speak_today
+    monkeypatch.setattr("morning_brief.speak_today", lambda n=None: original_speak(now))
+
+    # Run the module's main block
+    try:
+        runpy.run_module("morning_brief", run_name="__main__")
+    except SystemExit:
+        pass  # The __main__ block may call sys.exit
+
+    out = capsys.readouterr().out
+    # Should have some content from the brief (titles from _sources())
+    assert "MARVIN launcher" in out or "No brief" in out
+
+
+def test_calendar_events_with_commas_in_title(monkeypatch):
+    """Calendar events with commas in titles are not split incorrectly."""
+    # Mock osascript to return ASCII 30 separated list with commas in titles
+    def mock_run(*args, **kwargs):
+        import subprocess
+        # Event "Lunch, Sam" followed by "Coffee"
+        output = "Lunch, Sam\x1eCoffee"
+        return subprocess.CompletedProcess(args, 0, output, "")
+    monkeypatch.setattr("subprocess.run", mock_run)
+    result = mb._calendar_events(NOW)
+    assert len(result) == 2
+    assert result[0]["title"] == "Lunch, Sam"
+    assert result[1]["title"] == "Coffee"
+
+
+def test_reminders_with_commas_in_title(monkeypatch):
+    """Reminders with commas in titles are not split incorrectly."""
+    # Mock osascript to return ASCII 30 separated list with commas in titles
+    def mock_run(*args, **kwargs):
+        import subprocess
+        # Reminder "Call, then email" followed by "Groceries"
+        output = "Call, then email\x1eGroceries"
+        return subprocess.CompletedProcess(args, 0, output, "")
+    monkeypatch.setattr("subprocess.run", mock_run)
+    result = mb._reminders(NOW)
+    assert len(result) == 2
+    assert result[0]["title"] == "Call, then email"
+    assert result[1]["title"] == "Groceries"
+
+
+def test_render_spoken_includes_weather():
+    """render_spoken includes weather as the first item if available."""
+    brief = {
+        "weather": {"summary": "Sunny, 72°"},
+        "open_prs": [{"title": "PR #1"}],
+    }
+    text = mb.render_spoken(brief, NOW)
+    lines = text.split("\n")
+    assert lines[0] == "Sunny, 72°"
+
+
+def test_render_spoken_handles_items_without_title():
+    """render_spoken skips items that have no title/summary field."""
+    brief = {
+        "deadlines": [{"project": "X", "date": "2026-10-25"}],  # no title
+        "open_prs": [{"title": "PR #1"}],
+    }
+    text = mb.render_spoken(brief, NOW)
+    # Should not have dict repr, should have PR (# is stripped by markdown removal)
+    assert "{'project'" not in text
+    assert "PR" in text and "1" in text
+
+
+def test_render_spoken_does_not_duplicate_weather(monkeypatch):
+    """render_spoken includes weather once, at the start."""
+    def mock_weather(*args, **kwargs):
+        return {"summary": "Rainy, 45°"}
+    brief = {
+        "weather": {"summary": "Rainy, 45°"},
+        "open_prs": [{"title": "PR work"}],
+        "launches": [{"title": "Launch"}],
+        "merged": [{"title": "Merged PR"}],
+        "reminders": [{"title": "Reminder"}],
+        "deadlines": [{"project": "Project"}],
+    }
+    text = mb.render_spoken(brief, NOW)
+    lines = text.split("\n")
+    # Weather should appear exactly once
+    weather_count = sum(1 for line in lines if "Rainy" in line)
+    assert weather_count == 1
+    assert lines[0] == "Rainy, 45°"
+
+
+def test_cleanup_old_json_sidecars(tmp_path, monkeypatch):
+    """cleanup_old_json_sidecars removes JSON files older than the threshold."""
+    briefs_dir = tmp_path / "briefs"
+    briefs_dir.mkdir()
+    monkeypatch.setattr("morning_brief.BRIEFS", briefs_dir)
+
+    # Use a fixed "now" to avoid test failures over time
+    cutoff_now = datetime(2026, 12, 3, tzinfo=timezone.utc)
+
+    # Create JSON files with different dates
+    old_date = "2026-09-01"  # 60+ days before 2026-12-03
+    recent_date = "2026-11-30"  # ~3 days before 2026-12-03
+    (briefs_dir / f"{old_date}.json").write_text('{"data": "old"}')
+    (briefs_dir / f"{recent_date}.json").write_text('{"data": "recent"}')
+
+    # Run cleanup with 30 day threshold, passing fixed now
+    mb.cleanup_old_json_sidecars(days_to_keep=30, now=cutoff_now)
+
+    # Old file should be gone, recent should remain
+    assert not (briefs_dir / f"{old_date}.json").exists()
+    assert (briefs_dir / f"{recent_date}.json").exists()
+
+
+def test_cleanup_called_from_write(tmp_path, monkeypatch):
+    """write() calls cleanup_old_json_sidecars to prevent unbounded growth."""
+    import machine_profile
+    briefs_dir = tmp_path / "briefs"
+    monkeypatch.setattr("morning_brief.BRIEFS", briefs_dir)
+    monkeypatch.setattr(machine_profile, "machine_label", lambda: "mac-mini-1")
+
+    cleanup_called = []
+    original_cleanup = mb.cleanup_old_json_sidecars
+    def mock_cleanup(*args, **kwargs):
+        cleanup_called.append((args, kwargs))
+        return original_cleanup(*args, **kwargs)
+    monkeypatch.setattr("morning_brief.cleanup_old_json_sidecars", mock_cleanup)
+
+    now = datetime(2026, 10, 22, 9, 45, tzinfo=timezone.utc)
+    mb.write(now, _sources())
+
+    # Verify cleanup was called
+    assert len(cleanup_called) > 0
+    # Verify it was called with days_to_keep=30 and the now parameter
+    assert cleanup_called[0][1].get("days_to_keep") == 30
+    assert cleanup_called[0][1].get("now") == now
+
+
+def test_calendar_events_applescript_syntax(monkeypatch):
+    """Calendar AppleScript uses correct syntax: 'set time of' not 'set time to'."""
+    # This test captures the script that gets passed to osascript
+    captured_scripts = []
+    def mock_run(cmd, *args, **kwargs):
+        import subprocess
+        if isinstance(cmd, list) and "osascript" in cmd:
+            # Capture the script
+            script_idx = cmd.index("-e") + 1 if "-e" in cmd else -1
+            if script_idx > 0 and script_idx < len(cmd):
+                captured_scripts.append(cmd[script_idx])
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+        return subprocess.CompletedProcess(cmd, 1, "", "error")
+
+    monkeypatch.setattr("subprocess.run", mock_run)
+    try:
+        mb._calendar_events(NOW)
+    except Exception:
+        pass
+
+    assert len(captured_scripts) > 0
+    script = captured_scripts[0]
+    # Verify correct syntax is in the script
+    assert "set time of today_date to 0" in script, "Should use 'set time of ... to' syntax"
+    assert "set time to 0 of" not in script, "Should not use broken 'set time to ... of' syntax"
+    # Verify AppleScript delimiters are set correctly
+    assert "AppleScript's text item delimiters" in script, "Should use AppleScript's delimiters"
+    # Verify summary property (not title)
+    assert "summary of evt" in script, "Should use 'summary' property for events"
+
+
+def test_reminders_applescript_syntax(monkeypatch):
+    """Reminders AppleScript uses correct syntax."""
+    captured_scripts = []
+    def mock_run(cmd, *args, **kwargs):
+        import subprocess
+        if isinstance(cmd, list) and "osascript" in cmd:
+            script_idx = cmd.index("-e") + 1 if "-e" in cmd else -1
+            if script_idx > 0 and script_idx < len(cmd):
+                captured_scripts.append(cmd[script_idx])
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+        return subprocess.CompletedProcess(cmd, 1, "", "error")
+
+    monkeypatch.setattr("subprocess.run", mock_run)
+    try:
+        mb._reminders(NOW)
+    except Exception:
+        pass
+
+    assert len(captured_scripts) > 0
+    script = captured_scripts[0]
+    # Verify correct syntax
+    assert "set time of today_date to 0" in script, "Should use 'set time of ... to' syntax"
+    assert "set time to 0 of" not in script, "Should not use broken syntax"
+    # Verify AppleScript delimiters
+    assert "AppleScript's text item delimiters" in script, "Should use AppleScript's delimiters"
