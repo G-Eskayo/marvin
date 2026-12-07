@@ -1273,3 +1273,65 @@ def test_real_git_removes_the_empty_attempt_and_keeps_the_one_with_a_commit(tmp_
     assert not empty.exists() and work.exists()
     assert "pipeline/g-eskayo/marvin#52" in subprocess.run(["git", "branch"], cwd=clone, capture_output=True, text=True).stdout
     assert r["removed"] == ["pipeline-g-eskayo-marvin-51"]
+
+
+# ── clone discovery and decision ─────────────────────────────────────────────
+
+def test_linked_worktrees_lists_non_main_worktrees(tmp_path):
+    """linked_worktrees returns a list of linked worktrees (not the main checkout)."""
+    import subprocess
+    repo = tmp_path / "repo"
+    subprocess.run(["git", "init", "-q", "-b", "main", str(repo)], check=True)
+    git = lambda *a, cwd=repo: subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *a], cwd=cwd,
+                                              check=True, capture_output=True, text=True)
+    (repo / "f").write_text("1")
+    git("add", ".")
+    git("commit", "-qm", "i")
+    wt = tmp_path / "wt1"
+    git("worktree", "add", "-q", "-b", "feature/x", str(wt))
+
+    wts = cs.linked_worktrees(repo)
+    assert len(wts) == 1
+    assert wts[0]["path"] == wt
+    assert wts[0]["branch"] == "feature/x"
+    assert wts[0]["prunable"] is False
+
+
+def test_clone_git_state_detects_dirty_and_stashed(tmp_path):
+    """_clone_git_state correctly identifies dirty, stashed, and unpushed state."""
+    import subprocess
+    clone = tmp_path / "clone"
+    subprocess.run(["git", "init", "-q", "-b", "main", str(clone)], check=True)
+    git = lambda *a, cwd=clone: subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *a], cwd=cwd,
+                                               check=True, capture_output=True, text=True)
+    (clone / "f").write_text("1")
+    git("add", ".")
+    git("commit", "-qm", "i")
+
+    # Clean state (note: no upstream, so unpushed check should be fail-closed = True)
+    state = cs._clone_git_state(clone)
+    assert state["dirty"] is False and state["stashed"] is False
+    # No upstream branch, so unpushed should be True (fail-closed)
+    assert state["unpushed"] is True, "should be true when no upstream exists"
+
+    # Make it dirty
+    (clone / "f").write_text("2")
+    state = cs._clone_git_state(clone)
+    assert state["dirty"] is True
+
+    # Clean the dirty state and make it stashed
+    (clone / "f").write_text("1")
+    (clone / "g").write_text("stash me")
+    git("add", "g")
+    git("stash")
+    state = cs._clone_git_state(clone)
+    assert state["stashed"] is True, "should detect stashed changes"
+    assert state["dirty"] is False, "should not be dirty after stashing"
+
+    # Make an unpushed commit (set up a fake upstream to check)
+    git("update-ref", "refs/remotes/origin/main", "HEAD")
+    (clone / "h").write_text("unpushed")
+    git("add", "h")
+    git("commit", "-qm", "unpushed commit")
+    state = cs._clone_git_state(clone)
+    assert state["unpushed"] is True, "should detect unpushed commits"

@@ -218,22 +218,9 @@ def discover_clones() -> list[Path]:
 
 
 def _list_worktrees(clone: Path) -> list[dict]:
-    """Linked worktrees of one clone (the main checkout is never listed), from git itself."""
-    out = cs._git(clone, "worktree", "list", "--porcelain")
-    if out.returncode != 0:
-        return []
-    items, cur = [], {}
-    for line in out.stdout.splitlines() + [""]:
-        if not line:
-            if cur:
-                items.append(cur)
-            cur = {}
-            continue
-        key, _, val = line.partition(" ")
-        cur[key] = val or True
-    return [{"path": Path(w["worktree"]), "head": w.get("HEAD"), "branch": str(w["branch"]).removeprefix("refs/heads/"),
-             "prunable": "prunable" in w}
-            for w in items[1:] if isinstance(w.get("branch"), str)]
+    """Linked worktrees of one clone (the main checkout is never listed), from git itself.
+    Delegates to cleanup_sweep.linked_worktrees for reuse."""
+    return cs.linked_worktrees(clone)
 
 
 def _repo_of(clone: Path) -> str | None:
