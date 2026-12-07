@@ -392,3 +392,38 @@ def test_read_only_tools_or_other_modes_are_not_refused(memory, tmp_path, tools,
     ml.launch("utility-call", "look", cwd=tmp_path, tools=tools, permission_mode=mode,
               log_path=tmp_path / "l.jsonl", runner=fake)
     assert len(fake.calls) == 1
+
+
+# ── is_usage_limit: shared helper combining pattern + overload/quota checks ──
+
+@pytest.mark.parametrize("text", [
+    "hit your 5-hour limit",
+    "You've hit your session limit",
+    "weekly limit reached",
+    "rate limit exceeded",
+    "HTTP 429 rate limit",
+    "overloaded",
+    "OVERLOADED",
+    "quota exceeded",
+    "QUOTA",
+    "resets 12:10am",
+])
+def test_is_usage_limit_detects_plan_and_credit_limits(text):
+    assert ml.is_usage_limit(text) is True
+
+
+@pytest.mark.parametrize("text", [
+    "unavailable",
+    "authentication failed",
+    "credit balance low",
+    "connection refused",
+    "",
+    "no limits here",
+])
+def test_is_usage_limit_rejects_non_limit_errors(text):
+    assert ml.is_usage_limit(text) is False
+
+
+def test_is_usage_limit_handles_none_safely():
+    """is_usage_limit must not raise TypeError when reason is None."""
+    assert ml.is_usage_limit(None) is False
