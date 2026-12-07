@@ -64,7 +64,8 @@ def _default_box_tickets() -> list[dict]:
         pending = bool(rec.get("pending_settle"))
         out.append({"id": f"box:{repo}#{number}",
                     "label": f"{repo.split('/')[-1]}#{number}" + (" (settle pending)" if pending else " (VM build)"),
-                    "started_at": rec.get("first_queued_at") if pending else rec.get("started")})
+                    "started_at": rec.get("first_queued_at") if pending else rec.get("started"),
+                    "pending_settle": pending})
     return sorted(out, key=lambda t: str(t["started_at"] or ""))
 
 
@@ -133,6 +134,14 @@ def device_statuses(devices: dict, self_id: str, local, online, probe, local_slo
         for row in out:
             if row.get("id") == BOX_ID:
                 row["tickets"] = list(row.get("tickets") or []) + list(box_tickets)
+                # A live box record (non-settle-pending ticket) overrides the device's idle reading (ADR 0074)
+                if row["state"] == "idle":
+                    building = [t for t in row["tickets"] if isinstance(t, dict) and not t.get("pending_settle")]
+                    if building:
+                        oldest = min(building, key=lambda t: str(t.get("started_at") or ""))
+                        row["state"] = "busy"
+                        row["task"] = oldest.get("label")
+                        row["startedAt"] = oldest.get("started_at")
     return out
 
 

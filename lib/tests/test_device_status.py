@@ -295,8 +295,8 @@ def test_box_rows_label_vm_builds_and_pending_settles_from_the_real_reader(monke
     monkeypatch.setattr(box_build, "active_tickets", lambda: active)
     got = _real_default_box_tickets()
     assert got == [
-        {"id": "box:G-Eskayo/marvin#677", "label": "marvin#677 (VM build)", "started_at": "2026-12-02T05:00:00+00:00"},
-        {"id": "box:G-Eskayo/marvin#961", "label": "marvin#961 (settle pending)", "started_at": "2026-12-02T06:31:00+00:00"},
+        {"id": "box:G-Eskayo/marvin#677", "label": "marvin#677 (VM build)", "started_at": "2026-12-02T05:00:00+00:00", "pending_settle": False},
+        {"id": "box:G-Eskayo/marvin#961", "label": "marvin#961 (settle pending)", "started_at": "2026-12-02T06:31:00+00:00", "pending_settle": True},
     ]
     def boom():
         raise box_build.SettleQueueUnreadable("denied")
@@ -318,3 +318,142 @@ def test_no_box_work_adds_no_tickets_key():
     r = {x["id"]: x for x in ds.device_statuses(DEVICES, "mac-mini-1", lambda: {"busy": False}, lambda: {"mac-mini-2012"},
                                                  lambda h: {"busy": False}, box_tickets=[])}
     assert "tickets" not in r["mac-mini-2012"]
+
+
+# ── box ticket busy override (ADR 0074): idle device becomes busy when non-pending box work exists ──
+
+def test_box_non_pending_ticket_overrides_idle_to_busy():
+    # Test 1: a box record with pending_settle=False (VM build) overrides idle state to busy
+    box_tickets = [
+        {"id": "box:G-Eskayo/marvin#7", "label": "marvin#7 (VM build)", "started_at": "2026-12-02T05:00:00Z", "pending_settle": False},
+    ]
+    r = {x["id"]: x for x in ds.device_statuses(
+        DEVICES, "mac-mini-1",
+        lambda: {"busy": False},
+        lambda: {"mac-mini-2012"},
+        lambda h: {"busy": False},
+        box_tickets=box_tickets,
+    )}
+    assert r["mac-mini-2012"]["state"] == "busy"
+    assert r["mac-mini-2012"]["task"] == "marvin#7 (VM build)"
+    assert r["mac-mini-2012"]["startedAt"] == "2026-12-02T05:00:00Z"
+
+
+def test_box_pending_only_does_not_override_idle():
+    # Test 3: a box record with only pending_settle=True should NOT override idle state
+    box_tickets = [
+        {"id": "box:G-Eskayo/marvin#961", "label": "marvin#961 (settle pending)", "started_at": "2026-12-02T06:31:00Z", "pending_settle": True},
+    ]
+    r = {x["id"]: x for x in ds.device_statuses(
+        DEVICES, "mac-mini-1",
+        lambda: {"busy": False},
+        lambda: {"mac-mini-2012"},
+        lambda h: {"busy": False},
+        box_tickets=box_tickets,
+    )}
+    assert r["mac-mini-2012"]["state"] == "idle"
+
+
+def test_box_mixed_pending_and_non_pending_uses_oldest_non_pending():
+    # Test 4: when both pending and non-pending tickets exist, use the oldest non-pending one
+    box_tickets = [
+        {"id": "box:G-Eskayo/marvin#961", "label": "marvin#961 (settle pending)", "started_at": "2026-12-02T06:31:00Z", "pending_settle": True},
+        {"id": "box:G-Eskayo/marvin#677", "label": "marvin#677 (VM build)", "started_at": "2026-12-02T05:00:00Z", "pending_settle": False},
+        {"id": "box:G-Eskayo/clarity#5", "label": "clarity#5 (VM build)", "started_at": "2026-12-02T07:00:00Z", "pending_settle": False},
+    ]
+    r = {x["id"]: x for x in ds.device_statuses(
+        DEVICES, "mac-mini-1",
+        lambda: {"busy": False},
+        lambda: {"mac-mini-2012"},
+        lambda h: {"busy": False},
+        box_tickets=box_tickets,
+    )}
+    assert r["mac-mini-2012"]["state"] == "busy"
+    assert r["mac-mini-2012"]["task"] == "marvin#677 (VM build)"
+    assert r["mac-mini-2012"]["startedAt"] == "2026-12-02T05:00:00Z"
+
+
+def test_box_busy_with_slot_tickets():
+    # Test 5: box busy override coexists with slot tickets; task comes from oldest non-pending (slot or box)
+    slot_records = [
+        {"task_id": "t1", "task": "ticket #5: foo", "started_at": "2026-10-07T10:00:00Z"},
+    ]
+    box_tickets = [
+        {"id": "box:G-Eskayo/marvin#7", "label": "marvin#7 (VM build)", "started_at": "2026-12-02T05:00:00Z", "pending_settle": False},
+    ]
+
+    def mock_load():
+        return {"machine_slots": {"mac-mini-2012": 1}}
+
+    import dispatch_concurrency as dc_module
+    original_load = dc_module.load
+    try:
+        dc_module.load = mock_load
+        r = {x["id"]: x for x in ds.device_statuses(
+            DEVICES, "mac-mini-1",
+            lambda: {"busy": False},
+            lambda: {"mac-mini-2012"},
+            lambda h: {"busy": False},
+            local_slots=lambda m: None,
+            remote_slots=lambda h, m: slot_records if m == "mac-mini-2012" else None,
+            box_tickets=box_tickets,
+        )}
+        assert r["mac-mini-2012"]["state"] == "busy"
+        # Task is from the oldest non-pending ticket (slot ticket is older than box ticket)
+        assert r["mac-mini-2012"]["task"] == "ticket #5: foo"
+        assert len(r["mac-mini-2012"]["tickets"]) == 2
+    finally:
+        dc_module.load = original_load
+
+
+def test_box_busy_ignores_non_dict_ticket_entries():
+    # Test 6: guard against non-dict entries when filtering for pending_settle
+    box_tickets = [
+        "invalid_string_entry",  # non-dict entry
+        {"id": "box:G-Eskayo/marvin#7", "label": "marvin#7 (VM build)", "started_at": "2026-12-02T05:00:00Z", "pending_settle": False},
+        None,  # another non-dict
+    ]
+    r = {x["id"]: x for x in ds.device_statuses(
+        DEVICES, "mac-mini-1",
+        lambda: {"busy": False},
+        lambda: {"mac-mini-2012"},
+        lambda h: {"busy": False},
+        box_tickets=box_tickets,
+    )}
+    assert r["mac-mini-2012"]["state"] == "busy"
+    assert r["mac-mini-2012"]["task"] == "marvin#7 (VM build)"
+
+
+def test_box_busy_with_timezone_aware_timestamps():
+    # Test 7: timestamps with timezone info are compared correctly
+    box_tickets = [
+        {"id": "box:G-Eskayo/marvin#961", "label": "marvin#961 (settle pending)", "started_at": "2026-12-02T06:31:00+00:00", "pending_settle": True},
+        {"id": "box:G-Eskayo/marvin#677", "label": "marvin#677 (VM build)", "started_at": "2026-12-02T05:00:00+00:00", "pending_settle": False},
+    ]
+    r = {x["id"]: x for x in ds.device_statuses(
+        DEVICES, "mac-mini-1",
+        lambda: {"busy": False},
+        lambda: {"mac-mini-2012"},
+        lambda h: {"busy": False},
+        box_tickets=box_tickets,
+    )}
+    assert r["mac-mini-2012"]["state"] == "busy"
+    assert r["mac-mini-2012"]["startedAt"] == "2026-12-02T05:00:00+00:00"
+
+
+def test_box_busy_does_not_override_already_busy_device():
+    # Test 8: if device is already busy (from probe state), don't change task/startedAt
+    box_tickets = [
+        {"id": "box:G-Eskayo/marvin#7", "label": "marvin#7 (VM build)", "started_at": "2026-12-02T05:00:00Z", "pending_settle": False},
+    ]
+    r = {x["id"]: x for x in ds.device_statuses(
+        DEVICES, "mac-mini-1",
+        lambda: {"busy": False},
+        lambda: {"mac-mini-2012"},
+        lambda h: {"busy": True, "task": "existing-task", "started_at": "2026-12-02T04:00:00Z"},
+        box_tickets=box_tickets,
+    )}
+    # Already busy from probe, so state stays busy and task/startedAt should come from probe, not box_tickets
+    assert r["mac-mini-2012"]["state"] == "busy"
+    assert r["mac-mini-2012"]["task"] == "existing-task"
+    assert r["mac-mini-2012"]["startedAt"] == "2026-12-02T04:00:00Z"
