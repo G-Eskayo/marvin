@@ -3,6 +3,7 @@
     marvin-exam on      record what is running, then stop it
     marvin-exam off     bring back only what `on` stopped
     marvin-exam status
+    marvin-exam install-app   build "Exam Mode.app" (click it, one button flips it) into ~/Applications
 
 What `on` stops, on this Mac only:
   - Tailscale (`tailscale down`: login and prefs are kept; the other Macs stay on the tailnet)
@@ -169,11 +170,30 @@ class ExamMode:
                           *[f"  {l}" for l in state["agents"] + state["apps"]]])
 
 
+APPLET_SOURCE = Path(__file__).resolve().parent / "exam_mode_app.applescript"
+APP_NAME = "Exam Mode.app"
+
+
+def install_app(dest_dir: Path, run: Callable[[list[str]], tuple[int, str]] = _run) -> str:
+    """Compile the click-and-close applet into dest_dir, replacing any older copy."""
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    app = dest_dir / APP_NAME
+    if app.exists():
+        shutil.rmtree(app)
+    code, out = run(["osacompile", "-o", str(app), str(APPLET_SOURCE)])
+    if code != 0:
+        raise RuntimeError(f"osacompile failed: {out}")
+    return f"Installed {app}. Open it from Applications or Spotlight, or drag it to the Dock."
+
+
 def main(argv: list[str]) -> int:
-    if len(argv) != 1 or argv[0] not in ("on", "off", "status"):
+    if len(argv) != 1 or argv[0] not in ("on", "off", "status", "install-app"):
         print(__doc__.strip().splitlines()[0])
-        print("usage: marvin-exam on | off | status")
+        print("usage: marvin-exam on | off | status | install-app")
         return 2
+    if argv[0] == "install-app":
+        print(install_app(Path.home() / "Applications"))
+        return 0
     em = ExamMode(state_path=Path.home() / ".agents" / "var" / "exam-mode.json",
                   agents_dir=Path.home() / "Library" / "LaunchAgents",
                   uid=os.getuid(), tailscale=find_tailscale())

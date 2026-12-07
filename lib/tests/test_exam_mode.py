@@ -144,3 +144,45 @@ def test_status_reports_what_was_stopped(mac, tmp_path):
     em.on()
     s = em.status()
     assert "ON" in s and "com.marvin.ticket-pipeline" in s and "Tailscale" in s
+
+
+def test_install_app_compiles_the_applet_into_user_applications(tmp_path):
+    calls = []
+    def run(argv):
+        calls.append(argv)
+        Path(argv[argv.index("-o") + 1]).mkdir(parents=True)  # osacompile makes the bundle
+        return 0, ""
+    dest = tmp_path / "Applications"
+    msg = exam_mode.install_app(dest, run=run)
+    (argv,) = calls
+    assert argv[0] == "osacompile"
+    assert argv[argv.index("-o") + 1] == str(dest / "Exam Mode.app")
+    assert argv[-1].endswith("exam_mode_app.applescript") and Path(argv[-1]).exists()
+    assert "Exam Mode.app" in msg
+
+
+def test_install_app_replaces_an_old_copy(tmp_path):
+    old = tmp_path / "Exam Mode.app" / "Contents"
+    old.mkdir(parents=True)
+    (old / "stale").write_text("x")
+    def run(argv):
+        out = Path(argv[argv.index("-o") + 1])
+        assert not out.exists()  # the old bundle is gone before compiling, no leftovers mixed in
+        out.mkdir()
+        return 0, ""
+    exam_mode.install_app(tmp_path, run=run)
+
+
+def test_install_app_reports_a_compile_failure(tmp_path):
+    with pytest.raises(RuntimeError, match="syntax error"):
+        exam_mode.install_app(tmp_path, run=lambda argv: (1, "syntax error"))
+
+
+def test_applet_reads_state_from_status_wording(mac, tmp_path):
+    # The applet decides ON/OFF by looking for "is ON" in `status`; keep the wording stable.
+    em = make(mac, tmp_path)
+    assert "is ON" not in em.status()
+    em.on()
+    assert "is ON" in em.status()
+    src = (Path(exam_mode.__file__).parent / "exam_mode_app.applescript").read_text()
+    assert '"is ON"' in src and "marvin-exam" in src
