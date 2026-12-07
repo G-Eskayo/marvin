@@ -508,7 +508,8 @@ ever been closed unmerged. Gil approves almost everything; the wait is the cost.
 - **Plan first** (billing, Gil 2026-10-30): every build runs on the Claude plan while it has room, however many run
   at once. A run that hits the plan's usage limit retries at once on the API credit, and that Mac stays on the credit
   for an hour before trying the plan again (`dispatch_concurrency.plan_limited`). A spent credit falls back to waiting
-  for the plan. Each switch is a line in `~/.claude/logs/builder-billing.jsonl`.
+  for the plan. A mark also expires as soon as this Mac's plan-usage log shows a newer 5-hour window has opened, not only
+  after the hour. Each switch is a line in `~/.claude/logs/builder-billing.jsonl`.
 - **Fix level**: every fix Vitals offers is one of three. **Auto**: low-risk, reversible, touches only MARVIN's own
   state; MARVIN runs it at once and reports it. **One tap**: a button Gil presses (spends a budget, touches another
   project, or is hard to undo). **Decision**: a real choice with options. An auto fix that fails twice drops to one
