@@ -110,7 +110,7 @@ export function feedStatus(got, now = Date.now(), staleMs = STALE_MS) {
 const LIGHT = ['number', 'title', 'url']
 
 // The box's answers. Reads the copy at most once per change of its mtime (O(size of the feed) per change, O(1) else).
-export function createFeedSource({ path = FEED_PATH, now = Date.now, read, mtime } = {}) {
+export function createFeedSource({ path = FEED_PATH, now = Date.now, read, mtime, staleMs = STALE_MS, from = 'mini' } = {}) {
   const opts = { ...(read && { read }), ...(mtime && { mtime }) }
   const stat = mtime || ((p) => statSync(p).mtimeMs)
   let cache = null
@@ -129,7 +129,7 @@ export function createFeedSource({ path = FEED_PATH, now = Date.now, read, mtime
   }
   const entry = (repo, kind) => {
     const got = current()
-    if (!got.feed) throw new FeedError(feedStatus(got, now()).text)
+    if (!got.feed) throw new FeedError(feedStatus(got, now(), staleMs).text)
     const e = got.feed.repos[repo]?.[kind]
     if (!isObj(e) || e.value == null) throw new FeedError(`${repo} isn't in the Mini's GitHub feed yet.`)
     return e
@@ -151,7 +151,9 @@ export function createFeedSource({ path = FEED_PATH, now = Date.now, read, mtime
       const at = current().feed?.repos?.[repo]?.[kind]?.at
       return Number.isFinite(at) ? at : null
     },
-    status: () => feedStatus(current(), now())
+    status: () => ({ ...feedStatus(current(), now(), staleMs), from }),
+    load: async () => {},
+    refresh: () => {}
   }
 }
 

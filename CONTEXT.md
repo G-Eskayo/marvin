@@ -2116,7 +2116,9 @@ runs no merge or test of its own and its memory is normal).
   `github_reads.js`): no PR or board list call of its own while the feed is fresh (5 min), one direct `gh` read per repo
   when it is stale or the Mini unreachable, said as such on screen. Memory and the feed are compared by time, newer
   wins, so a `fresh` read after a merge or a local write is never undone by an older feed copy. Writes are unchanged.
-  The pull-only box still reads its local copy (10 min stale threshold).
+  The primary host's own Electron dashboard also reads `github-feed.json` locally (the same file its webhook-server
+  writes, marvin#1463) before falling back to a direct `gh` read (5 min stale threshold). The pull-only box still reads
+  its local copy (10 min stale threshold).
 
 ## Loops (ADR 0083, marvin#1123, 2026-11-04)
 
