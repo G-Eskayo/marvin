@@ -166,6 +166,7 @@ def disk_ok(group: str, title: str) -> bool:
 
 
 MEMORY_REFUSED_RC = 3
+NETWORK_REFUSED_RC = 4
 HELPER_TAB_BIN = HERE.parents[1] / "bin" / "helper-tab"
 
 
@@ -187,12 +188,30 @@ def memory_ok(group: str, title: str, command: list[str], cwd: str, on_exit: str
     return False
 
 
+def network_ok(group: str, title: str) -> bool:
+    """Check network reachability before a helper starts. If not reachable and
+    HELPER_TAB_SKIP_NETWORK_CHECK is not set, the helper is refused in plain words."""
+    if os.environ.get("HELPER_TAB_SKIP_NETWORK_CHECK") == "1":
+        return True
+    sys.path.insert(0, str(HERE.parent))
+    import network_reachability
+    if network_reachability.ready():
+        return True
+    print(f"helper-tab: network is not reachable ({group}: {title})", file=sys.stderr)
+    if not os.environ.get("HELPER_TAB_QUIET"):
+        import notify
+        notify.notify(f"{group}: not started, network unreachable", title)
+    return False
+
+
 def launch(group: str, title: str, command: list[str], cwd: str, on_exit: str | None = None, keep_claude_env: bool = False) -> int:
     running = tab_title(group, title, "running")  # validates before anything opens
     if not disk_ok(group, title):
         return DISK_REFUSED_RC
     if not memory_ok(group, title, command, cwd, on_exit, keep_claude_env):
         return MEMORY_REFUSED_RC
+    if not network_ok(group, title):
+        return NETWORK_REFUSED_RC
     argv = ["zsh", "-lc", wrapper_script(command, group, title, on_exit, keep_claude_env)]
     panes = _list_panes()
     window = pick_window(panes or [])

@@ -1385,3 +1385,79 @@ def test_a_draft_is_not_a_failure_strike_and_not_a_breaker_success(monkeypatch):
 def test_build_only_line_carries_the_draft_flag():
     line = rt.build_only_line({"raised": True, "pr_url": "u", "reason": None, "draft": True}, [])
     assert '"draft": true' in line
+
+
+# ── Network reachability (network-down branch) ──────────────────────────────
+
+def test_build_returns_network_down_when_not_ready(monkeypatch):
+    monkeypatch.setattr(rt.network_reachability, "ready", lambda **k: False)
+    monkeypatch.setattr(rt, "execute_ticket", lambda *a, **k: _passing_result())  # should not be called
+
+    outcome, findings = rt.build(20)
+
+    assert outcome["network_down"] is True
+    assert outcome["raised"] is False
+    assert "not reachable" in outcome["reason"].lower()
+
+
+def test_settle_releases_claim_on_network_down(monkeypatch):
+    released = []
+    monkeypatch.setattr(rt, "_release_claim", lambda n, **k: released.append(n))
+    monkeypatch.setattr(rt, "_feed_breaker", lambda *a, **k: None)
+    monkeypatch.setattr(rt, "_trigger_redispatch", lambda: None)
+
+    rt.settle(22, {"raised": False, "pr_url": None, "reason": "Network is not reachable", "network_down": True})
+
+    assert released == [22]
+
+
+def test_settle_feeds_breaker_on_network_down(monkeypatch):
+    recorded = []
+    monkeypatch.setattr(rt, "_release_claim", lambda *a, **k: None)
+    monkeypatch.setattr(rt, "_feed_breaker", lambda n, r, repo, **k: recorded.append((n, r)))
+    monkeypatch.setattr(rt, "_trigger_redispatch", lambda: None)
+
+    rt.settle(23, {"raised": False, "pr_url": None, "reason": "Network is not reachable", "network_down": True})
+
+    assert len(recorded) == 1 and recorded[0][0] == 23 and "not reachable" in recorded[0][1].lower()
+
+
+def test_settle_posts_backoff_comment_on_first_network_down(monkeypatch):
+    # On first failure, network_down posts a backoff comment (like model_unavailable)
+    comments = []
+    monkeypatch.setattr(rt, "_consecutive_failure_streak", lambda n, **kw: 0)
+    monkeypatch.setattr(rt, "_release_claim", lambda *a, **k: None)
+    monkeypatch.setattr(rt, "_feed_breaker", lambda *a, **k: None)
+    monkeypatch.setattr(rt.subprocess, "run", lambda cmd, **kw: comments.append(cmd) if "comment" in cmd else None)
+    monkeypatch.setattr(rt, "_trigger_redispatch", lambda: None)
+
+    rt.settle(24, {"raised": False, "pr_url": None, "reason": "Network is not reachable", "network_down": True})
+
+    assert len(comments) == 1 and rt.FAILURE_MARKER in comments[0][-1]
+
+
+def test_settle_does_not_park_on_first_network_down(monkeypatch):
+    monkeypatch.setattr(rt, "_consecutive_failure_streak", lambda n, **kw: 0)
+    monkeypatch.setattr(rt, "_release_claim", lambda *a, **k: None)
+    monkeypatch.setattr(rt, "_feed_breaker", lambda *a, **k: None)
+    monkeypatch.setattr(rt.subprocess, "run", lambda *a, **kw: None)
+    parked = []
+    monkeypatch.setattr(rt, "_park_stuck_ticket", lambda *a, **k: parked.append(True))
+    monkeypatch.setattr(rt, "_trigger_redispatch", lambda: None)
+
+    rt.settle(25, {"raised": False, "pr_url": None, "reason": "Network is not reachable", "network_down": True})
+
+    assert parked == []  # no park on first attempt
+
+
+def test_settle_parks_network_down_after_max_consecutive_failures(monkeypatch):
+    monkeypatch.setattr(rt, "_consecutive_failure_streak", lambda n, **kw: rt.MAX_CONSECUTIVE_FAILURES - 1)
+    monkeypatch.setattr(rt, "_feed_breaker", lambda *a, **k: None)
+    monkeypatch.setattr(rt.subprocess, "run", lambda *a, **kw: None)
+    parked = []
+    monkeypatch.setattr(rt, "_park_stuck_ticket", lambda n, streak, **kw: parked.append((n, streak)))
+    monkeypatch.setattr(rt, "_trigger_redispatch", lambda: None)
+
+    rt.settle(26, {"raised": False, "pr_url": None, "reason": "Network is not reachable", "network_down": True})
+
+    assert parked == [(26, rt.MAX_CONSECUTIVE_FAILURES)]

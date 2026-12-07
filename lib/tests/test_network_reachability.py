@@ -159,3 +159,99 @@ def test_check_and_record_persists_the_live_result(tmp_path, monkeypatch):
 
     assert result is False
     assert nr.known_status("huggingface.co", network_id="work-net") is False
+
+
+# ── _dns_and_connect_ok (DNS + TCP, no TLS) ────────────────────────────────
+
+def test_dns_and_connect_ok_true_on_successful_dns_and_connect(monkeypatch):
+    def fake_getaddrinfo(host, port, *a, **k):
+        return [(None, None, None, None, None)]
+
+    class _FakeSock:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    monkeypatch.setattr(nr.socket, "getaddrinfo", fake_getaddrinfo)
+    monkeypatch.setattr(nr.socket, "create_connection", lambda *a, **k: _FakeSock())
+
+    assert nr._dns_and_connect_ok("github.com", 443, 5.0) is True
+
+
+def test_dns_and_connect_ok_false_on_dns_failure(monkeypatch):
+    monkeypatch.setattr(nr.socket, "getaddrinfo", lambda *a, **k: (_ for _ in ()).throw(nr.socket.gaierror("Name or service not known")))
+
+    assert nr._dns_and_connect_ok("github.com", 443, 5.0) is False
+
+
+def test_dns_and_connect_ok_false_on_tcp_failure(monkeypatch):
+    def fake_getaddrinfo(host, port, *a, **k):
+        return [(None, None, None, None, None)]
+
+    def raise_connection_refused(*a, **k):
+        raise ConnectionRefusedError("connection refused")
+
+    monkeypatch.setattr(nr.socket, "getaddrinfo", fake_getaddrinfo)
+    monkeypatch.setattr(nr.socket, "create_connection", raise_connection_refused)
+
+    assert nr._dns_and_connect_ok("github.com", 443, 5.0) is False
+
+
+# ── ready (poll until reachable or timeout) ─────────────────────────────────
+
+def test_ready_true_on_first_check(monkeypatch):
+    monkeypatch.setattr(nr, "_dns_and_connect_ok", lambda *a, **k: True)
+
+    assert nr.ready(timeout_s=10, hosts=[("github.com", 443)], poll_interval_s=1,
+                    sleep=lambda x: None, now=lambda: 0) is True
+
+
+def test_ready_false_after_timeout(monkeypatch):
+    monkeypatch.setattr(nr, "_dns_and_connect_ok", lambda *a, **k: False)
+    times = iter([0, 1, 2, 3, 4, 5])  # Advance time past deadline
+
+    assert nr.ready(timeout_s=5, hosts=[("github.com", 443)], poll_interval_s=1,
+                    sleep=lambda x: None, now=lambda: next(times)) is False
+
+
+def test_ready_retries_until_success(monkeypatch):
+    attempts = iter([False, False, True])
+    monkeypatch.setattr(nr, "_dns_and_connect_ok", lambda *a, **k: next(attempts))
+    times = iter([0, 1, 2, 3, 4, 5])  # Enough time for 3 attempts
+
+    assert nr.ready(timeout_s=10, hosts=[("github.com", 443)], poll_interval_s=1,
+                    sleep=lambda x: None, now=lambda: next(times)) is True
+
+
+def test_ready_requires_all_hosts_not_just_one(monkeypatch):
+    hosts_checked = []
+
+    def fake_dns_connect(host, port, timeout):
+        hosts_checked.append((host, port))
+        return host == "api.anthropic.com"  # Only succeeds on Anthropic API, fails on GitHub
+
+    monkeypatch.setattr(nr, "_dns_and_connect_ok", fake_dns_connect)
+    times = iter([0, 1, 2, 3, 4, 5])  # Advance time past deadline
+
+    result = nr.ready(timeout_s=5, hosts=[("github.com", 443), ("api.anthropic.com", 443)],
+                      poll_interval_s=1, sleep=lambda x: None, now=lambda: next(times))
+
+    assert result is False  # Even though Anthropic API succeeds, GitHub fails, so overall is False
+    # Both hosts should have been checked
+    assert ("github.com", 443) in hosts_checked
+    assert ("api.anthropic.com", 443) in hosts_checked
+
+
+def test_ready_true_only_when_all_hosts_succeed(monkeypatch):
+    def fake_dns_connect(host, port, timeout):
+        return True  # Both hosts succeed
+
+    monkeypatch.setattr(nr, "_dns_and_connect_ok", fake_dns_connect)
+    times = iter([0, 1])
+
+    result = nr.ready(timeout_s=10, hosts=[("github.com", 443), ("api.anthropic.com", 443)],
+                      poll_interval_s=1, sleep=lambda x: None, now=lambda: next(times))
+
+    assert result is True

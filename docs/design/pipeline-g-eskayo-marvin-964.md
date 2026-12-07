@@ -1,0 +1,65 @@
+## North-star fit
+
+**Reuses:** the exact "machine state the pipeline waits out, never a ticket's strike" pattern already built twice — `pp.EnvMissing` (a missing tool releases the claim with no strike, no comment, no breaker feed: `run_ticket.py:347-350`, `settle()` branch `lib/run_ticket.py:392-396`) and `failure_breaker`'s cross-ticket trip (`lib/failure_breaker.py:52-78` `signature()`, `lib/ticket_pipeline.py:1051-1065` reading `tripped()` to pause a whole project). It also reuses `disk_triggers.preflight()`'s shape (a cheap, bounded gate called from `helper_tab.launch()`, `lib/helper_tab.py:149-165`) rather than `memory_guard`'s heavier persistent-queue + libdispatch-notification machinery (`lib/memory_guard.py`) — no new queue or OS-level event source is built. Nothing from `lib/peer_care.py` is reused: that watches *other* machines over Tailscale, a different problem from this machine's own DNS/internet.
+
+**Simplest sufficient approach:** `network_reachability.ready(timeout_s)` does its own bounded poll-and-sleep internally (DNS `getaddrinfo` + raw TCP `connect` to `github.com` and `api.anthropic.com`, no TLS/HTTP) — that single bounded loop *is* the "event-driven where possible, else a short bounded wait" the ticket asks for; macOS has no built-in dispatch-source for network-reachability-change the way it does for memory pressure (`PressureSource`, `lib/memory_guard.py:322`), so building one from scratch (SCNetworkReachability + a CFRunLoop bridge) would be new, untested OS-binding machinery for a condition that, per the ticket's own baseline (1 helper in the last several weeks), is rare and short-lived. A bounded poll is the "elegant sufficiency" answer here; the heavier approach is flagged, not built.
+
+**Where it saves/spends:** spends a few cheap syscalls (DNS + TCP connect, no TLS handshake) once per dispatch/helper-start, and up to `timeout_s` of wall-clock wait only when the machine is actually offline — the normal case (network up) costs one fast round trip. It saves the tokens and machine-time currently burned when a ticket is dispatched, fails with a cryptic network stack trace, gets charged a strike, and churns through up to `MAX_CONSECUTIVE_FAILURES` rebuilds before a person notices it's the machine, not the code.
+
+**Phone-OS direction:** reliability precondition (north star 2: "nothing may break silently") — a network blip must read as a named, contained machine state on Health/the breaker, not an anonymous ticket failure.
+
+**More capable, not more passive:** this is pure infrastructure containment; it changes nothing about what a person does, only stops MARVIN from mischarging its own outages to tickets.
+
+**No owner decision needed.** The two judgment calls I made (a single shared `ready()` timeout default of 90s for both call sites, rather than two tunables; and no GitHub comment on a network-down release, matching `env_missing`'s fully-silent precedent rather than `model_unavailable`'s commented one) are low-risk, reversible defaults consistent with existing precedent in the code, not forking design choices — so no Decisions section.
+
+**Scope note (reasoned call, not a question):** the ticket's "What to build" names exactly three call sites — `ready()`, preflight in `run_ticket` and `helper-tab`, and a `failure_breaker` signature. I did **not** add a fourth preflight inside `ticket_pipeline.py`'s `_scan()`. That scan already degrades gracefully when GitHub itself is unreachable (`_claim`/`_open_issues` just fail and return, no strike, no crash — verified by reading `lib/ticket_pipeline.py:650-671,135-166`), and "on wake, the first dispatch waits for `ready()`" is satisfied for free: every ticket build, however it was triggered (hourly cron or `redispatch_trigger`), runs through `run_ticket.build()`, which is where the new preflight lives.
+
+---
+
+## Tests to write first
+
+**`lib/tests/test_network_reachability.py`** (extends the existing file):
+1. `ready()` returns `True` when DNS (`getaddrinfo`) and TCP `connect` both succeed for every host.
+2. **DNS down but IP up** — `getaddrinfo` raises for a host, `create_connection` would have worked: `ready()` returns `False` without ever calling `create_connection` for that host.
+3. **IP down entirely** — DNS resolves, `create_connection` raises (`OSError`/`TimeoutError`): `ready()` returns `False`.
+4. **Captive portal (HTTP works, TLS fails)** — DNS resolves and the raw TCP `connect` succeeds: `ready()` returns `True` (documented as intentional — no TLS/HTTP probe; the real net is the mid-build signature test below).
+5. **"Tailscale up, internet down"** and **"internet up, Tailscale down"** — modeled as: connect to `github.com`/`api.anthropic.com` fails → not ready; connect succeeds (Tailscale irrelevant to these two hosts) → ready. No Tailscale-specific code exists or is needed; the test asserts `ready()` only ever looks at the two named internet hosts.
+6. **`ready()` itself hangs — bounded by its timeout**: inject a fake `now`/`sleep` and a connect stub that always fails; assert `ready()` returns `False` after the fake clock crosses `timeout_s`, with no real wall-clock sleep in the test, and that each connect attempt is called with a timeout argument (so a single hung syscall can't block past the deadline either).
+7. **Misuse — `timeout_s <= 0`**: checks once, returns promptly (`False`/`True` per the one attempt), never sleeps.
+8. One host ready, the other not: `ready()` is `False` (both hosts required).
+
+**`lib/tests/test_failure_breaker.py`** (extends the parametrized `test_signature_collapses_known_failures` table):
+9. Each real DNS/connect error phrasing maps to `"network-down"`: `"Could not resolve host: github.com"`, `"Temporary failure in name resolution"`, `"Name or service not known"`, `"[Errno 8] nodename nor servname provided, or not known"`, `"Network is unreachable"`, `"No route to host"`.
+10. **Misuse / false-positive guard**: `"Error: connect ECONNREFUSED 127.0.0.1:5173"` (a local dev-server-down test failure, not a network outage) does **not** classify as `"network-down"` — bare "connection refused" is deliberately excluded from the pattern for this reason (documented as a comment).
+11. **Repeats = one episode**: three distinct tickets each failing with a `"network-down"`-matching reason trip the breaker as a single trip with `signature == "network-down"` and all three ticket numbers, mirroring `test_three_tickets_timing_out_trip_the_real_breaker...`; one ticket failing the same way repeatedly does not trip it (existing per-signature grouping, exercised against the new signature).
+
+**`lib/tests/test_run_ticket.py`** (extends `_outcome_kinds()` / the breaker-walk test, plus dedicated tests):
+12. Add `"network_down_preflight"` to `_outcome_kinds()`: `rt.network_reachability.ready` patched to return `False`; `execute_ticket` must never be called; outcome carries `network_down=True`. Runs through the existing `test_every_non_success_outcome_feeds_the_breaker_unless_it_is_a_named_exception` parametrization unchanged (asserts it feeds the breaker, since it's not added to `BREAKER_EXEMPT`).
+13. Add `"network_down_midbuild"`: `execute_ticket` throws `RuntimeError("Could not resolve host: github.com")` (network drops mid-build); same assertions, and additionally assert the recorded breaker reason's `failure_breaker.signature(...)` is `"network-down"`, not an `"other:..."` catch-all.
+14. `test_the_exemptions_are_named_with_a_reason_and_only_env_missing` stays `{"env_missing", "too_vague"}` — `network_down` is deliberately **not** exempt (confirms the breaker-feed decision explicitly, not just by omission).
+15. **No strike, ever, at any streak** — mirror `test_a_ticket_with_a_missing_tool_releases_without_a_strike` (`lib/tests/test_run_ticket.py:637-653`) for both network-down paths: at `streak=10` (would park a generic failure), `_comment_failure`, `_park_stuck_ticket` are never called; `_feed_breaker`/`failure_breaker.record_failure` **is** called exactly once (the one difference from `env_missing`'s `(0,0,0)`).
+16. `test_release_claim_passes_run_id_to_release_from_network_down` mirroring the existing `..._from_env_missing`/`..._from_timeout` tests — the run id is threaded through release on both paths.
+17. **Concurrency/repeats at the integration level**: `test_three_tickets_hitting_network_down_trip_the_real_breaker_as_one_episode`, mirroring `test_three_tickets_timing_out_trip_the_real_breaker...` exactly, against the real (temp-file) breaker log.
+18. **`ready()` timing out mid-build vs preflight is bounded**: a test that patches `network_reachability.ready` to simulate "called once, with the module's documented default timeout," asserting `build()` never calls it with an unbounded/`None` timeout.
+19. New autouse fixture in `lib/tests/conftest.py` (`_network_ready_by_default`, mirroring `_isolate_disk_triggers`/`_full_node_by_default`) stubbing `network_reachability.ready` to `True` everywhere, so the ~1000 existing tests that call `rt.run`/`rt.build` keep making zero real socket calls; a dedicated test confirms the fixture exists and defaults to ready.
+
+**`lib/tests/test_helper_tab.py`** (mirrors the existing disk/memory sections exactly):
+20. `test_launch_refuses_before_opening_a_tab_when_there_is_no_network` — `network_reachability.ready` patched to `False`; `_list_panes` must never be called; `launch()` returns a new `NETWORK_REFUSED_RC`; the refusal is printed to stderr and (unless `HELPER_TAB_QUIET`) notified.
+21. `test_launch_goes_ahead_when_the_network_check_passes` — `ready` returns `True`, tab opens as today.
+22. `test_the_network_check_can_be_skipped_on_purpose` — `HELPER_TAB_SKIP_NETWORK_CHECK=1` bypasses the check entirely (never calls `ready`), mirroring `HELPER_TAB_SKIP_DISK_CHECK`.
+23. `test_a_full_disk_is_refused_before_network_is_read` and `test_memory_pressure_is_refused_before_network_is_read` — ordering: disk, then memory, then network; an earlier refusal means `network_reachability.ready` is never called (mirrors the existing `test_a_full_disk_is_refused_before_memory_is_read`).
+24. **Misuse**: malformed/missing `HELPER_TAB_SKIP_NETWORK_CHECK` value (e.g. `"0"`, `""`) behaves as "check enabled" (only the literal `"1"` skips, matching the disk check's exact string comparison).
+
+---
+
+## Task List
+
+1. `lib/network_reachability.py`: add `_dns_and_connect_ok(host, port, timeout)` (DNS `getaddrinfo` then `socket.create_connection`, no TLS) and `ready(timeout_s=90.0, hosts=(("github.com",443),("api.anthropic.com",443)), poll_interval_s=3.0, sleep=time.sleep, now=time.monotonic) -> bool`, bounded by its own deadline and a per-attempt socket timeout; document why it deliberately stops short of a TLS/HTTP check (captive portals) and relies on the breaker's signature for that case.
+2. `lib/failure_breaker.py`: add a `"network-down"` branch to `signature()` matching real DNS/connect error phrasings (`could not resolve host`, `temporary failure in name resolution`, `name or service not known`, `nodename nor servname provided`, `network is unreachable`, `no route to host`, `gaierror`), deliberately excluding bare `connection refused` (false-positive risk from a ticket's own local dev-server failures) — with a one-line comment saying why.
+3. `lib/run_ticket.py`: import `network_reachability`; at the top of `build()`'s `try:` block, call `network_reachability.ready()` — not ready means skip straight to `outcome = {"raised": False, "pr_url": None, "reason": "...", "network_down": True}` without calling `execute_ticket`; in the existing generic `except Exception as exc:` branch, classify `reason` with `failure_breaker.signature(reason)` and set `network_down=True` when it resolves to `"network-down"`.
+4. `lib/run_ticket.py` `settle()`: add an `outcome.get("network_down")` branch (new, between `env_missing` and `model_unavailable`) that releases the claim, calls `_feed_breaker`, records the `done`/`failed` stage, triggers redispatch — no comment, no `_consecutive_failure_streak` counting, no `_park_stuck_ticket`, ever.
+5. `lib/helper_tab.py`: add `NETWORK_REFUSED_RC = 4` and `network_ok(group, title)` (same shape as `disk_ok`, honoring `HELPER_TAB_SKIP_NETWORK_CHECK=1`); call it in `launch()` after `memory_ok` and before opening any tab.
+6. `lib/tests/conftest.py`: add the autouse `network_reachability.ready → True` fixture.
+7. Write and land the tests listed above (16 new/extended cases across the four test files), confirming each fails against the pre-change code and passes after.
+8. `CONTEXT.md`: add a short bullet beside the existing Memory guard / Disk triggers entries (after line 1652) documenting the new containment: `ready()`, the two preflights, the `"network-down"` signature, and that it is deliberately a cheap DNS+TCP check, not TLS.
+9. Run the full Python suite (`lib/tests`) plus the dashboard JS suite, per the hand-merge/full-suite rule, before calling this done.

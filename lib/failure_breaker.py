@@ -73,6 +73,11 @@ def signature(reason: str) -> str:
         return "npm-build-failed"
     if "'git', 'worktree', 'add'" in low or "'git', 'branch'" in low or "git worktree add failed" in low:
         return "git-worktree-add-failed"
+    # DNS/connect errors: network or infrastructure block, not a ticket fault. Excludes bare "connection refused"
+    # (would fire on dev-server startup races from same-machine tests) and certificates-not-trusted (captive portals).
+    if re.search(r"(could not resolve host|temporary failure in name resolution|name or service not known|"
+                 r"nodename nor servname provided|network is unreachable|no route to host|gaierror)", low):
+        return "network-down"
     cleaned = re.sub(r"/[\w./%#@+-]*", "<path>", low)       # paths
     cleaned = re.sub(r"\d+", "", cleaned)                    # numbers
     return "other:" + re.sub(r"\s+", " ", cleaned).strip()[:60]

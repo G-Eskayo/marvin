@@ -44,6 +44,14 @@ VITEST = "Unhandled exception: vitest produced no test summary (crashed or never
     ("Unhandled exception: Command '['npm', 'run', 'build']' returned non-zero exit status 1.", "npm-build-failed"),
     ("Unhandled exception: [Errno 2] No such file or directory: 'claude'", "claude-not-found"),
     ("Unhandled exception: Command '['git', 'worktree', 'add', '-b', 'x']' returned non-zero exit status 128.", "git-worktree-add-failed"),
+    ("getaddrinfo: could not resolve host github.com", "network-down"),
+    ("Unhandled exception: [Errno 8] could not resolve host", "network-down"),
+    ("socket.gaierror: temporary failure in name resolution", "network-down"),
+    ("Name or service not known", "network-down"),
+    ("nodename nor servname provided", "network-down"),
+    ("Network is unreachable", "network-down"),
+    ("No route to host", "network-down"),
+    ("Connection refused", "other:connection refused"),
 ])
 def test_signature_collapses_known_failures(reason, expected):
     assert fb.signature(reason) == expected

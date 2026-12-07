@@ -430,3 +430,67 @@ def test_main_defaults_keep_claude_env_to_false(monkeypatch):
     monkeypatch.delenv("HELPER_TAB_SKIP_DISK_CHECK", raising=False)
     ht.main(["--group", "G", "--title", "w", "--", "true"])
     assert seen == [False]
+
+
+# ── network reachability (helper_tab.network_ok) ─────────────────────────────
+
+def _network_ok(monkeypatch):
+    import network_reachability
+    monkeypatch.setattr(network_reachability, "ready", lambda **k: True)
+    monkeypatch.delenv("HELPER_TAB_SKIP_NETWORK_CHECK", raising=False)
+
+
+def _disk_and_network_ok(monkeypatch):
+    _disk_ok(monkeypatch)
+    _network_ok(monkeypatch)
+
+
+def test_launch_when_network_down_refuses_the_helper(monkeypatch, capsys):
+    import network_reachability
+    _disk_ok(monkeypatch)
+    monkeypatch.setattr(network_reachability, "ready", lambda **k: False)
+    monkeypatch.delenv("HELPER_TAB_SKIP_NETWORK_CHECK", raising=False)
+    monkeypatch.setenv("HELPER_TAB_QUIET", "1")
+
+    rc = ht.launch("MARVIN", "#1234", ["make", "test"], "/tmp")
+
+    assert rc == ht.NETWORK_REFUSED_RC
+    assert "network" in capsys.readouterr().err.lower()
+
+
+def test_launch_with_network_ok_goes_ahead(monkeypatch):
+    import memory_guard
+    _disk_and_network_ok(monkeypatch)
+    monkeypatch.setattr(memory_guard, "guard", lambda *a, **k: {"ok": True, "queued": False, "message": ""})
+    monkeypatch.setattr(ht, "_list_panes", lambda: [pane(1, 1, 1)])
+    monkeypatch.setattr(ht.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(a, 0, stdout="9\n"))
+
+    assert ht.launch("G", "w", ["true"], "/tmp") == 0
+
+
+def test_network_check_is_before_opening_any_tab(monkeypatch):
+    import network_reachability
+    import memory_guard
+    _disk_ok(monkeypatch)
+    monkeypatch.setattr(network_reachability, "ready", lambda **k: False)
+    monkeypatch.setattr(memory_guard, "guard", lambda *a, **k: {"ok": True, "queued": False, "message": ""})
+    monkeypatch.delenv("HELPER_TAB_SKIP_NETWORK_CHECK", raising=False)
+    monkeypatch.setenv("HELPER_TAB_QUIET", "1")
+
+    rc = ht.launch("G", "w", ["true"], "/tmp")
+
+    assert rc == ht.NETWORK_REFUSED_RC
+
+
+def test_network_ok_skipped_with_env_var(monkeypatch):
+    import network_reachability
+    import memory_guard
+    _disk_ok(monkeypatch)
+    monkeypatch.setattr(network_reachability, "ready", lambda **k: pytest.fail("should skip network check"))
+    monkeypatch.setattr(memory_guard, "guard", lambda *a, **k: {"ok": True, "queued": False, "message": ""})
+    monkeypatch.setenv("HELPER_TAB_SKIP_NETWORK_CHECK", "1")
+    monkeypatch.setattr(ht, "_list_panes", lambda: [pane(1, 1, 1)])
+    monkeypatch.setattr(ht.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(a, 0, stdout="9\n"))
+
+    # Should not fail because network check is skipped
+    assert ht.launch("G", "w", ["true"], "/tmp") == 0

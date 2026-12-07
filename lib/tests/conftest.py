@@ -405,3 +405,14 @@ def _no_real_tmutil(monkeypatch):
     # the stand-in answers every call with "no destinations", so the thin always skips. Tests inject run= instead.
     import cleanup_sweep
     monkeypatch.setattr(cleanup_sweep, "_tmutil", lambda *a: (1, "tests: no Time Machine destination\n"))
+
+
+@pytest.fixture(autouse=True)
+def _network_ok(request, monkeypatch):
+    # Tests must not wait for or depend on real network. By default ready() succeeds; a test that checks
+    # network failure branches patches this fixture with network_reachability.ready = lambda **k: False.
+    # Skip this fixture for tests in test_network_reachability.py which test the real ready() function.
+    if request.module.__name__.rsplit(".", 1)[-1] == "test_network_reachability":
+        return
+    import network_reachability
+    monkeypatch.setattr(network_reachability, "ready", lambda **k: True)

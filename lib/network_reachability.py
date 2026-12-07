@@ -115,6 +115,45 @@ def check_and_record(domain: str, network_id: str | None = None) -> bool:
     return reachable
 
 
+def _dns_and_connect_ok(host: str, port: int, timeout: float) -> bool:
+    """Test DNS resolution and TCP connection without TLS. Captive portals intercept DNS
+    or redirect at Layer 2; a TLS check would fail on them. This function stops short of
+    TLS so a successful resolve+connect means the core network path is open, letting the
+    caller rely on other layers (HTTP redirects, the app's own auth flow) for captive-portal
+    detection. All that matters here is that nothing catastrophic blocks the route."""
+    try:
+        socket.getaddrinfo(host, port, socket.AF_UNSPEC, socket.SOCK_STREAM)
+        with socket.create_connection((host, port), timeout=timeout):
+            return True
+    except (socket.gaierror, OSError):
+        return False
+
+
+def ready(timeout_s: float = 90.0, hosts: tuple = (("github.com", 443), ("api.anthropic.com", 443)),
+          poll_interval_s: float = 3.0, sleep=None, now=None) -> bool:
+    """Block until all given hosts are reachable, or the deadline expires. Each host is
+    tested with _dns_and_connect_ok (DNS + TCP, no TLS); BOTH hosts must succeed for
+    this to return True (redundancy is not "one will do" here; both GitHub and the Claude
+    API are required). If not all succeed by the deadline, return False.
+
+    Defaults: waits up to 90s, polling github.com and api.anthropic.com every 3s.
+    sleep and now are injectable for testing (default: time.sleep, time.monotonic).
+    """
+    sleep = sleep or __import__("time").sleep
+    now = now or __import__("time").monotonic
+    start = now()
+    deadline = start + timeout_s
+    while now() < deadline:
+        # Check all hosts; must all succeed (don't short-circuit to ensure consistent behavior)
+        results = [_dns_and_connect_ok(host, port, min(timeout_s / 10, 5.0)) for host, port in hosts]
+        if all(results):
+            return True
+        remaining = deadline - now()
+        if remaining > 0:
+            sleep(min(poll_interval_s, remaining))
+    return False
+
+
 def main() -> None:
     import argparse
 
