@@ -12,7 +12,7 @@ import { buildNow } from './next_step.js'
 import { STAGE_LABEL, money } from './stage_strip.js'
 
 const keyOf = (repo, number) => `${repo}#${number}`
-const posInt = (v) => (Number.isInteger(v) && v > 0 ? v : typeof v === 'string' && /^\d+$/.test(v) && Number(v) > 0 ? Number(v) : null)
+export const posInt = (v) => (Number.isInteger(v) && v > 0 ? v : typeof v === 'string' && /^\d+$/.test(v) && Number(v) > 0 ? Number(v) : null)
 
 // A link's target: { tab: 'workshop', item: { repo, pr | ticket } }. A repo is "owner/name"; numbers are positive.
 export function itemTarget(nav) {
@@ -23,6 +23,16 @@ export function itemTarget(nav) {
   const ticket = posInt(t.ticket)
   if (!repo || (pr == null && ticket == null)) return null
   return { repo, ...(pr != null ? { pr } : {}), ...(ticket != null ? { ticket } : {}) }
+}
+
+// A PR key's target: "owner/repo#123" -> { repo: 'owner/repo', pr: 123 }, or null if invalid.
+export function prKeyTarget(prKey) {
+  const m = /^(.+)#(\d+)$/.exec(String(prKey || ''))
+  if (!m) return null
+  const repo = /^[^/\s]+\/[^/\s]+$/.test(m[1]) ? m[1] : null
+  const pr = posInt(m[2])
+  if (!repo || pr == null) return null
+  return { repo, pr }
 }
 
 // One string per target, for "is this the same page".

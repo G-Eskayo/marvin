@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { buildNow, durationText, stripFor } from '../lib/next_step.js'
-import { itemTarget, targetKey } from '../lib/workshop_item.js'
+import { itemTarget, targetKey, prKeyTarget } from '../lib/workshop_item.js'
 import WorkshopItem from './WorkshopItem.jsx'
+import ParallelToggle from './ParallelToggle.jsx'
+import ChatHelpers from './ChatHelpers.jsx'
 import { NOW_TOPICS, SHOWN_ROWS, loadSaved, readEvents, patchSectionState, readSectionState, readSources, save, shownRows, writeSectionState } from '../lib/workshop_feed.js'
 
 // Workshop (ADR 0080, #862): the merge of Activity and MR Review. Only its Now view is built; Projects, Shipped and
@@ -233,7 +235,7 @@ const storageOf = () => {
   try { return globalThis.localStorage } catch { return null }
 }
 
-export function WorkshopNow({ feed, onOpen, now = Date.now(), store = storageOf() }) {
+export function WorkshopNow({ feed, onOpen, onOpenMr, onOpenTicket, now = Date.now(), store = storageOf() }) {
   const [sectionState, setSectionState] = useState(() => readSectionState(store))
   const ui = {
     state: sectionState,
@@ -247,7 +249,7 @@ export function WorkshopNow({ feed, onOpen, now = Date.now(), store = storageOf(
   const stale = feed.failed?.length > 0
   if (!data) {
     return feed.loaded
-      ? <p className="mt-6 text-sm text-red-400">Can’t reach GitHub yet ({[...(feed.failed || []), ...(feed.causes || [])].join(', ')}), and nothing is saved from an earlier read.</p>
+      ? <p className="mt-6 text-sm text-red-400">Can't reach GitHub yet ({[...(feed.failed || []), ...(feed.causes || [])].join(', ')}), and nothing is saved from an earlier read.</p>
       : <p className="mt-6 text-sm text-neutral-500">Loading…</p>
   }
   const { stuck, yours, marvin, next, waiting } = data.sections
@@ -265,11 +267,13 @@ export function WorkshopNow({ feed, onOpen, now = Date.now(), store = storageOf(
     <div>
       {stale && (
         <p className="mt-4 rounded-md border border-amber-900/60 bg-amber-950/30 px-3 py-2 text-xs text-amber-300" data-testid="as-of">
-          Can’t read {feed.failed.join(', ')} right now{feed.causes?.length ? ` (${feed.causes.join('; ')})` : ''}: showing the last known list{asOf ? `, as of ${asOf}` : ''}.
+          Can't read {feed.failed.join(', ')} right now{feed.causes?.length ? ` (${feed.causes.join('; ')})` : ''}: showing the last known list{asOf ? `, as of ${asOf}` : ''}.
         </p>
       )}
+      <ParallelToggle />
+      <ChatHelpers onOpenTicket={onOpenTicket} onOpenMr={onOpenMr} />
       {stuck.length > 0 && (
-        <Section id="stuck" ui={ui} title="Stuck" aside="nobody’s move, or over its limit (I5)" testid="now-stuck">
+        <Section id="stuck" ui={ui} title="Stuck" aside="nobody's move, or over its limit (I5)" testid="now-stuck">
           <Box tone="stuck">{long(stuck, 'stuck')}</Box>
         </Section>
       )}
@@ -279,7 +283,7 @@ export function WorkshopNow({ feed, onOpen, now = Date.now(), store = storageOf(
       <Section id="marvin" ui={ui} title="MARVIN is on it" aside={`all ${marvin.length} · everything in motion`} testid="now-marvin">
         <Box>{marvin.length ? long(marvin, 'marvin') : <Empty>Nothing in motion.</Empty>}</Box>
       </Section>
-      <Section id="next" ui={ui} title="Up next" aside="the pipeline’s queue" testid="now-next">
+      <Section id="next" ui={ui} title="Up next" aside="the pipeline's queue" testid="now-next">
         <Box>
           {next.length === 0 && <Empty>Nothing ready.</Empty>}
           {rows(nextOpen ? next : next.slice(0, 1), 'next')}
@@ -302,7 +306,7 @@ export function WorkshopNow({ feed, onOpen, now = Date.now(), store = storageOf(
           </Box>
         </section>
       )}
-      <p className="mt-3 text-xs text-neutral-500">Machines, helpers’ health and the parallel toggle: Health.</p>
+      <p className="mt-3 text-xs text-neutral-500">Device columns and machine health: Health tab.</p>
     </div>
   )
 }
@@ -333,6 +337,13 @@ export default function WorkshopTab({ feed, navigate, nav = null }) {
     else if (item.type === 'ticket') setTarget({ repo: item.repo, ticket: item.number })
     else navigate('mr-review', { view: 'proposals' })
   }
+  const onOpenMr = (prKey) => {
+    const target = prKeyTarget(prKey)
+    if (target) setTarget(target)
+  }
+  const onOpenTicket = (repo, number) => {
+    setTarget({ repo, ticket: number })
+  }
   if (target) {
     return (
       <WorkshopItem key={targetKey(target)} target={target} feed={feed} onBack={() => setTarget(null)} onOpenItem={setTarget}
@@ -342,7 +353,7 @@ export default function WorkshopTab({ feed, navigate, nav = null }) {
   return (
     <div className="max-w-[1100px] px-4 py-5 lg:px-6" data-testid="workshop">
       <WorkshopControl onPick={pick} />
-      <WorkshopNow feed={feed} onOpen={open} />
+      <WorkshopNow feed={feed} onOpen={open} onOpenMr={onOpenMr} onOpenTicket={onOpenTicket} />
     </div>
   )
 }

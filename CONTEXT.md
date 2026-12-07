@@ -1100,10 +1100,13 @@ nothing connected them. "Where things are" was only the tidy agent's file-filing
   rebases in marvin's checkout and runs marvin's pytest/vitest. Other projects show "Review on GitHub"
   until each has its own merge profile (open work: a per-project merge profile; clarity-captions is Swift).
   Found on first run: 4 finance-os PRs (#7-#10) had been invisible because only marvin was listed.
-- **Where things live (decided 2026-10-05, Gil's call)**: the **Activity** tab is the project boards and
-  nothing else. A ticket's pipeline history (stage by stage, machine, cost) is the drill-down you click into
-  on its card; the old standalone "Pipeline log" list is retired. Everything about the *machinery* lives in
-  the **Health** tab, in three views: Checks, **Autonomous agents**, **Tool & skill usage**.
+- **Where things live (decided 2026-10-05, Gil's call; extended 2026-11-09, 2026-11-12)**: the **Activity** tab
+  is the project boards and nothing else. A ticket's pipeline history (stage by stage, machine, cost) is the
+  drill-down you click into on its card; the old standalone "Pipeline log" list is retired. The
+  **Workshop ▸ Now** tab merged Activity and MR Review (#862, #863): ticket and PR work awaiting each party
+  (Your move, Up next, Stuck, etc.) plus the parallel ticket toggle and chat helpers. Device columns and machine 
+  health are shown at the top of Health ▸ Checks. Everything about the *machinery* lives in the **Health** tab, 
+  in three views: Checks, **Autonomous agents**, **Tool & skill usage**.
 - **Autonomous agents** (Health): every launchd agent on the machine (schedule, running now/pid, last exit)
   joined with what it reports about itself. `lib/job_events.py` is the run log for non-ticket jobs (the sibling
   of `ticket_stages`): `@job_events.reported(name)` on a script's entry point records start, steps
@@ -1505,11 +1508,11 @@ Status, corrected 2026-10-26 (marvin#699):
 `lib/ticket_evidence.py` checks git/PR facts before `ticket_pipeline` dispatches: an open PR, a `pipeline/*` branch or a `refs/rescue/*` ref means **in-flight**; commits on the base branch mentioning `#N` means **looks-done**. Either one removes the ticket from dispatch (logged `skip repo#N`). Unreadable facts fall back to dispatching, so a gh hiccup never stalls the pipeline. The same evidence is shown on Activity cards (`ticket_evidence.py report <repo>` -> `getEvidence` in boards.js, cached 5 min): a chip, and a ready/backlog card's reason says work already exists. A commit that merely *mentions* #N can be a false positive (e.g. a baseline-metrics commit), so it is worded "commit mentions this", never "done".
 
 
-## Device columns on Activity (2026-10-05)
+## Device columns on Health ▸ Checks (2026-10-05, placed 2026-11-12)
 
-`lib/device_status.py` gives one row per device in `marvin-network.json`: idle / busy (task) / unreachable. It reuses task_dispatch's readers, but a failed SSH read is *unreachable*, not idle (task_dispatch's own reader treats failure as idle, which is right for picking a machine and wrong for a status view). The dashboard shows them above the boards (`DeviceColumns.jsx`, cached 8s); this machine's column embeds `DispatchStatusBadge`. Closes #115 and #117.
+`lib/device_status.py` gives one row per device in `marvin-network.json`: idle / busy (task) / unreachable. It reuses task_dispatch's readers, but a failed SSH read is *unreachable*, not idle (task_dispatch's own reader treats failure as idle, which is right for picking a machine and wrong for a status view). Shown at the top of Health ▸ Checks (`DeviceColumns.jsx`, cached 8s); this machine's column embeds `DispatchStatusBadge`. Closes #115 and #117.
 
-## Chat helpers in Activity (2026-10-22, #612)
+## Chat helpers in Workshop ▸ Now (2026-10-22, #612; moved 2026-11-12)
 
 Helpers a person's chat starts with the Agent tool showed nowhere ("where is the investigation running?"). Now each one is a
 run log in the jobs folder (`lib/chat_helpers.py`, `~/.claude/logs/jobs/helper-<agent id>.json`, the `job_events` format plus
@@ -1519,10 +1522,9 @@ in `marvin_hooks.HOOKS`, 5 s cap there and 3 s inside the script): SubagentStart
 tickets/PRs its report names, derived from the text; failed if there is no result). Hooks are used, not transcript scans: they are
 the event. No per-tool heartbeat (it would cost a process on every tool call in every chat): a helper killed mid-run is
 "stopped unexpectedly" once its own transcript has been quiet 15 min, decided when the log is read. Newest 30 kept per Mac
-(~2 KB each); a running one is never pruned. Activity lists them under the device columns with Health's agent card, unchanged
-except a "Done" state and the ticket chip Markdown uses; they are not counted among Health's agents. The other Mac's come from
-its webhook server's `GET /helpers` (the `/sessions` channel, #331), read through a 10 s cache with a 30 s backstop, since that
-Mac has no push channel. Gil applies the hooks on each Mac with `marvin_hooks.py install`.
+(~2 KB each); a running one is never pruned. Workshop ▸ Now lists them with the parallel toggle controls; they are not counted 
+among Health's agents. The other Mac's come from its webhook server's `GET /helpers` (the `/sessions` channel, #331), read 
+through a 10 s cache with a 30 s backstop, since that Mac has no push channel. Gil applies the hooks on each Mac with `marvin_hooks.py install`.
 
 ## Project goals on the boards and in Activity (2026-10-26, #625's progress strip)
 
@@ -1702,9 +1704,9 @@ One account, one hourly allowance of 5,000 GraphQL points, shared by the pipelin
 - **Screen:** `src/lib/prState.js` (`describePrState`) ranks every condition and returns ONE headline, one explanation and only the buttons that make sense (sent back, conflict, checks failed, wrong base, waiting on an older PR, waiting on checks, error, ready). Unusable buttons are hidden, except when the PR is only waiting (then Approve shows disabled). Eight refusals left over from an earlier click are never shown on their own: `SENT_BACK`, `CI_PENDING`, `CI_FAILED`, `WRONG_BASE`, `NO_UI_EVIDENCE`, `IMAGES_UNPINNED`, `DECISIONS_PENDING`, `DECISIONS_UNSTRUCTURED`. `IMAGES_STALE` is deliberately shown as its own blocked state ("Images are older than the latest change") because the card cannot re-verify it without the gate's GitHub comparison; Approve stays enabled since the user can retry by re-pinning images in the PR body without pushing a new commit.
 - **Way out of a wrong label:** "The rework is already in? Clear the sent-back label" (inline confirm) removes `needs-reengagement` from the PR's ticket (`clearSentBackLabel`), and refuses while the ticket is claimed (a rework is running).
 
-## Parallel ticket dispatch (accepted, 2026-10-07)
+## Parallel ticket dispatch (accepted, 2026-10-07; toggle moved to Workshop ▸ Now 2026-11-12)
 
-Design for a dashboard toggle that lets several tickets run at once (per-task slot records instead of one shared busy flag, a scan that fills free slots, guard rails for disk/GitHub budget): **docs/adr/0052-parallel-ticket-dispatch-toggle.md** (status: accepted: across projects only, Mini 2 / MacBook 1, toggle in the Activity device strip, automatic guard rails). Today's real limit is one ticket per machine, baked in three places.
+Design for a dashboard toggle that lets several tickets run at once (per-task slot records instead of one shared busy flag, a scan that fills free slots, guard rails for disk/GitHub budget): **docs/adr/0052-parallel-ticket-dispatch-toggle.md** (status: accepted: across projects only, Mini 2 / MacBook 1, toggle now in Workshop ▸ Now, automatic guard rails). Today's real limit is one ticket per machine, baked in three places.
 
 ## A deadline covers launch work, not the whole backlog (2026-10-07)
 

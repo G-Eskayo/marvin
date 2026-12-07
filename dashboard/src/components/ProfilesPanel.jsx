@@ -4,7 +4,7 @@ import { cleanIpcError } from '../lib/ipcError.js'
 // Which projects MARVIN may work on by itself. A project does nothing automatically until its
 // dispatch is on; "Test setup" runs the whole path short of the model and GitHub, so you can see it
 // work before you let it.
-function Row({ p, onChanged }) {
+export function Row({ p, onChanged }) {
   const [busy, setBusy] = useState(false)
   const [test, setTest] = useState(null)
   const [error, setError] = useState(null)
@@ -39,7 +39,7 @@ function Row({ p, onChanged }) {
           automatic work: {on ? 'ON' : 'off'}
         </span>
         <span className={`rounded px-1.5 py-0.5 text-[10px] ${p.mergeFromDashboard ? 'bg-sky-950 text-sky-300' : 'bg-neutral-800 text-neutral-500'}`}>
-          {p.mergeFromDashboard ? 'PRs reviewable in MR Review' : 'PRs reviewed on GitHub'}
+          {p.mergeFromDashboard ? 'PRs reviewable in Workshop' : 'PRs reviewed on GitHub'}
         </span>
         <span className="text-[11px] text-neutral-600">runs on {p.machines.join(', ') || 'no machine listed'}</span>
         <div className="ml-auto flex gap-2">

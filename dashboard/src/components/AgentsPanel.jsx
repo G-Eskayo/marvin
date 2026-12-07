@@ -15,8 +15,8 @@ const STATUS_TEXT = { running: 'Running', done: 'Done', idle: 'Idle', failed: 'L
 const KIND_TEXT = { scheduled: 'scheduled', service: 'always-on service', job: 'sub-job', helper: 'chat helper' }
 
 // The same chip a ticket reference gets in rendered markdown (Markdown.jsx), for the tickets and PRs a chat
-// helper's result names (#612). A PR opens in MR Review, a ticket on its board.
-function Links({ links, onOpenTicket, onOpenMr }) {
+// helper's result names (#612). A PR opens in Workshop, a ticket on its board.
+export function Links({ links, onOpenTicket, onOpenMr }) {
   return (
     <p className="mt-1 flex flex-wrap gap-1 pl-5 text-xs">
       {links.map((l) => (
@@ -114,7 +114,7 @@ export function AgentCard({ agent, now, onOpenTicket, onOpenMr }) {
   )
 }
 
-export default function AgentsPanel({ agents }) {
+export default function AgentsPanel({ agents, onOpenTicket, onOpenMr }) {
   const [now, setNow] = useState(Date.now())
   const anyRunning = agents?.some((a) => a.status === 'running')
   useEffect(() => {
@@ -134,7 +134,7 @@ export default function AgentsPanel({ agents }) {
       </p>
       <div className="flex flex-col gap-2">
         {agents.map((a) => (
-          <AgentCard key={a.id} agent={a} now={now} />
+          <AgentCard key={a.id} agent={a} now={now} onOpenTicket={onOpenTicket} onOpenMr={onOpenMr} />
         ))}
       </div>
     </div>
