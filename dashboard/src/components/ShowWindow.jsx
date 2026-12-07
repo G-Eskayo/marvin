@@ -149,6 +149,9 @@ export default function ShowWindow({ project, api = window.api.show, initialItem
         {item && (
           <button onClick={() => api.openInDocs()} className="show-btn">Open in Docs</button>
         )}
+        {item?.pr?.number && (
+          <button onClick={() => api.openInWorkshop()} className="show-btn">Open in Workshop</button>
+        )}
       </header>
       <HistoryStrip history={item?.history || []} currentId={item?.historyId} onSelect={select} />
       {notice && <p className="show-notice px-3 py-1" data-show-notice="">{notice}</p>}

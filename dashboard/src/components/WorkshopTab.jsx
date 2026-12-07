@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { buildNow, durationText, stripFor } from '../lib/next_step.js'
 import { itemTarget, targetKey } from '../lib/workshop_item.js'
 import WorkshopItem from './WorkshopItem.jsx'
+import ActivityBanner from './ActivityBanner.jsx'
 import { NOW_TOPICS, SHOWN_ROWS, loadSaved, readEvents, patchSectionState, readSectionState, readSources, save, shownRows, writeSectionState } from '../lib/workshop_feed.js'
 
 // Workshop (ADR 0080, #862): the merge of Activity and MR Review. Only its Now view is built; Projects, Shipped and
@@ -158,7 +159,10 @@ export function metaFor(item, section, now = Date.now()) {
     parts.push('proposal')
   }
   if (section === 'yours') {
-    if (item.type === 'ticket') parts.push('ticket', (item.step.verb === 'Give info' || /^Answer \d+ decision/.test(item.step.verb)) ? 'needs-info' : 'ready-for-human')
+    if (item.type === 'ticket') {
+      parts.push('ticket', (item.step.verb === 'Give info' || /^Answer \d+ decision/.test(item.step.verb)) ? 'needs-info' : 'ready-for-human')
+      if (item.unblocks?.count > 0) parts.push(`unblocks ${item.unblocks.count}`)
+    }
     if (pr?.checks?.state === 'passing') parts.push('checks passed')
     if (pr?.mockups?.length) parts.push('mock-up')
     if (queueReason(pr) && item.step.verb !== 'Approve') parts.push(queueReason(pr))
@@ -203,25 +207,37 @@ function rightLabel(item, section, now) {
 function Row({ item, section, onOpen, now }) {
   const strip = section === 'marvin' ? stripFor(item, now) : []
   return (
-    <button onClick={() => onOpen(item)} data-testid="now-row" data-section={section} data-key={item.key}
-      className="flex w-full min-w-0 flex-col gap-2 px-4 py-3 text-left hover:bg-white/[0.03] lg:flex-row lg:items-center lg:gap-0">
-      <span className={`shrink-0 text-sm font-semibold lg:w-[164px] ${VERB_TONE[section]}`}>{leftLabel(item, section, now)}</span>
-      <span className="flex w-full min-w-0 flex-1 items-center gap-4 lg:w-auto">
-        <span className="min-w-0 flex-1">
-          <span className="block break-words text-sm text-neutral-100 [overflow-wrap:anywhere]">{item.title}</span>
-          <span className="mt-0.5 block break-words text-xs text-neutral-500 [overflow-wrap:anywhere]">
-            <Chip project={item.project} />
-            {metaFor(item, section, now).join(' · ')}
-          </span>
-          {strip.length > 0 && (
-            <span className="mt-1.5 flex gap-1" aria-label="stages">
-              {strip.map((s, i) => <span key={i} className={`h-[3px] w-[22px] rounded-sm ${BAR[s] || BAR.pending}`} />)}
+    <div>
+      <button onClick={() => onOpen(item)} data-testid="now-row" data-section={section} data-key={item.key}
+        className="flex w-full min-w-0 flex-col gap-2 px-4 py-3 text-left hover:bg-white/[0.03] lg:flex-row lg:items-center lg:gap-0">
+        <span className={`shrink-0 text-sm font-semibold lg:w-[164px] ${VERB_TONE[section]}`}>{leftLabel(item, section, now)}</span>
+        <span className="flex w-full min-w-0 flex-1 items-center gap-4 lg:w-auto">
+          <span className="min-w-0 flex-1">
+            <span className="block break-words text-sm text-neutral-100 [overflow-wrap:anywhere]">{item.title}</span>
+            <span className="mt-0.5 block break-words text-xs text-neutral-500 [overflow-wrap:anywhere]">
+              <Chip project={item.project} />
+              {metaFor(item, section, now).join(' · ')}
             </span>
-          )}
+            {strip.length > 0 && (
+              <span className="mt-1.5 flex gap-1" aria-label="stages">
+                {strip.map((s, i) => <span key={i} className={`h-[3px] w-[22px] rounded-sm ${BAR[s] || BAR.pending}`} />)}
+              </span>
+            )}
+          </span>
+          <span className="shrink-0 text-xs text-neutral-400">{rightLabel(item, section, now)}</span>
         </span>
-        <span className="shrink-0 text-xs text-neutral-400">{rightLabel(item, section, now)}</span>
-      </span>
-    </button>
+      </button>
+      {section === 'yours' && item.unblocks?.count > 0 && (
+        <div className="border-t border-neutral-800 px-4 py-2 text-xs text-neutral-400">
+          <p className="font-medium">Unblocks {item.unblocks.count}:</p>
+          <ul className="ml-2 space-y-0.5">
+            {item.unblocks.items.map((u) => (
+              <li key={u.number} className="truncate">• {u.title}</li>
+            ))}
+          </ul>
+        </div>
+      )}
+    </div>
   )
 }
 
@@ -232,6 +248,8 @@ function Empty({ children }) {
 const storageOf = () => {
   try { return globalThis.localStorage } catch { return null }
 }
+
+const ACTIVITY_BANNER_IDS = ["pipeline:breaker", "deploy:missing:"]
 
 export function WorkshopNow({ feed, onOpen, now = Date.now(), store = storageOf() }) {
   const [sectionState, setSectionState] = useState(() => readSectionState(store))
@@ -247,7 +265,7 @@ export function WorkshopNow({ feed, onOpen, now = Date.now(), store = storageOf(
   const stale = feed.failed?.length > 0
   if (!data) {
     return feed.loaded
-      ? <p className="mt-6 text-sm text-red-400">Can’t reach GitHub yet ({[...(feed.failed || []), ...(feed.causes || [])].join(', ')}), and nothing is saved from an earlier read.</p>
+      ? <p className="mt-6 text-sm text-red-400">Can't reach GitHub yet ({[...(feed.failed || []), ...(feed.causes || [])].join(', ')}), and nothing is saved from an earlier read.</p>
       : <p className="mt-6 text-sm text-neutral-500">Loading…</p>
   }
   const { stuck, yours, marvin, next, waiting } = data.sections
@@ -263,23 +281,24 @@ export function WorkshopNow({ feed, onOpen, now = Date.now(), store = storageOf(
   const waitingOpen = sectionState.waiting ? !sectionState.waiting.collapsed : false
   return (
     <div>
+      <ActivityBanner ids={ACTIVITY_BANNER_IDS} />
       {stale && (
         <p className="mt-4 rounded-md border border-amber-900/60 bg-amber-950/30 px-3 py-2 text-xs text-amber-300" data-testid="as-of">
-          Can’t read {feed.failed.join(', ')} right now{feed.causes?.length ? ` (${feed.causes.join('; ')})` : ''}: showing the last known list{asOf ? `, as of ${asOf}` : ''}.
+          Can't read {feed.failed.join(", ")} right now{feed.causes?.length ? ` (${feed.causes.join("; ")})` : ""}: showing the last known list{asOf ? `, as of ${asOf}` : ""}.
         </p>
       )}
       {stuck.length > 0 && (
-        <Section id="stuck" ui={ui} title="Stuck" aside="nobody’s move, or over its limit (I5)" testid="now-stuck">
-          <Box tone="stuck">{long(stuck, 'stuck')}</Box>
+        <Section id="stuck" ui={ui} title="Stuck" aside="nobody's move, or over its limit (I5)" testid="now-stuck">
+          <Box tone="stuck">{long(stuck, "stuck")}</Box>
         </Section>
       )}
       <Section id="yours" ui={ui} title="Your move" aside={`priority, then oldest wait · ${yours.length}`} testid="now-yours">
-        <Box>{yours.length ? long(yours, 'yours') : <Empty>{stale ? 'Nothing waiting on you in the last known list.' : 'Nothing waiting on you.'}</Empty>}</Box>
+        <Box>{yours.length ? long(yours, "yours") : <Empty>{stale ? "Nothing waiting on you in the last known list." : "Nothing waiting on you."}</Empty>}</Box>
       </Section>
       <Section id="marvin" ui={ui} title="MARVIN is on it" aside={`all ${marvin.length} · everything in motion`} testid="now-marvin">
         <Box>{marvin.length ? long(marvin, 'marvin') : <Empty>Nothing in motion.</Empty>}</Box>
       </Section>
-      <Section id="next" ui={ui} title="Up next" aside="the pipeline’s queue" testid="now-next">
+      <Section id="next" ui={ui} title="Up next" aside="the pipeline's queue" testid="now-next">
         <Box>
           {next.length === 0 && <Empty>Nothing ready.</Empty>}
           {rows(nextOpen ? next : next.slice(0, 1), 'next')}
@@ -302,7 +321,7 @@ export function WorkshopNow({ feed, onOpen, now = Date.now(), store = storageOf(
           </Box>
         </section>
       )}
-      <p className="mt-3 text-xs text-neutral-500">Machines, helpers’ health and the parallel toggle: Health.</p>
+      <p className="mt-3 text-xs text-neutral-500">Machines, helpers' health and the parallel toggle: Health.</p>
     </div>
   )
 }
