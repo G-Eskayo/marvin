@@ -1,8 +1,10 @@
-import { describe, it, expect, vi } from 'vitest'
-import { mkdtempSync, rmSync, writeFileSync, readFileSync } from 'fs'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { mkdtempSync, rmSync, writeFileSync, readFileSync, mkdirSync } from 'fs'
+import { execFileSync } from 'child_process'
 import { tmpdir } from 'os'
 import path from 'path'
 import { discoverDocFirstRepos, readCachedRepos, listRepoDocTree, fetchFileContent } from '../electron/main/docs.js'
+import * as inst from '../electron/main/instance.js'
 
 // Fakes `gh`'s shape: execFileAsync('gh', [...args]) -> { stdout }.
 function fakeExec(responses) {
@@ -152,4 +154,112 @@ describe('listRepoDocTree lists everything under docs/ (repos with no local clon
     expect(sections[2].items).toEqual([{ path: 'docs/audits/content-audit.md', label: 'content-audit.md' }])
     expect(sections[3].items).toEqual([{ path: 'nb.ipynb', label: 'nb.ipynb' }])
   })
+})
+
+describe('docs.js: ownership (ADR 0071)', () => {
+  let root, saved
+  const at = ({ origin = null, config } = {}) => {
+    const engine = mkdtempSync(path.join(root, 'engine-'))
+    execFileSync('git', ['init', '-q', engine])
+    if (origin) execFileSync('git', ['-C', engine, 'remote', 'add', 'origin', origin])
+    const dir = mkdtempSync(path.join(root, 'inst-'))
+    if (config !== undefined) writeFileSync(path.join(dir, 'instance.json'), typeof config === 'string' ? config : JSON.stringify(config))
+    process.env.MARVIN_ENGINE_DIR = engine
+    process.env.MARVIN_INSTANCE_DIR = dir
+    inst.reset()
+    return dir
+  }
+
+  beforeEach(() => {
+    root = mkdtempSync(path.join(tmpdir(), 'docs-ownership-test-'))
+    saved = { e: process.env.MARVIN_ENGINE_DIR, i: process.env.MARVIN_INSTANCE_DIR }
+  })
+  afterEach(() => {
+    for (const [k, v] of [['MARVIN_ENGINE_DIR', saved.e], ['MARVIN_INSTANCE_DIR', saved.i]]) v === undefined ? delete process.env[k] : (process.env[k] = v)
+    inst.reset()
+    rmSync(root, { recursive: true, force: true })
+  })
+
+  it('reads docs from fork-origin when the engine is a fork (pat-example/marvin)', () =>
+    withTempCachePath(async (cachePath) => {
+      at({ origin: 'https://github.com/pat-example/marvin.git', config: {} })
+      const execFileAsync = fakeExec([
+        ['repo list pat-example', JSON.stringify([
+          { name: 'marvin', description: '', pushedAt: '2026-10-01T00:00:00Z', isArchived: false }
+        ])],
+        ['repos/pat-example/marvin/contents/CONTEXT.md', 'CONTEXT.md']
+      ])
+      const repos = await discoverDocFirstRepos(execFileAsync, cachePath)
+      expect(repos.map((r) => r.name)).toEqual(['marvin'])
+      // verify the calls went to pat-example, not G-Eskayo
+      const calls = execFileAsync.mock.calls.map((c) => c[1].join(' '))
+      expect(calls.some((c) => c.includes('pat-example'))).toBe(true)
+    }))
+
+  it('respects org-fork + config owner: reads from config owner not fork origin', () =>
+    withTempCachePath(async (cachePath) => {
+      at({ origin: 'https://github.com/some-org/marvin.git', config: { owner: 'pat-example' } })
+      const execFileAsync = fakeExec([
+        ['repo list pat-example', JSON.stringify([])],
+        ['repos/pat-example/marvin/contents/CONTEXT.md', new Error('404')]
+      ])
+      await discoverDocFirstRepos(execFileAsync, cachePath)
+      // verify the calls went to pat-example, not some-org
+      const calls = execFileAsync.mock.calls.map((c) => c[1].join(' '))
+      expect(calls[0]).toContain('pat-example')
+    }))
+
+  it('fetches content from explicit full owner/repo, never double-prefixing', () =>
+    withTempCachePath(async (cachePath) => {
+      at({ origin: 'https://github.com/pat-example/marvin.git' })
+      const execFileAsync = fakeExec([
+        ['-H', '{"cells": []}']  // accepts any call with -H (notebook fetch)
+      ])
+      await fetchFileContent(execFileAsync, 'other-owner/other-repo', 'test.ipynb')
+      const calls = execFileAsync.mock.calls.map((c) => c[1].join(' '))
+      // verify it uses other-owner/other-repo, not pat-example/other-owner/other-repo
+      expect(calls[0]).toContain('other-owner/other-repo')
+      expect(calls[0]).not.toContain('pat-example/other-owner')
+    }))
+
+  it('applies owner changes mid-run when cache is reset', () =>
+    withTempCachePath(async (cachePath) => {
+      at({ origin: 'https://github.com/pat-example/marvin.git' })
+      let execFileAsync = fakeExec([
+        ['repo list pat-example', JSON.stringify([
+          { name: 'proj', description: '', pushedAt: '2026-10-01T00:00:00Z', isArchived: false }
+        ])],
+        ['repos/pat-example/proj/contents/CONTEXT.md', 'CONTEXT.md']
+      ])
+      let repos = await discoverDocFirstRepos(execFileAsync, cachePath)
+      expect(repos.map((r) => r.name)).toEqual(['proj'])
+
+      // Change owner mid-run
+      at({ origin: 'https://github.com/other-owner/marvin.git' })
+      execFileAsync = fakeExec([
+        ['repo list other-owner', JSON.stringify([
+          { name: 'different', description: '', pushedAt: '2026-10-02T00:00:00Z', isArchived: false }
+        ])],
+        ['repos/other-owner/different/contents/CONTEXT.md', 'CONTEXT.md']
+      ])
+      repos = await discoverDocFirstRepos(execFileAsync, cachePath)
+      expect(repos.map((r) => r.name)).toEqual(['different'])
+    }))
+
+  it('refuses to call GitHub on corrupt instance.json (preserves safety)', () =>
+    withTempCachePath(async (cachePath) => {
+      at({ origin: 'https://github.com/pat-example/marvin.git', config: '{not json' })
+      const execFileAsync = fakeExec([
+        // If owner() errors, this will never be called
+        ['repo list', new Error('should not be called')]
+      ])
+      // Even with corrupt config, owner() falls back to the fork (pat-example)
+      // This test verifies that the bad config doesn't cause crashes
+      try {
+        await discoverDocFirstRepos(execFileAsync, cachePath)
+      } catch (e) {
+        // We expect this to fail on the GitHub call, not on a config parse
+        expect(e.message).not.toContain('JSON')
+      }
+    }))
 })

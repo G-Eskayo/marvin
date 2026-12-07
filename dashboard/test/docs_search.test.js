@@ -1,9 +1,11 @@
-import { describe, it, expect, vi } from 'vitest'
-import { mkdtempSync, rmSync } from 'fs'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { mkdtempSync, rmSync, writeFileSync } from 'fs'
+import { execFileSync } from 'child_process'
 import { tmpdir } from 'os'
 import path from 'path'
 import { extractOutline, splitSections } from '../src/lib/docs_text.js'
 import { searchDocs, buildDocsIndex, loadIndex, isStale } from '../electron/main/docs_search.js'
+import * as inst from '../electron/main/instance.js'
 
 const MD = `# Title
 
@@ -318,4 +320,70 @@ describe('searchDocs finds a doc by its own name (#609)', () => {
     expect(r.terms).toEqual(['pr-requirements'])
     expect(r.snippet).toContain('Screenshots')
   })
+})
+
+describe('docs_search.js: ownership (ADR 0071)', () => {
+  let root, saved
+  const at = ({ origin = null, config } = {}) => {
+    const engine = mkdtempSync(path.join(root, 'engine-'))
+    execFileSync('git', ['init', '-q', engine])
+    if (origin) execFileSync('git', ['-C', engine, 'remote', 'add', 'origin', origin])
+    const dir = mkdtempSync(path.join(root, 'inst-'))
+    if (config !== undefined) writeFileSync(path.join(dir, 'instance.json'), typeof config === 'string' ? config : JSON.stringify(config))
+    process.env.MARVIN_ENGINE_DIR = engine
+    process.env.MARVIN_INSTANCE_DIR = dir
+    inst.reset()
+    return dir
+  }
+
+  beforeEach(() => {
+    root = mkdtempSync(path.join(tmpdir(), 'docs-search-ownership-test-'))
+    saved = { e: process.env.MARVIN_ENGINE_DIR, i: process.env.MARVIN_INSTANCE_DIR }
+  })
+  afterEach(() => {
+    for (const [k, v] of [['MARVIN_ENGINE_DIR', saved.e], ['MARVIN_INSTANCE_DIR', saved.i]]) v === undefined ? delete process.env[k] : (process.env[k] = v)
+    inst.reset()
+    rmSync(root, { recursive: true, force: true })
+  })
+
+  it('buildDocsIndex uses fork owner for fallback repo when not explicitly given', async () => {
+    at({ origin: 'https://github.com/pat-example/marvin.git' })
+    const dir = mkdtempSync(path.join(tmpdir(), 'docsidx-'))
+    try {
+      const repos = [{ name: 'myproj', id: 'myproj' }]
+      // Build with no saved copy: will call buildDocsIndex's repo.repo || `${owner()}/${repo.name}` fallback
+      const exec = vi.fn(async (_c, args) => {
+        const key = args.join(' ')
+        if (key.includes('pat-example/myproj')) return { stdout: 'match' }
+        throw new Error('404')
+      })
+      await buildDocsIndex(exec, repos, path.join(dir, 'idx.json'))
+      // Verify owner came from the fork (pat-example), not hardcoded
+      const calls = exec.mock.calls.map((c) => c[1].join(' '))
+      expect(calls.some((c) => c.includes('pat-example/myproj'))).toBe(true)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('respects explicit owner from config over fork', async () => {
+    at({ origin: 'https://github.com/some-org/marvin.git', config: { owner: 'pat-example' } })
+    const dir = mkdtempSync(path.join(tmpdir(), 'docsidx-'))
+    try {
+      const repos = [{ name: 'proj' }]
+      const exec = vi.fn(async (_c, args) => {
+        const key = args.join(' ')
+        if (key.includes('pat-example/proj')) return { stdout: 'match' }
+        throw new Error('404')
+      })
+      await buildDocsIndex(exec, repos, path.join(dir, 'idx.json'))
+      // Verify owner came from config (pat-example), not fork (some-org)
+      const calls = exec.mock.calls.map((c) => c[1].join(' '))
+      expect(calls.some((c) => c.includes('pat-example/proj'))).toBe(true)
+      expect(calls.some((c) => c.includes('some-org/proj'))).toBe(false)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
 })

@@ -1,9 +1,10 @@
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, beforeEach, afterEach } from 'vitest'
 import { mkdtempSync, rmSync, mkdirSync, writeFileSync } from 'fs'
 import { execFileSync } from 'child_process'
 import { tmpdir } from 'os'
 import path from 'path'
 import { resolveLocalClone, listLocalTree, readLocalFile, localFileStates } from '../electron/main/docs_local.js'
+import * as inst from '../electron/main/instance.js'
 
 const git = (dir, ...args) => execFileSync('git', ['-C', dir, ...args], { encoding: 'utf-8', env: { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' } }).trim()
 
@@ -154,4 +155,85 @@ describe('everything under docs/, not only docs/adr/', () => {
       addDocs(dir)
       expect((await localFileStates(dir))['docs/audits/content-audit-2026-10-06.md']).toBe('uncommitted')
     }))
+})
+
+describe('docs_local.js: ownership (ADR 0071)', () => {
+  let root, saved
+  const at = ({ origin = null, config } = {}) => {
+    const engine = mkdtempSync(path.join(root, 'engine-'))
+    execFileSync('git', ['init', '-q', engine])
+    if (origin) execFileSync('git', ['-C', engine, 'remote', 'add', 'origin', origin])
+    const dir = mkdtempSync(path.join(root, 'inst-'))
+    if (config !== undefined) writeFileSync(path.join(dir, 'instance.json'), typeof config === 'string' ? config : JSON.stringify(config))
+    process.env.MARVIN_ENGINE_DIR = engine
+    process.env.MARVIN_INSTANCE_DIR = dir
+    inst.reset()
+    return dir
+  }
+
+  beforeEach(() => {
+    root = mkdtempSync(path.join(tmpdir(), 'docslocal-ownership-test-'))
+    saved = { e: process.env.MARVIN_ENGINE_DIR, i: process.env.MARVIN_INSTANCE_DIR }
+  })
+  afterEach(() => {
+    for (const [k, v] of [['MARVIN_ENGINE_DIR', saved.e], ['MARVIN_INSTANCE_DIR', saved.i]]) v === undefined ? delete process.env[k] : (process.env[k] = v)
+    inst.reset()
+    rmSync(root, { recursive: true, force: true })
+  })
+
+  it('finds fork-owned clones when owner comes from the fork origin', async () => {
+    at({ origin: 'https://github.com/pat-example/marvin.git' })
+    const candidateDirs = [mkdtempSync(path.join(root, 'cand'))]
+    const gitDir = candidateDirs[0]
+    mkdirSync(path.join(gitDir, 'docs', 'adr'), { recursive: true })
+    execFileSync('git', ['init', '-q', '-b', 'main', gitDir])
+    execFileSync('git', ['-C', gitDir, 'remote', 'add', 'origin', 'https://github.com/pat-example/proj.git'])
+    writeFileSync(path.join(gitDir, 'CONTEXT.md'), '# ctx\n')
+    execFileSync('git', ['-C', gitDir, 'add', '.'], { env: { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' } })
+    execFileSync('git', ['-C', gitDir, 'commit', '-q', '-m', 'init'], { env: { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' } })
+    execFileSync('git', ['-C', gitDir, 'update-ref', 'refs/remotes/origin/main', 'HEAD'])
+    expect(await resolveLocalClone('proj', { candidateDirs })).toBe(gitDir)
+  })
+
+  it('finds clones matching org-fork + config owner', async () => {
+    at({ origin: 'https://github.com/some-org/marvin.git', config: { owner: 'pat-example' } })
+    const candidateDirs = [mkdtempSync(path.join(root, 'cand'))]
+    const gitDir = candidateDirs[0]
+    mkdirSync(path.join(gitDir, 'docs', 'adr'), { recursive: true })
+    execFileSync('git', ['init', '-q', '-b', 'main', gitDir])
+    execFileSync('git', ['-C', gitDir, 'remote', 'add', 'origin', 'https://github.com/pat-example/proj.git'])
+    writeFileSync(path.join(gitDir, 'CONTEXT.md'), '# ctx\n')
+    execFileSync('git', ['-C', gitDir, 'add', '.'], { env: { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' } })
+    execFileSync('git', ['-C', gitDir, 'commit', '-q', '-m', 'init'], { env: { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' } })
+    execFileSync('git', ['-C', gitDir, 'update-ref', 'refs/remotes/origin/main', 'HEAD'])
+    expect(await resolveLocalClone('proj', { candidateDirs })).toBe(gitDir)
+  })
+
+  it('applies owner changes mid-run when cache is reset', async () => {
+    at({ origin: 'https://github.com/pat-example/marvin.git' })
+    const candidateDirs = [mkdtempSync(path.join(root, 'cand1'))]
+    const gitDir1 = candidateDirs[0]
+    mkdirSync(path.join(gitDir1, 'docs', 'adr'), { recursive: true })
+    execFileSync('git', ['init', '-q', '-b', 'main', gitDir1])
+    execFileSync('git', ['-C', gitDir1, 'remote', 'add', 'origin', 'https://github.com/pat-example/proj.git'])
+    writeFileSync(path.join(gitDir1, 'CONTEXT.md'), '# ctx\n')
+    execFileSync('git', ['-C', gitDir1, 'add', '.'], { env: { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' } })
+    execFileSync('git', ['-C', gitDir1, 'commit', '-q', '-m', 'init'], { env: { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' } })
+    execFileSync('git', ['-C', gitDir1, 'update-ref', 'refs/remotes/origin/main', 'HEAD'])
+    expect(await resolveLocalClone('proj', { candidateDirs })).toBe(gitDir1)
+
+    // Change owner mid-run
+    at({ origin: 'https://github.com/other-owner/marvin.git' })
+    const gitDir2 = mkdtempSync(path.join(root, 'cand2'))
+    mkdirSync(path.join(gitDir2, 'docs', 'adr'), { recursive: true })
+    execFileSync('git', ['init', '-q', '-b', 'main', gitDir2])
+    execFileSync('git', ['-C', gitDir2, 'remote', 'add', 'origin', 'https://github.com/other-owner/proj.git'])
+    writeFileSync(path.join(gitDir2, 'CONTEXT.md'), '# ctx\n')
+    execFileSync('git', ['-C', gitDir2, 'add', '.'], { env: { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' } })
+    execFileSync('git', ['-C', gitDir2, 'commit', '-q', '-m', 'init'], { env: { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' } })
+    execFileSync('git', ['-C', gitDir2, 'update-ref', 'refs/remotes/origin/main', 'HEAD'])
+
+    // The old clone (pat-example/proj) should not match anymore
+    expect(await resolveLocalClone('proj', { candidateDirs: [gitDir1, gitDir2] })).toBe(gitDir2)
+  })
 })

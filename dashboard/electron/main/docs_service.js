@@ -1,5 +1,6 @@
 import { existsSync, readFileSync, realpathSync, statSync } from 'fs'
 import path from 'path'
+import { owner } from './instance.js'
 import { sniffMime } from './pr_images.js'
 import { listRepoDocTree, fetchFileContent, searchableText } from './docs.js'
 import { listLocalTree, readLocalFile, localFileStates } from './docs_local.js'
@@ -54,8 +55,9 @@ export function createDocsService({ getCatalog, exec, readMaster, fallbackRepos 
     const cat = catalog()
     if (cat) return cat.projects.find((p) => p.id === id) || null
     // No catalog yet: treat the id as a GitHub repo name from the old doc-first list.
+    const ghOwner = owner()
     return fallbackRepos().some((r) => r.name === id)
-      ? { id, name: id, kind: 'repo', repo: `G-Eskayo/${id}`, localPaths: [], docs: { context: true, readme: true, adrCount: 0 }, summary_md: `# ${id}\n` }
+      ? { id, name: id, kind: 'repo', repo: `${ghOwner}/${id}`, localPaths: [], docs: { context: true, readme: true, adrCount: 0 }, summary_md: `# ${id}\n` }
       : null
   }
   const ghName = (rec) => rec.repo.split('/')[1]

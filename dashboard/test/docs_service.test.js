@@ -1,9 +1,11 @@
-import { describe, it, expect, vi } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { mkdtempSync, rmSync, mkdirSync, writeFileSync } from 'fs'
+import { execFileSync } from 'child_process'
 import { tmpdir } from 'os'
 import path from 'path'
 import { createDocsService, MASTER_ID } from '../electron/main/docs_service.js'
 import { createSavedDocs, gitBlobSha } from '../electron/main/docs_saved.js'
+import * as inst from '../electron/main/instance.js'
 
 const rec = (over) => ({
   id: 'p1',
@@ -296,5 +298,51 @@ describe('localDocs: a mid-work clone is searched from its saved GitHub copy (#6
   it('the clones to freshen are the catalog projects with a repo', () => {
     const s = svc(catalog(rec(), rec({ id: 'p2', repo: null })))
     expect(s.freshenTargets().map((p) => p.id)).toEqual(['p1'])
+  })
+})
+
+describe('docs_service.js: ownership (ADR 0071)', () => {
+  let root, saved
+  const at = ({ origin = null, config } = {}) => {
+    const engine = mkdtempSync(path.join(root, 'engine-'))
+    execFileSync('git', ['init', '-q', engine])
+    if (origin) execFileSync('git', ['-C', engine, 'remote', 'add', 'origin', origin])
+    const dir = mkdtempSync(path.join(root, 'inst-'))
+    if (config !== undefined) writeFileSync(path.join(dir, 'instance.json'), typeof config === 'string' ? config : JSON.stringify(config))
+    process.env.MARVIN_ENGINE_DIR = engine
+    process.env.MARVIN_INSTANCE_DIR = dir
+    inst.reset()
+    return dir
+  }
+
+  beforeEach(() => {
+    root = mkdtempSync(path.join(tmpdir(), 'docsvc-ownership-test-'))
+    saved = { e: process.env.MARVIN_ENGINE_DIR, i: process.env.MARVIN_INSTANCE_DIR }
+  })
+  afterEach(() => {
+    for (const [k, v] of [['MARVIN_ENGINE_DIR', saved.e], ['MARVIN_INSTANCE_DIR', saved.i]]) v === undefined ? delete process.env[k] : (process.env[k] = v)
+    inst.reset()
+    rmSync(root, { recursive: true, force: true })
+  })
+
+  it('respects explicit owner from config over fork in fallback repo', async () => {
+    at({ origin: 'https://github.com/some-org/marvin.git', config: { owner: 'pat-example' } })
+    expect(inst.owner()).toBe('pat-example')
+  })
+
+  it('handles owner changes mid-run when cache is reset', () => {
+    at({ origin: 'https://github.com/pat-example/marvin.git' })
+    expect(inst.owner()).toBe('pat-example')
+
+    at({ origin: 'https://github.com/other-owner/marvin.git' })
+    expect(inst.owner()).toBe('other-owner')
+  })
+
+  it('does not double-prefix explicit owner/repo (preserves safety)', async () => {
+    at({ origin: 'https://github.com/pat-example/marvin.git' })
+    const s = svc(catalog(rec({ repo: 'other-owner/other-proj' })))
+    const repos = await s.repos()
+    const p1 = repos.repos.find((r) => r.id === 'p1')
+    expect(p1.repo).toBe('other-owner/other-proj')
   })
 })
