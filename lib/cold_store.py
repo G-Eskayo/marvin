@@ -1054,16 +1054,14 @@ class Drive:
                 (src / MARKER_JSON).write_text(json.dumps({"id": item_id, "drive": True, "location": location,
                                                            "parts": rels, "stored_at": rec["stored_at"]}))
             self.say(f"moved {item_id}: {raw_bytes / 1e9:.2f} GB as {stored / 1e9:.2f} GB, verified")
+            self._update_drive_docs()
             return rec
 
-    def restore(self, item_id: str) -> Path:
-        """Unpack an item back where it came from, after checking the archive's sha256. Never overwrites a file."""
+    def _restore_impl(self, item_id: str, rec: dict) -> Path:
+        """Unpack an item back where it came from, after checking the archive's sha256. Never overwrites a file.
+        Called from restore() with the lock held, or from set_pinned() which already holds the lock. No lock taken here."""
         import tarfile
         import zstandard
-        rec = self._record(item_id)
-        if not rec:
-            raise ColdError(NOT_PARKED, f"{item_id} isn't in the location catalog")
-        self._connected()
         archive = self.root / rec["location"]
         if not archive.is_file():
             raise ColdError(VERIFY_FAILED, f"{item_id}'s archive is missing from the cold drive ({rec['location']})")
@@ -1091,7 +1089,29 @@ class Drive:
         (dest / MARKER_JSON).unlink(missing_ok=True)
         self._save({**rec, "tier": "ssd", "last_used": _now(), "use_count": (rec.get("use_count") or 0) + 1})
         self.say(f"{item_id} is back in {dest}")
+        self._update_drive_docs()
         return dest
+
+    def restore(self, item_id: str) -> Path:
+        """Unpack an item back where it came from, after checking the archive's sha256. Never overwrites a file."""
+        rec = self._record(item_id)
+        if not rec:
+            raise ColdError(NOT_PARKED, f"{item_id} isn't in the location catalog")
+        self._connected()
+        with self.mover_lock():
+            rec = self._record(item_id)
+            if not rec:
+                raise ColdError(NOT_PARKED, f"{item_id} isn't in the location catalog")
+            return self._restore_impl(item_id, rec)
+
+    def _update_drive_docs(self) -> None:
+        """Update the drive's master doc after any change to the catalog."""
+        try:
+            sys.path.insert(0, str(HERE))
+            import storage_view
+            storage_view.write_where_things_are(self.root, self.catalog.all())
+        except Exception as e:
+            self.say(f"couldn't update _WHERE-THINGS-ARE.md: {e}")
 
     def scrub(self) -> dict:
         """Re-read every archive on the drive and check its sha256 (plan M4: SMART can't be read over USB)."""
@@ -1109,6 +1129,7 @@ class Drive:
                 out["ok"].append(rec["id"])
                 self.catalog.put({**rec, "verified_at": _now()})
         self.catalog.copy_to(self.drive_catalog.path)
+        self._update_drive_docs()
         return out
 
     def reconcile(self) -> dict:
@@ -1136,7 +1157,47 @@ class Drive:
             and "build-cache" not in p.relative_to(self.root).parts
         )
         self.catalog.copy_to(self.drive_catalog.path)
+        self._update_drive_docs()
         return out
+
+    def set_pinned(self, item_id: str, pinned: bool) -> dict:
+        """Set an item's pinned state. If it's on the drive (tier=hdd) and pinned=True, restore it first."""
+        rec = self._record(item_id)
+        if not rec:
+            raise ColdError(NOT_PARKED, f"{item_id} isn't in the location catalog")
+
+        with self.mover_lock():
+            rec = self._record(item_id)
+            if not rec:
+                raise ColdError(NOT_PARKED, f"{item_id} isn't in the location catalog")
+            if rec.get("tier") == "hdd" and pinned:
+                self._restore_impl(item_id, rec)
+                rec = self._record(item_id)
+                if not rec:
+                    raise ColdError(NOT_PARKED, f"{item_id} isn't in the location catalog after restore")
+            updated = {**rec, "pinned": 1 if pinned else 0, "last_used": _now()}
+            self._save(updated)
+
+        self._update_drive_docs()
+        return updated
+
+    def compare_catalogs(self) -> dict:
+        """Compare this machine's catalog against the drive's catalog.
+
+        Returns {only_local: [...], only_drive: [...], differ: [...]} by item id.
+        """
+        self._connected()
+        local = {r["id"]: r for r in self.catalog.all()}
+        drive = {r["id"]: r for r in self.drive_catalog.all()}
+
+        only_local = sorted(set(local) - set(drive))
+        only_drive = sorted(set(drive) - set(local))
+        differ = []
+        for item_id in sorted(set(local) & set(drive)):
+            if local[item_id].get("checksum") != drive[item_id].get("checksum"):
+                differ.append(item_id)
+
+        return {"only_local": only_local, "only_drive": only_drive, "differ": differ}
 
 
 def default_drive() -> Drive:
@@ -1231,6 +1292,10 @@ def main(argv: list[str] | None = None) -> int:
     dsub.add_parser("reconcile", help="catalog against drive: rebuild, clean temp files, mark missing, list orphans")
     rs = dsub.add_parser("restore", help="unpack an item back where it came from")
     rs.add_argument("item_id")
+    pin_p = dsub.add_parser("pin", help="mark an item as pinned (kept, not auto-deleted)")
+    pin_p.add_argument("item_id")
+    unpin_p = dsub.add_parser("unpin", help="mark an item as unpinned (available for auto-deletion)")
+    unpin_p.add_argument("item_id")
     dsub.add_parser("list", help="what the location catalog says is on the drive")
     a = ap.parse_args(argv)
     if a.cmd == "drive":
@@ -1300,6 +1365,10 @@ def _drive_main(a) -> int:
             print(json.dumps(drive.reconcile(), indent=1))
         elif a.dcmd == "restore":
             print(drive.restore(a.item_id))
+        elif a.dcmd == "pin":
+            print(json.dumps(drive.set_pinned(a.item_id, True)))
+        elif a.dcmd == "unpin":
+            print(json.dumps(drive.set_pinned(a.item_id, False)))
         else:
             for r in drive.catalog.all():
                 print(f"  {r['id']}: {r['tier']}, {(r['size_raw'] or 0) / 1e9:.2f} GB as "

@@ -88,3 +88,47 @@ class Catalog:
                 self.put(rec)
                 added += 1
         return added
+
+
+def grouped_summary(records: list[dict]) -> dict:
+    """Group items by kind, then by project, returning counts, sizes, and time ranges per group.
+
+    Returns {kind: {project: {count, size_raw, size_stored, oldest_stored_at, newest_verified_at, items}}}.
+    Items list is capped at 10 for drill-down (most recent by verified_at first); items outside the top 10 are omitted.
+    Handles malformed/negative sizes gracefully (treat as 0), unicode project/kind names, and empty lists.
+    """
+    if not records:
+        return {}
+
+    groups = {}
+    for rec in records:
+        kind = rec.get("kind") or "unknown"
+        project = rec.get("project") or "unset"
+
+        if kind not in groups:
+            groups[kind] = {}
+        if project not in groups[kind]:
+            groups[kind][project] = []
+        groups[kind][project].append(rec)
+
+    out = {}
+    for kind, projects in groups.items():
+        out[kind] = {}
+        for project, items in projects.items():
+            size_raw = sum(max(0, item.get("size_raw") or 0) for item in items)
+            size_stored = sum(max(0, item.get("size_stored") or 0) for item in items)
+
+            sorted_items = sorted(items, key=lambda x: x.get("verified_at") or "", reverse=True)
+            oldest = min((x.get("stored_at") for x in items if x.get("stored_at")), default=None)
+            newest = max((x.get("verified_at") for x in items if x.get("verified_at")), default=None)
+
+            out[kind][project] = {
+                "count": len(items),
+                "size_raw": size_raw,
+                "size_stored": size_stored,
+                "oldest_stored_at": oldest,
+                "newest_verified_at": newest,
+                "items": sorted_items[:10],
+            }
+
+    return out
