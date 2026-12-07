@@ -12,11 +12,16 @@ import json
 import re
 import subprocess
 import sys
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import gh_env  # noqa: E402  (mark_background under __main__, marvin#1463)
+import ticket_policy  # noqa: E402
+
+_HOLD_INFO_CACHE: dict[tuple[str, int], tuple[dict | None, float]] = {}  # (result, timestamp)
+_HOLD_INFO_CACHE_TTL_SEC = 300  # 5-minute TTL for hold info cache
 
 
 def ordinal(n: int) -> str:
@@ -33,6 +38,70 @@ def _minutes(since: datetime | None, now: datetime) -> str:
         return "a while"
     m = max(0, int((now - since).total_seconds() // 60))
     return f"{m} min" if m < 120 else f"{m // 60} h"
+
+
+def _hold_info(repo: str, number: int, gh=None) -> dict | None:
+    """Fetch hold label episode and nearest comment for a held ticket. Returns {label, date, actor, comment} or None."""
+    cache_key = (repo, number)
+    now = time.time()
+    if cache_key in _HOLD_INFO_CACHE:
+        cached_result, timestamp = _HOLD_INFO_CACHE[cache_key]
+        if now - timestamp < _HOLD_INFO_CACHE_TTL_SEC:
+            return cached_result
+        del _HOLD_INFO_CACHE[cache_key]
+
+    try:
+        import ticket_agents
+        if gh is None:
+            gh = ticket_agents._gh
+        # Fetch events to find the hold label episode
+        events_proc = gh("api", f"repos/{repo}/issues/{number}/events", "--paginate", "--slurp", check=False)
+        if events_proc.returncode != 0:
+            _HOLD_INFO_CACHE[cache_key] = (None, now)
+            return None
+        events = json.loads(events_proc.stdout) if events_proc.stdout else []
+        # Flatten paginated response: --slurp returns [[page1], [page2], ...]
+        if isinstance(events, list) and len(events) > 0 and isinstance(events[0], list):
+            events = [e for page in events for e in page]
+        # Find the most recent hold label (pinned/hold/held)
+        hold_event = None
+        for event in reversed(events if isinstance(events, list) else []):
+            if event.get("event") == "labeled" and event.get("label", {}).get("name") in ticket_policy.HOLD_LABELS:
+                hold_event = event
+                break
+        if not hold_event:
+            _HOLD_INFO_CACHE[cache_key] = (None, now)
+            return None
+        label = hold_event.get("label", {}).get("name")
+        date = hold_event.get("created_at")
+        actor = hold_event.get("actor", {}).get("login", "unknown")
+        # Fetch comments to find nearest one after the hold label
+        comments_proc = gh("api", f"repos/{repo}/issues/{number}/comments", "--paginate", "--slurp", check=False)
+        if comments_proc.returncode != 0:
+            _HOLD_INFO_CACHE[cache_key] = (None, now)
+            return None
+        comments = json.loads(comments_proc.stdout) if comments_proc.stdout else []
+        # Flatten paginated response: --slurp returns [[page1], [page2], ...]
+        if isinstance(comments, list) and len(comments) > 0 and isinstance(comments[0], list):
+            comments = [c for page in comments for c in page]
+        nearest_comment = None
+        if date:
+            hold_time = datetime.fromisoformat(date.replace("Z", "+00:00")) if isinstance(date, str) else None
+            if hold_time:
+                for comment in (comments if isinstance(comments, list) else []):
+                    created = comment.get("createdAt") or comment.get("created_at")
+                    comment_time = datetime.fromisoformat(created.replace("Z", "+00:00")) if isinstance(created, str) else None
+                    if comment_time and abs((comment_time - hold_time).total_seconds()) < 3600:  # within 1 hour
+                        body = comment.get("body", "")
+                        if not ticket_policy.automated_comment(body):
+                            nearest_comment = body[:200]  # truncate
+                            break
+        result = {"label": label, "date": date, "actor": actor, "comment": nearest_comment}
+        _HOLD_INFO_CACHE[cache_key] = (result, now)
+        return result
+    except Exception:
+        _HOLD_INFO_CACHE[cache_key] = (None, now)
+        return None
 
 
 def _read_diagnosis(ticket_number: int, repo: str) -> dict | None:
@@ -66,9 +135,15 @@ def status_for(ticket: dict, ctx: dict) -> dict:
     if claim:
         result = {"state": "running", "headline": "Being rebuilt right now",
                 "detail": f"Running on {claim} for {_minutes(ctx.get('claim_started'), now)} (attempt {attempts + 1} of {cap}). It updates this same PR when it finishes."}
-    elif names & {"held", "pinned"}:
-        result = {"state": "held", "headline": "On hold",
-                "detail": "A person asked the pipeline not to touch this ticket (held or pinned), so it will not be rebuilt until that label is removed."}
+    elif ticket_policy.is_held(names):
+        detail = "A person asked the pipeline not to touch this ticket, so it will not be rebuilt until that label is removed."
+        hold_info = ctx.get("hold_info")
+        if hold_info and hold_info.get("actor"):
+            detail = f"{hold_info['actor']} put this on hold ({hold_info.get('label', 'hold')})"
+            if hold_info.get("comment"):
+                detail += f": {hold_info['comment']}"
+            detail += ". It will not be rebuilt until that label is removed."
+        result = {"state": "held", "headline": "On hold", "detail": detail}
     elif attempts >= cap:
         result = {"state": "needs-person", "headline": "Needs you",
                 "detail": f"It has been rebuilt {attempts} times and still does not pass, so the pipeline stopped. Look at the denial comments on its ticket."}
@@ -140,10 +215,13 @@ def collect(repos: list[str] | None = None) -> dict:
             stages = ts.read_stages(n, None if r == tp.REPO else r)
             starts = [e["timestamp"] for e in stages if e.get("stage") == "claimed" and e.get("status") == "started"]
             started = datetime.fromisoformat(starts[-1].replace("Z", "+00:00")) if starts else None
-            out[f"{r}#{n}"] = status_for(t, dict(
+            ctx = dict(
                 queue=queue, key=f"{r}#{n}", attempts=tp._attempts(r, n), max_attempts=tp.MAX_REENGAGE_ATTEMPTS,
                 claim_started=started, paused=tripped.get(r), blockers=ticket_policy.open_blockers(t, open_numbers),
-                running=running, project=r.split("/")[-1], now=now))
+                running=running, project=r.split("/")[-1], now=now)
+            if ticket_policy.is_held(_names(t)):
+                ctx["hold_info"] = _hold_info(r, n)
+            out[f"{r}#{n}"] = status_for(t, ctx)
     return out
 
 

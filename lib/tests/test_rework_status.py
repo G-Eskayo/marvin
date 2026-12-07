@@ -127,3 +127,162 @@ def test_collect_reads_each_projects_open_issues_once(monkeypatch):
     assert len(calls) == 2
     assert set(out) == {"G-Eskayo/marvin#5", "G-Eskayo/clarity-captions#5"}
     assert out["G-Eskayo/marvin#5"]["state"] in {"queued", "not-queued", "blocked", "paused", "running", "held", "needs-person", "parked"}
+
+
+def test_hold_info_caches_results(monkeypatch):
+    """_hold_info should cache results to avoid repeated API calls."""
+    import rework_status as rs_module
+    call_count = [0]
+
+    def mock_gh(*args, **kwargs):
+        call_count[0] += 1
+        # Return a mock process with valid JSON output
+        class MockProc:
+            returncode = 0
+            stdout = '[]'
+        return MockProc()
+
+    # Clear cache first
+    rs_module._HOLD_INFO_CACHE.clear()
+
+    # First call should make an API call
+    result1 = rs_module._hold_info("G-Eskayo/marvin", 123, gh=mock_gh)
+    calls_after_first = call_count[0]
+
+    # Second call with same repo/number should use cache
+    result2 = rs_module._hold_info("G-Eskayo/marvin", 123, gh=mock_gh)
+    calls_after_second = call_count[0]
+
+    # Should not have made additional API calls
+    assert calls_after_second == calls_after_first
+    assert result1 is result2
+
+
+def test_hold_info_handles_paginated_response_with_slurp(monkeypatch):
+    """_hold_info should use --slurp to handle paginated responses correctly."""
+    import rework_status as rs_module
+
+    # Mock gh to return a slurped response (array of arrays that gets flattened)
+    def mock_gh(*args, **kwargs):
+        class MockProc:
+            returncode = 0
+            # With --slurp, gh returns an array containing all pages as arrays
+            stdout = '[[{"event":"labeled","label":{"name":"held"},"created_at":"2026-10-05T12:00:00Z","actor":{"login":"test-user"}}]]'
+        return MockProc()
+
+    # Clear cache
+    rs_module._HOLD_INFO_CACHE.clear()
+
+    result = rs_module._hold_info("G-Eskayo/marvin", 123, gh=mock_gh)
+    # Should successfully parse and extract actor and label from slurped response
+    assert result is not None
+    assert result["actor"] == "test-user"
+    assert result["label"] == "held"
+
+
+def test_hold_info_finds_hold_event_on_later_page(monkeypatch):
+    """_hold_info should correctly find hold events on pages beyond the first."""
+    import rework_status as rs_module
+
+    # Mock gh to return a two-page response where the hold event is on page 2
+    def mock_gh(*args, **kwargs):
+        class MockProc:
+            returncode = 0
+            # First page: unlabeled events, second page: hold event
+            if "comments" in args[1]:
+                stdout = '[[{"created_at":"2026-10-05T10:00:00Z","body":"test comment","user":{"login":"bot"}}]]'
+            else:
+                stdout = '[[{"event":"unlabeled","label":{"name":"old-label"},"created_at":"2026-10-05T11:00:00Z","actor":{"login":"other-user"}}],[{"event":"labeled","label":{"name":"pinned"},"created_at":"2026-10-05T12:00:00Z","actor":{"login":"maintainer"}}]]'
+        return MockProc()
+
+    # Clear cache
+    rs_module._HOLD_INFO_CACHE.clear()
+
+    result = rs_module._hold_info("G-Eskayo/marvin", 456, gh=mock_gh)
+    # Should find the pinned event on the second page, not return None
+    assert result is not None
+    assert result["actor"] == "maintainer"
+    assert result["label"] == "pinned"
+
+
+def test_hold_info_returns_none_on_api_error(monkeypatch):
+    """_hold_info should return None on API errors."""
+    import rework_status as rs_module
+
+    def mock_gh_error(*args, **kwargs):
+        class MockProc:
+            returncode = 1
+            stdout = ''
+        return MockProc()
+
+    # Clear cache
+    rs_module._HOLD_INFO_CACHE.clear()
+
+    result = rs_module._hold_info("G-Eskayo/marvin", 123, gh=mock_gh_error)
+    assert result is None
+
+
+def test_hold_info_caches_none_result(monkeypatch):
+    """_hold_info should cache None results but respect TTL."""
+    import rework_status as rs_module
+    import time
+    call_count = [0]
+
+    def mock_gh(*args, **kwargs):
+        call_count[0] += 1
+        class MockProc:
+            returncode = 1
+            stdout = ''
+        return MockProc()
+
+    # Clear cache
+    rs_module._HOLD_INFO_CACHE.clear()
+
+    # First call returns None
+    result1 = rs_module._hold_info("G-Eskayo/marvin", 456, gh=mock_gh)
+    calls_after_first = call_count[0]
+
+    # Second call within TTL should use cached None
+    result2 = rs_module._hold_info("G-Eskayo/marvin", 456, gh=mock_gh)
+    calls_after_second = call_count[0]
+
+    assert result1 is None
+    assert result2 is None
+    # Should not have made additional calls
+    assert calls_after_second == calls_after_first
+
+
+def test_hold_info_cache_expires_after_ttl(monkeypatch):
+    """_hold_info cache should expire after TTL and retry API calls."""
+    import rework_status as rs_module
+    import time
+    call_count = [0]
+
+    def mock_gh(*args, **kwargs):
+        call_count[0] += 1
+        class MockProc:
+            returncode = 0
+            stdout = '[{"event":"labeled","label":{"name":"held"},"created_at":"2026-10-05T12:00:00Z","actor":{"login":"user"}}]'
+        return MockProc()
+
+    # Clear cache
+    rs_module._HOLD_INFO_CACHE.clear()
+
+    # First call
+    result1 = rs_module._hold_info("G-Eskayo/marvin", 789, gh=mock_gh)
+    calls_after_first = call_count[0]
+
+    # Simulate cache expiration by manually advancing the timestamp
+    cache_key = ("G-Eskayo/marvin", 789)
+    cached_result, old_timestamp = rs_module._HOLD_INFO_CACHE[cache_key]
+    new_timestamp = old_timestamp - rs_module._HOLD_INFO_CACHE_TTL_SEC - 1
+    rs_module._HOLD_INFO_CACHE[cache_key] = (cached_result, new_timestamp)
+
+    # Second call after TTL expiration should make a new API call
+    result2 = rs_module._hold_info("G-Eskayo/marvin", 789, gh=mock_gh)
+    calls_after_second = call_count[0]
+
+    assert result1 is not None
+    assert result2 is not None
+    # Should have made an additional API call
+    assert calls_after_second > calls_after_first
