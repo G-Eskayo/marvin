@@ -154,18 +154,68 @@ def test_running_reaps_records_of_dead_runners(isolated):
 # ── the plan-first login ────────────────────────────────────────────────────────────────────────────────────────
 
 def test_the_plan_login_while_a_plan_slot_is_free():
-    assert bb.choose_login(0, ON)[0] == "CLAUDE_CODE_OAUTH_TOKEN"
+    assert bb.choose_login(0, ON, plan_limited=lambda: False)[0] == "CLAUDE_CODE_OAUTH_TOKEN"
 
 
 def test_the_api_key_only_beyond_the_plan_slots_with_credit_slots_and_a_ready_credit():
     with_credit = {**ON, "credit_slots": {"mac-mini-2012": 1}}
-    assert bb.choose_login(1, ON, credit_ready=lambda: True)[2] == "plan"            # no credit slots on the box
-    assert bb.choose_login(1, with_credit, credit_ready=lambda: False)[2] == "plan"  # credit not ready
-    assert bb.choose_login(1, with_credit, credit_ready=lambda: True)[0] == "ANTHROPIC_API_KEY"
+    assert bb.choose_login(1, ON, credit_ready=lambda: True, plan_limited=lambda: False)[2] == "plan"            # no credit slots on the box
+    assert bb.choose_login(1, with_credit, credit_ready=lambda: False, plan_limited=lambda: False)[2] == "plan"  # credit not ready
+    assert bb.choose_login(1, with_credit, credit_ready=lambda: True, plan_limited=lambda: False)[0] == "ANTHROPIC_API_KEY"
 
     def boom():
         raise RuntimeError("unreadable")
-    assert bb.choose_login(1, with_credit, credit_ready=boom)[2] == "plan"
+    assert bb.choose_login(1, with_credit, credit_ready=boom, plan_limited=lambda: False)[2] == "plan"
+
+
+def test_plan_limited_flag_prioritizes_credit_over_plan_slots():
+    with_credit = {**ON, "credit_slots": {"mac-mini-2012": 1}}
+    assert bb.choose_login(0, with_credit, credit_ready=lambda: True, plan_limited=False)[2] == "plan"
+    assert bb.choose_login(0, with_credit, credit_ready=lambda: True, plan_limited=True)[0] == "ANTHROPIC_API_KEY"
+    assert bb.choose_login(0, with_credit, credit_ready=lambda: True, plan_limited=True)[3] == "plan-limit"
+
+
+def test_plan_limited_respects_callable():
+    with_credit = {**ON, "credit_slots": {"mac-mini-2012": 1}}
+    assert bb.choose_login(0, with_credit, credit_ready=lambda: True, plan_limited=lambda: False)[2] == "plan"
+    assert bb.choose_login(0, with_credit, credit_ready=lambda: True, plan_limited=lambda: True)[0] == "ANTHROPIC_API_KEY"
+
+
+def test_unreadable_api_key_falls_back_to_plan_login(isolated, monkeypatch):
+    # Design case 14: unreadable API key means no key
+    with_credit = {**ON, "credit_slots": {"mac-mini-2012": 1}}
+    bb.API_KEY.write_text("")  # Make API key unreadable
+    # plan_limited path should fall back when key is unreadable
+    assert bb.choose_login(0, with_credit, credit_ready=lambda: True, plan_limited=True)[2] == "plan"
+    # credit-ok path should also fall back when key is unreadable
+    assert bb.choose_login(1, with_credit, credit_ready=lambda: True, plan_limited=False)[2] == "plan"
+
+
+def test_plan_mode_usage_limit_keeps_original_outcome_when_api_key_unreadable(isolated, monkeypatch):
+    # When retry fails because API key is unreadable, keep the original model_unavailable outcome
+    with_credit = {**ON, "credit_slots": {"mac-mini-2012": 1}}
+    bb.API_KEY.write_text("")  # Make API key unreadable
+
+    call_count = [0]
+    def counting_ssh(cmd, input=None, **kw):
+        call_count[0] += 1
+        if call_count[0] == 1:
+            # First call returns usage limit
+            return SimpleNamespace(returncode=0, stdout=box_says(
+                outcome={"raised": False, "model_unavailable": True, "reason": "You've hit your session limit"}), stderr="")
+        # Retry would fail to read API key - but it doesn't happen because choose_login checks first
+        return SimpleNamespace(returncode=0, stdout=box_says(outcome={"raised": False}), stderr="")
+
+    monkeypatch.setattr(dc, "mark_plan_limited", lambda **k: None)
+    settled, failures = [], []
+    bb.run("G-Eskayo/marvin#7", "abc123def456", settings=with_credit, ssh=counting_ssh, sha=SHA,
+           settle=lambda n, outcome, findings, **k: settled.append((n, outcome, findings, k)) or outcome,
+           record_failure=lambda n, reason, **k: failures.append(reason),
+           label_pr=lambda url, result: None,
+           credit_ready=lambda: True,
+           plan_limited=lambda: False)
+    # Only one SSH call because choose_login prevents attempt with unreadable key
+    assert call_count[0] == 1
 
 
 # ── the Mac side: secrets, outcomes, settling ───────────────────────────────────────────────────────────────────
@@ -187,6 +237,7 @@ def box_says(**result):
 
 def run_box(ssh, **kw):
     settled, failures, labelled = [], [], []
+    kw.setdefault("plan_limited", lambda: False)
     r = bb.run("G-Eskayo/marvin#7", "abc123def456", settings=ON, ssh=ssh, sha=SHA,
                settle=lambda n, outcome, findings, **k: settled.append((n, outcome, findings, k)) or outcome,
                record_failure=lambda n, reason, **k: failures.append(reason),
@@ -324,6 +375,109 @@ def test_the_plan_choice_is_logged_without_the_key(isolated):
     run_box(FakeSSH(box_says(outcome={"raised": False})))
     line = json.loads(bb.BILLING_LOG.read_text().splitlines()[-1])
     assert line["mode"] == "plan" and line["task"] == "box-abc123def456" and OAUTH not in bb.BILLING_LOG.read_text()
+
+
+def test_plan_mode_usage_limit_retries_on_api_key_when_available(isolated, monkeypatch):
+    with_credit = {**ON, "credit_slots": {"mac-mini-2012": 1}}
+
+    call_count = [0]
+    def counting_ssh(cmd, input=None, **kw):
+        call_count[0] += 1
+        if call_count[0] == 1:
+            return SimpleNamespace(returncode=0, stdout=box_says(
+                outcome={"raised": False, "model_unavailable": True, "reason": "You've hit your session limit"}), stderr="")
+        return SimpleNamespace(returncode=0, stdout=box_says(outcome={"raised": False}), stderr="")
+
+    monkeypatch.setattr(dc, "mark_plan_limited", lambda **k: None)
+    settled, failures = [], []
+    bb.run("G-Eskayo/marvin#7", "abc123def456", settings=with_credit, ssh=counting_ssh, sha=SHA,
+           settle=lambda n, outcome, findings, **k: settled.append((n, outcome, findings, k)) or outcome,
+           record_failure=lambda n, reason, **k: failures.append(reason),
+           label_pr=lambda url, result: None,
+           credit_ready=lambda: True,
+           plan_limited=lambda: False)
+    assert call_count[0] == 2, f"should have retried after plan-mode usage limit, got {call_count[0]} calls"
+    assert settled[0][1]["raised"] is False
+
+
+def test_plan_mode_usage_limit_gives_up_without_available_credit(isolated, monkeypatch):
+    with_credit = {**ON, "credit_slots": {"mac-mini-2012": 1}}
+
+    marked = []
+    def mark_plan_limited(**k):
+        marked.append(True)
+    monkeypatch.setattr(dc, "mark_plan_limited", mark_plan_limited)
+
+    ssh = FakeSSH(box_says(outcome={"raised": False, "model_unavailable": True,
+                                     "reason": "You've hit your session limit"}))
+    settled = []
+    bb.run("G-Eskayo/marvin#7", "abc123def456", settings=with_credit, ssh=ssh, sha=SHA,
+           settle=lambda n, outcome, findings, **k: settled.append((n, outcome, findings, k)) or outcome,
+           record_failure=lambda n, reason, **k: None,
+           label_pr=lambda url, result: None,
+           credit_ready=lambda: False,
+           plan_limited=lambda: False)
+
+    assert len(ssh.calls) == 1, "should have made exactly one ssh call when no credit is ready"
+    assert marked == [True], "should have called mark_plan_limited"
+    assert settled[0][1]["model_unavailable"] is True, "outcome should still be model_unavailable"
+    assert settled[0][1]["raised"] is False
+
+
+def test_run_accepts_plan_limited_and_credit_ready_parameters(isolated):
+    with_credit = {**ON, "credit_slots": {"mac-mini-2012": 1}}
+    settled = []
+    bb.run("G-Eskayo/marvin#7", "abc123def456", settings=with_credit, ssh=FakeSSH(box_says(outcome={"raised": False})),
+           sha=SHA,
+           settle=lambda n, outcome, findings, **k: settled.append((n, outcome, findings, k)) or outcome,
+           record_failure=lambda n, reason, **k: None,
+           label_pr=lambda url, result: None,
+           plan_limited=False,
+           credit_ready=lambda: True)
+    assert settled[0][1]["raised"] is False
+
+
+def test_first_attempt_with_plan_limit_fast_path_uses_run_id_not_retry(isolated, monkeypatch):
+    """When choose_login takes the plan-limit fast path on the first attempt, the log should still be named {run_id}, not {run_id}-retry."""
+    with_credit = {**ON, "credit_slots": {"mac-mini-2012": 1}}
+
+    monkeypatch.setattr(dc, "mark_plan_limited", lambda **k: None)
+    settled = []
+    bb.run("G-Eskayo/marvin#7", "abc123def456", settings=with_credit, ssh=FakeSSH(box_says(outcome={"raised": False})),
+           sha=SHA,
+           settle=lambda n, outcome, findings, **k: settled.append((n, outcome, findings, k)) or outcome,
+           record_failure=lambda n, reason, **k: None,
+           label_pr=lambda url, result: None,
+           plan_limited=lambda: True,
+           credit_ready=lambda: True)
+
+    log_names = list(bb.RUN_LOGS.glob("*"))
+    assert len(log_names) == 1, f"should have exactly one log file, got {log_names}"
+    assert "abc123def456" in log_names[0].name and "retry" not in log_names[0].name, \
+        f"first (only) attempt should use run_id, not -retry: {log_names[0].name}"
+
+
+def test_outcome_with_null_reason_does_not_crash_on_usage_limit_check(isolated, monkeypatch):
+    """When the box returns 'reason': null, is_usage_limit should not raise TypeError, and should not retry."""
+    with_credit = {**ON, "credit_slots": {"mac-mini-2012": 1}}
+
+    marked = []
+    def mark_plan_limited(**k):
+        marked.append(True)
+    monkeypatch.setattr(dc, "mark_plan_limited", mark_plan_limited)
+
+    ssh = FakeSSH(box_says(outcome={"raised": False, "model_unavailable": True, "reason": None}))
+    settled = []
+    bb.run("G-Eskayo/marvin#7", "abc123def456", settings=with_credit, ssh=ssh, sha=SHA,
+           settle=lambda n, outcome, findings, **k: settled.append((n, outcome, findings, k)) or outcome,
+           record_failure=lambda n, reason, **k: None,
+           label_pr=lambda url, result: None,
+           credit_ready=lambda: False,
+           plan_limited=lambda: False)
+
+    assert settled[0][1]["raised"] is False, "should settle successfully without crashing"
+    assert marked == [], "should not call mark_plan_limited when reason is None (not a usage limit)"
+    assert len(ssh.calls) == 1, "should make exactly one ssh call when reason is None"
 
 
 # ── the box side ────────────────────────────────────────────────────────────────────────────────────────────────

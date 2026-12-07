@@ -118,6 +118,13 @@ _UNAVAILABLE = re.compile(r"overloaded|\b(?:50[0-4]|52\d)\b|not_found|model\W.{0
                           r"invalid api key|authentication|credit balance|could not connect|connection (?:error|refused)", re.I)
 
 
+def is_usage_limit(text: str | None) -> bool:
+    """Whether `text` indicates a usage limit error: combines _USAGE_LIMIT pattern with overloaded/quota checks."""
+    if not text:
+        return False
+    return bool(_USAGE_LIMIT.search(text) or re.search(r"overloaded|quota", text, re.I))
+
+
 def classify_exit(exit_code: int, text: str | None, stderr: str | None, *, timed_out: bool = False,
                   reported_error: bool = False) -> str:
     """Why a headless run exited, as a short stable key for Vitals (#597): ok, usage-limit, model-unavailable,

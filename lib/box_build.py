@@ -225,11 +225,24 @@ def _read_secret(path: Path) -> str:
     return v if v and "\n" not in v and "\r" not in v and "\0" not in v else ""
 
 
-def choose_login(others_running: int, settings: dict, credit_ready=None) -> tuple[str, Path, str, str]:
+def choose_login(others_running: int, settings: dict, credit_ready=None, plan_limited=None) -> tuple[str, Path, str, str]:
     """(env name, key file, mode, why), plan first (builder_auth.sh's rule, owner 2026-10-29): the plan's token while
     one of the box's plan slots is free; the API credit only for a build beyond them, only when the box has credit slots
     and the credit is ready. Anything unreadable means the plan."""
     import dispatch_concurrency
+    if plan_limited is None:
+        plan_limited = dispatch_concurrency.plan_limited
+    try:
+        plan_limited_now = plan_limited() if callable(plan_limited) else bool(plan_limited)
+    except Exception:  # noqa: BLE001
+        plan_limited_now = False
+    if plan_limited_now and settings.get("credit_slots", {}).get(BOX, 0) > 0:
+        try:
+            ready = bool(credit_ready() if credit_ready else dispatch_concurrency.credit_ready_local())
+        except Exception:  # noqa: BLE001
+            ready = False
+        if ready and _read_secret(API_KEY):
+            return LOGINS[1], API_KEY, "api", "plan-limit"
     plan_slots = max(1, dispatch_concurrency.box_slots(settings))
     if others_running < plan_slots:
         return LOGINS[0], OAUTH_TOKEN, "plan", "plan-slot"
@@ -238,7 +251,7 @@ def choose_login(others_running: int, settings: dict, credit_ready=None) -> tupl
             ready = bool(credit_ready() if credit_ready else dispatch_concurrency.credit_ready_local())
         except Exception:  # noqa: BLE001
             ready = False
-        if ready:
+        if ready and _read_secret(API_KEY):
             return LOGINS[1], API_KEY, "api", "credit-ok"
     return LOGINS[0], OAUTH_TOKEN, "plan", "no-credit-slot"
 
@@ -371,10 +384,11 @@ def _box_command(ref: str, sha: str, run_id: str, login: str, s: dict, box_agent
 
 def run(ref: str, run_id: str, *, settings: dict | None = None, ssh=ssh_holding_stdin, settle=None, sha: str | None = None,
         box_agents: str = "$HOME/.agents", label_pr=None, record_failure=None, records_dir: Path | None = None,
-        host: str = BOX) -> dict:
+        host: str = BOX, credit_ready=None, plan_limited=None) -> dict:
     """One box build, start to settle. Never raises; returns the settled outcome plus the box's numbers."""
     import dispatch_concurrency
     import run_ticket
+    import marvin_launcher
     settle = settle or run_ticket.settle
     if record_failure is None:
         import failure_breaker
@@ -389,32 +403,60 @@ def run(ref: str, run_id: str, *, settings: dict | None = None, ssh=ssh_holding_
     secrets: list[str] = []
     result: dict = {}
     kind = None
+
+    def _dispatch_and_classify(login: str, key_file: Path, mode: str, why_msg: str, retry: bool = False) -> tuple[dict, list[str], str | None, dict]:
+        """Single VM dispatch and result classification. Returns (outcome, findings, kind, result)."""
+        bot, key = _read_secret(BOT_TOKEN), _read_secret(key_file)
+        attempt_secrets = [bot, key]
+        _bill(run_id, mode, why_msg)
+        sha_to_use = sha or engine_sha()
+        if not bot or not key or not sha_to_use:
+            missing = "the bot token" if not bot else "the Claude login" if not key else "the engine commit"
+            return ({"raised": False, "pr_url": None, "env_missing": True,
+                    "reason": f"Box build not started: this Mac can't read {missing}"}, [],
+                   "no-token-here", {})
+        cmd = ["ssh", *SSH_OPTS, host, _box_command(ref, sha_to_use, run_id, login, s, box_agents)]
+        try:
+            proc = ssh(cmd, input=f"{bot}\n{key}\n", capture_output=True, text=True,
+                       timeout=int(s["timeout_s"]) + 900)
+            rc, out, err, late = proc.returncode, proc.stdout or "", proc.stderr or "", False
+        except subprocess.TimeoutExpired as exc:
+            rc, out, err, late = None, (exc.stdout or "") if isinstance(exc.stdout, str) else "", "", True
+        log_name = f"{run_id}-retry" if retry else run_id
+        _save_run_log(log_name, scrub(out + ("\n--- stderr ---\n" + err if err else ""), attempt_secrets))
+        outcome, findings, kind_result, result_data = classify(rc, out, ssh_timed_out=late)
+        return outcome, findings, kind_result, result_data
+
     try:
         if not _RUN_ID.match(run_id or ""):
             raise ValueError(f"bad run id {run_id!r}")
         others = len(running(records))
         _write_json(record, {"pid": os.getpid(), "ticket": number, "repo": repo, "run_id": run_id, "machine": BOX,
                              "started": _now().isoformat()})
-        login, key_file, mode, why = choose_login(others, settings)
-        bot, key = _read_secret(BOT_TOKEN), _read_secret(key_file)
-        secrets = [bot, key]
-        _bill(run_id, mode, why)
-        sha = sha or engine_sha()
-        if not bot or not key or not sha:
-            missing = "the bot token" if not bot else "the Claude login" if not key else "the engine commit"
-            outcome, findings, kind = ({"raised": False, "pr_url": None, "env_missing": True,
-                                        "reason": f"Box build not started: this Mac can't read {missing}"}, [],
-                                       "no-token-here")
-        else:
-            cmd = ["ssh", *SSH_OPTS, host, _box_command(ref, sha, run_id, login, s, box_agents)]
+        login, key_file, mode, why = choose_login(others, settings, credit_ready=credit_ready, plan_limited=plan_limited)
+        secrets = [_read_secret(BOT_TOKEN), _read_secret(key_file)]
+
+        outcome, findings, kind, result = _dispatch_and_classify(login, key_file, mode, why, retry=False)
+        original_outcome = outcome
+
+        if (outcome.get("model_unavailable") and mode == "plan" and
+            marvin_launcher.is_usage_limit(outcome.get("reason") or "") and
+            settings.get("credit_slots", {}).get(BOX, 0) > 0):
+            dispatch_concurrency.mark_plan_limited()
             try:
-                proc = ssh(cmd, input=f"{bot}\n{key}\n", capture_output=True, text=True,
-                           timeout=int(s["timeout_s"]) + 900)
-                rc, out, err, late = proc.returncode, proc.stdout or "", proc.stderr or "", False
-            except subprocess.TimeoutExpired as exc:
-                rc, out, err, late = None, (exc.stdout or "") if isinstance(exc.stdout, str) else "", "", True
-            _save_run_log(run_id, scrub(out + ("\n--- stderr ---\n" + err if err else ""), secrets))
-            outcome, findings, kind, result = classify(rc, out, ssh_timed_out=late)
+                ready = bool(credit_ready() if credit_ready else dispatch_concurrency.credit_ready_local())
+            except Exception:  # noqa: BLE001
+                ready = False
+            if ready:
+                retry_outcome, retry_findings, retry_kind, retry_result = _dispatch_and_classify(LOGINS[1], API_KEY, "api", "plan-limit", retry=True)
+                # If retry fails due to unreadable API key, keep the original outcome instead
+                if retry_outcome.get("env_missing") and "Claude login" in retry_outcome.get("reason", ""):
+                    pass  # Keep original_outcome
+                else:
+                    outcome, findings, kind, result = retry_outcome, retry_findings, retry_kind, retry_result
+                retry_key = _read_secret(API_KEY)
+                if retry_key:
+                    secrets.append(retry_key)
     except _Stopped as exc:
         outcome, findings, kind = _infra(f"the Mac-side runner was stopped mid-build ({exc}); the box destroyed the VM "
                                          "when its link closed")[0], [], "infra"
