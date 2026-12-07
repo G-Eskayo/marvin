@@ -1,4 +1,9 @@
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, vi } from 'vitest'
+
+vi.mock('child_process', () => ({
+  execFile: vi.fn()
+}))
+
 import { getDeviceStatuses, clearDeviceCache } from '../electron/main/devices.js'
 import { describeDevice, slotsLabel } from '../src/components/DeviceColumns.jsx'
 
@@ -37,5 +42,38 @@ describe('slotsLabel', () => {
   it('formats slots as "used of total"', () => {
     expect(slotsLabel({ id: 'mac-mini-1', slotsUsed: 2, slotsTotal: 4 })).toBe('2 of 4 slots')
     expect(slotsLabel({ id: 'mac-mini-1', slotsUsed: 0, slotsTotal: 2 })).toBe('0 of 2 slots')
+  })
+})
+
+describe('getDeviceStatuses fixture support', () => {
+  it('uses MARVIN_DEVICE_FIXTURE when provided', async () => {
+    clearDeviceCache()
+    const fixtureData = [
+      { id: 'mac-mini-2012', kind: 'desktop', state: 'busy', task: 'marvin#7 (VM build)', startedAt: '2026-12-02T05:00:00+00:00' }
+    ]
+
+    // Create a temporary fixture file
+    const { mkdtempSync, writeFileSync, unlinkSync, rmdirSync } = await import('fs')
+    const tmpDir = mkdtempSync('/tmp/marvin-device-fixture-')
+    const fixturePath = `${tmpDir}/fixture.json`
+    writeFileSync(fixturePath, JSON.stringify(fixtureData))
+
+    // Set the fixture env var
+    const prevFixture = process.env.MARVIN_DEVICE_FIXTURE
+    process.env.MARVIN_DEVICE_FIXTURE = fixturePath
+
+    try {
+      // The child_process.execFile is mocked globally, verify it's not called when fixture is set
+      const { execFile } = await import('child_process')
+
+      // Call without custom run (uses defaultRun, which checks the env var)
+      const result = await getDeviceStatuses({ now: 1000 })
+      expect(result).toEqual({ devices: fixtureData, error: null })
+      expect(execFile).not.toHaveBeenCalled()
+    } finally {
+      process.env.MARVIN_DEVICE_FIXTURE = prevFixture
+      unlinkSync(fixturePath)
+      rmdirSync(tmpDir)
+    }
   })
 })

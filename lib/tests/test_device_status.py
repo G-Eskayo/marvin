@@ -295,8 +295,8 @@ def test_box_rows_label_vm_builds_and_pending_settles_from_the_real_reader(monke
     monkeypatch.setattr(box_build, "active_tickets", lambda: active)
     got = _real_default_box_tickets()
     assert got == [
-        {"id": "box:G-Eskayo/marvin#677", "label": "marvin#677 (VM build)", "started_at": "2026-12-02T05:00:00+00:00"},
-        {"id": "box:G-Eskayo/marvin#961", "label": "marvin#961 (settle pending)", "started_at": "2026-12-02T06:31:00+00:00"},
+        {"id": "box:G-Eskayo/marvin#677", "label": "marvin#677 (VM build)", "started_at": "2026-12-02T05:00:00+00:00", "pending_settle": False},
+        {"id": "box:G-Eskayo/marvin#961", "label": "marvin#961 (settle pending)", "started_at": "2026-12-02T06:31:00+00:00", "pending_settle": True},
     ]
     def boom():
         raise box_build.SettleQueueUnreadable("denied")
@@ -318,3 +318,112 @@ def test_no_box_work_adds_no_tickets_key():
     r = {x["id"]: x for x in ds.device_statuses(DEVICES, "mac-mini-1", lambda: {"busy": False}, lambda: {"mac-mini-2012"},
                                                  lambda h: {"busy": False}, box_tickets=[])}
     assert "tickets" not in r["mac-mini-2012"]
+
+
+# ── box showing pending VM builds when idle (ADR 0074) ─────────────────────
+
+def test_box_idle_with_vm_build_shows_busy():
+    """When box is idle and has a VM build task, it shows as busy with that task."""
+    t = [{"id": "box:G-Eskayo/marvin#7", "label": "marvin#7 (VM build)", "started_at": "2026-12-02T05:00:00+00:00", "pending_settle": False}]
+    r = {x["id"]: x for x in ds.device_statuses(DEVICES, "mac-mini-1", lambda: {"busy": False}, lambda: {"mac-mini-2012"},
+                                                 lambda h: {"busy": False}, box_tickets=t)}
+    assert r["mac-mini-2012"]["state"] == "busy"
+    assert r["mac-mini-2012"]["task"] == "marvin#7 (VM build)"
+    assert r["mac-mini-2012"]["startedAt"] == "2026-12-02T05:00:00+00:00"
+
+
+def test_box_idle_with_only_pending_settles_stays_idle():
+    """When box is idle and has only pending settle tasks, it stays idle."""
+    t = [{"id": "box:G-Eskayo/marvin#7", "label": "marvin#7 (settle pending)", "started_at": "2026-12-02T06:31:00+00:00", "pending_settle": True}]
+    r = {x["id"]: x for x in ds.device_statuses(DEVICES, "mac-mini-1", lambda: {"busy": False}, lambda: {"mac-mini-2012"},
+                                                 lambda h: {"busy": False}, box_tickets=t)}
+    assert r["mac-mini-2012"]["state"] == "idle"
+    assert "task" not in r["mac-mini-2012"] or r["mac-mini-2012"]["task"] is None
+
+
+def test_box_already_busy_stays_busy_with_vm_build_available():
+    """When box is busy (host job), it stays busy even if there's a VM build task."""
+    t = [{"id": "box:G-Eskayo/marvin#7", "label": "marvin#7 (VM build)", "started_at": "2026-12-02T05:00:00+00:00", "pending_settle": False}]
+    r = {x["id"]: x for x in ds.device_statuses(DEVICES, "mac-mini-1", lambda: {"busy": False}, lambda: {"mac-mini-2012"},
+                                                 lambda h: {"busy": True, "task": "health check", "started_at": "2026-12-02T04:00:00+00:00"}, box_tickets=t)}
+    assert r["mac-mini-2012"]["state"] == "busy"
+    assert r["mac-mini-2012"]["task"] == "health check"  # shows the host job, not the VM build
+
+
+def test_box_unreachable_stays_unreachable_with_vm_build():
+    """When box is unreachable, it stays unreachable even if there's a VM build task."""
+    t = [{"id": "box:G-Eskayo/marvin#7", "label": "marvin#7 (VM build)", "started_at": "2026-12-02T05:00:00+00:00", "pending_settle": False}]
+    r = {x["id"]: x for x in ds.device_statuses(DEVICES, "mac-mini-1", lambda: {"busy": False}, lambda: set(),
+                                                 lambda h: {"busy": False}, box_tickets=t)}
+    assert r["mac-mini-2012"]["state"] == "unreachable"
+    # tickets are still present even when unreachable
+    assert len(r["mac-mini-2012"]["tickets"]) == 1
+
+
+def test_box_picks_first_vm_build_when_multiple_available():
+    """When multiple VM builds are available, the box shows the first one."""
+    t = [
+        {"id": "box:G-Eskayo/marvin#5", "label": "marvin#5 (VM build)", "started_at": "2026-12-02T04:00:00+00:00", "pending_settle": False},
+        {"id": "box:G-Eskayo/marvin#7", "label": "marvin#7 (VM build)", "started_at": "2026-12-02T05:00:00+00:00", "pending_settle": False},
+    ]
+    r = {x["id"]: x for x in ds.device_statuses(DEVICES, "mac-mini-1", lambda: {"busy": False}, lambda: {"mac-mini-2012"},
+                                                 lambda h: {"busy": False}, box_tickets=t)}
+    assert r["mac-mini-2012"]["state"] == "busy"
+    assert r["mac-mini-2012"]["task"] == "marvin#5 (VM build)"
+
+
+def test_box_picks_first_vm_build_skipping_pending_settles():
+    """When there are pending settles and VM builds mixed, the first VM build is picked."""
+    t = [
+        {"id": "box:G-Eskayo/marvin#1", "label": "marvin#1 (settle pending)", "started_at": "2026-12-02T03:00:00+00:00", "pending_settle": True},
+        {"id": "box:G-Eskayo/marvin#5", "label": "marvin#5 (VM build)", "started_at": "2026-12-02T04:00:00+00:00", "pending_settle": False},
+        {"id": "box:G-Eskayo/marvin#9", "label": "marvin#9 (settle pending)", "started_at": "2026-12-02T05:00:00+00:00", "pending_settle": True},
+    ]
+    r = {x["id"]: x for x in ds.device_statuses(DEVICES, "mac-mini-1", lambda: {"busy": False}, lambda: {"mac-mini-2012"},
+                                                 lambda h: {"busy": False}, box_tickets=t)}
+    assert r["mac-mini-2012"]["state"] == "busy"
+    assert r["mac-mini-2012"]["task"] == "marvin#5 (VM build)"
+
+
+def test_box_vm_build_task_still_appears_in_tickets_list():
+    """The task shown in the main task field also appears in the tickets list."""
+    t = [{"id": "box:G-Eskayo/marvin#7", "label": "marvin#7 (VM build)", "started_at": "2026-12-02T05:00:00+00:00", "pending_settle": False}]
+    r = {x["id"]: x for x in ds.device_statuses(DEVICES, "mac-mini-1", lambda: {"busy": False}, lambda: {"mac-mini-2012"},
+                                                 lambda h: {"busy": False}, box_tickets=t)}
+    assert r["mac-mini-2012"]["state"] == "busy"
+    assert r["mac-mini-2012"]["tickets"] == t
+
+
+def test_box_mixed_slot_tickets_and_vm_builds_picks_vm_build():
+    """When box has slot tickets (host jobs) but is idle, and VM builds available, it picks the VM build."""
+    slot_records = [
+        {"task_id": "t1", "task": "ticket #5: foo", "started_at": "2026-10-07T10:00:00Z"},
+    ]
+    box_tickets = [
+        {"id": "box:G-Eskayo/marvin#7", "label": "marvin#7 (VM build)", "started_at": "2026-12-02T05:00:00+00:00", "pending_settle": False},
+    ]
+
+    def mock_load():
+        return {"machine_slots": {"mac-mini-2012": 1}}
+
+    import dispatch_concurrency as dc_module
+    original_load = dc_module.load
+    try:
+        dc_module.load = mock_load
+        r = ds.device_statuses(
+            DEVICES, self_id="mac-mini-1",
+            local=lambda: {"busy": False},
+            online=lambda: {"mac-mini-2012"},
+            probe=lambda h: {"busy": False},
+            local_slots=lambda m: None,
+            remote_slots=lambda h, m: slot_records if m == "mac-mini-2012" else None,
+            box_tickets=box_tickets,
+        )
+        rows_dict = {row["id"]: row for row in r}
+        # The box should show as busy with the VM build task
+        assert rows_dict["mac-mini-2012"]["state"] == "busy"
+        assert rows_dict["mac-mini-2012"]["task"] == "marvin#7 (VM build)"
+        # Both slot tickets and box tickets should be in the list
+        assert len(rows_dict["mac-mini-2012"]["tickets"]) == 2
+    finally:
+        dc_module.load = original_load

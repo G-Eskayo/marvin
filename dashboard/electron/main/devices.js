@@ -1,6 +1,7 @@
 import { execFile } from 'child_process'
 import { homedir } from 'os'
 import path from 'path'
+import { readFileSync } from 'fs'
 
 // One row per registered device (idle / busy+task / unreachable), asked of lib/device_status.py, which
 // reuses task_dispatch's readers. The remote check is an SSH round-trip, so it is cached for a few seconds.
@@ -10,6 +11,9 @@ const CLI = path.join(homedir(), '.agents', 'lib', 'device_status.py')
 let cache = null
 
 function defaultRun() {
+  if (process.env.MARVIN_DEVICE_FIXTURE) {
+    return Promise.resolve(JSON.stringify(JSON.parse(readFileSync(process.env.MARVIN_DEVICE_FIXTURE, 'utf8'))))
+  }
   return new Promise((resolve, reject) =>
     execFile(PY, [CLI], { timeout: 45000 }, (err, stdout) => (err ? reject(err) : resolve(stdout)))
   )
