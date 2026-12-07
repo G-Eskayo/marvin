@@ -1,5 +1,7 @@
 # Changelog
 
+- Plan-limited mark expires at the 5-hour reset, not only by age ([#1625](https://github.com/G-Eskayo/marvin/pull/1625))
+
 - GitHub calls, part 4: the dashboard refreshes on webhooks and reads the shared state ([#1615](https://github.com/G-Eskayo/marvin/pull/1615))
 
 - Workshop: "MARVIN is on it" only when something is; parked PRs are the owner's move, the rest Stuck with the reason ([#1600](https://github.com/G-Eskayo/marvin/pull/1600))
