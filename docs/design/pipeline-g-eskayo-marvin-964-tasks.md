@@ -1,0 +1,14 @@
+1. `lib/network_reachability.py`: add `READY_HOSTS = ("github.com", "api.anthropic.com")`, `READY_TIMEOUT_S = 60.0`, `READY_POLL_S = 2.0`; add `ready(timeout_s=READY_TIMEOUT_S, hosts=READY_HOSTS, poll_s=READY_POLL_S) -> bool` (bounded poll loop around existing `check_domain`, `all()` over hosts, catches exceptions from `check_domain` defensively); add `unreachable_message(timeout_s, hosts=READY_HOSTS) -> str` returning wording that includes the shared network-error vocabulary (reused by both `run_ticket.py` and `helper_tab.py`, point 2/4 below).
+2. `lib/error_log.py`: extract the existing network regex (`lib/error_log.py:38-39`) into a named module constant `NETWORK_ERROR_PATTERN`; keep `CAUSES`'s existing tuple referencing it (no behavior change there).
+3. `lib/failure_breaker.py`: in `signature()`, add a `network-down` branch (lazy `import error_log`, `re.search(error_log.NETWORK_ERROR_PATTERN, low, re.I)`) placed before the final `other:` fallback.
+4. `lib/run_ticket.py`:
+   - Add `NETWORK_MARKER = "This machine has no network or DNS"`.
+   - In `build()`: add a preflight `elif` alongside the existing `other and profile is None` early-outcome branch — if `not network_reachability.ready()`, set `outcome = {"raised": False, "pr_url": None, "reason": network_reachability.unreachable_message(...), "network_down": True}` and skip `execute_ticket` entirely.
+   - In `build()`'s final `except Exception as exc:` branch: if `failure_breaker.signature(reason) == "network-down"`, also set `outcome["network_down"] = True`.
+   - Add `_trailing_network_failures()` (mirrors `_trailing_model_failures()`).
+   - In `_trailing_streaks()`: skip `NETWORK_MARKER` comments the same way as `MODEL_MARKER`.
+   - In `settle()`: add a `network_down` branch (mirrors the `model_unavailable` branch) — comment with `NETWORK_MARKER`, release claim, feed breaker, `_trigger_redispatch`, no park.
+5. `lib/helper_tab.py`: add `NETWORK_REFUSED_RC = 4`; add `network_ok(group, title)` (mirrors `disk_ok`, honors `HELPER_TAB_SKIP_NETWORK_CHECK=1`, uses `network_reachability.ready()`/`unreachable_message()`); wire into `launch()` **after** `disk_ok`/`memory_ok` (cheapest/fastest guards first, since `ready()`'s wait is the most expensive check).
+6. Write/extend the tests listed above in `lib/tests/test_network_reachability.py`, `lib/tests/test_failure_breaker.py`, `lib/tests/test_run_ticket.py`, `lib/tests/test_helper_tab.py`.
+7. `CONTEXT.md`: add a short entry documenting the `network-down` machine-state (ready(), the preflight hooks, the signature), following the existing convention for prior failure-containment entries (e.g. the `TestTimedOut`/`EnvMissing` entry at `CONTEXT.md:1716`).
+8. Run the full Python test suite (not just the touched files) before considering this done, per the repo's full-suite-before-merge rule.

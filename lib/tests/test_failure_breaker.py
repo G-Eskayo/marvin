@@ -256,3 +256,38 @@ def test_review_failures_do_not_hide_a_real_trip_beside_them():
         _fail(t, REVIEW)
         _fail(t, VITEST)
     assert [x["signature"] for x in fb.tripped(now=NOW)] == ["measure:vitest-no-summary"]
+
+
+# ── network-down: system failure, not a ticket failure ──────────────────────
+
+def test_signature_recognises_the_preflight_network_check_message_as_network_down():
+    # Only the specific message from network_reachability.unreachable_message() is classified as network-down.
+    # This avoids false positives from local service failures (e.g., a test server on localhost refusing connections).
+    reason = "This machine has no network or DNS: waited 60s and could not reach github.com, api.anthropic.com"
+    assert fb.signature(reason) == "network-down"
+
+
+@pytest.mark.parametrize("reason", [
+    # These are NOT classified as network-down: they could be from a local service failure.
+    # Only the preflight check message (above) triggers network-down classification.
+    "Unhandled exception: Could not resolve host github.com",
+    "Connection refused (ECONNREFUSED) trying to reach api.anthropic.com",
+    "Network is unreachable",
+    "getaddrinfo ENOTFOUND github.com",
+    "ETIMEDOUT connecting to github.com",
+])
+def test_signature_does_not_classify_generic_network_errors_as_network_down(reason):
+    # These are classified as "other:" signatures, not "network-down".
+    # They could be from local failures (e.g., a test server on localhost:9999).
+    # Only the preflight check detects true machine network outages.
+    sig = fb.signature(reason)
+    assert sig.startswith("other:"), f"expected 'other:...' but got {sig!r}"
+    assert sig != "network-down"
+
+
+def test_same_network_failure_across_three_different_tickets_trips_the_breaker():
+    for t in (101, 102, 103):
+        _fail(t, "This machine has no network or DNS: waited 60s and could not reach github.com, api.anthropic.com")
+    [trip] = fb.tripped(now=NOW)
+    assert trip["signature"] == "network-down"
+    assert sorted(trip["tickets"]) == [101, 102, 103]

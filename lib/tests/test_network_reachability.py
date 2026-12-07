@@ -159,3 +159,68 @@ def test_check_and_record_persists_the_live_result(tmp_path, monkeypatch):
 
     assert result is False
     assert nr.known_status("huggingface.co", network_id="work-net") is False
+
+
+# ── ready (bounded poll loop) ───────────────────────────────────────────────
+
+def test_ready_returns_true_when_all_hosts_reachable(monkeypatch):
+    monkeypatch.setattr(nr, "check_domain", lambda domain, **k: True)
+    assert nr.ready(timeout_s=1.0, hosts=("example.com",), poll_s=0.1) is True
+
+
+def test_ready_returns_false_when_any_host_unreachable(monkeypatch):
+    def check_always_false(domain, **k):
+        return False
+    monkeypatch.setattr(nr, "check_domain", check_always_false)
+    assert nr.ready(timeout_s=0.2, hosts=("example.com",), poll_s=0.05) is False
+
+
+def test_ready_polls_until_all_hosts_ready(monkeypatch):
+    # First two calls fail, third succeeds
+    call_count = [0]
+    def check_then_succeed(domain, **k):
+        call_count[0] += 1
+        return call_count[0] > 2
+    monkeypatch.setattr(nr, "check_domain", check_then_succeed)
+    assert nr.ready(timeout_s=1.0, hosts=("example.com",), poll_s=0.05) is True
+
+
+def test_ready_checks_multiple_hosts_all_true(monkeypatch):
+    monkeypatch.setattr(nr, "check_domain", lambda domain, **k: True)
+    assert nr.ready(timeout_s=1.0, hosts=("github.com", "api.anthropic.com"), poll_s=0.1) is True
+
+
+def test_ready_checks_multiple_hosts_one_false(monkeypatch):
+    def check_github_only(domain, **k):
+        return domain == "github.com"
+    monkeypatch.setattr(nr, "check_domain", check_github_only)
+    assert nr.ready(timeout_s=0.2, hosts=("github.com", "api.anthropic.com"), poll_s=0.05) is False
+
+
+def test_ready_catches_exceptions_defensively(monkeypatch):
+    def check_raises(domain, **k):
+        raise RuntimeError("connection failed")
+    monkeypatch.setattr(nr, "check_domain", check_raises)
+    assert nr.ready(timeout_s=0.2, hosts=("example.com",), poll_s=0.05) is False
+
+
+def test_ready_uses_default_hosts_and_timeout(monkeypatch):
+    monkeypatch.setattr(nr, "check_domain", lambda domain, **k: True)
+    assert nr.ready() is True
+
+
+# ── unreachable_message ─────────────────────────────────────────────────────
+
+def test_unreachable_message_includes_hosts_and_timeout(monkeypatch):
+    msg = nr.unreachable_message(timeout_s=60.0, hosts=("github.com", "api.anthropic.com"))
+    assert "60" in msg
+    assert "github.com" in msg
+    assert "api.anthropic.com" in msg
+    assert "network" in msg.lower()
+
+
+def test_unreachable_message_uses_default_hosts(monkeypatch):
+    msg = nr.unreachable_message(timeout_s=30.0)
+    assert "30" in msg
+    assert "github.com" in msg
+    assert "api.anthropic.com" in msg

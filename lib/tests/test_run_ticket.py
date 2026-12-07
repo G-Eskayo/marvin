@@ -1255,8 +1255,12 @@ def _quiet_run(monkeypatch, execute, streak=0):
     monkeypatch.setattr(rt, "_consecutive_failure_streak", lambda *a, **k: streak)
     monkeypatch.setattr(rt, "_trailing_streaks", lambda *a, **k: [streak])
     monkeypatch.setattr(rt, "_trailing_model_failures", lambda *a, **k: 0)
+    monkeypatch.setattr(rt, "_trailing_network_failures", lambda *a, **k: 0)
     monkeypatch.setattr(rt.subprocess, "run", lambda *a, **k: None)
     monkeypatch.setattr(rt, "drop_build_output", lambda *a, **k: [])
+    # Mock network_reachability.ready to avoid real TLS connections in tests
+    import network_reachability
+    monkeypatch.setattr(network_reachability, "ready", lambda **k: True)
 
 
 @pytest.mark.parametrize("kind", sorted(_outcome_kinds()))
@@ -1385,3 +1389,79 @@ def test_a_draft_is_not_a_failure_strike_and_not_a_breaker_success(monkeypatch):
 def test_build_only_line_carries_the_draft_flag():
     line = rt.build_only_line({"raised": True, "pr_url": "u", "reason": None, "draft": True}, [])
     assert '"draft": true' in line
+
+
+# ── network-down: system failure, not a ticket failure ──────────────────────
+
+def test_network_down_in_build_sets_the_flag(monkeypatch):
+    monkeypatch.setattr(rt, "execute_ticket", lambda *a, **k: _passing_result())
+    monkeypatch.setattr(rt, "raise_mr", lambda *a, **kw: {"raised": True, "pr_url": "http://pr", "reason": None})
+    monkeypatch.setattr(rt, "_trigger_redispatch", lambda *a, **k: None)
+
+    import network_reachability
+    monkeypatch.setattr(network_reachability, "ready", lambda **k: False)
+    out, _ = rt.build(55)
+    assert out["network_down"] is True and not out["raised"]
+
+
+def test_network_down_releases_claim_with_backoff(monkeypatch):
+    released = []
+    monkeypatch.setattr(rt, "_release_claim", lambda n, **k: released.append(n))
+    monkeypatch.setattr(rt, "_trigger_redispatch", lambda *a, **k: None)
+    monkeypatch.setattr(rt.subprocess, "run", lambda *a, **k: None)
+    monkeypatch.setattr(rt, "_trailing_network_failures", lambda *a, **k: 0)
+
+    rt.settle(60, {"raised": False, "pr_url": None, "reason": "network down", "network_down": True}, [])
+    assert released == [60]
+
+
+def test_network_down_posts_comment_with_network_marker(monkeypatch):
+    comments = []
+    def capture_comment(cmd_list, **kwargs):
+        # subprocess.run is called with a list of args, find --body in the list
+        try:
+            idx = cmd_list.index("--body")
+            if idx + 1 < len(cmd_list):
+                comments.append(cmd_list[idx + 1])
+        except (ValueError, IndexError):
+            pass
+    monkeypatch.setattr(rt.subprocess, "run", capture_comment)
+    monkeypatch.setattr(rt, "_release_claim", lambda *a, **k: None)
+    monkeypatch.setattr(rt, "_trigger_redispatch", lambda *a, **k: None)
+    monkeypatch.setattr(rt, "_trailing_network_failures", lambda *a, **k: 0)
+
+    rt.settle(70, {"raised": False, "pr_url": None, "reason": "Could not reach github.com", "network_down": True}, [])
+    assert any(rt.NETWORK_MARKER in c for c in comments)
+
+
+def test_network_down_trips_the_breaker_like_model_unavailable(monkeypatch, tmp_path):
+    monkeypatch.setattr(rt.failure_breaker, "LOG_PATH", tmp_path / "pipeline-failures.jsonl")
+    # Mock network_reachability.ready() to return False, triggering network_down flag in preflight
+    import network_reachability
+    for ticket in (101, 102, 103):
+        _quiet_run(monkeypatch, lambda: (_ for _ in ()).throw(RuntimeError("some error")))
+        # Override the True mock from _quiet_run to test network-down preflight
+        monkeypatch.setattr(network_reachability, "ready", lambda **k: False)
+        rt.run(ticket)
+    trips = rt.failure_breaker.tripped()
+    assert [t["signature"] for t in trips] == ["network-down"] and trips[0]["tickets"] == [101, 102, 103]
+
+
+def test_network_down_counts_trailing_failures_for_backoff(monkeypatch):
+    # Mock the issue comments to simulate previous network failures.
+    # _trailing_network_failures iterates in reverse, so most recent failures are at the end.
+    comments = [
+        {"body": "some human comment"},
+        {"body": f"{rt.NETWORK_MARKER}: some reason"},
+        {"body": f"{rt.NETWORK_MARKER}: another reason"},
+    ]
+    monkeypatch.setattr(rt, "_issue_comments", lambda *a, **k: comments)
+
+    # _trailing_network_failures should count the network markers (the last 2)
+    n = rt._trailing_network_failures(80)
+    assert n == 2
+
+
+def test_build_only_line_carries_the_network_down_flag():
+    line = rt.build_only_line({"raised": False, "pr_url": None, "reason": "network down", "network_down": True}, [])
+    assert '"network_down": true' in line

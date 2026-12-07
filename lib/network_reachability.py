@@ -26,10 +26,14 @@ import re
 import socket
 import ssl
 import subprocess
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 
 STORE_PATH = Path.home() / ".claude" / "network-reachability.json"
+READY_HOSTS = ("github.com", "api.anthropic.com")
+READY_TIMEOUT_S = 60.0
+READY_POLL_S = 2.0
 
 
 def _default_gateway() -> str | None:
@@ -113,6 +117,30 @@ def check_and_record(domain: str, network_id: str | None = None) -> bool:
     reachable = check_domain(domain)
     record(domain, reachable, network_id)
     return reachable
+
+
+def ready(timeout_s: float = READY_TIMEOUT_S, hosts: tuple[str, ...] = READY_HOSTS,
+          poll_s: float = READY_POLL_S) -> bool:
+    """Poll for network readiness: all hosts in `hosts` must be reachable within `timeout_s`,
+    checking every `poll_s` seconds. Defensive: catches exceptions from check_domain."""
+    start = time.time()
+    while time.time() - start < timeout_s:
+        try:
+            if all(check_domain(h, timeout=poll_s) for h in hosts):
+                return True
+        except Exception:
+            pass
+        if time.time() - start >= timeout_s:
+            break
+        time.sleep(min(poll_s, timeout_s - (time.time() - start)))
+    return False
+
+
+def unreachable_message(timeout_s: float, hosts: tuple[str, ...] = READY_HOSTS) -> str:
+    """Network-down error message for use in log entries and comments."""
+    host_list = ", ".join(hosts)
+    return (f"This machine has no network or DNS: waited {timeout_s:.0f}s and could not reach {host_list}. "
+            f"Check the connection and try again, or dispatch to another machine.")
 
 
 def main() -> None:

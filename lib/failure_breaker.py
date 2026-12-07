@@ -73,6 +73,12 @@ def signature(reason: str) -> str:
         return "npm-build-failed"
     if "'git', 'worktree', 'add'" in low or "'git', 'branch'" in low or "git worktree add failed" in low:
         return "git-worktree-add-failed"
+    # Network-down: detect ONLY the specific message from network_reachability.unreachable_message(),
+    # which comes from the preflight check. This is the only reliable signal of a true machine network outage.
+    # (Exception messages like "ECONNREFUSED" or "connection refused" are too broad: they can be from a local
+    # service failure (test server on localhost), not a machine network outage.)
+    if "this machine has no network or dns" in low:
+        return "network-down"
     cleaned = re.sub(r"/[\w./%#@+-]*", "<path>", low)       # paths
     cleaned = re.sub(r"\d+", "", cleaned)                    # numbers
     return "other:" + re.sub(r"\s+", " ", cleaned).strip()[:60]

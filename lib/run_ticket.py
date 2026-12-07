@@ -36,6 +36,7 @@ REPO = "G-Eskayo/marvin"
 FAILURE_MARKER = "Automated implementation did not pass verification"
 TIMEOUT_MARKER = "Automated verification timed out"
 MODEL_MARKER = "The model service was unavailable"
+NETWORK_MARKER = "This machine has no network or DNS"
 MAX_CONSECUTIVE_FAILURES = 3
 MAX_CONSECUTIVE_RETRIES = 5   # failures and verify timeouts together: a timeout is no strike, but retries still end
 
@@ -93,6 +94,17 @@ def _trailing_model_failures(issue_number: int, repo: str = REPO) -> int:
     return n
 
 
+def _trailing_network_failures(issue_number: int, repo: str = REPO) -> int:
+    """How many network-down releases in a row this ticket has had (most recent first), for its backoff."""
+    n = 0
+    for c in reversed(_issue_comments(issue_number, repo) or []):
+        if isinstance(c, dict) and NETWORK_MARKER in str(c.get("body", "")):
+            n += 1
+        else:
+            break
+    return n
+
+
 def _consecutive_failure_streak(issue_number: int, repo: str = REPO) -> int:
     """Count trailing automated-failure comments on this issue, most-recent
     first, stopping at the first non-matching comment (a human reply, a
@@ -117,8 +129,8 @@ def _trailing_streaks(issue_number: int, repo: str = REPO) -> tuple[int, int]:
     """(failures, verify timeouts) in the trailing run of automated comments, most recent first, up to the first
     comment from a person. Timeouts used to be free and to reset the failure count, so a ticket whose verify
     always times out was retried for ever (#563: three runs in 46 minutes on a loaded M4); now they have their own
-    cap (MAX_CONSECUTIVE_RETRIES, with failures). A model-unavailable release is about the service: it is skipped,
-    neither counted nor a reset.
+    cap (MAX_CONSECUTIVE_RETRIES, with failures). A model-unavailable or network-down release is about the system:
+    it is skipped, neither counted nor a reset.
 
     Every other MARVIN comment is skipped the same way (#605): the conflict send-back's and the ticket agents' own
     comments used to end the run, so #81 failed 5 times before parking. What ends it (ticket_policy.automated_comment):
@@ -128,7 +140,7 @@ def _trailing_streaks(issue_number: int, repo: str = REPO) -> tuple[int, int]:
     for c in reversed(_issue_comments(issue_number, repo) or []):
         body = c.get("body") if isinstance(c, dict) else None
         body = body if isinstance(body, str) else ""
-        if MODEL_MARKER in body:
+        if MODEL_MARKER in body or NETWORK_MARKER in body:
             continue
         if FAILURE_MARKER in body:
             failures += 1
@@ -294,8 +306,8 @@ def run(issue_number: int, repo: str = REPO) -> dict:
 
 def build(issue_number: int, repo: str = REPO) -> tuple[dict, list[str]]:
     """execute_ticket -> raise_mr, never raising: (outcome, the last must-fix findings). The outcome is
-    {raised, pr_url, reason} plus at most one kind flag (env_missing, timed_out, model_unavailable, too_vague) that
-    settle() reads. A box build (lib/box_build.py, marvin #951) runs only this half, inside its VM."""
+    {raised, pr_url, reason} plus at most one kind flag (env_missing, timed_out, model_unavailable, too_vague,
+    network_down) that settle() reads. A box build (lib/box_build.py, marvin #951) runs only this half, inside its VM."""
     ticket_ref = f"{repo}#{issue_number}"
     other = repo != REPO
     profile = pp.load_profile(repo) if other else None
@@ -306,8 +318,12 @@ def build(issue_number: int, repo: str = REPO) -> tuple[dict, list[str]]:
     findings: list[str] = []  # the last must-fix review findings, for the park comment
 
     try:
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        import network_reachability  # noqa: F401
         if other and profile is None:
             outcome = {"raised": False, "pr_url": None, "reason": f"{repo} has no execution profile (config/projects/), so the pipeline cannot run its tickets"}
+        elif not network_reachability.ready():
+            outcome = {"raised": False, "pr_url": None, "reason": network_reachability.unreachable_message(network_reachability.READY_TIMEOUT_S), "network_down": True}
         else:
             if profile is None:
                 # marvin#1152: the tests the change can affect, the same set on the base and on the change
@@ -371,7 +387,10 @@ def build(issue_number: int, repo: str = REPO) -> tuple[dict, list[str]]:
         # crashed the whole process before it ever reached
         # raise_mr/_comment_failure/_release_claim/_trigger_redispatch,
         # leaving both permanently claimed with no way to retry.
-        outcome = {"raised": False, "pr_url": None, "reason": f"Unhandled exception: {exc}"}
+        reason = str(exc)
+        outcome = {"raised": False, "pr_url": None, "reason": f"Unhandled exception: {reason}"}
+        if failure_breaker.signature(reason) == "network-down":
+            outcome["network_down"] = True
 
     _drop_build_output(worktree_path, profile)
     _retire_worktree(worktree_path)
@@ -391,6 +410,19 @@ def settle(issue_number: int, outcome: dict, findings: list[str] | tuple = (), r
     if not outcome["raised"]:
         if outcome.get("env_missing"):
             _release_claim(issue_number, **kw, **lab, run_id=run_id)
+            ts.record_stage(issue_number, "done", "failed", outcome["reason"][:300], **kw)
+            _trigger_redispatch()
+            return outcome
+        if outcome.get("network_down"):
+            when, marker = _retry_line(_trailing_network_failures(issue_number, **kw) + 1)
+            _release_claim(issue_number, **kw, **lab, run_id=run_id)
+            subprocess.run(
+                ["gh", "issue", "comment", str(issue_number), "--repo", repo, "--body",
+                 f"{NETWORK_MARKER}: {outcome['reason'][:300]}\n\nThis machine's network is unavailable: the claim is released "
+                 f"and it goes back to the queue, not before {when}.\n{marker}"],
+                check=False,
+            )
+            _feed_breaker(issue_number, outcome["reason"], repo)
             ts.record_stage(issue_number, "done", "failed", outcome["reason"][:300], **kw)
             _trigger_redispatch()
             return outcome
@@ -465,7 +497,7 @@ BUILD_OUTCOME_PREFIX = "MARVIN_BUILD_OUTCOME "
 def build_only_line(outcome: dict, findings: list[str]) -> str:
     """The one line `--build-only` prints for box_build to read: the outcome's own keys, JSON-safe."""
     keep = {k: outcome.get(k) for k in ("raised", "pr_url", "reason", "env_missing", "timed_out", "model_unavailable",
-                                       "too_vague", "draft") if k in outcome}
+                                       "too_vague", "network_down", "draft") if k in outcome}
     reason = None if keep.get("reason") is None else str(keep["reason"])
     # Head and tail: an exception's cause is at its end (a 900 s prompt in a command line hid it, marvin #951).
     keep["reason"] = reason if reason is None or len(reason) <= 2000 else f"{reason[:600]} [...] {reason[-1390:]}"

@@ -183,9 +183,11 @@ def test_install_refuses_a_config_it_cannot_place_safely(tmp_path):
 
 def test_launch_refuses_before_opening_a_tab_when_the_disk_is_too_full(monkeypatch, capsys):
     import disk_triggers
+    import network_reachability
     seen = []
     monkeypatch.setattr(disk_triggers, "preflight",
                         lambda what, **k: seen.append(what) or {"ok": False, "message": f"Not starting {what}: 2.0 GB free"})
+    monkeypatch.setattr(network_reachability, "ready", lambda **k: True)
     monkeypatch.setattr(ht, "_list_panes", lambda: pytest.fail("no tab may open on a full disk"))
     monkeypatch.setenv("HELPER_TAB_QUIET", "1")
     monkeypatch.delenv("HELPER_TAB_SKIP_DISK_CHECK", raising=False)
@@ -196,7 +198,9 @@ def test_launch_refuses_before_opening_a_tab_when_the_disk_is_too_full(monkeypat
 
 def test_launch_goes_ahead_when_the_preflight_passes(monkeypatch):
     import disk_triggers
+    import network_reachability
     monkeypatch.setattr(disk_triggers, "preflight", lambda what, **k: {"ok": True, "message": ""})
+    monkeypatch.setattr(network_reachability, "ready", lambda **k: True)
     monkeypatch.delenv("HELPER_TAB_SKIP_DISK_CHECK", raising=False)
     opened = []
     monkeypatch.setattr(ht, "_list_panes", lambda: opened.append(1) or [pane(1, 1, 1)])
@@ -207,7 +211,9 @@ def test_launch_goes_ahead_when_the_preflight_passes(monkeypatch):
 
 def test_the_disk_check_can_be_skipped_on_purpose(monkeypatch):
     import disk_triggers
+    import network_reachability
     monkeypatch.setattr(disk_triggers, "preflight", lambda *a, **k: pytest.fail("skipped on purpose"))
+    monkeypatch.setattr(network_reachability, "ready", lambda **k: True)
     monkeypatch.setenv("HELPER_TAB_SKIP_DISK_CHECK", "1")
     monkeypatch.setattr(ht, "_list_panes", lambda: [pane(1, 1, 1)])
     monkeypatch.setattr(ht.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(a, 0, stdout="9\n"))
@@ -237,7 +243,9 @@ def test_the_helpers_exit_enforces_the_download_cap_without_changing_its_exit_co
 
 def _disk_ok(monkeypatch):
     import disk_triggers
+    import network_reachability
     monkeypatch.setattr(disk_triggers, "preflight", lambda what, **k: {"ok": True, "message": ""})
+    monkeypatch.setattr(network_reachability, "ready", lambda **k: True)
     monkeypatch.delenv("HELPER_TAB_SKIP_DISK_CHECK", raising=False)
 
 
@@ -271,8 +279,10 @@ def test_launch_with_normal_memory_goes_ahead(monkeypatch):
 def test_a_full_disk_is_refused_before_memory_is_read(monkeypatch):
     import disk_triggers
     import memory_guard
+    import network_reachability
     monkeypatch.setattr(disk_triggers, "preflight", lambda what, **k: {"ok": False, "message": "full"})
     monkeypatch.setattr(memory_guard, "guard", lambda *a, **k: pytest.fail("disk refused first: nothing queued"))
+    monkeypatch.setattr(network_reachability, "ready", lambda **k: True)
     monkeypatch.delenv("HELPER_TAB_SKIP_DISK_CHECK", raising=False)
     monkeypatch.setenv("HELPER_TAB_QUIET", "1")
     assert ht.launch("G", "w", ["true"], "/tmp") == ht.DISK_REFUSED_RC
@@ -398,8 +408,10 @@ def test_memory_ok_does_not_include_flag_when_false(monkeypatch, tmp_path):
 def test_main_accepts_keep_claude_env_flag(monkeypatch):
     import disk_triggers
     import memory_guard
+    import network_reachability
     monkeypatch.setattr(disk_triggers, "preflight", lambda what, **k: {"ok": True, "message": ""})
     monkeypatch.setattr(memory_guard, "guard", lambda *a, **k: {"ok": True, "queued": False, "message": ""})
+    monkeypatch.setattr(network_reachability, "ready", lambda **k: True)
     seen = []
     monkeypatch.setattr(ht, "_list_panes", lambda: [pane(1, 1, 1)])
     monkeypatch.setattr(ht.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(a, 0, stdout="9\n"))
@@ -417,8 +429,10 @@ def test_main_accepts_keep_claude_env_flag(monkeypatch):
 def test_main_defaults_keep_claude_env_to_false(monkeypatch):
     import disk_triggers
     import memory_guard
+    import network_reachability
     monkeypatch.setattr(disk_triggers, "preflight", lambda what, **k: {"ok": True, "message": ""})
     monkeypatch.setattr(memory_guard, "guard", lambda *a, **k: {"ok": True, "queued": False, "message": ""})
+    monkeypatch.setattr(network_reachability, "ready", lambda **k: True)
     seen = []
     monkeypatch.setattr(ht, "_list_panes", lambda: [pane(1, 1, 1)])
     monkeypatch.setattr(ht.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(a, 0, stdout="9\n"))
@@ -430,3 +444,69 @@ def test_main_defaults_keep_claude_env_to_false(monkeypatch):
     monkeypatch.delenv("HELPER_TAB_SKIP_DISK_CHECK", raising=False)
     ht.main(["--group", "G", "--title", "w", "--", "true"])
     assert seen == [False]
+
+
+# ── network (preflight check that essential hosts are reachable) ───────────
+
+def _helpers_ok(monkeypatch):
+    """Setup so disk and memory checks pass."""
+    import disk_triggers
+    import memory_guard
+    monkeypatch.setattr(disk_triggers, "preflight", lambda what, **k: {"ok": True, "message": ""})
+    monkeypatch.setattr(memory_guard, "guard", lambda *a, **k: {"ok": True, "queued": False, "message": ""})
+    monkeypatch.delenv("HELPER_TAB_SKIP_DISK_CHECK", raising=False)
+
+
+def test_launch_refuses_when_network_is_down(monkeypatch, capsys):
+    import network_reachability
+    _helpers_ok(monkeypatch)
+    monkeypatch.setattr(network_reachability, "ready", lambda **k: False)
+    monkeypatch.setattr(ht, "_list_panes", lambda: pytest.fail("no tab may open with no network"))
+    monkeypatch.setenv("HELPER_TAB_QUIET", "1")
+    monkeypatch.delenv("HELPER_TAB_SKIP_NETWORK_CHECK", raising=False)
+    rc = ht.launch("Research", "fetch papers", ["true"], "/tmp")
+    assert rc == ht.NETWORK_REFUSED_RC
+    assert "network" in capsys.readouterr().err.lower()
+
+
+def test_launch_goes_ahead_when_network_is_ready(monkeypatch):
+    import network_reachability
+    _helpers_ok(monkeypatch)
+    monkeypatch.setattr(network_reachability, "ready", lambda **k: True)
+    opened = []
+    monkeypatch.setattr(ht, "_list_panes", lambda: opened.append(1) or [pane(1, 1, 1)])
+    monkeypatch.setattr(ht.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(a, 0, stdout="9\n"))
+    monkeypatch.delenv("HELPER_TAB_SKIP_NETWORK_CHECK", raising=False)
+    assert ht.launch("Research", "fetch papers", ["true"], "/tmp") == 0
+    assert opened
+
+
+def test_the_network_check_can_be_skipped_on_purpose(monkeypatch):
+    import network_reachability
+    _helpers_ok(monkeypatch)
+    monkeypatch.setattr(network_reachability, "ready", lambda **k: pytest.fail("skipped on purpose"))
+    monkeypatch.setattr(ht, "_list_panes", lambda: [pane(1, 1, 1)])
+    monkeypatch.setattr(ht.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(a, 0, stdout="9\n"))
+    monkeypatch.setenv("HELPER_TAB_SKIP_NETWORK_CHECK", "1")
+    assert ht.launch("Research", "query", ["true"], "/tmp") == 0
+
+
+def test_network_check_runs_after_disk_and_memory(monkeypatch):
+    """Ensure network is checked after disk and memory, since it's the most expensive."""
+    import disk_triggers
+    import memory_guard
+    import network_reachability
+
+    checks_order = []
+    monkeypatch.setattr(disk_triggers, "preflight",
+                       lambda what, **k: checks_order.append("disk") or {"ok": True, "message": ""})
+    monkeypatch.setattr(memory_guard, "guard",
+                       lambda *a, **k: checks_order.append("memory") or {"ok": True, "message": ""})
+    monkeypatch.setattr(network_reachability, "ready",
+                       lambda **k: checks_order.append("network") or True)
+    monkeypatch.setattr(ht, "_list_panes", lambda: [pane(1, 1, 1)])
+    monkeypatch.setattr(ht.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(a, 0, stdout="9\n"))
+    monkeypatch.delenv("HELPER_TAB_SKIP_DISK_CHECK", raising=False)
+
+    ht.launch("Test", "order", ["true"], "/tmp")
+    assert checks_order == ["disk", "memory", "network"]
