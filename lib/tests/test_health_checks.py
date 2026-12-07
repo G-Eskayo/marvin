@@ -1893,6 +1893,99 @@ def test_check_model_availability_untagged_model_match(tmp_path, monkeypatch):
     assert "all 1 ollama models present" in result["detail"]
 
 
+# ── label conflicts ────────────────────────────────────────────────────────
+
+def test_check_label_conflicts_green_when_no_conflicts():
+    """Held tickets without queue states should pass."""
+    snapshot = {
+        "G-Eskayo/marvin": {
+            "issues": [
+                {"number": 100, "labels": [{"name": "held"}]},
+                {"number": 101, "labels": [{"name": "pinned"}]},
+                {"number": 102, "labels": [{"name": "ready-for-agent"}]},
+            ],
+            "prs": []
+        }
+    }
+    result = hc.check_label_conflicts(snapshot=snapshot)
+    assert result["severity"] == "green"
+    assert result["value"] == 0
+
+
+def test_check_label_conflicts_red_when_held_has_ready_for_agent():
+    """A held ticket with ready-for-agent is a conflict."""
+    snapshot = {
+        "G-Eskayo/marvin": {
+            "issues": [
+                {"number": 100, "labels": [{"name": "held"}, {"name": "ready-for-agent"}]},
+            ],
+            "prs": []
+        }
+    }
+    result = hc.check_label_conflicts(snapshot=snapshot)
+    assert result["severity"] == "red"
+    assert "G-Eskayo/marvin#100" in result["detail"]
+    assert result["value"] == 1
+
+
+def test_check_label_conflicts_red_when_held_has_needs_reengagement():
+    """A held ticket with needs-reengagement is a conflict."""
+    snapshot = {
+        "G-Eskayo/marvin": {
+            "issues": [
+                {"number": 100, "labels": [{"name": "pinned"}, {"name": "needs-reengagement"}]},
+            ],
+            "prs": []
+        }
+    }
+    result = hc.check_label_conflicts(snapshot=snapshot)
+    assert result["severity"] == "red"
+    assert "G-Eskayo/marvin#100" in result["detail"]
+    assert result["value"] == 1
+
+
+def test_check_label_conflicts_counts_multiple_conflicts():
+    """Multiple conflicting tickets are all counted."""
+    snapshot = {
+        "G-Eskayo/marvin": {
+            "issues": [
+                {"number": 100, "labels": [{"name": "held"}, {"name": "ready-for-agent"}]},
+                {"number": 101, "labels": [{"name": "pinned"}, {"name": "needs-reengagement"}]},
+                {"number": 102, "labels": [{"name": "hold"}, {"name": "ready-for-agent"}]},
+            ],
+            "prs": []
+        }
+    }
+    result = hc.check_label_conflicts(snapshot=snapshot)
+    assert result["severity"] == "red"
+    assert result["value"] == 3
+    for ticket_id in ["G-Eskayo/marvin#100", "G-Eskayo/marvin#101", "G-Eskayo/marvin#102"]:
+        assert ticket_id in result["detail"]
+
+
+def test_check_label_conflicts_handles_multiple_repos():
+    """Check label conflicts across multiple repos."""
+    snapshot = {
+        "G-Eskayo/marvin": {
+            "issues": [
+                {"number": 100, "labels": [{"name": "held"}, {"name": "ready-for-agent"}]},
+            ],
+            "prs": []
+        },
+        "G-Eskayo/clarity-captions": {
+            "issues": [
+                {"number": 50, "labels": [{"name": "pinned"}, {"name": "needs-reengagement"}]},
+            ],
+            "prs": []
+        }
+    }
+    result = hc.check_label_conflicts(snapshot=snapshot)
+    assert result["severity"] == "red"
+    assert result["value"] == 2
+    assert "G-Eskayo/marvin#100" in result["detail"]
+    assert "G-Eskayo/clarity-captions#50" in result["detail"]
+
+
 def test_main_health_old_state_without_machine_names_this_mac(tmp_path):
     """marvin#1094 review: a state file written before the `machine` field existed must not raise (NameError) and
     names this Mac; a file that carries `machine` names that one. Local failures are yellow, never 'merges refused'."""

@@ -184,7 +184,7 @@ def plan_refeed(repo, issues, counts):
     out = []
     for t in issues:
         names = set(pol.label_names(t))
-        if "needs-reengagement" not in names or names & pol.SKIP_LABELS or "held" in names:
+        if "needs-reengagement" not in names or pol.is_held(names):
             continue
         if pol.needs_person(names):
             out.append(_act("refeed", repo, t, "remove_label", "needs-reengagement", "already with a person"))

@@ -701,6 +701,42 @@ def check_hold_revisit(path: Path | None = None, now: datetime | None = None) ->
     return _result(cid, label, "yellow", detail, value=len(without))
 
 
+def check_label_conflicts(snapshot=None, repos=None, gh=None, now=None) -> dict:
+    """Held tickets should not also be ready-for-agent or needs-reengagement. If they are, the agent will
+    refuse to touch them (via is_held), but the state is contradictory and should be fixed."""
+    cid, label = "tickets:conflicts", "Held tickets have no queue-state conflicts"
+    try:
+        import ticket_agents
+        import ticket_policy
+        if snapshot is None:
+            snapshot = ticket_agents.collect(ticket_agents.board_repos(), gh or ticket_agents._gh)
+
+        conflicts = set()
+        queue_state_labels = {"ready-for-agent", "needs-reengagement"}
+
+        for repo, repo_data in snapshot.items():
+            if repo_data is None:
+                continue
+            issues = repo_data.get("issues", [])
+            for issue in issues:
+                label_names = {l["name"] if isinstance(l, dict) else l for l in issue.get("labels", [])}
+                has_hold = bool(label_names & ticket_policy.HOLD_LABELS)
+                has_queue_state = bool(label_names & queue_state_labels)
+                if has_hold and has_queue_state:
+                    conflicts.add(f"{repo}#{issue['number']}")
+
+        if not conflicts:
+            return _result(cid, label, "green", "no held tickets with conflicting queue states", value=0)
+
+        conflicts_list = sorted(conflicts)
+        detail = f"{len(conflicts)} held ticket{'s' if len(conflicts) != 1 else ''} also claim queue states: " + "; ".join(conflicts_list[:5])
+        if len(conflicts) > 5:
+            detail += f" (+ {len(conflicts) - 5} more)"
+        return _result(cid, label, "red", detail, value=len(conflicts))
+    except Exception as e:
+        return _result(cid, label, "yellow", f"couldn't collect ticket states: {str(e)[:100]}")
+
+
 MAIN_HEALTH_PATH = Path.home() / ".claude" / "logs" / "main-health.json"
 MAIN_HEALTH_STALE_HOURS = 24
 
@@ -2015,6 +2051,7 @@ def default_checks(reach: dict[str, str] | None = None, reach_results: list[dict
         ("drive:cold-mover", "Finished worktrees moved to the cold drive", check_cold_mover_backups, CHECK_BUDGET_S),
         ("tickets:project-tags", "Tickets are on their project's board", check_project_tags, CHECK_BUDGET_S),
         ("tickets:hold-revisit", "Hold tickets have revisit dates", check_hold_revisit, CHECK_BUDGET_S),
+        ("tickets:conflicts", "Held tickets have no queue-state conflicts", check_label_conflicts, CHECK_BUDGET_S),
         ("github:budget", "GitHub request budget", check_github_budget, CHECK_BUDGET_S),
         ("github:gate", "GitHub calls go through the gate", check_gh_gate, CHECK_BUDGET_S),
         ("main:green", "The main branch passes its tests", check_main_health, CHECK_BUDGET_S),
