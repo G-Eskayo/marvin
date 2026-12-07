@@ -55,7 +55,7 @@ def evidence_for(n: int, facts: dict) -> list[dict]:
     ev: list[dict] = []
     for pr in facts.get("prs", []):
         if _mentions(pr.get("body"), n) or _named(pr.get("headRefName", ""), n):
-            ev.append({"kind": "open-pr", "ref": f"PR #{pr['number']}", "detail": "open pull request"})
+            ev.append({"kind": "open-pr", "ref": f"PR #{pr['number']}", "detail": "open pull request", "branch": pr.get("headRefName")})
     for b in facts.get("branches", []):
         if _named(b, n):
             ev.append({"kind": "branch", "ref": b, "detail": "pipeline branch exists"})
