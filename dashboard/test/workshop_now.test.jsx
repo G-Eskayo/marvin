@@ -3,6 +3,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { buildNow, nextStep, prStep, ticketStep, SECTIONS, MARVIN_STUCK_MS, projectChip } from '../src/lib/next_step.js'
 import { readSources, loadSaved, save, SAVED_KEY } from '../src/lib/workshop_feed.js'
 import { WorkshopNow } from '../src/components/WorkshopTab.jsx'
+import { verdictGlyph } from '../src/components/MrReview.jsx'
 
 // #862 (ADR 0063: these try to break it). Every open ticket, PR and proposal lands in exactly one section; the Now
 // view survives 0 and 200 items, a 300-character title, a project with no catalog id, GitHub unreachable, and 860 px.
@@ -515,5 +516,64 @@ describe('Your move holds only real asks (Gil, 2026-12-02: 180 needs-info rows, 
     expect(ticketStep(ticket(44, ['owner-decisions', 'needs-info'])).section).toBe('stuck')
     expect(ticketStep(ticket(45, ['held', 'needs-info'], { decisions: ask(1) })).section).toBe('waiting')
     expect(ticketStep(ticket(46, ['needs-info', 'claimed:x'], { column: 'blocked', reason: 'Claimed by x but no activity for 3 days' })).section).toBe('stuck')
+  })
+})
+
+describe('guard against invalid API responses (#862 must-fix)', () => {
+  it('helperTabs non-array response does not crash Row rendering', () => {
+    const feed = feedOf(snapshot(), { helperTabs: { invalid: 'object' } })
+    expect(() => render(feed)).not.toThrow()
+    expect(renderToStaticMarkup(<WorkshopNow feed={feed} onOpen={() => {}} now={NOW} />)).toBeTruthy()
+  })
+
+  it('projects non-array response does not crash Row rendering', () => {
+    const feed = feedOf(snapshot(), { projects: { invalid: 'object' } })
+    expect(() => render(feed)).not.toThrow()
+    expect(renderToStaticMarkup(<WorkshopNow feed={feed} onOpen={() => {}} now={NOW} />)).toBeTruthy()
+  })
+
+  it('helperTabs null/undefined handled safely', () => {
+    expect(() => render(feedOf(snapshot(), { helperTabs: null }))).not.toThrow()
+    expect(() => render(feedOf(snapshot(), { helperTabs: undefined }))).not.toThrow()
+  })
+
+  it('projects null/undefined handled safely', () => {
+    expect(() => render(feedOf(snapshot(), { projects: null }))).not.toThrow()
+    expect(() => render(feedOf(snapshot(), { projects: undefined }))).not.toThrow()
+  })
+})
+
+describe('verdictGlyph: row-glyph text from evidence verdict (#862 must-fix)', () => {
+  it('improved verdict shows ✓', () => {
+    const pr = { evidence: { subsystem: 'api', verdict: 'improved' } }
+    expect(verdictGlyph(pr)).toBe('✓ improved')
+  })
+
+  it('non-improved verdicts show ⚠', () => {
+    expect(verdictGlyph({ evidence: { subsystem: 'api', verdict: 'not improved' } })).toBe('⚠ not improved')
+    expect(verdictGlyph({ evidence: { subsystem: 'api', verdict: 'did not improve' } })).toBe('⚠ did not improve')
+    expect(verdictGlyph({ evidence: { subsystem: 'api', verdict: 'no improvement' } })).toBe('⚠ no improvement')
+    expect(verdictGlyph({ evidence: { subsystem: 'api', verdict: 'regression' } })).toBe('⚠ regression')
+  })
+
+  it('non-string verdict returns null safely', () => {
+    expect(verdictGlyph({ evidence: { subsystem: 'api', verdict: 123 } })).toBeNull()
+    expect(verdictGlyph({ evidence: { subsystem: 'api', verdict: { verdict: 'improved' } } })).toBeNull()
+    // null verdict with subsystem returns subsystem (no verdict to check type on)
+    expect(verdictGlyph({ evidence: { subsystem: 'api', verdict: null } })).toBe('api')
+  })
+
+  it('missing evidence returns null', () => {
+    expect(verdictGlyph({ evidence: null })).toBeNull()
+    expect(verdictGlyph({ evidence: undefined })).toBeNull()
+    expect(verdictGlyph({})).toBeNull()
+  })
+
+  it('no subsystem and no verdict returns null', () => {
+    expect(verdictGlyph({ evidence: {} })).toBeNull()
+  })
+
+  it('subsystem alone is returned when no verdict', () => {
+    expect(verdictGlyph({ evidence: { subsystem: 'route.py' } })).toBe('route.py')
   })
 })

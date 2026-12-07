@@ -221,3 +221,87 @@ export function tierGroups(prs, { statusOf = () => 'idle' } = {}) {
   for (const pr of prs) by.get(tierOf(pr, { status: statusOf(pr) })).push(pr)
   return TIERS.filter((t) => by.get(t.id).length).map((t) => ({ ...t, prs: by.get(t.id) }))
 }
+
+// Detect item type from structure: PR has checks, ticket has column or decisions, proposal has id.
+const typeOf = (item) => {
+  if (item.type) return item.type
+  if (typeof item.id === 'string' && item.id.startsWith('p-')) return 'proposal'
+  if (item.checks || item.url?.includes('/pull/')) return 'pr'
+  if (item.column !== undefined || item.decisions) return 'ticket'
+  return 'unknown'
+}
+
+// Group mixed items (PR, ticket, proposal) by project. Pure, like groupPrs.
+export function groupItems(items, projects, { empty = 'hide', isLive = () => true, statusOf = () => 'idle' } = {}) {
+  const list = Array.isArray(projects) ? projects : []
+  const buckets = new Map()
+
+  for (const item of items) {
+    const type = typeOf(item)
+    let projectId, why
+
+    if (type === 'pr' || type === 'ticket') {
+      const obj = type === 'pr' ? item.pr : item.ticket
+      const result = projectOfPr(obj || item, list)
+      projectId = result.id
+      why = result.why
+    } else {
+      projectId = OTHER
+      why = 'no-repo'
+    }
+
+    if (!buckets.has(projectId)) buckets.set(projectId, [])
+    if (why && projectId === OTHER) {
+      buckets.get(projectId).push({ ...item, groupWhy: why })
+    } else {
+      buckets.get(projectId).push(item)
+    }
+  }
+
+  if (empty === 'show') {
+    for (const p of list) if (p.repo && isLive(p) && !buckets.has(p.id)) buckets.set(p.id, [])
+  }
+
+  const groups = [...buckets].map(([id, members]) => {
+    const hasPrs = members.some((item) => typeOf(item) === 'pr')
+    const sorted = hasPrs
+      ? [...members].sort((a, b) => {
+        const aType = typeOf(a)
+        const bType = typeOf(b)
+        if (aType === 'pr' && bType === 'pr') {
+          const aRank = rankOf(a, statusOf)
+          const bRank = rankOf(b, statusOf)
+          return aRank[0] - bRank[0] || aRank[1] - bRank[1] || a.number - b.number
+        }
+        if (aType === 'pr') return -1
+        if (bType === 'pr') return 1
+        return 0
+      })
+      : members
+
+    const project = list.find((p) => p.id === id)
+    const needsYou = sorted.reduce((n, item) => {
+      const type = typeOf(item)
+      if (type === 'pr') {
+        return n + (tierOf(item, { status: statusOf(item) }) === 'needs-you' ? 1 : 0)
+      } else if (type === 'ticket') {
+        const decisions = item.decisions?.pending || []
+        return n + (Array.isArray(decisions) && decisions.length > 0 ? 1 : 0)
+      }
+      return n
+    }, 0)
+
+    return {
+      id,
+      name: id === OTHER ? 'Other' : project?.name || id,
+      items: sorted,
+      count: sorted.length,
+      needsYou
+    }
+  })
+
+  const other = groups.filter((g) => g.id === OTHER)
+  const rest = groups.filter((g) => g.id !== OTHER)
+  rest.sort((a, b) => b.needsYou - a.needsYou || b.count - a.count || byName(a, b))
+  return [...rest, ...other]
+}
