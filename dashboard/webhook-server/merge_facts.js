@@ -36,14 +36,20 @@ export const readRepairFailures = () => {
 // requires (`required`; empty = every check counts). --paginate with a per-run --jq prints one JSON object per line
 // across all pages (a per-page array would print one array per page, which doesn't parse as one). Any failure (gh,
 // network, malformed output) THROWS: the caller says "unreachable" and waits; it never guesses green.
+// Handle zero-time sentinel (Go zero value "0001-01-01T00:00:00Z") as null: GitHub may stamp times even when unset.
+const UNSET_TIME = '0001-01-01T00:00:00Z'
+function normalizeTime(t) {
+  return (t != null && String(t) !== UNSET_TIME && String(t).trim() !== '') ? t : null
+}
+
 export async function fetchMainCiStatus(exec, repo, headSha, { required = requiredCheckNames() } = {}) {
   if (!headSha) throw new Error("main's head commit is unknown")
-  const { stdout } = await exec('gh', ['api', `repos/${repo}/commits/${headSha}/check-runs`, '--paginate', '--jq', '.check_runs[] | {name, status, conclusion}'], { timeout: 30_000 })
+  const { stdout } = await exec('gh', ['api', `repos/${repo}/commits/${headSha}/check-runs`, '--paginate', '--jq', '.check_runs[] | {name, status, conclusion, startedAt: .started_at, completedAt: .completed_at}'], { timeout: 30_000 })
   const runs = String(stdout || '').split('\n').map((l) => l.trim()).filter(Boolean).map((l) => JSON.parse(l))
   const want = new Set(Array.isArray(required) ? required : [])
   const rollup = runs
     .filter((r) => r && typeof r === 'object' && (!want.size || want.has(r.name)))
-    .map((r) => ({ __typename: 'CheckRun', name: r.name, status: String(r.status || '').toUpperCase(), conclusion: String(r.conclusion || '').toUpperCase() }))
+    .map((r) => ({ __typename: 'CheckRun', name: r.name, status: String(r.status || '').toUpperCase(), conclusion: String(r.conclusion || '').toUpperCase(), startedAt: normalizeTime(r.startedAt), completedAt: normalizeTime(r.completedAt) }))
   return ciState(rollup)
 }
 

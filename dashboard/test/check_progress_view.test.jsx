@@ -71,4 +71,51 @@ describe('CheckProgress', () => {
     expect(text(h)).toContain('Still running: job 0 · 0:07, job 1 · 0:07 and 10 more')
     expect(text(h)).toContain('0 of 12 done')
   })
+
+  it('a not-started check (cancelled before runner picked it up) shows with neutral icon', () => {
+    const notStarted = { ...checks, runs: [{ ...runs[0], status: 'not-started', done: false }] }
+    const h = renderToStaticMarkup(<CheckProgress checks={notStarted} now={NOW} defaultOpen />)
+    expect(text(h)).toMatch(/· Website checks/)
+    expect(h).toContain('data-check-row="not-started"')
+  })
+
+  it('a not-started check has a tooltip explaining why (marvin#1021)', () => {
+    const notStarted = { ...checks, runs: [{ ...runs[0], name: 'Build iOS', status: 'not-started', done: false }] }
+    const h = renderToStaticMarkup(<CheckProgress checks={notStarted} now={NOW} defaultOpen />)
+    expect(h).toContain('Build iOS — GitHub didn')
+    expect(h).toContain('t start this check (no runner)')
+  })
+
+  it('a not-started check does not block the approval bar: 0 done of 1 total', () => {
+    const notStarted = { ...checks, state: 'passing', failing: [], pending: [], runs: [{ ...runs[0], status: 'not-started', done: false }] }
+    const h = renderToStaticMarkup(<CheckProgress checks={notStarted} now={NOW} tone="ready" />)
+    // Count completed: not-started has done: false, so 0 of 1
+    expect(text(h)).toContain('0 of 1 done')
+    // Bar should be ready (green) tone, not amber: not-started is not waiting/blocking
+    expect(h).toContain('bg-emerald-400')
+    // Bar width at 0% because nothing is done
+    expect(h).toMatch(/style="width:0%"/)
+  })
+
+  it('a not-started check among passing checks allows merge (ready tone)', () => {
+    const notStarted = { ...checks, state: 'passing', failing: [], pending: [], runs: [
+      { ...runs[0], status: 'passed', done: true },
+      { ...runs[1], status: 'not-started', done: false }
+    ] }
+    const h = renderToStaticMarkup(<CheckProgress checks={notStarted} now={NOW} tone="ready" />)
+    expect(text(h)).toContain('1 of 2 done')
+    expect(h).toContain('bg-emerald-400')
+  })
+
+  it('a not-started check with other pending checks shows all pending but not-started still counts as incomplete', () => {
+    const mixed = { ...checks, runs: [
+      { ...runs[0], status: 'not-started', done: false },
+      { ...runs[1], status: 'running', done: false }
+    ] }
+    const h = renderToStaticMarkup(<CheckProgress checks={mixed} now={NOW} />)
+    expect(text(h)).toContain('0 of 2 done')
+    expect(text(h)).toContain('Still running: CaptionCore unit tests · 4:04')
+    // With a running check still pending, bar should be amber/waiting
+    expect(h).toContain('bg-amber-400')
+  })
 })

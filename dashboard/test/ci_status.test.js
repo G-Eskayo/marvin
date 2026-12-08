@@ -2,7 +2,7 @@ import { describe, it, expect, vi } from 'vitest'
 import { ciState, assertChecksGreen } from '../webhook-server/ci_status.js'
 import { MergeFailure } from '../webhook-server/failure.js'
 
-const run = (name, status, conclusion) => ({ __typename: 'CheckRun', name, status, conclusion })
+const run = (name, status, conclusion, startedAt = null, completedAt = null) => ({ __typename: 'CheckRun', name, status, conclusion, startedAt, completedAt })
 const ctx = (name, state) => ({ __typename: 'StatusContext', context: name, state })
 
 describe('ciState: what GitHub says about a PR\'s checks', () => {
@@ -13,12 +13,60 @@ describe('ciState: what GitHub says about a PR\'s checks', () => {
   it('all completed and successful (skipped and neutral count as fine) is passing', () => {
     expect(ciState([run('a', 'COMPLETED', 'SUCCESS'), run('b', 'COMPLETED', 'SKIPPED'), run('c', 'COMPLETED', 'NEUTRAL'), ctx('d', 'SUCCESS')]).state).toBe('passing')
   })
-  it('any failure-like conclusion fails it, and names which checks', () => {
-    for (const c of ['FAILURE', 'TIMED_OUT', 'CANCELLED', 'ACTION_REQUIRED', 'STARTUP_FAILURE']) {
+  it('any failure-like conclusion fails it, except CANCELLED before it started', () => {
+    for (const c of ['FAILURE', 'TIMED_OUT', 'ACTION_REQUIRED', 'STARTUP_FAILURE']) {
       expect(ciState([run('swift', 'COMPLETED', c), run('ok', 'COMPLETED', 'SUCCESS')])).toMatchObject({ state: 'failing', failing: ['swift'] })
     }
     expect(ciState([ctx('legacy', 'FAILURE')])).toMatchObject({ state: 'failing', failing: ['legacy'] })
     expect(ciState([ctx('legacy', 'ERROR')]).state).toBe('failing')
+  })
+
+  describe('CANCELLED checks (marvin#1021): distinction based on whether the runner started', () => {
+    it('CANCELLED without startedAt (no runner picked it up) does not block: passes, not pending', () => {
+      expect(ciState([run('build', 'COMPLETED', 'CANCELLED', null, '2026-10-21T05:58:50Z')]))
+        .toMatchObject({ state: 'passing', pending: [], failing: [] })
+    })
+    it('CANCELLED with startedAt (runner picked it up then cancelled) is failing', () => {
+      const c = run('build', 'COMPLETED', 'CANCELLED', '2026-10-21T05:58:02Z', '2026-10-21T05:58:50Z')
+      expect(c).toMatchObject({ conclusion: 'CANCELLED', startedAt: '2026-10-21T05:58:02Z' })
+      const result = ciState([c])
+      expect(result.state).toBe('failing')
+      expect(result.failing).toContain('build')
+    })
+    it('a CANCELLED+!startedAt among others does not block', () => {
+      expect(ciState([run('build', 'COMPLETED', 'CANCELLED', null), run('ok', 'COMPLETED', 'SUCCESS')]))
+        .toMatchObject({ state: 'passing', pending: [], failing: [] })
+    })
+    it('a CANCELLED+!startedAt does not outrank an actual failure', () => {
+      expect(ciState([run('build', 'COMPLETED', 'CANCELLED', null), run('tests', 'COMPLETED', 'FAILURE')]))
+        .toMatchObject({ state: 'failing', failing: ['tests'] })
+    })
+    it('multiple CANCELLED+!startedAt checks do not block', () => {
+      expect(ciState([run('a', 'COMPLETED', 'CANCELLED', null), run('b', 'COMPLETED', 'CANCELLED', null)]))
+        .toMatchObject({ state: 'passing', pending: [], failing: [] })
+    })
+    it('a CANCELLED+!startedAt among in-progress checks does not hide the pending state from actual running checks', () => {
+      expect(ciState([run('build', 'COMPLETED', 'CANCELLED', null), run('running', 'IN_PROGRESS', null)]))
+        .toMatchObject({ state: 'pending', pending: ['running'] })
+    })
+    it('handles zero-time sentinel (Go zero value) as unset startedAt', () => {
+      const zeroTime = '0001-01-01T00:00:00Z'
+      expect(ciState([run('build', 'COMPLETED', 'CANCELLED', zeroTime)]))
+        .toMatchObject({ state: 'passing', pending: [], failing: [] })
+    })
+    it('assertChecksGreen does not block on CANCELLED+!startedAt: PR can merge', async () => {
+      const PR = 'https://github.com/o/r/pull/1'
+      const viewCheck = vi.fn().mockResolvedValue({
+        stdout: JSON.stringify({ statusCheckRollup: [run('build', 'COMPLETED', 'CANCELLED', null)] })
+      })
+      await expect(assertChecksGreen(PR, viewCheck)).resolves.toBeUndefined()
+    })
+    it('a conflicted PR with CANCELLED+!startedAt checks can still be identified as conflicted', () => {
+      const cancelled = run('build', 'COMPLETED', 'CANCELLED', null)
+      const result = ciState([cancelled, run('lint', 'COMPLETED', 'SUCCESS')])
+      expect(result.state).toBe('passing')
+      expect(result.failing).not.toContain('build')
+    })
   })
   it('anything still queued or running is pending, and names it', () => {
     expect(ciState([run('build', 'IN_PROGRESS', null), run('ok', 'COMPLETED', 'SUCCESS')])).toMatchObject({ state: 'pending', pending: ['build'] })
@@ -76,10 +124,10 @@ describe('ciState with checks the gate covers', () => {
   it('only ignored checks present reads as none (nothing GitHub-only to wait for)', () => {
     expect(ciState([run('Python tests', 'COMPLETED', 'CANCELLED')], { ignore: GATE })).toEqual({ state: 'none', failing: [], pending: [] })
   })
-  it('with no ignore list the behaviour is exactly as before', () => {
-    expect(ciState([run('Python tests', 'COMPLETED', 'CANCELLED')]).state).toBe('failing')
-    expect(ciState([run('Python tests', 'COMPLETED', 'CANCELLED')], {}).state).toBe('failing')
-    expect(ciState([run('Python tests', 'COMPLETED', 'CANCELLED')], { ignore: null }).state).toBe('failing')
+  it('with no ignore list, CANCELLED+!startedAt does not block (passes)', () => {
+    expect(ciState([run('Python tests', 'COMPLETED', 'CANCELLED')]).state).toBe('passing')
+    expect(ciState([run('Python tests', 'COMPLETED', 'CANCELLED')], {}).state).toBe('passing')
+    expect(ciState([run('Python tests', 'COMPLETED', 'CANCELLED')], { ignore: null }).state).toBe('passing')
   })
   it('names must match exactly: a similar name is not covered', () => {
     expect(ciState([run('Python tests (slow)', 'COMPLETED', 'FAILURE')], { ignore: GATE }).state).toBe('failing')

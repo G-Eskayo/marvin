@@ -5,8 +5,8 @@ import { summarizeChecks, runningLine, formatClock, formatAgo, toMs } from '../l
 // finish, "N of M done", what is still running and for how long, and when GitHub was last asked. Clicking the bar opens
 // one row per check (collapsed by default, like the app's other ▸ sections). Times tick every second from the start
 // and finish times already fetched: no GitHub call. `now` is for tests; the app passes nothing and gets a live clock.
-const ICON = { passed: '✓', failed: '✗', running: '◌', queued: '◌', skipped: '–', neutral: '–' }
-const ICON_TONE = { passed: 'text-emerald-400', failed: 'text-red-400', running: 'text-amber-400', queued: 'text-neutral-500', skipped: 'text-neutral-500', neutral: 'text-neutral-500' }
+const ICON = { passed: '✓', failed: '✗', running: '◌', queued: '◌', skipped: '–', neutral: '–', 'not-started': '·' }
+const ICON_TONE = { passed: 'text-emerald-400', failed: 'text-red-400', running: 'text-amber-400', queued: 'text-neutral-500', skipped: 'text-neutral-500', neutral: 'text-neutral-500', 'not-started': 'text-neutral-500' }
 const BAR_TONE = { wait: 'bg-amber-400', blocked: 'bg-red-400', ready: 'bg-emerald-400' }
 
 function useNow(fixed) {
@@ -50,7 +50,7 @@ export default function CheckProgress({ checks, tone = 'wait', now: fixedNow = n
             {s.rows.map((r, i) => (
               <tr key={`${r.name}-${i}`} data-check-row={r.status}>
                 <td className={`w-4 py-0.5 align-top ${ICON_TONE[r.status] || 'text-neutral-500'}`}>{ICON[r.status] || '·'}</td>
-                <td className="truncate py-0.5 pr-2 text-neutral-300" title={r.name}>{r.name}</td>
+                <td className="truncate py-0.5 pr-2 text-neutral-300" title={r.status === 'not-started' ? `${r.name} — GitHub didn't start this check (no runner)` : r.name}>{r.name}</td>
                 <td className="w-14 py-0.5 text-neutral-500">{r.label}</td>
                 <td className="w-12 py-0.5 text-right font-mono text-neutral-400">{formatClock(r.time)}</td>
               </tr>

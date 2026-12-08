@@ -3,7 +3,12 @@ import os from 'os'
 import path from 'path'
 import { MergeFailure, refusal } from './failure.js'
 
-const FAILED = new Set(['FAILURE', 'TIMED_OUT', 'CANCELLED', 'ACTION_REQUIRED', 'STARTUP_FAILURE'])
+const FAILED = new Set(['FAILURE', 'TIMED_OUT', 'ACTION_REQUIRED', 'STARTUP_FAILURE'])
+const UNSET_TIME = '0001-01-01T00:00:00Z'
+
+function isStartedAt(t) {
+  return t != null && String(t) !== UNSET_TIME && String(t).trim() !== ''
+}
 
 // What GitHub says about a PR's checks (`gh pr view --json statusCheckRollup`): none / passing / pending / failing.
 // Handles both kinds of entry: Actions check runs and the older commit statuses.
@@ -22,6 +27,9 @@ export function ciState(rollup, { ignore = null } = {}) {
     } else {
       const name = c.name || 'check'
       if (c.status !== 'COMPLETED') pending.push(name)
+      else if (c.conclusion === 'CANCELLED' && !isStartedAt(c.startedAt)) {
+        // Cancelled before any runner picked it up: doesn't block merges, doesn't send back (no recovery path yet)
+      } else if (c.conclusion === 'CANCELLED' && isStartedAt(c.startedAt)) failing.push(name)
       else if (FAILED.has(c.conclusion)) failing.push(name)
     }
   }
@@ -43,8 +51,17 @@ function checkRow(c) {
   const st = String(c.status || '').toUpperCase()
   const concl = String(c.conclusion || '').toUpperCase()
   const done = st === 'COMPLETED'
-  const status = done ? (FAILED.has(concl) ? 'failed' : RUN_STATE[concl] || 'neutral') : st === 'IN_PROGRESS' ? 'running' : 'queued'
-  return { key: `run|${c.workflowName || ''}|${c.name}`, name: c.name || 'check', status, done, startedAt: c.startedAt || null, completedAt: c.completedAt || null }
+  let status
+  let rowDone = done
+  if (done && concl === 'CANCELLED' && !isStartedAt(c.startedAt)) {
+    status = 'not-started'
+    rowDone = false
+  } else if (done && concl === 'CANCELLED' && isStartedAt(c.startedAt)) {
+    status = 'failed'
+  } else {
+    status = done ? (FAILED.has(concl) ? 'failed' : RUN_STATE[concl] || 'neutral') : st === 'IN_PROGRESS' ? 'running' : 'queued'
+  }
+  return { key: `run|${c.workflowName || ''}|${c.name}`, name: c.name || 'check', status, done: rowDone, startedAt: c.startedAt || null, completedAt: c.completedAt || null }
 }
 
 // A re-run leaves the old run beside the new one: the newer wins. Newer = later start; a run not started yet (no start

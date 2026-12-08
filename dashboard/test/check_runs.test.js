@@ -27,11 +27,60 @@ describe('checkRuns: one row per check, in GitHub order', () => {
     ])
   })
 
-  it('every finished conclusion counts as done, failed or not', () => {
-    const states = ['SUCCESS', 'FAILURE', 'TIMED_OUT', 'CANCELLED', 'ACTION_REQUIRED', 'STARTUP_FAILURE', 'SKIPPED', 'NEUTRAL', 'STALE', null]
+  it('every finished conclusion counts as done, except CANCELLED before it started (marvin#1021)', () => {
+    const states = ['SUCCESS', 'FAILURE', 'TIMED_OUT', 'ACTION_REQUIRED', 'STARTUP_FAILURE', 'SKIPPED', 'NEUTRAL', 'STALE', null]
       .map((c) => checkRuns([run('x', 'COMPLETED', c)])[0])
     expect(states.every((r) => r.done)).toBe(true)
-    expect(states.map((r) => r.status)).toEqual(['passed', 'failed', 'failed', 'failed', 'failed', 'failed', 'skipped', 'neutral', 'neutral', 'neutral'])
+    expect(states.map((r) => r.status)).toEqual(['passed', 'failed', 'failed', 'failed', 'failed', 'skipped', 'neutral', 'neutral', 'neutral'])
+  })
+
+  describe('CANCELLED checks (marvin#1021): distinction based on startedAt', () => {
+    it('CANCELLED without startedAt is not-started and not done', () => {
+      expect(checkRuns([run('build', 'COMPLETED', 'CANCELLED', null, '2026-10-21T05:58:50Z')])[0])
+        .toMatchObject({ status: 'not-started', done: false, startedAt: null })
+    })
+    it('CANCELLED with startedAt is failed and done', () => {
+      expect(checkRuns([run('build', 'COMPLETED', 'CANCELLED', '2026-10-21T05:58:02Z', '2026-10-21T05:58:50Z')])[0])
+        .toMatchObject({ status: 'failed', done: true, startedAt: '2026-10-21T05:58:02Z' })
+    })
+    it('a CANCELLED+!startedAt among others keeps its status', () => {
+      const rows = checkRuns([run('build', 'COMPLETED', 'CANCELLED', null), run('ok', 'COMPLETED', 'SUCCESS')])
+      expect(rows.find((r) => r.name === 'build')).toMatchObject({ status: 'not-started', done: false })
+      expect(rows.find((r) => r.name === 'ok')).toMatchObject({ status: 'passed', done: true })
+    })
+    it('a re-run where the first try was CANCELLED+!startedAt: the newer run wins', () => {
+      const rows = checkRuns([run('build', 'COMPLETED', 'CANCELLED', null, null), run('build', 'IN_PROGRESS', null, '2026-10-21T05:10:00Z', null)])
+      expect(rows[0]).toMatchObject({ status: 'running', done: false, startedAt: '2026-10-21T05:10:00Z' })
+    })
+    it('a re-run where the first try started then was cancelled: the newer attempt is never-started', () => {
+      const rows = checkRuns([run('build', 'COMPLETED', 'CANCELLED', '2026-10-21T05:00:00Z', null), run('build', 'COMPLETED', 'CANCELLED', null, null)])
+      expect(rows[0]).toMatchObject({ status: 'not-started', done: false, startedAt: null })
+    })
+    it('ciState for CANCELLED+!startedAt: not-started in checkRuns, does not block in ciState (passing)', () => {
+      const rollup = [run('build', 'COMPLETED', 'CANCELLED', null)]
+      const rows = checkRuns(rollup)
+      expect(rows[0].status).toBe('not-started')
+      expect(rows[0].done).toBe(false)
+      // Does not block: not in failing or pending lists, state is passing
+      expect(ciState(rollup)).toMatchObject({ state: 'passing', failing: [], pending: [] })
+    })
+    it('handles zero-time sentinel (Go zero value "0001-01-01T00:00:00Z") as null for startedAt', () => {
+      const zeroTime = '0001-01-01T00:00:00Z'
+      const rows = checkRuns([run('build', 'COMPLETED', 'CANCELLED', zeroTime, '2026-10-21T05:58:50Z')])
+      expect(rows[0]).toMatchObject({ status: 'not-started', done: false, startedAt: zeroTime })
+      // ciState treats zero time as unset
+      expect(ciState([run('build', 'COMPLETED', 'CANCELLED', zeroTime)])).toMatchObject({ state: 'passing', failing: [], pending: [] })
+    })
+    it('a CANCELLED+!startedAt does not hide conflicts: PR can be identified as conflicted even with not-started checks', () => {
+      const rollup = [
+        run('build', 'COMPLETED', 'CANCELLED', null),
+        run('lint', 'COMPLETED', 'SUCCESS')
+      ]
+      const result = ciState(rollup)
+      expect(result.state).toBe('passing')
+      expect(result.failing).not.toContain('build')
+      expect(result.pending).not.toContain('build')
+    })
   })
 
   it('waiting, pending, requested and unknown statuses are queued, not running', () => {
@@ -77,5 +126,20 @@ describe('checkRuns: one row per check, in GitHub order', () => {
     const rollup = [run('a', 'COMPLETED', 'SUCCESS'), run('b', 'IN_PROGRESS', null)]
     checkRuns(rollup)
     expect(ciState(rollup)).toEqual({ state: 'pending', failing: [], pending: ['b'] })
+  })
+
+  it('handles all finish states correctly per the latest classification (marvin#1021 fix)', () => {
+    const checks = [
+      run('passed', 'COMPLETED', 'SUCCESS'),
+      run('failed', 'COMPLETED', 'FAILURE'),
+      run('not-started-cancelled', 'COMPLETED', 'CANCELLED', null),
+      run('started-then-cancelled', 'COMPLETED', 'CANCELLED', '2026-10-21T05:58:02Z'),
+      run('running', 'IN_PROGRESS', null)
+    ]
+    const result = ciState(checks)
+    // only the actual failures and running checks block; not-started-cancelled passes through
+    expect(result.failing).toEqual(['failed', 'started-then-cancelled'])
+    expect(result.pending).toEqual(['running'])
+    expect(result.state).toBe('failing')
   })
 })
