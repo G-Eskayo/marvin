@@ -1,0 +1,10 @@
+1. In `WorkshopTab.jsx`, change `Row`'s outer element from `<button onClick={...}>` to a `<div role="button" tabIndex={0} onClick={...} onKeyDown={...}>` (mirroring `PrCard`, `MrReview.jsx:532-542`), preserving all existing classes/data-attributes (`data-testid="now-row"`, `data-section`, `data-key`).
+2. Import `ApproveDenyActions` from `./MrReview.jsx` into `WorkshopTab.jsx`.
+3. In `Row`, for `item.type === 'pr'`, render `<div onClick={(e) => e.stopPropagation()}><ApproveDenyActions pr={item.pr} onApproved={onApproved} onDenied={onDenied} /></div>` alongside the existing title/meta content; nothing renders for ticket/proposal rows.
+4. Thread `onApproved`/`onDenied` props down from `WorkshopNow` → `Row` (both calling `feed.reload`, via a prop passed from `WorkshopTab`/`WorkshopNow`'s existing `feed` object), matching `WorkshopItem.jsx:197`'s wiring.
+5. Adjust the row's layout classes so the action buttons force-wrap onto their own line below the title at narrow widths (below the `lg` breakpoint) and sit inline at `lg`+, following `PrCard`'s `flex flex-wrap` + `basis-80` title-block pattern.
+6. Update `workshop_now.test.jsx`'s existing 860px test (and any other test matching a literal `<button ... data-testid="now-row">`) for the new `<div role="button">` shape.
+7. Add the new tests listed above (1, 2, 4-13, 15) to `workshop_now.test.jsx`, reusing existing fixtures (`pr()`, `snapshot()`) and the source-text-assertion style from `merge_progress_view.test.jsx` for keyboard/stopPropagation guarantees.
+8. Run the full pytest + vitest suites (not just the touched files) before marking ready, per the standing "full suites before a hand-merge" rule.
+9. Take a screenshot of Workshop ▸ Now at 860px with at least one PR row showing Approve/Deny, to visually confirm the wrap (Dev Environment Evidence), and attach via `marvin-show`.
+10. Note in the PR description that grouping/collapse-reachability (break-it case 3) is deferred to #1503 and why, so it isn't silently dropped.
