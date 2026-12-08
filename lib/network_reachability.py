@@ -30,6 +30,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 STORE_PATH = Path.home() / ".claude" / "network-reachability.json"
+READY_HOSTS = ("github.com", "api.anthropic.com")
+READY_TIMEOUT_S = 60.0
+READY_POLL_S = 2.0
 
 
 def _default_gateway() -> str | None:
@@ -113,6 +116,29 @@ def check_and_record(domain: str, network_id: str | None = None) -> bool:
     reachable = check_domain(domain)
     record(domain, reachable, network_id)
     return reachable
+
+
+def ready(timeout_s: float = READY_TIMEOUT_S, hosts: tuple[str, ...] = READY_HOSTS, poll_s: float = READY_POLL_S) -> bool:
+    """Bounded poll for all hosts to become reachable. Defensive against exceptions: returns True only if all hosts pass their check."""
+    import time
+    deadline = time.time() + timeout_s
+    while time.time() < deadline:
+        try:
+            if all(check_domain(host, timeout=min(5.0, timeout_s)) for host in hosts):
+                return True
+        except Exception:
+            pass
+        if time.time() < deadline:
+            time.sleep(min(poll_s, deadline - time.time()))
+    return False
+
+
+def unreachable_message(timeout_s: float = READY_TIMEOUT_S, hosts: tuple[str, ...] = READY_HOSTS) -> str:
+    """Human-readable message explaining which hosts are unreachable."""
+    unreachable = [h for h in hosts if not check_domain(h, timeout=5.0)]
+    if not unreachable:
+        return f"network check timed out after {timeout_s}s"
+    return f"unreachable: {', '.join(unreachable)}"
 
 
 def main() -> None:

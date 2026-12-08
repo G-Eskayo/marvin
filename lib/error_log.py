@@ -32,11 +32,14 @@ MAX_AGE_DAYS = 30
 MAX_MESSAGE = 500
 MAX_RAW = 4000
 
+# Network error pattern for classification and cross-ticket breaker detection
+NETWORK_ERROR_PATTERN = (r"error connecting to api\.github\.com|Could not resolve host|no such host|Network is unreachable|"
+                         r"getaddrinfo ENOTFOUND|ECONNREFUSED|ETIMEDOUT|connection (refused|timed out)")
+
 # Known failures and the plain cause a person needs. First match wins.
 CAUSES = [
     (r"index\.lock'?: File exists", "git is locked by a crashed command"),
-    (r"error connecting to api\.github\.com|Could not resolve host|no such host|Network is unreachable|"
-     r"getaddrinfo ENOTFOUND|ECONNREFUSED|ETIMEDOUT|connection (refused|timed out)", "no network, or GitHub unreachable"),
+    (NETWORK_ERROR_PATTERN, "no network, or GitHub unreachable"),
     (r"command not found|ENOENT.*spawn|No such file or directory: '(npm|node|gh|git)'", "a job can't find a tool (its PATH is missing Homebrew)"),
     (r"Operation not permitted|EPERM", "macOS privacy blocked it (Full Disk Access)"),
     (r"rate limit|secondary rate|HTTP 403", "GitHub rate limit"),

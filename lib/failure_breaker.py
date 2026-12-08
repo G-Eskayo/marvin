@@ -73,6 +73,13 @@ def signature(reason: str) -> str:
         return "npm-build-failed"
     if "'git', 'worktree', 'add'" in low or "'git', 'branch'" in low or "git worktree add failed" in low:
         return "git-worktree-add-failed"
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    try:
+        import error_log
+        if re.search(error_log.NETWORK_ERROR_PATTERN, low, re.I):
+            return "network-down"
+    except (ImportError, AttributeError):
+        pass
     cleaned = re.sub(r"/[\w./%#@+-]*", "<path>", low)       # paths
     cleaned = re.sub(r"\d+", "", cleaned)                    # numbers
     return "other:" + re.sub(r"\s+", " ", cleaned).strip()[:60]

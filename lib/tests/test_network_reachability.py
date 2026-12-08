@@ -159,3 +159,47 @@ def test_check_and_record_persists_the_live_result(tmp_path, monkeypatch):
 
     assert result is False
     assert nr.known_status("huggingface.co", network_id="work-net") is False
+
+
+# ── ready / unreachable_message (bounded polling) ────────────────────────────
+
+def test_ready_returns_true_when_all_hosts_reachable(monkeypatch):
+    monkeypatch.setattr(nr, "check_domain", lambda host, **k: True)
+    assert nr.ready(timeout_s=1.0, hosts=("github.com", "api.anthropic.com"), poll_s=0.1) is True
+
+
+def test_ready_returns_false_on_timeout(monkeypatch):
+    monkeypatch.setattr(nr, "check_domain", lambda host, **k: False)
+    assert nr.ready(timeout_s=0.2, hosts=("github.com", "api.anthropic.com"), poll_s=0.1) is False
+
+
+def test_ready_retries_until_success(monkeypatch):
+    attempts = {"count": 0}
+    def check_domain_with_retry(host, **k):
+        attempts["count"] += 1
+        return attempts["count"] >= 2  # succeed on second attempt
+    monkeypatch.setattr(nr, "check_domain", check_domain_with_retry)
+    result = nr.ready(timeout_s=2.0, hosts=("github.com",), poll_s=0.05)
+    assert result is True
+    assert attempts["count"] >= 2
+
+
+def test_ready_requires_all_hosts_reachable(monkeypatch):
+    def check_domain_mixed(host, **k):
+        return host == "github.com"  # only github is reachable
+    monkeypatch.setattr(nr, "check_domain", check_domain_mixed)
+    assert nr.ready(timeout_s=0.5, hosts=("github.com", "api.anthropic.com"), poll_s=0.1) is False
+
+
+def test_unreachable_message_names_specific_host(monkeypatch):
+    def check_domain_mixed(host, **k):
+        return host == "github.com"  # only github is reachable
+    monkeypatch.setattr(nr, "check_domain", check_domain_mixed)
+    msg = nr.unreachable_message(timeout_s=1.0, hosts=("github.com", "api.anthropic.com"))
+    assert "api.anthropic.com" in msg
+
+
+def test_unreachable_message_on_timeout(monkeypatch):
+    monkeypatch.setattr(nr, "check_domain", lambda host, **k: False)
+    msg = nr.unreachable_message(timeout_s=1.0, hosts=("github.com",))
+    assert "timeout" in msg.lower() or "unreachable" in msg.lower()

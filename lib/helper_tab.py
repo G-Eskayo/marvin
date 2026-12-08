@@ -144,6 +144,26 @@ def _list_panes() -> list[dict] | None:
 
 
 DISK_REFUSED_RC = 2
+NETWORK_REFUSED_RC = 4
+
+
+def network_ok(group: str, title: str) -> bool:
+    """Check network connectivity before a helper starts. If the network is not ready within a timeout, the helper
+    is refused. HELPER_TAB_SKIP_NETWORK_CHECK=1 skips it on purpose."""
+    if os.environ.get("HELPER_TAB_SKIP_NETWORK_CHECK") == "1":
+        return True
+    sys.path.insert(0, str(HERE.parent))
+    try:
+        import network_reachability
+        if network_reachability.ready():
+            return True
+    except Exception:  # noqa: BLE001 -- network check failure should not block the helper
+        return True
+    print(f"helper-tab: network not ready ({network_reachability.unreachable_message()})", file=sys.stderr)
+    if not os.environ.get("HELPER_TAB_QUIET"):
+        import notify
+        notify.notify(f"{group}: network not ready", title)
+    return False
 
 
 def disk_ok(group: str, title: str) -> bool:
@@ -193,6 +213,8 @@ def launch(group: str, title: str, command: list[str], cwd: str, on_exit: str | 
         return DISK_REFUSED_RC
     if not memory_ok(group, title, command, cwd, on_exit, keep_claude_env):
         return MEMORY_REFUSED_RC
+    if not network_ok(group, title):
+        return NETWORK_REFUSED_RC
     argv = ["zsh", "-lc", wrapper_script(command, group, title, on_exit, keep_claude_env)]
     panes = _list_panes()
     window = pick_window(panes or [])
