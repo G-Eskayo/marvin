@@ -2021,6 +2021,94 @@ def _mirror_health():
     return mirror_health
 
 
+def check_migrations() -> dict:
+    """Local machine: status of pending, applied, and failed migrations."""
+    cid, label = "migrations:local", "Schema migrations"
+    try:
+        import migration_runner
+        status = migration_runner.status()
+
+        if status.get("failed"):
+            detail = f"failed: {', '.join(m['id'] for m in status['failed'][:3])}"
+            return _result(cid, label, "red", detail)
+
+        pending_count = len(status.get("pending", []))
+        applied_count = len(status.get("applied", []))
+
+        if pending_count:
+            return _result(cid, label, "yellow", f"{applied_count} applied, {pending_count} pending")
+
+        return _result(cid, label, "green", f"{applied_count} applied")
+    except Exception as exc:  # noqa: BLE001
+        return _unknown(cid, label, str(exc))
+
+
+def check_migrations_everywhere(reachability: dict[str, str]) -> list[dict]:
+    """Cross-machine: migration status on each Mac. Yellow if any are pending or failed."""
+    results = []
+
+    def _run_on_machine(device_id: str, host: str) -> dict | None:
+        if reachability.get(f"machine:{device_id}") == "red":
+            return None
+
+        cmd = f"cd ~/.agents && venv/bin/python lib/migration_runner.py status --json"
+        try:
+            result = subprocess.run(["ssh", *SSH_OPTS, host, cmd], capture_output=True, timeout=30, check=False)
+            if result.returncode == 0:
+                try:
+                    status = json.loads(result.stdout)
+                    return {"device": device_id, "status": status}
+                except (ValueError, json.JSONDecodeError):
+                    return None
+        except (subprocess.TimeoutExpired, OSError):
+            pass
+        return None
+
+    for device_id, label_str in [("mac-mini-1", "Mini"), ("macbook-pro-1", "Laptop")]:
+        host_info = machine_profile.remote_devices().get(device_id, {})
+        host = host_info.get("tailscale_hostname")
+
+        if not host:
+            if device_id == machine_profile.registry_id():
+                result = check_migrations()
+                results.append({
+                    **result,
+                    "id": f"migrations:{label_str.lower()}",
+                    "label": f"Schema migrations ({label_str})",
+                })
+            continue
+
+        mig_status = _run_on_machine(device_id, host)
+        if mig_status:
+            status = mig_status["status"]
+            failed = status.get("failed", [])
+            pending = status.get("pending", [])
+            applied = status.get("applied", [])
+
+            severity = "red" if failed else ("yellow" if pending else "green")
+            detail_parts = []
+            if failed:
+                detail_parts.append(f"failed: {', '.join(m['id'] for m in failed[:2])}")
+            if pending:
+                detail_parts.append(f"pending: {len(pending)}")
+            detail_parts.append(f"applied: {len(applied)}")
+
+            results.append(_result(
+                f"migrations:{label_str.lower()}",
+                f"Schema migrations ({label_str})",
+                severity,
+                "; ".join(detail_parts)
+            ))
+        else:
+            results.append(_unknown(
+                f"migrations:{label_str.lower()}",
+                f"Schema migrations ({label_str})",
+                f"couldn't connect to {device_id} or parse response"
+            ))
+
+    return results
+
+
 def default_checks(reach: dict[str, str] | None = None, reach_results: list[dict] | None = None) -> list[tuple]:
     """Every check the sweep runs, in the order the Health tab shows them. `reach` maps machine:<id> -> severity from
     the reachability check, which runs first; `reach_results` are its rows, listed where they always appeared."""
@@ -2064,6 +2152,7 @@ def default_checks(reach: dict[str, str] | None = None, reach_results: list[dict
         ("mirror:sync", "Mirror sync on pull-only nodes", lambda: _mirror_health().check_mirror_sync_everywhere(reach),
          CROSS_MACHINE_BUDGET_S),
         ("machine-state", "Machine state", lambda: check_machine_state_everywhere(reach), CROSS_MACHINE_BUDGET_S),
+        ("migrations", "Schema migrations", lambda: check_migrations_everywhere(reach), CROSS_MACHINE_BUDGET_S),
     ]
 
 

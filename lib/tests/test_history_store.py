@@ -798,3 +798,55 @@ def test_many_writers_on_a_fresh_store_at_once_lose_nothing(layout, monkeypatch)
     [t.join() for t in threads]
     assert errors == []
     assert len(_file_rows(layout["dst"])) == 11 + n * 50
+
+
+# ── migration ledger ────────────────────────────────────────────────────────────
+
+def test_recording_a_migration_stores_all_fields(db):
+    hs.record_migration(db, "0001_install_gh_gate", "applied", engine_commit="abc123", source_hash="src456", detail="Installed successfully")
+    record = hs.get_migration(db, "0001_install_gh_gate")
+    assert record["migration_id"] == "0001_install_gh_gate"
+    assert record["status"] == "applied"
+    assert record["engine_commit"] == "abc123"
+    assert record["source_hash"] == "src456"
+    assert record["detail"] == "Installed successfully"
+
+
+def test_migration_records_are_timestamped(db):
+    import time
+    before = time.time()
+    hs.record_migration(db, "0001_test", "applied")
+    after = time.time()
+    record = hs.get_migration(db, "0001_test")
+    assert before <= record["applied_at"] <= after
+
+
+def test_fetching_a_nonexistent_migration_returns_none(db):
+    assert hs.get_migration(db, "nonexistent") is None
+
+
+def test_recording_overwrites_a_previous_status(db):
+    hs.record_migration(db, "0001_test", "pending")
+    hs.record_migration(db, "0001_test", "applied", detail="Now applied")
+    record = hs.get_migration(db, "0001_test")
+    assert record["status"] == "applied"
+    assert record["detail"] == "Now applied"
+
+
+def test_listing_migrations_returns_newest_first(db):
+    for i, status in enumerate(["pending", "applied", "failed"]):
+        hs.record_migration(db, f"000{i}_test", status)
+    migrations = hs.list_migrations(db)
+    assert len(migrations) == 3
+    assert [m["status"] for m in migrations] == ["failed", "applied", "pending"]
+
+
+def test_migration_records_survive_across_db_closes(tmp_path):
+    db1 = hs.connect(tmp_path / "test.db")
+    hs.record_migration(db1, "0001_test", "applied", detail="First session")
+    db1.close()
+    db2 = hs.connect(tmp_path / "test.db")
+    record = hs.get_migration(db2, "0001_test")
+    assert record["status"] == "applied"
+    assert record["detail"] == "First session"
+    db2.close()
