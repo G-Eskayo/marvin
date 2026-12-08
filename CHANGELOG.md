@@ -1,5 +1,7 @@
 # Changelog
 
+- Merge queue: a PR held for memory pressure drops out of the queue instead of starting when memory frees ([#1636](https://github.com/G-Eskayo/marvin/pull/1636))
+
 - iCloud mail sorter stuck since 12-04: TypeError retried silently as a lost connection ([#1634](https://github.com/G-Eskayo/marvin/pull/1634))
 
 - Plan-limited mark expires at the 5-hour reset, not only by age ([#1625](https://github.com/G-Eskayo/marvin/pull/1625))
