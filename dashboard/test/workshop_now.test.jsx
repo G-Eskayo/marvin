@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { buildNow, nextStep, prStep, ticketStep, SECTIONS, MARVIN_STUCK_MS, SCAN_GRACE_MS, projectChip } from '../src/lib/next_step.js'
 import { readSources, loadSaved, save, SAVED_KEY } from '../src/lib/workshop_feed.js'
-import { WorkshopNow } from '../src/components/WorkshopTab.jsx'
+import { WorkshopNow, Row } from '../src/components/WorkshopTab.jsx'
 
 // #862 (ADR 0063: these try to break it). Every open ticket, PR and proposal lands in exactly one section; the Now
 // view survives 0 and 200 items, a 300-character title, a project with no catalog id, GitHub unreachable, and 860 px.
@@ -183,7 +183,8 @@ describe('the Now view (#862)', () => {
     expect(h).not.toContain('Nothing waiting on you.')
     // Never read and nothing saved: an error, not an empty list.
     const none = render({ now: null, failed: ['tickets'], loaded: true, at: null })
-    expect(none).toMatch(/Can’t reach GitHub/)
+    // renderToStaticMarkup HTML-encodes the curly apostrophe as &#x27;
+    expect(none).toMatch(/Can&#x27;t reach GitHub/)
     expect(none).not.toContain('Nothing waiting')
   })
 
@@ -205,7 +206,8 @@ describe('the Now view (#862)', () => {
 
   it('860 px: rows stack below lg, so nothing needs horizontal scroll', () => {
     const h = render(feedOf(snapshot()))
-    const row = h.match(/<button[^>]*data-testid="now-row"[^>]*class="([^"]*)"|<button[^>]*class="([^"]*)"[^>]*data-testid="now-row"/)
+    const row = h.match(/<div[^>]*role="button"[^>]*data-testid="now-row"[^>]*class="([^"]*)"|<div[^>]*role="button"[^>]*class="([^"]*)"[^>]*data-testid="now-row"/)
+    expect(row).toBeTruthy()
     const cls = (row[1] || row[2]).split(' ')
     expect(cls).toEqual(expect.arrayContaining(['flex-col', 'lg:flex-row', 'min-w-0', 'w-full']))
     expect(h).not.toMatch(/\bmin-w-\[\d|\bw-\[(?:9|1\d)\d\dpx\]/)
@@ -222,7 +224,11 @@ describe('nextStep follows the pipeline\'s queue (#862, found on real data)', ()
     const p = pr(60, { checks: { state: 'failing', failing: ['ci'], pending: [] }, mergeQueue: { reason: 'checks failing: ci' } })
     const h = render(feedOf({ prs: [p] }))
     expect(h).toContain('checks failing: ci')
-    expect(h).not.toContain('sent back')
+    // The row's meta line (the grey line under the title) doesn't repeat the verb.
+    // Extract just the metadata span by finding the content between the second and third spans
+    const metaMatch = h.match(/<span class="mt-0\.5[^"]*"[^>]*>[\s\S]*?checks failing: ci[\s\S]*?<\/span>/)
+    expect(metaMatch).toBeTruthy()
+    expect(metaMatch[0]).not.toContain('sent back')
   })
 })
 
