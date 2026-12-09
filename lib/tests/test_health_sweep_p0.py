@@ -34,7 +34,7 @@ def test_a_check_that_raises_becomes_one_couldnt_measure_row_with_the_reason():
     r = rows[0]
     assert r["id"] == "pipeline:breaker"  # same id as a good result, so it replaces the old card instead of sitting beside it
     assert r["severity"] == hc.UNKNOWN
-    assert r["measured"] is False
+    assert r["confidence"] == "couldn't measure"
     assert r["detail"].startswith("couldn't measure")
     assert "TimeoutExpired" in r["detail"]
     assert r["checked_at"]
@@ -73,7 +73,7 @@ def test_one_failing_check_never_stops_the_others():
     specs = [
         ("first", "First", lambda: hc._result("first", "First", "green", "ok"), 5),
         ("broken", "Broken", _boom_timeout, 5),
-        ("last", "Last", lambda: hc._result("last", "Last", "red", "real problem"), 5),
+        ("last", "Last", lambda: hc._result("last", "Last", "red", "real problem", fix="fix this"), 5),
     ]
     rows = hc.run_checks(specs)
     assert [r["id"] for r in rows] == ["first", "broken", "last"]
@@ -263,3 +263,124 @@ def test_code_sync_still_commits_ticket_metrics(tmp_path, monkeypatch):
     cs.push(clone)
     files = _git(tmp_path / "origin.git", "show", "--name-only", "--format=", "main").split()
     assert files == ["bench/metrics/clarity-captions-ticket-10.json"]
+
+
+# ── _normalize_result guards and backfills all results ────────────────────
+
+def test_normalize_result_backfills_all_required_fields_on_a_good_result():
+    """Every result, including unknown ones, must have all schema fields normalized."""
+    r = hc._result("test:id", "Test", "green", "all good")
+    n = hc._normalize_result(r)
+    assert n["reason"] == "all good"
+    assert n["fix"] == "none"
+    assert n["confidence"] in {"measured", "inferred", "couldn't measure"}
+    assert isinstance(n["tolerance_s"], (int, float)) and n["tolerance_s"] > 0
+    assert n["machine"] is not None
+    assert n["severity"] == "green"
+
+
+def test_normalize_result_coerces_red_with_no_fix_to_yellow():
+    """Red + no fix becomes yellow per ADR design."""
+    r = hc._result("test:id", "Test", "red", "needs attention", fix="none")
+    n = hc._normalize_result(r)
+    assert n["severity"] == "yellow"
+
+
+def test_normalize_result_rejects_invalid_confidence_and_returns_normalized_unknown():
+    """Invalid confidence values trigger an unknown result, but that result is normalized (has all fields)."""
+    r = hc._result("test:id", "Test", "green", "ok", confidence="bogus_value")
+    n = hc._normalize_result(r)
+    assert n["severity"] == hc.UNKNOWN
+    assert n["confidence"] == "couldn't measure"
+    assert n["fix"] == "none"
+    assert n["machine"] is not None
+    assert isinstance(n["tolerance_s"], (int, float)) and n["tolerance_s"] > 0
+
+
+def test_normalize_result_rejects_invalid_tolerance_and_returns_normalized_unknown():
+    """Invalid tolerance_s values trigger an unknown result, fully normalized."""
+    r = hc._result("test:id", "Test", "green", "ok", tolerance_s=-5)
+    n = hc._normalize_result(r)
+    assert n["severity"] == hc.UNKNOWN
+    assert n["confidence"] == "couldn't measure"
+    assert isinstance(n["tolerance_s"], (int, float)) and n["tolerance_s"] > 0
+
+
+def test_normalize_result_handles_machine_profile_read_failure(monkeypatch):
+    """If machine_profile.registry_id() fails, normalize returns a valid unknown result, never crashes."""
+    def boom():
+        raise OSError("disk read failed")
+    monkeypatch.setattr(hc.machine_profile, "registry_id", boom)
+    r = hc._result("test:id", "Test", "green", "ok")
+    n = hc._normalize_result(r)
+    assert n["severity"] == hc.UNKNOWN
+    assert n["confidence"] == "couldn't measure"
+    assert all(k in n for k in ["id", "label", "reason", "fix", "confidence", "tolerance_s", "machine"])
+
+
+def test_normalize_result_handles_unhashable_confidence_type(monkeypatch):
+    """If confidence is an unhashable type (e.g. list), normalize catches it and returns valid unknown."""
+    r = hc._result("test:id", "Test", "green", "ok", confidence=["bogus"])
+    n = hc._normalize_result(r)
+    assert n["severity"] == hc.UNKNOWN
+    assert n["confidence"] == "couldn't measure"
+    assert all(k in n for k in ["id", "label", "reason", "fix", "confidence", "tolerance_s", "machine"])
+
+
+# ── job_healthy_wiring with correct ID matching ──────────────────────────
+
+def test_job_healthy_wiring_matches_exact_check_ids():
+    """Exact matches like pipeline:breaker should map to their catalog job."""
+    r = hc._result("pipeline:breaker", "Pipeline", "red", "circuit breaker tripped",
+                   reason="a reason", fix="none")
+    n = hc._normalize_result(r)
+    # If mapping worked, the reason should start with "healthy means:"
+    assert "reason" in n
+    assert n["reason"].startswith("healthy means:"), f"Expected prefix 'healthy means:' but got: {n['reason']}"
+    # Severity should be changed from red to yellow because fix is "none"
+    assert n["severity"] == "yellow", f"Expected severity yellow but got: {n['severity']}"
+
+
+def test_job_healthy_wiring_matches_sync_stuck_prefix():
+    """sync:stuck:* IDs should match the sync:stuck: prefix in CHECK_ID_PREFIX_TO_JOB."""
+    r = hc._result("sync:stuck:mac-mini-1:.agents:push", "Sync",
+                   "red", "sync failed", reason="push failed", fix="none")
+    n = hc._normalize_result(r)
+    # Prefix matching should not crash, reason should be preserved or enhanced with "healthy means:"
+    assert "reason" in n
+    assert n["reason"].startswith("healthy means:"), f"Expected prefix 'healthy means:' but got: {n['reason']}"
+    # Severity should be changed from red to yellow because fix is "none"
+    assert n["severity"] == "yellow", f"Expected severity yellow but got: {n['severity']}"
+
+
+def test_job_healthy_wiring_matches_seal_beta_ingest_exact():
+    """seal:beta-ingest (not cron:seal-beta-ingest) should map correctly."""
+    r = hc._result("seal:beta-ingest", "Seal", "red", "beta ingest failed",
+                   reason="a reason", fix="none")
+    n = hc._normalize_result(r)
+    assert "reason" in n
+    assert n["reason"].startswith("healthy means:"), f"Expected prefix 'healthy means:' but got: {n['reason']}"
+    # Severity should be changed from red to yellow because fix is "none"
+    assert n["severity"] == "yellow", f"Expected severity yellow but got: {n['severity']}"
+
+
+def test_no_normalization_crash_on_missing_job_catalog_entry():
+    """If a check ID maps to a job that doesn't exist in catalog, normalize doesn't crash."""
+    r = hc._result("cron:nonexistent-job", "Nonexistent", "green", "ok", fix="none")
+    n = hc._normalize_result(r)
+    assert n["severity"] == "green"
+    assert all(k in n for k in ["id", "reason", "fix", "confidence", "tolerance_s", "machine"])
+
+
+def test_guarded_normalizes_all_results_even_on_error():
+    """guarded() should return normalized results even when wrapping exceptions."""
+    def bad_check():
+        raise ValueError("test error")
+    rows = hc.guarded("test:check", "Test Check", bad_check, budget_s=5)
+    assert len(rows) == 1
+    r = rows[0]
+    # Verify all fields are present and have correct types
+    assert r["confidence"] == "couldn't measure"
+    assert isinstance(r["tolerance_s"], (int, float)) and r["tolerance_s"] > 0
+    assert r["machine"] is not None
+    assert r["fix"] == "none"
