@@ -1,5 +1,7 @@
 # Changelog
 
+- Dashboard scrollbars: hidden at rest, square amber on hover (terminal style) ([#1613](https://github.com/G-Eskayo/marvin/pull/1613))
+
 - Workshop carry-over 5: Approve / Deny on a PR row without opening it, as in MR Review ([#1642](https://github.com/G-Eskayo/marvin/pull/1642))
 
 - Accounts card: false greens, a false red, a blind MacBook view and missing accounts (audit 2026-11-30) ([#1575](https://github.com/G-Eskayo/marvin/pull/1575))
