@@ -706,8 +706,8 @@ MAIN_HEALTH_STALE_HOURS = 24
 
 
 def check_main_health(path: Path | None = None, now: datetime | None = None) -> dict:
-    """Is the base branch green? Recorded by lib/main_health.py whenever origin/main moves. A red main refuses every
-    marvin merge (the gate says so by name), so it should be visible BEFORE someone clicks Approve."""
+    """Is the base branch green? Recorded by lib/main_health.py whenever origin/main moves on this machine (nightly or on-demand).
+    GitHub's CI check-runs are the authoritative judge of main's state; this is display-only and does not hold merges."""
     cid, label = "main:green", "The main branch passes its tests"
     path = path or MAIN_HEALTH_PATH
     now = now or _now()
@@ -717,8 +717,9 @@ def check_main_health(path: Path | None = None, now: datetime | None = None) -> 
         return _result(cid, label, "yellow", "main has not been checked yet on this machine")
     when = datetime.fromisoformat(str(d.get("checked_at", "")).replace("Z", "+00:00")) if d.get("checked_at") else None
     if not d.get("ok"):
+        machine = d.get("machine") or machine_label()
         names = ", ".join(d.get("failed", [])[:3]) or d.get("summary", "failing")
-        return _result(cid, label, "red", f"main @ {d.get('sha', '?')} is failing: {names}. Merges are refused until it is fixed", value=len(d.get("failed", [])))
+        return _result(cid, label, "yellow", f"main @ {d.get('sha', '?')} fails only on {machine}: {names}", value=len(d.get("failed", [])))
     if when is None or (now - when).total_seconds() > MAIN_HEALTH_STALE_HOURS * 3600:
         return _result(cid, label, "yellow", f"last check ({d.get('sha', '?')}) is more than a day old")
     outside = d.get("outside") or []
@@ -727,7 +728,7 @@ def check_main_health(path: Path | None = None, now: datetime | None = None) -> 
         by_what = Counter(o.get("what", "?") for o in outside)
         named = "; ".join(f"{w} ({n})" for w, n in by_what.items())
         return _result(cid, label, "yellow", f"main @ {d.get('sha', '?')}: its code passes, but {len(outside)} check(s) "
-                       f"of state outside it fail: {named}. Merges are not held for these", value=len(outside))
+                       f"of state outside it fail: {named}", value=len(outside))
     return _result(cid, label, "green", f"main @ {d.get('sha', '?')}: {d.get('summary', 'passing')}")
 
 
@@ -1365,6 +1366,36 @@ DISK_YELLOW_BELOW_PCT = 20
 DISK_RED_BELOW_PCT = 10
 
 
+# marvin#1556: within this much of the dispatch floor, one more build (or a merge-gate leak) stops the Mac taking work.
+BUILD_FLOOR_MARGIN_GB = 5
+
+
+def _dispatch_min_disk_gb() -> float:
+    try:
+        import dispatch_concurrency
+        return float(dispatch_concurrency.load()["guards"]["min_disk_gb"])
+    except Exception:
+        return 15.0
+
+
+def build_floor_check(free_kb: float | None, min_disk_gb: float | None = None) -> tuple[str, str] | None:
+    """(severity, detail) for free space against dispatch's floor (guards.min_disk_gb), or None with no reading.
+
+    Measured as dispatch measures it (decimal GB, ticket_pipeline._free_disk_gb), so "red" here is exactly "dispatch
+    is refusing this Mac". marvin#1556: on 2026-12-03 the Mini sat below it for ~7.5 h and nothing said so.
+    """
+    if free_kb is None:
+        return None
+    floor = _dispatch_min_disk_gb() if min_disk_gb is None else float(min_disk_gb)
+    free_gb = free_kb * 1024 / 1e9
+    if free_gb < floor:
+        return ("red", f"{free_gb:.0f} GB free, under dispatch's {floor:g} GB floor: this Mac takes no tickets until space is freed"
+                       " -- check $TMPDIR/mr-merge-gate-* and local Time Machine snapshots (tmutil listlocalsnapshots /)")
+    if free_gb < floor + BUILD_FLOOR_MARGIN_GB:
+        return ("yellow", f"{free_gb:.0f} GB free, within {BUILD_FLOOR_MARGIN_GB} GB of dispatch's {floor:g} GB floor: one more build could stop this Mac taking tickets")
+    return ("green", f"{free_gb:.0f} GB free, above dispatch's {floor:g} GB floor")
+
+
 def forecast_days_to_critical(ledger: list[dict], critical_kb: int = 15 * 1048576) -> tuple[str, float, str] | None:
     """Linear-regress free KB over ledger entries, forecast days until critical.
 
@@ -1452,7 +1483,7 @@ def memory_pressure(mg: dict | None) -> tuple[str, str] | None:
     return sev, detail
 
 
-def evaluate_machine_state(state: dict, now: datetime) -> list[tuple[str, str, str]]:
+def evaluate_machine_state(state: dict, now: datetime, min_disk_gb: float | None = None) -> list[tuple[str, str, str]]:
     """[(check_key, severity, detail)] for one machine. The dashboard app is a native
     build that only rebuilds where a merge happened, so it silently drifts behind the
     code (found 2026-10-02: a month behind, routing Approve to the wrong webhook);
@@ -1504,6 +1535,9 @@ def evaluate_machine_state(state: dict, now: datetime) -> list[tuple[str, str, s
         if sev != "green":
             detail += " -- check ~/.claude/logs/mr-pipeline-sweep.md and docs/plans/storage-and-distribution-2026-10-06.md"
         out.append(("disk:space", sev, detail))
+        floor = build_floor_check(free, min_disk_gb)
+        if floor:
+            out.append(("disk:build-floor", *floor))
     activity = disk_activity(state, now)
     if activity:
         out.append(("disk:activity", *activity))
@@ -1628,7 +1662,7 @@ def check_recent_errors(reachability: dict[str, str], local=_local_errors, remot
 MACHINE_STATE_LABELS = {
     "dashboard:build": "Dashboard app build", "webhook:build": "Webhook server build", "auth:gh": "GitHub credential",
     "desktoplive:running": "Desktop brain-map background", "jobs:placement": "Scheduled jobs vs. placement",
-    "disk:space": "Disk space", "disk:headroom": "Disk headroom forecast", "jobs:exit": "Scheduled jobs' last run",
+    "disk:space": "Disk space", "disk:build-floor": "Room to take tickets", "disk:headroom": "Disk headroom forecast", "jobs:exit": "Scheduled jobs' last run",
     "memory:pressure": "Memory pressure", "disk:activity": "Disk writes by work"}
 
 
@@ -2011,6 +2045,40 @@ def _cold_drive_check() -> dict | None:
     return cold_drive.check()
 
 
+def check_cold_mover_backups() -> dict | None:
+    """Check the status of the finished-worktree mover on this Mac (if it owns a cold drive).
+    Returns None if this Mac doesn't own a cold drive. Otherwise returns status based on the mover's last run."""
+    import cold_drive
+    try:
+        cfg = cold_drive.load_config()
+    except Exception:
+        return None
+    if not cfg:
+        return None
+    here = machine_profile.registry_id()
+    if cfg.get("host") != here:
+        return None
+    import cleanup_sweep
+    try:
+        status_text = cleanup_sweep.MOVER_STATUS_PATH.read_text()
+        status = json.loads(status_text)
+    except (OSError, ValueError, TypeError):
+        return {"severity": "yellow", "detail": "mover status hasn't been written yet"}
+    try:
+        last_run = datetime.fromisoformat(status.get("timestamp", ""))
+        age = _now() - last_run
+        if age > timedelta(days=7):
+            return {"severity": "yellow", "detail": f"mover hasn't run in {age.days} days"}
+    except (ValueError, TypeError):
+        pass
+    refused = status.get("refused_backups", [])
+    if refused:
+        detail_lines = [f"{r.get('name')}: {r.get('reason')}" for r in refused[:3]]
+        more = f", +{len(refused) - 3} more" if len(refused) > 3 else ""
+        return {"severity": "yellow", "detail": f"refused backups: {'; '.join(detail_lines)}{more}"}
+    return {"severity": "green", "detail": f"moved {status.get('moved', 0)} worktree(s) in last run"}
+
+
 def _mirror_health():
     import mirror_health  # lib/mirror_health.py: the pull-only node's mirror, read from this Mac (marvin#910)
     return mirror_health
@@ -2040,6 +2108,7 @@ def default_checks(reach: dict[str, str] | None = None, reach_results: list[dict
         ("catalog:fresh", "Project catalog is current", check_catalog_fresh, CHECK_BUDGET_S),
         ("graphify:fresh", "Code graph is current", check_graphify_fresh, CHECK_BUDGET_S),
         ("drive:cold", "Cold drive", _cold_drive_check, CHECK_BUDGET_S),
+        ("drive:cold-mover", "Finished worktrees moved to the cold drive", check_cold_mover_backups, CHECK_BUDGET_S),
         ("tickets:project-tags", "Tickets are on their project's board", check_project_tags, CHECK_BUDGET_S),
         ("tickets:hold-revisit", "Hold tickets have revisit dates", check_hold_revisit, CHECK_BUDGET_S),
         ("github:budget", "GitHub request budget", check_github_budget, CHECK_BUDGET_S),
@@ -2119,7 +2188,10 @@ def write_status(status: dict | None = None) -> dict:
 DISK_FIRST_AID_STEP = "disk-clear-rebuildable"
 DISK_FIRST_AID_EVERY = timedelta(hours=1)
 DISK_FIRST_AID_STAMP = HOME / ".claude" / "logs" / "disk-first-aid.json"
-_MEASURED_DISK = re.compile(r"^\d+ GiB free of \d+ \(\d+%\)")
+_MEASURED_DISK = re.compile(r"^(?P<free_gib>\d+) GiB free of (?P<total_gib>\d+) \((?P<percent>\d+)%\)")
+WORKTREE_MOVER_FLOOR_GIB = 25
+WORKTREE_MOVER_EVERY = timedelta(hours=1)
+WORKTREE_MOVER_STAMP = HOME / ".claude" / "logs" / "worktree-mover.json"
 
 
 def react_to_low_disk(checks: list[dict], run=None, stamp_path: Path | None = None, now: datetime | None = None) -> list[dict]:
@@ -2154,6 +2226,56 @@ def react_to_low_disk(checks: list[dict], run=None, stamp_path: Path | None = No
             ok = all(x.get("ok") for x in res) if res else True
             detail = "; ".join(str(x.get("detail", "")) for x in res)[:300] or "ran"
         except Exception as exc:  # noqa: BLE001 -- first aid failing must not break the health check
+            ok, detail = False, f"{type(exc).__name__}: {str(exc)[:200]}"
+        out.append({"device": dev, "ok": ok, "detail": detail})
+    try:
+        stamp_path.parent.mkdir(parents=True, exist_ok=True)
+        stamp_path.write_text(json.dumps(stamps))
+    except OSError:
+        pass
+    return out
+
+
+def react_to_worktree_pileup(checks: list[dict], run=None, stamp_path: Path | None = None, now: datetime | None = None) -> list[dict]:
+    """Run the finished-worktree mover on each Mac whose disk has less than WORKTREE_MOVER_FLOOR_GIB free, at most
+    once per WORKTREE_MOVER_EVERY. Never raises."""
+    stamp_path = stamp_path or WORKTREE_MOVER_STAMP
+    now = now or _now()
+    if run is None:
+        import purpose_metrics as pm
+        run = lambda dev: pm.first_aid_everywhere("cold-move-finished-worktrees", only={dev})  # noqa: E731
+    try:
+        stamps = json.loads(stamp_path.read_text())
+        stamps = stamps if isinstance(stamps, dict) else {}
+    except (OSError, ValueError):
+        stamps = {}
+    out = []
+    for r in checks:
+        rid = str(r.get("id", ""))
+        if not rid.startswith("disk:space@") or r.get("severity") not in ("yellow", "red"):
+            continue
+        m = _MEASURED_DISK.match(str(r.get("detail") or ""))
+        if not m:
+            continue
+        try:
+            free_gib = int(m.group("free_gib"))
+        except (ValueError, AttributeError):
+            continue
+        if free_gib >= WORKTREE_MOVER_FLOOR_GIB:
+            continue
+        dev = rid.split("@", 1)[1]
+        try:
+            last = datetime.fromisoformat(stamps[dev])
+            if now - last < WORKTREE_MOVER_EVERY:
+                continue
+        except (KeyError, TypeError, ValueError):
+            pass
+        stamps[dev] = now.isoformat()
+        try:
+            res = run(dev) or []
+            ok = all(x.get("ok") for x in res) if res else True
+            detail = "; ".join(str(x.get("detail", "")) for x in res)[:300] or "ran"
+        except Exception as exc:  # noqa: BLE001 -- mover failure must not break the health check
             ok, detail = False, f"{type(exc).__name__}: {str(exc)[:200]}"
         out.append({"device": dev, "ok": ok, "detail": detail})
     try:
@@ -2215,6 +2337,9 @@ def _cli() -> None:
 
     for aid in react_to_low_disk(out.get("checks", [])):
         job_events.step("Disk first aid", f"{aid['device']}: {'ok' if aid['ok'] else 'failed'}, {aid['detail']}")
+
+    for aid in react_to_worktree_pileup(out.get("checks", [])):
+        job_events.step("Worktree pileup", f"{aid['device']}: {'ok' if aid['ok'] else 'failed'}, {aid['detail']}")
 
     job_events.step("Accounts", react_to_accounts())
 

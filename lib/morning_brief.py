@@ -26,6 +26,7 @@ from typing import Callable
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 CLAUDE = Path.home() / ".claude"
+_QUARANTINE_MARKER = "_Quarantined by safety-monitor"
 BRIEFS = CLAUDE / "briefs"
 HEALTH_STATUS = CLAUDE / "logs" / "health-status.json"
 OVERRIDES = CLAUDE / "catalog" / "overrides.json"
@@ -126,6 +127,93 @@ def _top_tickets() -> list[dict]:
     return sorted(out, key=lambda t: t["priority"])[:6]
 
 
+def _is_mini() -> bool:
+    """Check if running on the primary machine (Mini). Wraps scanner_role.is_primary(),
+    catches any exception, returns False."""
+    try:
+        import scanner_role
+        import machine_profile
+        return scanner_role.is_primary(machine_profile.registry_id())
+    except Exception:
+        return False
+
+
+def _read_text(path: Path) -> str | None:
+    """Safe file read: returns file content, or None on missing/OSError/UnicodeDecodeError."""
+    try:
+        return path.read_text()
+    except (OSError, UnicodeDecodeError):
+        return None
+
+
+def _digest_texts(dirpath: Path, day: str) -> list[str]:
+    """Read digest files for the given day: appends local {day}-merged.md, then remote fallback
+    (unless on Mini), then local {day}.md. Skips any text containing the quarantine marker.
+    Returns non-None, non-empty strings only."""
+    import brief_fallback
+    result = []
+
+    merged_path = dirpath / f"{day}-merged.md"
+    merged_text = _read_text(merged_path)
+    if merged_text and merged_text.strip() and _QUARANTINE_MARKER not in merged_text:
+        result.append(merged_text)
+
+    if not _is_mini():
+        remote_path = brief_fallback._infer_remote_path(dirpath / f"{day}.md")
+        remote_text = brief_fallback.read_remote(remote_path)
+        if remote_text and remote_text.strip() and _QUARANTINE_MARKER not in remote_text:
+            result.append(remote_text)
+
+    local_path = dirpath / f"{day}.md"
+    local_text = _read_text(local_path)
+    if local_text and local_text.strip() and _QUARANTINE_MARKER not in local_text:
+        result.append(local_text)
+
+    return result
+
+
+_ITEM_PREFIX_RE = re.compile(r"^(\s*[-*]|\s*\d+\.)\s+")
+_BOLD_ITEM_RE = re.compile(r"^\s*\*\*(.+?)\*\*:?\s*")
+_LOOKS_LIKE_ITEM_RE = re.compile(r"^(\s*[-*]|\s*\d+\.|\s*\*\*)")
+
+
+def _first_item(paragraph: str) -> str | None:
+    """Extract the first item from a paragraph, tolerating bullet/number prefixes and bold titles.
+    Returns the item text without prefix but keeping bold title as plain text, or None if not an item."""
+    if not paragraph or not _LOOKS_LIKE_ITEM_RE.match(paragraph):
+        return None
+
+    text = paragraph.strip()
+
+    text = _ITEM_PREFIX_RE.sub("", text, count=1)
+
+    m = _BOLD_ITEM_RE.match(text)
+    if m:
+        bold_title = m.group(1)
+        rest = text[m.end():].strip()
+        text = (bold_title + ": " + rest) if rest else bold_title
+
+    return text if text else None
+
+
+_RESEARCH_SECTIONS = ("Directly Relevant", "Lateral Finds", "Tools & Repos")
+
+
+def _research_item(text: str) -> str | None:
+    """Find the first research item in text, scanning each research section heading.
+    Looks for items (bullet, number, or bold prefix) in lines/paragraphs under the section headings."""
+    for section in _RESEARCH_SECTIONS:
+        m = re.search(rf"^## {re.escape(section)}\s*$\n+(.+?)(?:\n## |\Z)", text, re.M | re.S)
+        if not m:
+            continue
+        section_body = m.group(1)
+        for paragraph in re.split(r"\n\n+", section_body):
+            for line in paragraph.split("\n"):
+                if item := _first_item(line):
+                    return item
+    return None
+
+
 def _first_paragraph(path: Path, heading: str | None) -> str | None:
     if not path.exists():
         return None
@@ -149,7 +237,10 @@ def _digest_idea(now: datetime) -> str | None:
 
 def _research_idea(now: datetime) -> str | None:
     day = now.astimezone().strftime("%Y-%m-%d")
-    return _first_paragraph(CLAUDE / "research-digest" / f"{day}.md", None)
+    for text in _digest_texts(CLAUDE / "research-digest", day):
+        if item := _research_item(text):
+            return item
+    return None
 
 
 def _late_night(now: datetime) -> str | None:

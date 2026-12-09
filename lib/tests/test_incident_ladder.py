@@ -606,14 +606,12 @@ def test_fit_check_suggests_an_incident_record_for_a_watched_fix():
 
 
 def test_the_pipeline_rebuilds_a_regression_despite_the_original_fix_on_main(monkeypatch):
-    import json as _json
-    from types import SimpleNamespace
     import ticket_pipeline as tp
     issues = [{"number": n, "title": "t", "createdAt": "2026-01-01T00:00:00Z", "updatedAt": "2026-01-01T00:00:00Z",
                "body": "", "labels": [{"name": l} for l in labels]}
               for n, labels in ((707, ["ready-for-agent", "regression"]), (8, ["ready-for-agent"]),
                                 (9, ["ready-for-agent", "regression"]))]
-    monkeypatch.setattr(tp.subprocess, "run", lambda *a, **kw: SimpleNamespace(returncode=0, stdout=_json.dumps(issues), stderr=""))
+    monkeypatch.setattr(tp, "_open_issues", lambda repo=tp.REPO: issues)  # the list read itself: gh_etag_cache's tests
     monkeypatch.setattr(tp, "_evidence_facts", lambda repo: {
         "prs": [{"number": 50, "body": "Closes #9", "headRefName": "x"}], "branches": [], "rescue": [],
         "merged": [{"number": 706, "body": "Fixes #707. Fixes #8", "headRefName": "feat/x"}], "commits": []})

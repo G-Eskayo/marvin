@@ -20,6 +20,8 @@ import sys
 import time
 from pathlib import Path
 
+from real_home_guard import real_home
+
 HOME = Path.home()
 LAUNCHD_LABEL = "com.marvin.dashboard-webhook"
 ATTEMPT_FILE = HOME / ".claude" / "logs" / "webhook-restart-attempt"
@@ -54,6 +56,34 @@ def decide(*, server_start_ts, webhook_commit_ts, last_attempt_ts, merge_infligh
         return "skip", "latest webhook change is too fresh -- letting it settle"
     behind = now - server_start_ts
     return "restart", f"server started {behind / 3600:.0f}h ago, {(webhook_commit_ts - server_start_ts) / 3600:.0f}h behind the latest code change"
+
+
+# macOS ps has `etime` ([[dd-]hh:]mm:ss), not Linux's `etimes` (seconds): asking for etimes fails, which made the
+# server always look "not running" and every check decide to restart it (ticket 1573).
+PS_ELAPSED_ARGS = ("-o", "etime=")
+
+
+def parse_etime(text: str) -> int | None:
+    text = (text or "").strip()
+    days, _, rest = text.rpartition("-")
+    parts = rest.split(":")
+    if not 2 <= len(parts) <= 3 or not all(x.isdigit() for x in parts) or (days and not days.isdigit()):
+        return None
+    secs = 0
+    for x in parts:
+        secs = secs * 60 + int(x)
+    return secs + (int(days) * 86400 if days else 0)
+
+
+def _restart_allowed() -> tuple[bool, str]:
+    """Only the real account, outside the merge gate, may restart the real server. A test run points HOME at a temp
+    copy that links ~/.agents through: there the backoff file lands in the copy (so nothing backs off) while
+    launchctl still reaches the real job."""
+    if os.environ.get("MARVIN_MERGE_GATE"):
+        return False, "running inside the merge gate"
+    if Path(os.environ.get("HOME", "")).resolve() != real_home().resolve():
+        return False, "HOME is not the account's real home (a test run)"
+    return True, ""
 
 
 def _mtime(path: Path):
@@ -101,11 +131,10 @@ def _facts(now: int) -> dict:
                 pid_str = parts[0]
                 if pid_str.isdigit():
                     pid = int(pid_str)
-                    ps_output = subprocess.run(["ps", "-o", "etimes=", "-p", str(pid)],
-                                              capture_output=True, text=True).stdout.strip()
-                    if ps_output and ps_output.isdigit():
-                        elapsed_secs = int(ps_output)
-                        server_start_ts = now - elapsed_secs
+                    elapsed = parse_etime(subprocess.run(["ps", *PS_ELAPSED_ARGS, "-p", str(pid)],
+                                                         capture_output=True, text=True).stdout)
+                    if elapsed is not None:
+                        server_start_ts = now - elapsed
                 break
     except (subprocess.SubprocessError, ValueError, OSError):
         pass
@@ -114,14 +143,14 @@ def _facts(now: int) -> dict:
                 last_attempt_ts=_mtime(ATTEMPT_FILE), merge_inflight=_merge_inflight(), now=now)
 
 
-def main() -> None:
+def main(argv: list[str] | None = None) -> None:
     import argparse
     import code_sync
 
-    parser = argparse.ArgumentParser()
+    parser = argparse.ArgumentParser(description="Restart the webhook server when it is behind its code.")
     parser.add_argument("--status-json", action="store_true", help="Output JSON status for Health checks")
     parser.add_argument("--merge-ending", action="store_true", help="Triggered by a merge ending (skip settle window)")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
     if args.status_json:
         # Status-json mode: gather facts about the server and merge-inflight state
@@ -167,6 +196,11 @@ def main() -> None:
             run.summary(f"{action}: {reason}")
             if action != "restart":
                 return
+            allowed, why = _restart_allowed()
+            if not allowed:
+                print(f"[webhook-restart] not restarting: {why}", file=sys.stderr)
+                run.summary(f"would restart ({reason}), but {why}")
+                return
             ATTEMPT_FILE.parent.mkdir(parents=True, exist_ok=True)
             ATTEMPT_FILE.write_text(str(now))  # recorded BEFORE restarting so a failure still backs off
             uid = os.getuid()
@@ -185,7 +219,6 @@ def main() -> None:
                 os.close(lock_fd)
             except Exception:
                 pass
-
 
 if __name__ == "__main__":
     main()

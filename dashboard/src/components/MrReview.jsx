@@ -1,5 +1,6 @@
 import MrHistory from './MrHistory.jsx'
 import { prFetchBanner } from '../lib/pr_fetch_status.js'
+import { withLastGood } from '../lib/last_good_prs.js'
 import { cleanIpcError } from '../lib/ipcError.js'
 import { useEffect, useRef, useState } from 'react'
 import ProposalsSection from './ProposalsSection.jsx'
@@ -689,16 +690,17 @@ function OpenPrs({ nav, onOpenDocs, onOpenBoard, onOpenTicket, onCount }) {
     window.api.mr.autoMergeReport?.().then(setAmReport).catch(() => setAmReport(null))
     window.api.mr
       .list()
-      .then((list) => {
+      .then(async (read) => {
+        let st = null
+        try { st = (await window.api.mr.listStatus?.()) || null } catch { st = null }
+        // marvin#1466: a repo GitHub turned away keeps its saved last good PRs (read-only), never an empty list.
+        const list = withLastGood(read, st, window.localStorage)
         setPrs(list)
+        setFetchStatus(st)
         // An open detail view follows the list (a correction, finished checks); a PR gone from it keeps its last view.
         setSelected((cur) => (cur ? list.find((p) => p.key === cur.key) || cur : cur))
-        onCount?.(list.length)
-        window.api.mr.listStatus?.().then((st) => {
-          setFetchStatus(st)
-          // #422: an unread list is "?", never a reassuring 0.
-          if (st?.errors?.length && list.length === 0) onCount?.('?')
-        }).catch(() => setFetchStatus(null))
+        // #422: an unread list is "?", never a reassuring 0.
+        onCount?.(st?.errors?.length && list.length === 0 ? '?' : list.length)
         // Opening this list is what "seen" means for the tab's status dot
         // (App.jsx) -- mark every currently-listed PR, not just ones you
         // click into, since the dot is about "have you looked at the
@@ -805,7 +807,7 @@ function OpenPrs({ nav, onOpenDocs, onOpenBoard, onOpenTicket, onCount }) {
   if (prs.length === 0 && motion.shown.length === 0) {
     // #422: an empty list because GitHub couldn't be reached is not "nothing to review".
     // marvin#954: nor is an empty list on the box while the Mini isn't answering.
-    return fetchStatus?.errors?.length || (fetchStatus?.source && fetchStatus.source.state !== 'fresh') ? <div className="p-6"><FetchBanner status={fetchStatus} /></div> : <EmptyState />
+    return fetchStatus?.errors?.length || (fetchStatus?.source?.from === 'mini' && fetchStatus.source.state !== 'fresh') ? <div className="p-6"><FetchBanner status={fetchStatus} /></div> : <EmptyState />
   }
 
   // Without the catalog (it failed to load) the cards aren't grouped: every PR under Other would say the wrong thing.

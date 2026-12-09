@@ -4,7 +4,8 @@
 // chromium.connectOverCDP, shoot the real app window, and always clean up (close CDP, SIGTERM, SIGKILL after 1.5 s).
 // Never throws: returns { ok, path } or { ok: false, error } with a plain reason. Everything is injectable for tests.
 import net from 'node:net'
-import { selectContentPage } from './screenshot_capture.js'
+import fs from 'node:fs'
+import { selectContentPage, isBlankFrame } from './screenshot_capture.js'
 
 export function freePort() {
   return new Promise((resolve, reject) => {
@@ -20,9 +21,22 @@ export function freePort() {
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
+export async function skipBootSequence(page, { maxTries = 80, tryIntervalMs = 300, timeout = 30_000 } = {}) {
+  await page.locator('main').waitFor({ timeout })
+  for (let i = 0; i < maxTries; i++) {
+    if (!(await page.locator('.boot-root').count())) {
+      if (i > 4) break
+    } else {
+      await page.keyboard.press('Escape')
+    }
+    await sleep(tryIntervalMs)
+  }
+}
+
 export async function captureViaCdp({
   electronBin, appDir, env, outputPath, chromium, spawn,
-  findPort = freePort, attachTimeoutMs = 30_000, windowTimeoutMs = 10_000, pollMs = 250, viewport = null
+  findPort = freePort, attachTimeoutMs = 30_000, windowTimeoutMs = 10_000, pollMs = 250, viewport = null,
+  hoverSelector = null, writeFile = null, skipBoot = skipBootSequence
 }) {
   let proc
   let port
@@ -58,7 +72,35 @@ export async function captureViaCdp({
     }
     await page.waitForLoadState('domcontentloaded')
     if (viewport) await page.setViewportSize(viewport)
-    await page.screenshot({ path: outputPath })
+    await skipBoot(page)
+    if (hoverSelector) await page.hover(hoverSelector)
+
+    let buffer
+    try {
+      buffer = await page.screenshot()
+    } catch (err) {
+      return { ok: false, error: `screenshot failed: ${err?.message || err}` }
+    }
+
+    const sampled = await page.evaluate(async (data) => {
+      const img = await createImageBitmap(new Blob([new Uint8Array(data)], { type: 'image/png' }))
+      const sampleSize = 32
+      const canvas = new OffscreenCanvas(sampleSize, sampleSize)
+      const ctx = canvas.getContext('2d')
+      ctx.drawImage(img, 0, 0, sampleSize, sampleSize)
+      return Array.from(ctx.getImageData(0, 0, sampleSize, sampleSize).data)
+    }, buffer)
+
+    if (isBlankFrame(Buffer.from(sampled))) {
+      return { ok: false, error: 'blank frame: screenshot appears empty' }
+    }
+
+    const write = writeFile || ((p, d) => fs.writeFileSync(p, d))
+    try {
+      write(outputPath, buffer)
+    } catch (err) {
+      return { ok: false, error: `could not write screenshot: ${err?.message || err}` }
+    }
     return { ok: true, path: outputPath }
   } catch (err) {
     return { ok: false, error: err?.message || String(err) }

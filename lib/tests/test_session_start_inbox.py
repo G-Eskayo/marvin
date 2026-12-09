@@ -30,7 +30,22 @@ def claude(tmp_path, monkeypatch):
 
 def test_before_the_import_the_old_files_are_counted(claude):
     assert ssr.check_suggestions() == "1 architecture suggestion(s) pending in suggestions.md"
-    assert ssr.check_improvement_queue() == "3 item(s) queued in improvement-queue.md"
+    # Counted as the inbox counts them (#1565): repeats folded, handled items left out. Counting every bullet made
+    # the morning report say 237 when 10 findings were open.
+    assert ssr.check_improvement_queue() == "1 item(s) queued in improvement-queue.md"
+
+
+def test_the_old_file_count_treats_a_drifted_line_number_as_the_same_finding(claude):
+    (claude / "improvement-queue.md").write_text(
+        "## 2026-12-01 — marvin\n- **[NAMING]** `info` in `f()` at line 148. (`x.py`)\n"
+        "## 2026-12-02 — marvin\n- **[NAMING]** `info` in `f()` at line 206. (`x.py`)\n"
+        "- **[KISS]** g is long (`y.py`) — auto-fix: tried 2026-11-24, tests failed\n")
+    assert ssr.check_improvement_queue() == "1 item(s) queued in improvement-queue.md"
+
+
+def test_the_old_file_says_nothing_when_every_finding_is_handled(claude):
+    (claude / "improvement-queue.md").write_text("## 2026-07-01 — marvin\n- **[NAMING]** b (`x.py`) — auto-fix: done\n")
+    assert ssr.check_improvement_queue() is None
 
 
 def test_after_the_import_open_items_are_counted_once(claude):

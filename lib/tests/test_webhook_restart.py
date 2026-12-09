@@ -161,3 +161,88 @@ def test_an_entry_without_a_start_time_ages_by_the_file(tmp_path, monkeypatch):
 
 def test_stale_bound_outlasts_the_longest_merge():
     assert wr.MERGE_INFLIGHT_STALE_SECONDS >= 2 * 3600
+
+# ── ticket 1573: the restart loop on PR 1528 (545 restarts on 2026-12-03/04) ─────────────────────────────────
+# Chain: macOS ps has no `etimes`, so the server always looked "not running" → decide said restart; a test run (HOME =
+# temp copy with ~/.agents linked through) wrote the backoff file into the temp home, so nothing ever backed off; and
+# `--status-json` (PR 1528's health check) was ignored, running the full restart path.
+
+import pytest  # noqa: E402
+
+
+@pytest.mark.parametrize("text,secs", [("03-05:42:15", 3 * 86400 + 5 * 3600 + 42 * 60 + 15), ("01:02:03", 3723),
+                                       ("05:42", 342), ("  00:07\n", 7)])
+def test_etime_is_parsed_in_every_ps_shape(text, secs):
+    assert wr.parse_etime(text) == secs
+
+
+@pytest.mark.parametrize("text", ["", "ps: etimes: keyword not found", "1:2:3:4:5", "ab:cd"])
+def test_unparseable_etime_is_none(text):
+    assert wr.parse_etime(text) is None
+
+
+def test_the_ps_call_uses_a_keyword_macos_has():
+    assert "etimes=" not in wr.PS_ELAPSED_ARGS and "etime=" in wr.PS_ELAPSED_ARGS
+
+
+class _Recorder:
+    def __init__(self):
+        self.calls = []
+
+    def __call__(self, cmd, *a, **kw):
+        self.calls.append(cmd)
+        return type("P", (), {"stdout": "", "returncode": 0})()
+
+    @property
+    def kicks(self):
+        return [c for c in self.calls if "kickstart" in c]
+
+
+@pytest.fixture
+def act(monkeypatch, tmp_path):
+    """main() with the decision forced to restart and every subprocess recorded, never run."""
+    rec = _Recorder()
+    monkeypatch.setattr(wr.subprocess, "run", rec)
+    monkeypatch.setattr(wr, "_facts", lambda now: dict(server_start_ts=None, webhook_commit_ts=NOW, last_attempt_ts=None,
+                                                       merge_inflight=False, now=now))
+    monkeypatch.setattr(wr, "ATTEMPT_FILE", tmp_path / "attempt")
+    monkeypatch.setattr(wr, "LOG_FILE", tmp_path / "log")
+    monkeypatch.setattr(wr, "LOCK_FILE", tmp_path / "lock")
+    import code_sync
+    monkeypatch.setattr(code_sync, "pull", lambda *a, **k: None)   # never pull real code from a test
+    return rec
+
+
+def test_unknown_flags_are_refused_and_nothing_restarts(act):
+    with pytest.raises(SystemExit) as e:
+        wr.main(["--no-such-flag"])
+    assert e.value.code == 2 and act.kicks == []
+
+
+def test_status_json_reports_and_never_restarts(act, capsys):
+    # #998 made --status-json real (Health reads it); ticket 1573's loop was it being ignored and running the restart.
+    wr.main(["--status-json"])
+    assert act.kicks == [] and '"merge_inflight": false' in capsys.readouterr().out
+
+
+def test_never_restarts_from_inside_a_test_home(act, monkeypatch, tmp_path):
+    monkeypatch.setenv("HOME", str(tmp_path))            # not the account's real home
+    monkeypatch.delenv("MARVIN_MERGE_GATE", raising=False)
+    wr.main([])
+    assert act.kicks == []
+
+
+def test_never_restarts_from_inside_the_merge_gate(act, monkeypatch, tmp_path):
+    monkeypatch.setattr(wr, "real_home", lambda: tmp_path)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("MARVIN_MERGE_GATE", "1")
+    wr.main([])
+    assert act.kicks == []
+
+
+def test_restarts_for_real_only_from_the_real_home_outside_the_gate(act, monkeypatch, tmp_path):
+    monkeypatch.setattr(wr, "real_home", lambda: tmp_path)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.delenv("MARVIN_MERGE_GATE", raising=False)
+    wr.main([])
+    assert len(act.kicks) == 1

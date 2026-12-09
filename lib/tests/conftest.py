@@ -307,6 +307,14 @@ def _isolate_github_usage(tmp_path_factory, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _isolate_gh_etag_cache(tmp_path_factory, monkeypatch):
+    # marvin#1501: issue-list pages are saved with their ETags; each test gets its own empty cache, never the real one
+    # and never a page another test saved.
+    import gh_etag_cache
+    monkeypatch.setattr(gh_etag_cache, "CACHE_DIR", tmp_path_factory.mktemp("gh-etag"))
+
+
+@pytest.fixture(autouse=True)
 def _isolate_node_modules_cache(tmp_path_factory, monkeypatch):
     # #687: worktree creation and the install sites seed node_modules from ~/.cache/marvin/node_modules. Never the real
     # cache from a test (and never a real `node --version` per call).
@@ -333,6 +341,19 @@ def _isolate_disk_triggers(tmp_path_factory, monkeypatch):
     d = tmp_path_factory.mktemp("disk-triggers")
     monkeypatch.setattr(disk_triggers, "LOG_PATH", d / "disk-triggers.jsonl")
     monkeypatch.setattr(download_cache, "CACHE_DIR", d / "marvin-downloads")
+
+
+@pytest.fixture(autouse=True)
+def _no_real_snapshots_or_attempts(request, monkeypatch):
+    # marvin#1520: reclaim() deletes Time Machine snapshots and empty pipeline worktrees; no test may reach the
+    # machine's real ones (preflight, helper_tab and health first aid all call it). Tests of those two parts mark
+    # themselves real_reclaim_parts and pass fakes or temp folders in.
+    if "real_reclaim_parts" in request.keywords:
+        return
+    import cleanup_sweep
+    import disk_triggers
+    monkeypatch.setattr(disk_triggers, "thin_backed_up_snapshots", lambda **k: {"freed_bytes": 0, "detail": "stubbed"})
+    monkeypatch.setattr(cleanup_sweep, "remove_empty_attempts", lambda **k: {"freed_bytes": 0, "detail": "stubbed"})
 
 
 @pytest.fixture(autouse=True)
