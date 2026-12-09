@@ -1396,6 +1396,19 @@ def build_floor_check(free_kb: float | None, min_disk_gb: float | None = None) -
     return ("green", f"{free_gb:.0f} GB free, above dispatch's {floor:g} GB floor")
 
 
+def headroom_detail_with_growth(detail: str, ledger: list[dict]) -> str:
+    """The forecast plus the week's top 3 growing categories (ticket 1574), so a shrinking disk names its cause."""
+    try:
+        import disk_categories as dc
+        grew = dc.what_grew(ledger, (ledger[-1] or {}).get("device"))
+    except Exception:  # noqa: BLE001 - the growth line never costs the forecast
+        return detail
+    if not grew:
+        return detail
+    label = lambda k: dc.CATEGORY_INFO.get(k, {}).get("label", k)  # noqa: E731
+    return detail + "; grew this week: " + ", ".join(f"{label(k)} +{kb / 1048576:.1f} GB" for k, kb in grew)
+
+
 def forecast_days_to_critical(ledger: list[dict], critical_kb: int = 15 * 1048576) -> tuple[str, float, str] | None:
     """Linear-regress free KB over ledger entries, forecast days until critical.
 
@@ -1546,7 +1559,7 @@ def evaluate_machine_state(state: dict, now: datetime, min_disk_gb: float | None
         forecast = forecast_days_to_critical(ledger, critical_kb=15 * 1048576)
         if forecast:
             sev, days, detail = forecast
-            out.append(("disk:headroom", sev, detail))
+            out.append(("disk:headroom", sev, headroom_detail_with_growth(detail, ledger)))
     memory = memory_pressure(state.get("memory_guard"))
     if memory:
         out.append(("memory:pressure", *memory))
