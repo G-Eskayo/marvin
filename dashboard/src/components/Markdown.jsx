@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { linkify } from '../lib/linkify.js'
+import { safeUrl } from '../lib/issueBody.js'
 
 export const markdownComponents = {
   h1: (props) => <h1 className="mb-3 mt-6 text-xl font-semibold text-white first:mt-0" {...props} />,
@@ -91,14 +92,22 @@ function MarkdownImage({ src, alt, repo, loadImage, onOpenImage }) {
   return markdownComponents.img({ alt, src: resolveImage(src, repo), onOpen })
 }
 
-export default function Markdown({ content, ctx, onLink, loadImage, onOpenImage }) {
+export default function Markdown({ content, ctx, onLink, loadImage, onOpenImage, trustFileLinks = false }) {
   const text = ctx ? linkify(content, ctx) : content
+  const urlTransform = (url) => {
+    if (/^dash:\/\//.test(url)) return url
+    if (/^file:\/\//.test(url)) return trustFileLinks ? url : ''
+    return safeUrl(url) ?? ''
+  }
   const components = {
     ...markdownComponents,
     img: ({ src, alt }) => <MarkdownImage src={src} alt={alt} repo={ctx?.repo} loadImage={loadImage} onOpenImage={onOpenImage} />,
     a: ({ href, children, ...rest }) => {
+      if (!href) return <span>{children}</span>
       const dash = href && parseDashLink(href)
       if (dash) {
+        // File links are only clickable when trustFileLinks is true
+        if (dash.type === 'file' && !trustFileLinks) return <span>{children}</span>
         return (
           <a
             href="#"
@@ -123,7 +132,7 @@ export default function Markdown({ content, ctx, onLink, loadImage, onOpenImage 
     }
   }
   return (
-    <ReactMarkdown remarkPlugins={[remarkGfm]} components={components} urlTransform={(url) => url}>
+    <ReactMarkdown remarkPlugins={[remarkGfm]} components={components} urlTransform={urlTransform}>
       {text}
     </ReactMarkdown>
   )
