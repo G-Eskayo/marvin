@@ -225,3 +225,124 @@ def test_build_called_with_explicit_parameters(tmp_path, monkeypatch):
     assert len(calls) == 1
     assert calls[0].get("usual_hour") == 9
     assert calls[0].get("usual_minute") == 15
+
+
+def test_show_today_read_sidecar_is_idempotent(tmp_path, monkeypatch):
+    """show_today() only writes the .read sidecar if it doesn't already exist."""
+    monkeypatch.setattr(mb, "BRIEFS", tmp_path)
+    now1 = datetime(2026, 10, 9, 9, 45, tzinfo=timezone.utc)
+    now2 = datetime(2026, 10, 9, 14, 30, tzinfo=timezone.utc)  # Later on the same day
+
+    # Write a brief
+    mb.write(now1, _sources())
+
+    # First call to show_today creates .read with now1's time
+    shown1 = mb.show_today(now1)
+    read_path = tmp_path / "2026-10-09.read"
+    read1 = read_path.read_text()
+    assert "Needs you" in shown1
+    assert now1.isoformat() in read1
+
+    # Second call to show_today with a later now should not overwrite .read
+    # (the guard is `if not read_path.exists()`, so a later call shouldn't write)
+    shown2 = mb.show_today(now2)
+    read2 = read_path.read_text()
+    assert read1 == read2  # Contents unchanged
+    assert now1.isoformat() in read2  # Still has the original timestamp
+    assert shown1 == shown2  # Brief content unchanged
+
+
+def test_build_pushes_claude_on_new_brief(tmp_path, monkeypatch):
+    """build() calls _push_claude when a new brief is created."""
+    import brief_fallback
+    import machine_profile
+
+    briefs_dir = tmp_path / "briefs"
+    monkeypatch.setattr("morning_brief.BRIEFS", briefs_dir)
+    monkeypatch.setattr(machine_profile, "machine_label", lambda: "mac-mini-1")
+
+    # Mock should_run to return True
+    def mock_should_run(*args, **kwargs):
+        return brief_fallback.Decision(True, "primary")
+    monkeypatch.setattr("brief_fallback.should_run", mock_should_run)
+
+    # Track calls to run
+    run_calls = []
+    def mock_run(cmd, **kwargs):
+        run_calls.append(cmd)
+
+    # Build a brief with our mock run
+    mb.build(NOW, _sources(), run=mock_run)
+
+    # _push_claude should have been called
+    assert len(run_calls) == 1
+    assert "code_sync.py" in str(run_calls[0])
+    assert "push" in run_calls[0]
+
+
+def test_build_does_not_push_on_idempotent_return(tmp_path, monkeypatch):
+    """build() does not call _push_claude when brief already exists (idempotent)."""
+    import brief_fallback
+    import machine_profile
+
+    briefs_dir = tmp_path / "briefs"
+    monkeypatch.setattr("morning_brief.BRIEFS", briefs_dir)
+    monkeypatch.setattr(machine_profile, "machine_label", lambda: "mac-mini-1")
+
+    # Create the brief first
+    mb.write(NOW, _sources())
+
+    # Mock should_run to return True
+    def mock_should_run(*args, **kwargs):
+        return brief_fallback.Decision(True, "primary")
+    monkeypatch.setattr("brief_fallback.should_run", mock_should_run)
+
+    # Track calls to run
+    run_calls = []
+    def mock_run(cmd, **kwargs):
+        run_calls.append(cmd)
+
+    # Build again (idempotent) with our mock run
+    mb.build(NOW, _sources(), run=mock_run)
+
+    # _push_claude should NOT have been called
+    assert len(run_calls) == 0
+
+
+def test_push_claude_uses_venv_python(tmp_path, monkeypatch):
+    """_push_claude calls code_sync.py with the venv interpreter."""
+    from pathlib import Path
+
+    briefs_dir = tmp_path / "briefs"
+    monkeypatch.setattr("morning_brief.BRIEFS", briefs_dir)
+
+    # Track calls to run
+    run_calls = []
+    def mock_run(cmd, **kwargs):
+        run_calls.append(cmd)
+
+    # Call _push_claude
+    mb._push_claude(run=mock_run)
+
+    # Should have called run once
+    assert len(run_calls) == 1
+    cmd = run_calls[0]
+
+    # First arg should be venv python
+    assert str(cmd[0]).endswith(".agents/venv/bin/python")
+
+    # Second arg should be code_sync.py
+    assert str(cmd[1]).endswith("lib/code_sync.py")
+
+    # Should have push and the CLAUDE path
+    assert "push" in cmd
+    assert str(Path.home() / ".claude") in cmd
+
+
+def test_push_claude_swallows_exceptions():
+    """_push_claude swallows all exceptions."""
+    def raising_run(*args, **kwargs):
+        raise RuntimeError("Test error")
+
+    # This should not raise
+    mb._push_claude(run=raising_run)

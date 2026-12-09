@@ -316,7 +316,17 @@ def write(now: datetime | None = None, sources: dict[str, Callable] | None = Non
     return path
 
 
-def build(now: datetime | None = None, sources: dict[str, Callable] | None = None) -> Path:
+def _push_claude(run=subprocess.run) -> None:
+    """Push ~/.claude changes after a new brief is written. Swallows all exceptions."""
+    try:
+        venv_python = Path.home() / ".agents" / "venv" / "bin" / "python"
+        run([venv_python, Path(__file__).resolve().parent / "code_sync.py", "push", str(CLAUDE)],
+            capture_output=True, timeout=120)
+    except Exception:  # noqa: BLE001 -- push failures don't block brief creation
+        pass
+
+
+def build(now: datetime | None = None, sources: dict[str, Callable] | None = None, run=subprocess.run) -> Path:
     """Build the morning brief for today. Checks fallback gate before building."""
     import brief_fallback
     now = now or datetime.now(timezone.utc)
@@ -326,7 +336,11 @@ def build(now: datetime | None = None, sources: dict[str, Callable] | None = Non
     if not decision.should_build:
         print(f"[morning-brief] {decision.reason} — skipping", file=sys.stderr)
         return brief_path
-    return write(now, sources, builder_reason=decision.reason)
+    existed_before = brief_path.exists()
+    result = write(now, sources, builder_reason=decision.reason)
+    if not existed_before:  # a real new write (not idempotent return of existing)
+        _push_claude(run)
+    return result
 
 
 def show_today(now: datetime | None = None) -> str | None:
@@ -334,7 +348,9 @@ def show_today(now: datetime | None = None) -> str | None:
     path = BRIEFS / f"{_day(now)}.md"
     if not path.exists():
         return None
-    (BRIEFS / f"{_day(now)}.read").write_text(now.isoformat())
+    read_path = BRIEFS / f"{_day(now)}.read"
+    if not read_path.exists():
+        read_path.write_text(now.isoformat())
     return path.read_text()
 
 

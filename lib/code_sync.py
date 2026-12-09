@@ -474,6 +474,7 @@ UNION_MERGE_PATHS = (
     "/auto-fix-log.md",
     "/quarantine.md",
     "/improvement-queue.md",
+    "/briefs/*.read",   # mark-read sidecars: union both machines' read times
     "/projects/*/memory/MEMORY.md",   # the memory index; notes are edited in place and auto-resolved instead
 )
 _UNION_BEGIN = "# >>> code_sync: union merge for files every machine appends to (ADR 0076; managed, edits are replaced)"
@@ -733,7 +734,10 @@ def _after_push_merge(repo: Path, before: str, resolved: list[dict] | None = Non
 # genuinely conflict: suggestions.md is re-sorted by a script, memory notes are rewritten. Such a conflict is resolved
 # here by keeping both sides in a readable form, recorded for a person on the same Health card as union's leftovers.
 # Any conflict outside this set still stops for a person. Only the synced Claude dir; never the engine repo.
+# Brief .md files are auto-resolvable per machine (pick the one that says "primary"), but .built-by sidecars conflict
+# when both claim primary, which must resolve to manual review.
 AUTO_RESOLVE_RE = re.compile(r"^(suggestions\.md|projects/[^/]+/memory/(?!MEMORY\.md$)[^/]+\.md)$")
+BRIEF_DAY_RE = re.compile(r"^briefs/(\d{4}-\d{2}-\d{2})\.(md|built-by)$")
 SORT_SUGGESTIONS = Path(__file__).resolve().parents[1] / "skills" / "architecture-review" / "scripts" / "sort_suggestions.py"
 ENTRY_RE = re.compile(r"^## .*$", re.MULTILINE)
 
@@ -743,13 +747,44 @@ def _digest(text: str) -> str:
 
 
 def _auto_resolvable(repo: Path, path: str) -> bool:
-    return Path(repo).name == UNION_REPO_NAME and bool(AUTO_RESOLVE_RE.match(path))
+    return Path(repo).name == UNION_REPO_NAME and (bool(AUTO_RESOLVE_RE.match(path)) or bool(BRIEF_DAY_RE.match(path)))
 
 
 def _blob(repo: Path, spec: str) -> str | None:
     """`git show <spec>` exactly as stored, or None when it doesn't exist (a side that deleted the file)."""
     r = subprocess.run(["git", "show", spec], cwd=repo, capture_output=True, text=True, errors="surrogateescape")
     return r.stdout if r.returncode == 0 else None
+
+
+def _brief_pick_side(repo: Path, day: str) -> str | None:
+    """For a brief conflict on a given day (YYYY-MM-DD), read both sides' .built-by sidecars at merge index stages.
+    Returns "ours" if only ours says "primary", "theirs" if only theirs says "primary", None if both or neither claim it.
+    If stage blobs don't exist (sidecar missing on one side), falls back to HEAD and MERGE_HEAD."""
+    builtin_path = f"briefs/{day}.built-by"
+    ours_blob = _blob(repo, f":2:{builtin_path}")
+    theirs_blob = _blob(repo, f":3:{builtin_path}")
+
+    if ours_blob is None or theirs_blob is None:
+        ours_blob = ours_blob or _blob(repo, f"HEAD:{builtin_path}")
+        theirs_blob = theirs_blob or _blob(repo, f"MERGE_HEAD:{builtin_path}")
+
+    def is_primary(blob: str | None) -> bool:
+        """Check if blob's reason field equals 'primary'."""
+        if blob is None:
+            return False
+        try:
+            reason = blob.split(":", 1)[1].strip()
+            return reason == "primary"
+        except (IndexError, AttributeError):
+            return False
+
+    ours_primary = is_primary(ours_blob)
+    theirs_primary = is_primary(theirs_blob)
+    if ours_primary and not theirs_primary:
+        return "ours"
+    if theirs_primary and not ours_primary:
+        return "theirs"
+    return None
 
 
 def _keep_both_note(ours: str, theirs: str, label: str, day: str) -> tuple[str, str | None]:
@@ -831,7 +866,19 @@ def _resolve_scoped_conflicts(repo: Path) -> list[dict] | None:
     files = _unmerged(repo)
     if not files or not all(_auto_resolvable(repo, f) for f in files):
         return None
-    label, day, items = machine_label(), datetime.now(timezone.utc).date().isoformat(), []
+
+    brief_choices = {}
+    for f in files:
+        if BRIEF_DAY_RE.match(f):
+            m = BRIEF_DAY_RE.match(f)
+            day = m.group(1)
+            if day not in brief_choices:
+                choice = _brief_pick_side(repo, day)
+                if choice is None:
+                    return None
+                brief_choices[day] = choice
+
+    label, day_now, items = machine_label(), datetime.now(timezone.utc).date().isoformat(), []
     for f in files:
         base, ours, theirs = (_blob(repo, f":{n}:{f}") for n in (1, 2, 3))
         heading = None
@@ -839,8 +886,13 @@ def _resolve_scoped_conflicts(repo: Path) -> list[dict] | None:
             text = ours if theirs is None else theirs
         elif f == "suggestions.md":
             text = _union_suggestions(base, ours, theirs)
+        elif BRIEF_DAY_RE.match(f):
+            m = BRIEF_DAY_RE.match(f)
+            day = m.group(1)
+            choice = brief_choices[day]
+            text = ours if choice == "ours" else theirs
         else:
-            text, heading = _keep_both_note(ours, theirs, label, day)
+            text, heading = _keep_both_note(ours, theirs, label, day_now)
         if text is None:
             return None
         path = repo / f
@@ -852,7 +904,8 @@ def _resolve_scoped_conflicts(repo: Path) -> list[dict] | None:
         if CONFLICT_MARKER_RE.search(final) and not any(CONFLICT_MARKER_RE.search(x or "") for x in (ours, theirs)):
             return None   # never stage markers this resolver made
         _git(repo, ["add", "--", f])
-        items.append({"kind": "auto-resolved", "file": f, "line": heading, "digest": _digest(final)})
+        if not BRIEF_DAY_RE.match(f):  # skip review items for briefs; they're auto-resolved without human follow-up
+            items.append({"kind": "auto-resolved", "file": f, "line": heading, "digest": _digest(final)})
     return items
 
 
