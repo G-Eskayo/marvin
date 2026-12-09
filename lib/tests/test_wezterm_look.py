@@ -463,10 +463,20 @@ local text = r[#r].Text
 assert(text == ' ' .. Q.marquee(long, 14, 0) .. ' ', 'chat tab: [' .. text .. ']')
 local helper = {{ tab_title = '● MARVIN · a very long helper title here', is_active = false, active_pane = {{ title = 'x' }} }}
 local h = H.format(helper, 16, Q.PAUSE + 1)
-assert(h[1].Foreground, 'helper tab lost its group colour')
+local coloured = false
+for _, item in ipairs(h) do if item.Foreground then coloured = true end end
+assert(coloured, 'helper tab lost its group colour')
 assert(h[#h].Text == ' ' .. Q.marquee('● MARVIN · a very long helper title here', 14, Q.PAUSE + 1) .. ' ')
 local short = {{ tab_title = '', is_active = false, active_pane = {{ title = 'zsh' }} }}
-assert(H.format(short, 16, 3)[1].Text == ' zsh ')
+local z = H.format(short, 16, 3)
+assert(z[#z].Text == ' zsh ')
+for _, r in ipairs({{H.format(chat, 16, 0), h, z}}) do
+  local bold = false
+  for _, item in ipairs(r) do
+    if item.Attribute and item.Attribute.Intensity == 'Bold' then bold = true end
+  end
+  assert(bold, 'tab text is not bold (Gil, 2026-12-09: it strains the eyes)')
+end
 """)
     assert "LUA DONE" in out, out
 

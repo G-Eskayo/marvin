@@ -26,12 +26,15 @@ function M.format(tab, max_width, now)
   for _, mark in ipairs({ '●', '✓', '✗' }) do
     group = group or title:match('^' .. mark .. ' (.-) · ')
   end
-  if not group then return { { Text = text } } end
+  -- Bold: MARVIN Term has one weight, and WezTerm thickens it for bold, so tab text gets more weight than the
+  -- terminal's without changing the terminal's (Gil, 2026-12-09: thin tab letters strain the eyes).
+  local bold = { Attribute = { Intensity = 'Bold' } }
+  if not group then return { bold, { Text = text } } end
   local colour = group_colour(group)
   if tab.is_active then
-    return { { Background = { Color = colour } }, { Foreground = { Color = '#1a1b26' } }, { Text = text } }
+    return { bold, { Background = { Color = colour } }, { Foreground = { Color = '#1a1b26' } }, { Text = text } }
   end
-  return { { Foreground = { Color = colour } }, { Text = text } }
+  return { bold, { Foreground = { Color = colour } }, { Text = text } }
 end
 
 wezterm.on('format-tab-title', function(tab, _, _, _, _, max_width)
