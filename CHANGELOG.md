@@ -1,5 +1,7 @@
 # Changelog
 
+- test_helper_tab env tests fail inside WezTerm (tab rename counted as a launch) and dump GH_TOKEN on failure ([#1639](https://github.com/G-Eskayo/marvin/pull/1639))
+
 - Research reaches the brief again: match the digest's bullet format, use the merged or Mini digest, and stop calling a quarantined placeholder 'ready' ([#1646](https://github.com/G-Eskayo/marvin/pull/1646))
 
 - Merge queue: a PR held for memory pressure drops out of the queue instead of starting when memory frees ([#1636](https://github.com/G-Eskayo/marvin/pull/1636))
