@@ -36,7 +36,10 @@ export function effectiveState(row, now = Date.now()) {
 export function demoteReason(row, now = Date.now()) {
   if (row?.state !== 'works' || effectiveState(row, now) === 'works') return ''
   if (row.live === false) return ''
-  if (isStale(row.verified_at, now)) return `last confirmed ${formatAgo(row.verified_at, now)} ago`
+  if (isStale(row.verified_at, now)) {
+    const ago = formatAgo(row.verified_at, now)
+    return ago === 'never' ? 'never confirmed' : `last confirmed ${ago} ago`
+  }
   return ''
 }
 
@@ -81,9 +84,12 @@ export function accountsSummary(rows = [], { thisMachine = null, now = Date.now(
   const failedCount = countByEffective('failed')
   const expiringCount = countByEffective('expiring')
   const hasWorking = all.some((r) => effectiveState(r, now) === 'works' || effectiveState(r, now) === 'expiring')
+  // PR 1575 review: "All signed in" only when nothing shown is unchecked; otherwise say how many couldn't be checked.
+  const uncheckedCount = countByEffective('unreachable')
   const headline = failedCount
     ? `${failedCount} need${failedCount === 1 ? 's' : ''} renewing`
     : expiringCount ? `${expiringCount} run${expiringCount === 1 ? 's' : ''} out soon`
-    : !hasWorking ? 'Nothing verified yet' : 'All signed in'
+    : !hasWorking ? 'Nothing verified yet'
+    : uncheckedCount ? `${uncheckedCount} couldn't be checked` : 'All signed in'
   return { groups, worst, severity: STATE_VIEW[worst]?.severity || 'unmonitored', headline }
 }

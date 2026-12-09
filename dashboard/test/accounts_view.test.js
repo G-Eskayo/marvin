@@ -63,3 +63,35 @@ describe('staleness', () => {
     expect(demoted).toMatch(/last confirmed/)
   })
 })
+
+describe('PR 1575 screenshot review: headline and never-confirmed wording', () => {
+  const fresh = { live: true, verified_at: '2026-10-30T11:50:00Z' }
+  it('one fresh works row over unchecked rows says how many could not be checked, never "All signed in"', () => {
+    const rows = [r('a', 'm', 'works', fresh), r('b', 'm', 'unreachable'), r('c', 'm', 'unreachable'), r('d', 'n', 'works', { live: false, verified_at: fresh.verified_at })]
+    const h = accountsSummary(rows, { now: NOW }).headline
+    expect(h).not.toBe('All signed in')
+    expect(h).toBe("3 couldn't be checked")
+  })
+  it('a stale works row counts as not checked in the headline', () => {
+    const rows = [r('a', 'm', 'works', fresh), r('b', 'm', 'works', { live: true, verified_at: '2026-10-30T09:00:00Z' })]
+    expect(accountsSummary(rows, { now: NOW }).headline).toBe("1 couldn't be checked")
+  })
+  it('"All signed in" only when every shown row is confirmed working (not-needed and not-set-up do not count against it)', () => {
+    const rows = [r('a', 'm', 'works', fresh), r('b', 'm', 'not_needed'), r('c', 'm', 'not_set_up')]
+    expect(accountsSummary(rows, { now: NOW }).headline).toBe('All signed in')
+  })
+  it('failures and expiries still lead the headline over unchecked rows', () => {
+    const rows = [r('a', 'm', 'works', fresh), r('b', 'm', 'unreachable'), r('c', 'm', 'failed')]
+    expect(accountsSummary(rows, { now: NOW }).headline).toBe('1 needs renewing')
+  })
+  it('a works row never confirmed reads "never confirmed", not "last confirmed never ago"', () => {
+    for (const verified_at of [undefined, null, '', 'garbage']) {
+      const why = demoteReason({ state: 'works', live: true, verified_at }, NOW)
+      expect(why).not.toMatch(/never ago/)
+      expect(why).toBe('never confirmed')
+    }
+  })
+  it('an old confirmation still reads "last confirmed <age> ago"', () => {
+    expect(demoteReason({ state: 'works', live: true, verified_at: '2026-10-30T09:00:00Z' }, NOW)).toBe('last confirmed 3 h ago')
+  })
+})
