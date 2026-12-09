@@ -231,6 +231,13 @@ const typeOf = (item) => {
   return 'unknown'
 }
 
+// The Now feed wraps each item ({type:'pr', pr} / {type:'ticket', ticket}); older callers pass the object flat. Every
+// read of a PR's or ticket's own fields goes through these (PR 1616 review: the sort and needsYou read the wrapper).
+const inner = (item, key) => (item && item[key] && typeof item[key] === 'object' ? item[key] : item)
+const prOf = (item) => inner(item, 'pr')
+const ticketOf = (item) => inner(item, 'ticket')
+const num = (x) => (Number.isFinite(x?.number) ? x.number : Number.MAX_SAFE_INTEGER)
+
 // Group mixed items (PR, ticket, proposal) by project. Pure, like groupPrs.
 export function groupItems(items, projects, { empty = 'hide', isLive = () => true, statusOf = () => 'idle' } = {}) {
   const list = Array.isArray(projects) ? projects : []
@@ -241,8 +248,7 @@ export function groupItems(items, projects, { empty = 'hide', isLive = () => tru
     let projectId, why
 
     if (type === 'pr' || type === 'ticket') {
-      const obj = type === 'pr' ? item.pr : item.ticket
-      const result = projectOfPr(obj || item, list)
+      const result = projectOfPr(type === 'pr' ? prOf(item) : ticketOf(item), list)
       projectId = result.id
       why = result.why
     } else {
@@ -269,9 +275,10 @@ export function groupItems(items, projects, { empty = 'hide', isLive = () => tru
         const aType = typeOf(a)
         const bType = typeOf(b)
         if (aType === 'pr' && bType === 'pr') {
-          const aRank = rankOf(a, statusOf)
-          const bRank = rankOf(b, statusOf)
-          return aRank[0] - bRank[0] || aRank[1] - bRank[1] || a.number - b.number
+          const pa = prOf(a), pb = prOf(b)
+          const aRank = rankOf(pa, statusOf)
+          const bRank = rankOf(pb, statusOf)
+          return aRank[0] - bRank[0] || aRank[1] - bRank[1] || num(pa) - num(pb) || repoOf(pa).localeCompare(repoOf(pb))
         }
         if (aType === 'pr') return -1
         if (bType === 'pr') return 1
@@ -283,9 +290,10 @@ export function groupItems(items, projects, { empty = 'hide', isLive = () => tru
     const needsYou = sorted.reduce((n, item) => {
       const type = typeOf(item)
       if (type === 'pr') {
-        return n + (tierOf(item, { status: statusOf(item) }) === 'needs-you' ? 1 : 0)
+        const pr = prOf(item)
+        return n + (tierOf(pr, { status: statusOf(pr) }) === 'needs-you' ? 1 : 0)
       } else if (type === 'ticket') {
-        const decisions = item.decisions?.pending || []
+        const decisions = ticketOf(item).decisions?.pending || []
         return n + (Array.isArray(decisions) && decisions.length > 0 ? 1 : 0)
       }
       return n

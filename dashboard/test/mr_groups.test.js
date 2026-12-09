@@ -517,4 +517,47 @@ describe('groupItems: group mixed items (PR, ticket, proposal) by project', () =
     const marvin = groups.find((g) => g.id === 'marvin')
     expect(marvin.count).toBe(3)
   })
+
+  // PR 1616 review findings: the Now feed wraps each item ({type, pr} / {type, ticket}). The sort and needsYou must read
+  // the wrapped object, not the wrapper (which has no checks, isDraft, conflicts, number or decisions).
+  const nums = (g) => g.items.map((i) => (i.pr || i.ticket || i).number)
+  it('wrapped PRs sort by their own state: ready, then conflict, then draft (any input order)', () => {
+    const a = wrappedPr(1, { isDraft: true }), b = wrappedPr(2), c = wrappedPr(3, { conflicts: true })
+    for (const order of [[a, b, c], [c, a, b], [b, c, a], [a, c, b]]) {
+      expect(nums(groupItems(order, PROJECTS).find((g) => g.id === 'marvin'))).toEqual([2, 3, 1])
+    }
+  })
+  it('wrapped PRs with the same state fall back to PR number, never NaN order', () => {
+    const order = [wrappedPr(30), wrappedPr(10), wrappedPr(20)]
+    expect(nums(groupItems(order, PROJECTS).find((g) => g.id === 'marvin'))).toEqual([10, 20, 30])
+  })
+  it('needsYou counts a wrapped ready PR and a wrapped ticket with pending decisions, not a wrapped draft', () => {
+    const items = [
+      wrappedPr(1),                     // ready: needs you
+      wrappedPr(2, { isDraft: true }),  // draft: doesn't
+      wrappedTicket(100, REPO_FOR_ITEMS, [], { decisions: { pending: ['q1'] } }),  // needs you
+      wrappedTicket(101, REPO_FOR_ITEMS, [], { decisions: { pending: [] } })        // doesn't
+    ]
+    expect(groupItems(items, PROJECTS).find((g) => g.id === 'marvin').needsYou).toBe(2)
+  })
+  it('needsYou: wrapped drafts count 0, a wrapped ticket with a pending decision counts 1', () => {
+    const n = (items) => groupItems(items, PROJECTS).find((g) => g.id === 'marvin').needsYou
+    expect(n([wrappedPr(1, { isDraft: true }), wrappedPr(2, { isDraft: true })])).toBe(0)
+    expect(n([wrappedTicket(100, REPO_FOR_ITEMS, [], { decisions: { pending: ['q'] } })])).toBe(1)
+    expect(n([wrappedPr(3, { conflicts: true })])).toBe(0)
+  })
+  it('wrapped and flat shapes count the same', () => {
+    const flat = [prItem(1), prItem(2, { isDraft: true }), ticket(100, REPO_FOR_ITEMS, [], { decisions: { pending: ['q'] } })]
+    const wrapped = [wrappedPr(1), wrappedPr(2, { isDraft: true }), wrappedTicket(100, REPO_FOR_ITEMS, [], { decisions: { pending: ['q'] } })]
+    const n = (items) => groupItems(items, PROJECTS).find((g) => g.id === 'marvin').needsYou
+    expect(n(wrapped)).toBe(n(flat))
+    expect(n(wrapped)).toBe(2)
+  })
+  it('the wrapped order puts the needing-you group first', () => {
+    const items = [
+      wrappedPr(5, { isDraft: true }), wrappedPr(6, { isDraft: true }),  // marvin: 2 drafts, nothing needs you
+      wrappedTicket(7, 'G-Eskayo/nourished', [], { decisions: { pending: ['q'] } })  // nourished: 1 needs you
+    ]
+    expect(groupItems(items, PROJECTS).map((g) => g.id)[0]).toBe('nourished')
+  })
 })
