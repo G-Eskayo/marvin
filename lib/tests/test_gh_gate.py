@@ -293,15 +293,15 @@ def test_end_to_end_when_github_cant_be_asked_the_call_goes_through_with_a_note(
 
 # ── marvin#954: a pull-only node (mac-mini-2012) never reaches gh's login prompt ─────────────────────────────────────
 
-REG_BOX = {"devices": {"mac-mini-2012": {"tailscale_hostname": "mac-mini-2012", "accepts": ["test", "security"]},
-                       "mac-mini-1": {"tailscale_hostname": "gils-mac-mini", "accepts": ["general", "macos"]}}}
+REG_BOX = {"devices": {"mac-mini-2012": {"tailscale_hostname": "mac-mini-2012", "os": "linux"},
+                       "mac-mini-1": {"tailscale_hostname": "gils-mac-mini", "os": "macos"}}}
 
 
 def test_pull_only_node_follows_machine_profile_rule():
     assert gg.pull_only_node({}, "linux", "mac-mini-2012", REG_BOX) is True
     assert gg.pull_only_node({}, "linux", "unknown-box", REG_BOX) is True           # unknown Linux: never trusted
     assert gg.pull_only_node({}, "darwin", "anything", REG_BOX) is False             # a Mac is a full node
-    full_linux = {"devices": {"build": {"tailscale_hostname": "build", "accepts": ["general"]}}}
+    full_linux = {"devices": {"build": {"tailscale_hostname": "build", "pull_only": False}}}
     assert gg.pull_only_node({}, "linux", "build", full_linux) is False
     assert gg.pull_only_node({"MARVIN_PULL_ONLY": "1"}, "darwin", "x", {}) is True
     assert gg.pull_only_node({"MARVIN_PULL_ONLY": "0"}, "linux", "mac-mini-2012", REG_BOX) is False
