@@ -111,6 +111,9 @@ JOBS: dict[str, dict] = {
     "tidy-agent": {"machine": "mini", "goal": "ns3",   # config/jobs/tidy-agent.json (was com.giles.tidy-agent); Mini only: one iCloud Desktop, PR #1129
                    "reporter": "~/.claude/logs/tidy-agent-error.log", "healthy": "last run exit 0",
                    "consumer": "the owner's Downloads and Desktop"},
+    "independence-ledger": {"machine": "both", "goal": "ns1", "reporter": "independence-ledger.jsonl",
+                            "healthy": "a daily row recorded for each work kind",
+                            "consumer": "Vitals Independence card (#878), model-usage view (#1087)"},
 }
 
 
