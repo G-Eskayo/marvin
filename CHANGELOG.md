@@ -1,5 +1,7 @@
 # Changelog
 
+- Session start shows today's brief on whichever Mac Gil starts on ([#1648](https://github.com/G-Eskayo/marvin/pull/1648))
+
 - Pausing a Mac for dispatch must not flip its dashboard to pull-only (and 0 slots should mean paused) ([#1614](https://github.com/G-Eskayo/marvin/pull/1614))
 
 - Disk ledger: break down the 70% 'other' so recurring disk pressure has a visible cause ([#1578](https://github.com/G-Eskayo/marvin/pull/1578))
