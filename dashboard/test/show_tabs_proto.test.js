@@ -62,14 +62,14 @@ describe('closeTab: deletion and focus', () => {
     expect(result.activeId).toBe('a')
   })
 
-  it('closes a pending tab cleanly without resurrecting it on late resolve', () => {
+  it('closes a pending tab cleanly, and its late resolution does not bring it back', () => {
     let result = { tabs: tabs('a', tab('b', { state: 'pending' }), 'c'), activeId: 'b' }
     result = S.closeTab(result.tabs, 'b', result.activeId)
     expect(result.tabs.map((t) => t.id)).toEqual(['a', 'c'])
     expect(result.activeId).toBe('a')
-    // Simulate late resolve: opening the same id should create a new tab, not resurrect the closed one
-    result = S.openTab(result.tabs, { id: 'b', label: 'file-b.txt', kind: 'file' }, result.activeId)
-    expect(result.tabs.map((t) => t.id)).toEqual(['a', 'c', 'b'])
+    result = S.resolveTab(result.tabs, 'b', { state: 'ready' }, result.activeId)
+    expect(result.tabs.map((t) => t.id)).toEqual(['a', 'c'])
+    expect(result.activeId).toBe('a')
   })
 
   it('no-ops with an id that does not exist', () => {
@@ -197,7 +197,7 @@ describe('persistence and state', () => {
   it('has no internal store: functions are pure with no globalThis pollution', () => {
     // show_tabs.js exports only functions, no state objects. Verify no persistence.
     const exportedKeys = Object.keys(S)
-    expect(exportedKeys).toEqual(['openTab', 'closeTab', 'focusTab', 'moveFocus', 'visibleTabs'])
+    expect(exportedKeys).toEqual(['openTab', 'resolveTab', 'closeTab', 'focusTab', 'moveFocus', 'visibleTabs'])
     // All exports must be functions
     exportedKeys.forEach(key => {
       expect(typeof S[key]).toBe('function')
@@ -207,17 +207,61 @@ describe('persistence and state', () => {
     expect(globalThis.tabHistory).toBeUndefined()
   })
 
-  it('late resolve does not resurrect closed tabs (opening recreates as new tab)', () => {
-    // Initial state: 3 tabs, file-b is active and pending
+  it('a late resolution never resurrects a closed tab; a deliberate reopen adds a fresh one', () => {
     let result = { tabs: tabs('a', tab('b', { state: 'pending' }), 'c'), activeId: 'b' }
-
-    // Close the pending tab while loading
     result = S.closeTab(result.tabs, 'b', result.activeId)
+    result = S.resolveTab(result.tabs, 'b', { state: 'error' }, result.activeId)
     expect(result.tabs.map((t) => t.id)).toEqual(['a', 'c'])
-
-    // Later, the same id opens (simulating late resolve) — it creates a new tab, not resurrecting
     result = S.openTab(result.tabs, { id: 'b', label: 'file-b.txt', kind: 'file' }, result.activeId)
     expect(result.tabs.map((t) => t.id)).toEqual(['a', 'c', 'b'])
-    expect(result.tabs[2].state).toBe('ready') // new tab, not the old pending one
+    expect(result.tabs[2].state).toBe('ready')
+  })
+
+  it('a resolution updates the open tab in place, keeping its id and position', () => {
+    let result = { tabs: tabs('a', tab('b', { state: 'pending' }), 'c'), activeId: 'a' }
+    result = S.resolveTab(result.tabs, 'b', { id: 'hijack', state: 'ready', label: 'x'.repeat(400) }, result.activeId)
+    expect(result.tabs.map((t) => t.id)).toEqual(['a', 'b', 'c'])
+    expect(result.tabs[1].state).toBe('ready')
+    expect(result.tabs[1].label.length).toBeLessThanOrEqual(150)
+    expect(result.activeId).toBe('a')
+  })
+})
+
+describe('visibleTabs: menu overflow never lists a tab twice', () => {
+  it('a first tab wider than the cap stays visible and is not also in the menu', () => {
+    const list = tabs(tab('a', { label: 'a-very-long-document-name-that-is-wide.md' }), 'b', 'c')
+    const { visible, overflow } = S.visibleTabs(list, 'menu', 200)
+    expect(visible.map((t) => t.id)).toEqual(['a'])
+    const ids = [...visible, ...overflow].map((t) => t.id)
+    expect(ids).toEqual(['a', 'b', 'c'])
+    expect(new Set(ids).size).toBe(ids.length)
+  })
+
+  it('every tab appears exactly once across visible and menu at any width', () => {
+    const list = Array.from({ length: 20 }, (_, i) => tab(`t${i}`, { label: 'n'.repeat((i * 7) % 40 + 1) }))
+    for (const w of [120, 200, 390, 800, 1600]) {
+      const { visible, overflow } = S.visibleTabs(list, 'menu', w)
+      const ids = [...visible, ...overflow].map((t) => t.id).sort()
+      expect(ids).toEqual(list.map((t) => t.id).sort())
+    }
+  })
+})
+
+describe('visibleTabs: shrink keeps every tab on the strip', () => {
+  it('the tabs\' widths never add up to more than the strip, even 20 tabs at 390px', () => {
+    const list = Array.from({ length: 20 }, (_, i) => tab(`t${i}`, { label: `file-${i}.tsx` }))
+    for (const w of [390, 576, 1200]) {
+      const { visible, overflow } = S.visibleTabs(list, 'shrink', w)
+      expect(overflow).toEqual([])
+      expect(visible).toHaveLength(20)
+      const sum = visible.reduce((a, t) => a + t.minWidth, 0)
+      expect(sum).toBeLessThanOrEqual(w)
+      visible.forEach((t) => expect(t.minWidth).toBeGreaterThan(0))
+    }
+  })
+
+  it('a few short tabs keep their natural width (no shrinking when they fit)', () => {
+    const { visible } = S.visibleTabs(tabs('a', 'b'), 'shrink', 1200)
+    visible.forEach((t) => expect(t.minWidth).toBeGreaterThanOrEqual(100))
   })
 })

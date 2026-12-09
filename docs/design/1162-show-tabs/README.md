@@ -64,7 +64,7 @@ This mock-up reuses existing patterns and tokens from across the dashboard:
 ## Test Coverage
 
 All tab operations are tested before the mock-up's visual layer exists:
-- **21 tests** in `dashboard/test/show_tabs_proto.test.js`
+- **28 tests** in `dashboard/test/show_tabs_proto.test.js`
 - Covers: open/close/focus/move/overflow logic, edge cases (long names, error states, pending tabs), and keyboard navigation
 - Run locally: `npm test -- show_tabs_proto.test.js` from the `dashboard/` directory
 
@@ -78,4 +78,4 @@ Inside the mock-up:
 
 ## Screenshot Guide
 
-Run `node docs/design/1162-show-tabs/shoot.mjs <outDir>` to generate all 20 screenshot combinations (each Decision option × each scene at 1440, 860, and 390px widths). The PR will show one representative shot per Decision option.
+Run `node docs/design/1162-show-tabs/shoot.mjs <outDir>` to generate the screenshots: every Decision option at 1440, 860 and 390px in the scene that shows it, plus every scene at 860 and 390px, with no shot taken twice. The PR will show one representative shot per Decision option.

@@ -16,44 +16,31 @@ const CHROME = process.env.CHROME || '/Applications/Google Chrome.app/Contents/M
 const out = path.resolve(process.argv[2] || path.join(here, 'shots'))
 mkdirSync(out, { recursive: true })
 
-// [name, hash, width, after (ms, for motion)]
-const SHOTS = [
-  // Chrome: fully redrawn (Decision A)
-  ['01-chrome-a-normal-1440', 'scene=normal&chrome=a&overflow=scroll&close=hover', 1440],
-  ['02-chrome-a-normal-860', 'scene=normal&chrome=a&overflow=scroll&close=hover', 860],
-  ['03-chrome-a-normal-390', 'scene=normal&chrome=a&overflow=scroll&close=hover', 390],
-  ['04-chrome-a-twenty-tabs-1440', 'scene=twenty&chrome=a&overflow=scroll&close=hover', 1440],
-  ['05-chrome-a-long-name-860', 'scene=long&chrome=a&overflow=scroll&close=hover', 860],
-
-  // Chrome: native inset (Decision B)
-  ['06-chrome-b-normal-1440', 'scene=normal&chrome=b&overflow=scroll&close=hover', 1440],
-  ['07-chrome-b-normal-860', 'scene=normal&chrome=b&overflow=scroll&close=hover', 860],
-  ['08-chrome-b-normal-390', 'scene=normal&chrome=b&overflow=scroll&close=hover', 390],
-
-  // Overflow: scroll with fade arrows (Decision A)
-  ['09-overflow-scroll-twenty-1440', 'scene=twenty&chrome=a&overflow=scroll&close=hover', 1440],
-
-  // Overflow: shrink (Decision B)
-  ['10-overflow-shrink-twenty-1440', 'scene=twenty&chrome=a&overflow=shrink&close=hover', 1440],
-  ['11-overflow-shrink-twenty-860', 'scene=twenty&chrome=a&overflow=shrink&close=hover', 860],
-
-  // Overflow: menu (Decision C)
-  ['12-overflow-menu-twenty-1440', 'scene=twenty&chrome=a&overflow=menu&close=hover', 1440],
-  ['13-overflow-menu-twenty-860', 'scene=twenty&chrome=a&overflow=menu&close=hover', 860],
-
-  // Close: on hover (Decision A)
-  ['14-close-hover-1440', 'scene=normal&chrome=a&overflow=scroll&close=hover', 1440],
-  ['15-close-hover-860', 'scene=normal&chrome=a&overflow=scroll&close=hover', 860],
-
-  // Close: always visible (Decision B)
-  ['16-close-always-1440', 'scene=normal&chrome=a&overflow=scroll&close=always', 1440],
-  ['17-close-always-860', 'scene=normal&chrome=a&overflow=scroll&close=always', 860],
-
-  // Edge cases
-  ['18-deleted-file-860', 'scene=deleted&chrome=a&overflow=scroll&close=hover', 860],
-  ['19-long-filename-1440', 'scene=long&chrome=a&overflow=scroll&close=hover', 1440],
-  ['20-keyboard-focus-1440', 'scene=focus-ring&chrome=a&overflow=scroll&close=hover', 1440]
-]
+// Built, not hand-listed, so nothing is skipped and nothing is shot twice:
+//  - every Decision option at all three widths, in the scene that shows it (others at their defaults),
+//  - every scene at 860 and 390 with the defaults,
+// and any (hash, width) already taken is dropped.
+const WIDTHS = [1440, 860, 390]
+const DEFAULTS = { chrome: 'a', overflow: 'scroll', close: 'hover' }
+const DECISIONS = {
+  chrome: { values: ['a', 'b'], scene: 'normal' },
+  overflow: { values: ['scroll', 'shrink', 'menu'], scene: 'twenty' },
+  close: { values: ['hover', 'always'], scene: 'normal' }
+}
+const SCENES = ['normal', 'twenty', 'duplicate', 'deleted', 'loading', 'long', 'focus-ring']
+const hashOf = (scene, d) => `scene=${scene}&chrome=${d.chrome}&overflow=${d.overflow}&close=${d.close}`
+const SHOTS = []
+const seen = new Set()
+const add = (label, hash, width) => {
+  const key = `${hash}@${width}`
+  if (seen.has(key)) return
+  seen.add(key)
+  SHOTS.push([`${String(SHOTS.length + 1).padStart(2, '0')}-${label}-${width}`, hash, width])
+}
+for (const [name, { values, scene }] of Object.entries(DECISIONS)) {
+  for (const v of values) for (const w of WIDTHS) add(`${name}-${v}-${scene}`, hashOf(scene, { ...DEFAULTS, [name]: v }), w)
+}
+for (const scene of SCENES) for (const w of [860, 390]) add(`scene-${scene}`, hashOf(scene, DEFAULTS), w)
 
 const browser = await chromium.launch({ executablePath: CHROME, headless: true })
 try {

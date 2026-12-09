@@ -46,6 +46,17 @@
     return { tabs, activeId: tabSpec.id }
   }
 
+  // A tab's item finished loading (or failed): update that tab in place. A resolution for a tab that is no longer open
+  // (closed while it was loading) changes nothing: only openTab, a deliberate open, can bring a closed item back.
+  function resolveTab(currentTabs, id, patch, activeId) {
+    const tabs = [...(currentTabs || [])]
+    const idx = findTabIndex(tabs, id)
+    if (idx < 0) return { tabs, activeId }
+    const { id: _ignored, ...rest } = patch || {}
+    tabs[idx] = { ...tabs[idx], ...rest, ...(rest.label !== undefined ? { label: truncateLabel(rest.label) } : {}) }
+    return { tabs, activeId }
+  }
+
   // Close a tab by id. If it was active, focus the previous tab (or null if none remain).
   function closeTab(currentTabs, id, activeId) {
     const tabs = [...(currentTabs || [])]
@@ -112,10 +123,16 @@
 
     if (mode === 'shrink') {
       // All tabs fit but shrink to fit available space.
+      // Every tab stays on the strip: widths scale down together, and the floor drops below 28px only when even that
+      // would overflow (20 tabs at 390px become narrow stubs, which is this option's honest cost).
       const totalWidth = tabs.reduce((sum, t) => sum + tabWidth(t), 0)
       const scale = Math.min(1, containerWidth / (totalWidth || 1))
+      const floor = Math.min(28, containerWidth / tabs.length)
+      const widths = tabs.map((t) => Math.max(floor, tabWidth(t) * scale))
+      const sum = widths.reduce((a, b) => a + b, 0)
+      const fit = sum > containerWidth ? containerWidth / sum : 1
       return {
-        visible: tabs.map((t) => ({ ...t, minWidth: Math.max(60, tabWidth(t) * scale) })),
+        visible: tabs.map((t, i) => ({ ...t, minWidth: Math.floor(widths[i] * fit) })),
         overflow: []
       }
     }
@@ -127,16 +144,20 @@
       const visible = []
       const overflow = []
 
+      // The strip keeps the tabs' order: once one spills into the menu, every tab after it does too.
       for (const t of tabs) {
         const w = tabWidth(t)
-        if (used + w < widthCap) {
+        if (overflow.length === 0 && used + w < widthCap) {
           visible.push(t)
           used += w
         } else {
           overflow.push(t)
         }
       }
-      return { visible: visible.length > 0 ? visible : [tabs[0]], overflow }
+      // Even a first tab wider than the cap stays visible (truncated) so the strip is never empty; it then leaves the
+      // menu, which would otherwise list it twice and count one too many.
+      if (visible.length === 0) return { visible: [tabs[0]], overflow: overflow.slice(1) }
+      return { visible, overflow }
     }
 
     // mode === 'scroll' (default): all tabs visible (scrollable container), all stay in visible array.
@@ -145,6 +166,7 @@
 
   root.ShowTabs = {
     openTab,
+    resolveTab,
     closeTab,
     focusTab,
     moveFocus,
