@@ -144,6 +144,24 @@ describe('createFeedSource: the box answers the MR list and boards from the copy
     src.openPrs(REPO)
     expect(reads).toBe(2)
   })
+  it('new staleMs and from params default correctly and are reflected in status', () => {
+    const src = createFeedSource({ path: feedFile(goodFeed(now), { mtimeMs: now - MIN }), now: () => now })
+    expect(src.status()).toMatchObject({ from: 'mini', state: 'fresh' })
+    const src2 = createFeedSource({ path: feedFile(goodFeed(now), { mtimeMs: now - MIN }), now: () => now, staleMs: 2 * MIN, from: 'local' })
+    expect(src2.status()).toMatchObject({ from: 'local', state: 'fresh' })
+  })
+  it('load and refresh are no-ops on the local feed source', async () => {
+    const src = createFeedSource({ path: feedFile(goodFeed(now)), now: () => now })
+    await expect(src.load()).resolves.toBeUndefined()
+    expect(() => src.refresh()).not.toThrow()
+    expect(src.openPrs(REPO)).toHaveLength(2)
+  })
+  it('custom staleMs changes when status transitions to stale', () => {
+    const src = createFeedSource({ path: feedFile(goodFeed(now), { mtimeMs: now - 90_000 }), now: () => now, staleMs: 2 * MIN })
+    expect(src.status().state).toBe('fresh')
+    const src2 = createFeedSource({ path: feedFile(goodFeed(now), { mtimeMs: now - 90_000 }), now: () => now, staleMs: 60_000 })
+    expect(src2.status().state).toBe('stale')
+  })
 })
 
 describe('feedOnlyGh and the MR banner on the box', () => {

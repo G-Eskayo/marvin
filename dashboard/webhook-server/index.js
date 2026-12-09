@@ -491,9 +491,9 @@ server.listen(PORT, () => {
     if (repo) queueStore.resume(repo, url)
     forwardRefreshPing(DASHBOARD_REFRESH_URL, (u) => postJson(u, { topics: ['merge'], source: 'merge', merge: { url, event } }))
   }
-  // marvin#866: ...and that merge's temporary clone (~660 MB) died with it, its finally never ran. Clear any older than
-  // 2 h; a merge that has started since this process did is kept (merge.js sweepGateClones).
-  sweepGateClones().catch((e) => console.warn(`[merge] startup sweep of gate copies failed: ${e?.message || e}`))
+  // marvin#866: ...and that merge's temporary clone (~660 MB) died with it, its finally never ran. Clear every clone no
+  // live process owns (merge.js sweepGateClones).
+  sweepGateClones({ label: 'startup sweep' }).catch((e) => console.warn(`[merge] startup sweep of gate copies failed: ${e?.message || e}`))
 
   // marvin#762: this Mac can merge again. Saved approvals (on this Mac's dashboard, and on the other Mac's, which
   // could not reach this one) are retried on this, not on a timer.

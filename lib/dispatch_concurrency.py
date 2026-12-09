@@ -247,6 +247,25 @@ def credit_ready_local(home: Path | None = None, now: datetime | None = None) ->
 PLAN_RETRY_S = 3600   # after the plan's usage limit, builds use the credit this long, then the plan is tried again
 
 
+def _window_started_at(home: Path | None, now: datetime | None = None) -> datetime | None:
+    """When this Mac's current 5-hour plan window opened, as a UTC datetime. Returns None if the log is missing,
+    unreadable, malformed, or if there's no current open window. Lazy-imports plan_usage."""
+    try:
+        import plan_usage
+        log = (home or Path.home()) / ".claude" / "logs" / "plan-usage.jsonl"
+        rows = plan_usage.load_rows(log)
+        summary = plan_usage.summarize(rows, now=(now or datetime.now(timezone.utc)).timestamp())
+        window = summary["five_hour"]["current"]
+        if window is None:
+            return None
+        started_at_str = window.get("started_at")
+        if started_at_str is None:
+            return None
+        return datetime.fromisoformat(started_at_str.replace("Z", "+00:00"))
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, ImportError):
+        return None
+
+
 def _plan_state_path(home: Path | None) -> Path:
     return (home or Path.home()) / ".claude" / "dispatch" / "plan-state.json"
 
@@ -260,15 +279,22 @@ def mark_plan_limited(home: Path | None = None, now: datetime | None = None) -> 
 
 
 def plan_limited(home: Path | None = None, now: datetime | None = None) -> bool:
-    """This Mac hit the plan's usage limit in the last PLAN_RETRY_S. Anything unreadable, or dated in the future, reads
-    as False: the wrong way to fail here spends the credit while the plan has room."""
+    """This Mac hit the plan's usage limit in the last PLAN_RETRY_S, or in an earlier 5-hour window than the current one.
+    Anything unreadable, or dated in the future, reads as False: the wrong way to fail here spends the credit while the
+    plan has room. The mark expires early as soon as this Mac's plan-usage log shows a newer 5-hour window has opened."""
     try:
         at = datetime.strptime(json.loads(_plan_state_path(home).read_text())["limited_at"],
                                "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return False
-    age = ((now or datetime.now(timezone.utc)) - at).total_seconds()
-    return 0 <= age < PLAN_RETRY_S
+    now_utc = now or datetime.now(timezone.utc)
+    age = (now_utc - at).total_seconds()
+    if not (0 <= age < PLAN_RETRY_S):
+        return False
+    window_start = _window_started_at(home, now_utc)
+    if window_start is not None and at < window_start:
+        return False
+    return True
 
 
 def credit_env(home: Path | None = None, base: dict | None = None, now: datetime | None = None) -> dict | None:

@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { buildNow, nextStep, prStep, ticketStep, SECTIONS, MARVIN_STUCK_MS, projectChip } from '../src/lib/next_step.js'
+import { buildNow, nextStep, prStep, ticketStep, SECTIONS, MARVIN_STUCK_MS, SCAN_GRACE_MS, projectChip } from '../src/lib/next_step.js'
 import { readSources, loadSaved, save, SAVED_KEY } from '../src/lib/workshop_feed.js'
 import { WorkshopNow } from '../src/components/WorkshopTab.jsx'
 
@@ -232,6 +232,71 @@ describe('a queue that lists a ticket twice (seen on real data, 2026-11-02)', ()
     const src = { tickets: [ticket(3, ['ready-for-agent'], { column: 'ready' })], queue, prs: [], proposals: [], running: [] }
     const s = expectCoverage(src, NOW)
     expect(s.next.map((i) => [i.number, i.step.verb])).toEqual([[3, 'Next'], [4, 'Ready']])
+  })
+})
+
+// marvin#1214 bug 2. Gil, 2026-12-03: "the workshop is growing with tasks in for you that I don't need to respond to
+// again". prStep had no draft case, so every draft fell through to "Look at it" in Your move; since #1502 every
+// review-blocked build is a draft, so the list grew each night (7 of 31 rows on 12-03). A draft offers no Approve
+// (#848), so it is never the owner's move by itself.
+describe('a draft is not the owner\'s move (marvin#1214)', () => {
+  const findings = (n, extra = {}) => pr(n, { isDraft: true, labels: ['review-findings'], ticketRef: n + 1000, ...extra })
+  const running = (n, min) => ({
+    live: new Map([[`${REPO}#${n + 1000}`, { machine: 'builder-1' }]]),
+    events: new Map([[`${REPO}#${n + 1000}`, [{ stage: 'executing', status: 'running', timestamp: ago(min) }]]]),
+    now: NOW
+  })
+
+  it('a review-blocked draft nobody is working on is Stuck, named as such, never "Look at it" (#real-owner)', () => {
+    expect(prStep(findings(80, { createdAt: ago(600) }), { now: NOW })).toMatchObject({ owner: 'nobody', section: 'stuck', verb: 'Review findings open: nothing is fixing it' })
+  })
+  it('a plain draft (no findings label) waits as "Draft"', () => {
+    expect(prStep(pr(81, { isDraft: true }))).toMatchObject({ owner: 'nobody', section: 'waiting', verb: 'Draft' })
+  })
+  it('a draft whose ticket has a run going is MARVIN\'s, and a quiet run turns it Stuck', () => {
+    expect(prStep(findings(82), running(82, 5))).toMatchObject({ owner: 'marvin', section: 'marvin', verb: 'Fixing review findings' })
+    expect(prStep(findings(82), running(82, 31))).toMatchObject({ owner: 'marvin', section: 'stuck', verb: 'No movement' })
+  })
+  it('the label alone hides nothing: a PR marked ready that still carries review-findings is the owner\'s Approve', () => {
+    expect(prStep(pr(83, { isDraft: false, labels: ['review-findings'] }))).toMatchObject({ owner: 'owner', verb: 'Approve', section: 'yours' })
+  })
+  it('a draft that asks the owner a Decision still asks (the merge queue\'s order is unchanged)', () => {
+    expect(prStep(findings(84, { decisions: { pending: ['a'], problems: [] } }))).toMatchObject({ owner: 'owner', verb: 'Answer 1 decision' })
+  })
+  it('a draft with failing checks or a conflict keeps its own step', () => {
+    const fresh = { now: Date.parse(ago(50)) }   // 10 minutes after the PR opened: inside the grace
+    expect(prStep(findings(85, { checks: { state: 'failing', failing: ['ci'], pending: [] } }), fresh)).toMatchObject({ owner: 'marvin', verb: 'Being fixed' })
+    expect(prStep(findings(86, { conflicts: true }), fresh)).toMatchObject({ owner: 'marvin', verb: 'Fixing a conflict' })
+  })
+  it('Your move counts no drafts: 7 drafts and 1 ready PR give one row; none is dropped', () => {
+    const drafts = [80, 81, 82, 83, 84, 85, 86].map((n) => findings(n))
+    const { sections, items } = buildNow({ prs: [...drafts, pr(90)], tickets: [], projects, running: [], queue: [], proposals: [], events: new Map() }, NOW)
+    expect(sections.yours.map((i) => i.key)).toEqual([`${REPO}#90`])
+    expect(items.filter((i) => i.type === 'pr')).toHaveLength(8)
+  })
+})
+
+// A PRD parent ("PRD: ..." title) carries no triage label by design (docs/agents/triage-labels.md): its tickets are the
+// work. It used to sit in Waiting as "Not triaged" forever (11 of them on 2026-12-03), so Waiting could never reach 0.
+describe('a PRD parent is not a row in Now (its tickets are)', () => {
+  const src = (tickets) => ({ prs: [], tickets, projects, running: [], queue: [], proposals: [], events: new Map() })
+  const all = (s) => Object.values(s).flat().map((i) => i.key)
+
+  it('"PRD: ..." with no triage label is left out; its child ticket still shows', () => {
+    const { sections } = buildNow(src([ticket(1, [], { title: 'PRD: MARVIN Mobile' }), ticket(2, ['ready-for-agent'])]), NOW)
+    expect(all(sections)).toEqual([`${REPO}#2`])
+  })
+  it('case and spacing don\'t matter, but "PRD" mid-title is an ordinary ticket', () => {
+    const { sections } = buildNow(src([ticket(3, [], { title: 'prd:  storage tiers' }), ticket(4, [], { title: 'Write the PRD for search' })]), NOW)
+    expect(all(sections)).toEqual([`${REPO}#4`])
+  })
+  it('a PRD someone asked a Decision on still asks: a pending question is never hidden', () => {
+    const { sections } = buildNow(src([ticket(5, ['needs-info'], { title: 'PRD: billing' })]), NOW)
+    expect(sections.yours.map((i) => i.key)).toEqual([`${REPO}#5`])
+  })
+  it('a PRD running or queued in the pipeline still shows (something is working on it)', () => {
+    const { sections } = buildNow({ ...src([ticket(6, ['ready-for-agent'], { title: 'PRD: odd but queued' })]), queue: [{ position: 1, repo: REPO, number: 6, title: 'PRD: odd but queued' }] }, NOW)
+    expect(all(sections)).toContain(`${REPO}#6`)
   })
 })
 
@@ -515,5 +580,103 @@ describe('Your move holds only real asks (Gil, 2026-12-02: 180 needs-info rows, 
     expect(ticketStep(ticket(44, ['owner-decisions', 'needs-info'])).section).toBe('stuck')
     expect(ticketStep(ticket(45, ['held', 'needs-info'], { decisions: ask(1) })).section).toBe('waiting')
     expect(ticketStep(ticket(46, ['needs-info', 'claimed:x'], { column: 'blocked', reason: 'Claimed by x but no activity for 3 days' })).section).toBe('stuck')
+  })
+})
+
+// Gil, 2026-12-06: "MARVIN is on it" listed PRs nothing was touching. PR 1553 sat as "Being fixed" for 3 days while its
+// ticket had been parked to him (ready-for-human); ~30 review-held drafts had nothing to pick them up. The rule: a
+// step is MARVIN's only while something real will act (a live run, a place in the queue, or the next scan, within
+// SCAN_GRACE_MS of the last change). Handed to the owner -> his move. Nothing scheduled -> Stuck, with the reason.
+describe('MARVIN is on it only when something is (real owner, 2026-12-06)', () => {
+  const T = 2000
+  const tk = (labels = [], extra = {}) => ticket(T, labels, { decisions: null, ...extra })
+  const failing = (extra = {}) => pr(70, { ticketRef: T, createdAt: ago(3 * 24 * 60),
+    checks: { state: 'failing', failing: ['Python tests'], pending: [], runs: [{ name: 'Python tests', status: 'failed', done: true, completedAt: ago(3 * 24 * 60) }] }, ...extra })
+  const ctxWith = ({ t = null, live = null, events = [], queued = null, now = NOW } = {}) => ({
+    now,
+    tickets: new Map(t ? [[`${REPO}#${T}`, t]] : []),
+    live: new Map(live ? [[`${REPO}#${T}`, live]] : []),
+    events: new Map([[`${REPO}#${T}`, events]]),
+    queued: new Map(queued != null ? [[`${REPO}#${T}`, queued]] : [])
+  })
+
+  it('PR 1553: checks failing for 3 days, its ticket parked to the owner -> his move, saying why', () => {
+    expect(prStep(failing(), ctxWith({ t: tk(['ready-for-human']) })))
+      .toMatchObject({ owner: 'owner', section: 'yours', verb: 'Checks failing: parked to you' })
+  })
+  it('a ticket parked after failed builds with a question for the owner is his move too', () => {
+    const t = tk(['needs-info'], { column: 'blocked', reason: 'Pipeline failed at verifying: mixed', decisions: { pending: ['q'] } })
+    expect(prStep(failing(), ctxWith({ t }))).toMatchObject({ owner: 'owner', section: 'yours', verb: 'Checks failing: parked to you' })
+  })
+  it('nothing running, nothing queued, last change days ago -> Stuck, never "Being fixed"', () => {
+    const step = prStep(failing(), ctxWith({ t: tk([]) }))
+    expect(step).toMatchObject({ owner: 'nobody', section: 'stuck', verb: 'Checks failing: nothing is fixing it' })
+    expect(step.stuckSince).toBe(Date.parse(ago(3 * 24 * 60)))
+  })
+  it('no ticket at all (a hand-made PR) and long past the grace -> Stuck', () => {
+    expect(prStep(failing({ ticketRef: null }), { now: NOW })).toMatchObject({ section: 'stuck', verb: 'Checks failing: nothing is fixing it' })
+  })
+  it('sent back and in the queue -> MARVIN\'s, under Up next, with its place', () => {
+    expect(prStep(failing(), ctxWith({ t: tk(['ready-for-agent', 'needs-reengagement']), queued: 1 })))
+      .toMatchObject({ owner: 'marvin', section: 'next', verb: 'Being fixed: next' })
+    expect(prStep(failing(), ctxWith({ t: tk(['ready-for-agent']), queued: 4 })))
+      .toMatchObject({ owner: 'marvin', section: 'next', verb: 'Being fixed: in line' })
+  })
+  it('a live run on its ticket -> MARVIN\'s; the same run gone quiet 30 min -> Stuck (unchanged rule)', () => {
+    const live = { machine: 'builder-1' }
+    expect(prStep(failing(), ctxWith({ t: tk([]), live, events: [{ stage: 'executing', timestamp: ago(5) }] })))
+      .toMatchObject({ owner: 'marvin', section: 'marvin', verb: 'Being fixed' })
+    expect(prStep(failing(), ctxWith({ t: tk([]), live, events: [{ stage: 'executing', timestamp: ago(31) }] })))
+      .toMatchObject({ owner: 'marvin', section: 'stuck', verb: 'No movement' })
+  })
+  it('a live run beats a stale ready-for-human label (a person re-dispatched it)', () => {
+    expect(prStep(failing(), ctxWith({ t: tk(['ready-for-human']), live: { machine: 'b' }, events: [{ stage: 'executing', timestamp: ago(2) }] })))
+      .toMatchObject({ owner: 'marvin', section: 'marvin' })
+  })
+  it('checks that just failed get the grace for the next scan to act, timed from the failure, not the PR', () => {
+    const justFailed = failing({ checks: { state: 'failing', failing: ['ci'], pending: [], runs: [{ name: 'ci', status: 'failed', done: true, completedAt: ago(10) }] } })
+    expect(prStep(justFailed, ctxWith({ t: tk([]) }))).toMatchObject({ owner: 'marvin', section: 'marvin', verb: 'Being fixed' })
+  })
+  it('the grace covers one hourly pipeline scan (com.marvin.ticket-pipeline, 3600 s) plus slack: 45 min -> MARVIN\'s, 100 min -> Stuck', () => {
+    const failedAgo = (min) => failing({ checks: { state: 'failing', failing: ['ci'], pending: [], runs: [{ name: 'ci', status: 'failed', done: true, completedAt: ago(min) }] } })
+    expect(SCAN_GRACE_MS).toBeGreaterThan(60 * 60_000)
+    expect(prStep(failedAgo(45), ctxWith({ t: tk([]) }))).toMatchObject({ section: 'marvin' })
+    expect(prStep(failedAgo(100), ctxWith({ t: tk([]) }))).toMatchObject({ section: 'stuck' })
+  })
+  it('a pipeline event on the ticket inside the grace counts as movement', () => {
+    expect(prStep(failing(), ctxWith({ t: tk([]), events: [{ stage: 'gate', timestamp: ago(12) }] })))
+      .toMatchObject({ owner: 'marvin', section: 'marvin' })
+  })
+  it('a conflict nothing is repairing -> Stuck; queued -> Up next', () => {
+    const c = pr(71, { ticketRef: T, createdAt: ago(600), conflicts: true })
+    expect(prStep(c, ctxWith({ t: tk([]) }))).toMatchObject({ section: 'stuck', verb: 'Conflicts with main: nothing is fixing it' })
+    expect(prStep(c, ctxWith({ t: tk(['ready-for-agent']), queued: 2 }))).toMatchObject({ section: 'next', verb: 'Fixing a conflict: in line' })
+  })
+  it('missing screenshots: nothing retakes them, so past the grace it is Stuck (MR Review already says stuck)', () => {
+    const p = pr(72, { ticketRef: T, createdAt: ago(600), needsImages: { files: ['src/x.jsx'] } })
+    expect(prStep(p, ctxWith({ t: tk([]) }))).toMatchObject({ owner: 'nobody', section: 'stuck', verb: 'Screenshots missing: nothing is fixing it' })
+  })
+  it('a review-held draft whose ticket is queued (the pipeline takes drafts, #1542) -> Up next', () => {
+    const d = pr(73, { ticketRef: T, isDraft: true, labels: ['review-findings'], createdAt: ago(600) })
+    expect(prStep(d, ctxWith({ t: tk(['ready-for-agent', 'review-findings']), queued: 1 })))
+      .toMatchObject({ owner: 'marvin', section: 'next', verb: 'Fixing review findings: next' })
+  })
+  it('a plain draft (a person\'s work in progress) still just waits', () => {
+    expect(prStep(pr(74, { isDraft: true, createdAt: ago(600) }), { now: NOW })).toMatchObject({ section: 'waiting', verb: 'Draft' })
+  })
+  it('a Decision still comes first, whatever else is wrong', () => {
+    expect(prStep(failing({ decisions: { pending: ['a'], problems: [] } }), ctxWith({ t: tk([]) })))
+      .toMatchObject({ owner: 'owner', verb: 'Answer 1 decision' })
+  })
+  it('buildNow hands each PR its ticket: the parked PR lands in Your move, counted once', () => {
+    const t = { ...tk(['ready-for-human']), closes: [] }
+    const { sections, count } = buildNow({ prs: [failing()], tickets: [t], projects, running: [], queue: [], proposals: [], events: new Map() }, NOW)
+    expect(sections.yours.map((i) => i.key)).toEqual([`${REPO}#70`])
+    expect(sections.marvin).toHaveLength(0)
+    expect(count).toBe(1)
+  })
+  it('malformed inputs never throw: no checks, no runs, junk timestamps', () => {
+    expect(() => prStep(pr(75, { ticketRef: T, checks: null, createdAt: 'garbage' }), ctxWith({ t: tk([]) }))).not.toThrow()
+    expect(() => prStep(failing({ checks: { state: 'failing', failing: ['x'], pending: [], runs: [{ completedAt: 'nope' }] } }), { now: NOW })).not.toThrow()
   })
 })

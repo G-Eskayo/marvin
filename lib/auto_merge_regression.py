@@ -250,9 +250,9 @@ _FAILED = {"failure", "timed_out", "cancelled", "action_required", "startup_fail
 
 def _main_green(repo: str, gh, required: list[str] | None = None) -> bool:
     """Is THIS repo's main green, by GitHub (marvin#1094: GitHub CI is the one judge of main, not the local
-    main_health file)? Green = no open red ticket in this repo (pr_ticket_check.is_red_ticket: the main-red label, or a
-    hand-filed bug+p0 "Main is red") AND every required check on main's head finished and passed. Pending or no checks
-    yet is not green. Any gh error or malformed answer fails closed."""
+    main_health file)? Green = no open red ticket in this repo (pr_ticket_check.is_red_ticket: the main-red label
+    only) AND every required check on main's head finished and passed. Pending or no checks yet is not green. Any gh
+    error or malformed answer fails closed."""
     import pr_ticket_check
     import required_checks
     try:

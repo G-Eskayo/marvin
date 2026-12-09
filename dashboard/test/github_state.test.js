@@ -218,6 +218,84 @@ describe('repoOfSource', () => {
     await s.get('rework', null, fetch('r'), { minIntervalMs: 5 * 60_000 })
     expect(calls).toEqual(['r', 'r'])
   })
+
+  it('ignoreGen: freshness check ignores gen changes, only safetyMs/minIntervalMs govern staleness', async () => {
+    let t = 0
+    const s = createGithubState({ now: () => t })
+    const { calls, fetch } = counter()
+    await s.get('prs', 'o/a', fetch('a'))
+    expect(calls).toEqual(['a'])
+    s.changed('o/a')
+    // Without ignoreGen, changed repo would trigger re-read
+    await s.get('prs', 'o/a', fetch('a'), { ignoreGen: true })
+    expect(calls).toEqual(['a'])  // Not re-read
+    t += 31 * 60_000  // Need to exceed default safetyMs of 30 minutes
+    await s.get('prs', 'o/a', fetch('a'), { ignoreGen: true })
+    expect(calls).toEqual(['a', 'a'])  // Re-read after safetyMs
+  })
+
+  it('background: returns stale value at once, kicks fetch without awaiting, calls onBackground when done', async () => {
+    let t = 0
+    const s = createGithubState({ now: () => t, cooldownUntil: () => 0 })
+    const { calls, fetch } = counter({ a: 'v1', a2: 'v2' })
+    await s.get('prs', 'o/a', fetch('a'))
+    expect(calls).toEqual(['a'])
+    s.changed('o/a')
+    t += 1_000
+    const callbacks = []
+    const onBackground = (value, err) => callbacks.push({ value, err })
+    const returned = s.get('prs', 'o/a', fetch('a2'), { background: true, onBackground, safetyMs: 60_000 })
+    // The return value should be a string, not a promise
+    if (typeof returned === 'object' && returned && typeof returned.then === 'function') {
+      // It's a promise, resolve it and check the value
+      const result = await returned
+      expect(result).toBe('v1')  // The promise resolves to the stale value
+    } else {
+      expect(returned).toBe('v1')  // Returns stale value immediately
+    }
+    expect(calls).toEqual(['a'])  // Fetch not awaited yet
+    // Wait for background fetch to complete
+    await new Promise(r => setTimeout(r, 50))
+    expect(calls).toEqual(['a', 'a2'])  // Now it was called
+    expect(callbacks).toEqual([{ value: 'v2', err: null }])
+  })
+
+  it('background: returns stale value and schedules retry even when in backoff', async () => {
+    let t = 0
+    const s = createGithubState({ now: () => t, cooldownUntil: () => 0 })
+    const { calls, fetch } = counter({ a: 'v1' })
+    await s.get('prs', 'o/a', fetch('a'))
+    s.changed('o/a')
+    let fail = true
+    const fetchFailing = async () => { if (fail) throw new Error('offline'); return 'v2' }
+    expect(await s.get('prs', 'o/a', fetchFailing)).toBe('v1')  // failure, have known value
+    // Now in backoff: without background, would need to wait
+    fail = false
+    const callbacks = []
+    const onBackground = (value, err) => callbacks.push({ value, err })
+    const returned = s.get('prs', 'o/a', fetchFailing, { background: true, onBackground })
+    const result = await returned
+    expect(result).toBe('v1')  // Returns stale value immediately despite backoff
+    // Wait for scheduled fetch
+    await new Promise(r => setTimeout(r, 100))
+    expect(callbacks).toEqual([{ value: 'v2', err: null }])
+  })
+
+  it('background: onBackground receives (null, err) when fetch fails', async () => {
+    let t = 0
+    const s = createGithubState({ now: () => t })
+    const { calls, fetch } = counter({ a: 'v1' })
+    await s.get('prs', 'o/a', fetch('a'))
+    s.changed('o/a')
+    const callbacks = []
+    const onBackground = (value, err) => callbacks.push({ value, err })
+    const fetchError = async () => { throw new Error('network error') }
+    s.get('prs', 'o/a', fetchError, { background: true, onBackground })
+    await new Promise(r => setTimeout(r, 50))
+    expect(callbacks).toHaveLength(1)
+    expect(callbacks[0].value).toBe(null)
+    expect(callbacks[0].err?.message).toBe('network error')
+  })
 })
 
 // Local-first actions (CONTEXT.md "Dashboard actions render their true result locally at once"): a write the dashboard

@@ -42,11 +42,44 @@ export function createGithubState({ now = Date.now, safetyMs = SAFETY_MS, cooldo
   // a per-repo entry depends only on its repo; changedAll() bumps every repo too
   const currentGen = (repo) => (repo == null ? allGen : gens.get(repo) || 0)
 
-  async function get(kind, repo, fetch, { fresh = false, safetyMs: own, minIntervalMs = 0 } = {}) {
+  async function startFetch(key, gen, since, fetch, onBackground) {
+    try {
+      let value = await fetch()
+      // Writes made while this read was on its way are newer than its answer: apply them on top.
+      for (const p of patches.get(key) || []) if (p.seq > since) value = p.fn(value)
+      entries.set(key, { value, at: now(), gen, has: true })
+      failures.delete(key)
+      if (onBackground) onBackground(value, null)
+      return value
+    } catch (err) {
+      // GitHub refused or is unreachable: show what we last knew, and wait before asking again.
+      const cur = entries.get(key) || {}
+      const failCount = (cur.failures || 0) + 1
+      const retryAt = now() + Math.min(BACKOFF_MS * 2 ** (failCount - 1), MAX_BACKOFF_MS)
+      entries.set(key, { ...cur, pending: null, failures: failCount, retryAt, error: err })
+      // marvin#422: remember which repos are being answered from an old copy (or not at all), so the screen can say so.
+      const [kind, repo] = key.split('|')
+      if (!failures.has(key)) failures.set(key, { kind, repo, since: now() })
+      failures.get(key).message = String(err?.message || err).split('\n')[0]
+      if (onBackground) onBackground(null, err)
+      if (cur.has) return cur.value
+      throw err
+    } finally {
+      const left = reading.get(key) || []
+      left.splice(left.indexOf(since), 1)
+      if (!left.length) { reading.delete(key); patches.delete(key) }
+      else patches.set(key, (patches.get(key) || []).filter((p) => p.seq > Math.min(...left)))
+    }
+  }
+
+  async function get(kind, repo, fetch, { fresh = false, safetyMs: own, minIntervalMs = 0, ignoreGen = false, background = false, onBackground } = {}) {
     const key = `${kind}|${repo ?? '*'}`
     const e = entries.get(key) || { has: false }
     const ttl = own ?? safetyMs
-    if (!fresh && e.has && e.gen === currentGen(repo) && now() - e.at < ttl) {
+    const gen = currentGen(repo)
+    const genCheck = ignoreGen ? true : (e.gen === gen)
+
+    if (!fresh && e.has && genCheck && now() - e.at < ttl) {
       hits += 1
       return e.value
     }
@@ -55,45 +88,42 @@ export function createGithubState({ now = Date.now, safetyMs = SAFETY_MS, cooldo
       hits += 1
       return e.value
     }
+
+    // Background mode: return stale value at once, kick fetch without awaiting
+    if (background && !fresh && e.has && !genCheck) {
+      hits += 1
+      reads += 1
+      const since = seq
+      if (!reading.has(key)) reading.set(key, [])
+      reading.get(key).push(since)
+      // Fire off the fetch in the background without awaiting, deferred to next tick
+      setImmediate(() => startFetch(key, gen, since, fetch, onBackground).catch(() => {}))
+      return e.value
+    }
+
     if (!fresh && e.pending) return e.pending
     // #323: backing off after a failure, or the gate is cooling down: answer from memory, don't ask GitHub.
     const waitUntil = Math.max(e.retryAt || 0, cooldownUntil())
     if (!fresh && now() < waitUntil) {
       hits += 1
-      if (e.has) return e.value
+      if (e.has) {
+        if (background) {
+          // Even under backoff, background mode returns the stale value and schedules a later retry
+          reads += 1
+          const since = seq
+          if (!reading.has(key)) reading.set(key, [])
+          reading.get(key).push(since)
+          setTimeout(() => startFetch(key, gen, since, fetch, onBackground).catch(() => {}), Math.max(0, waitUntil - now()))
+        }
+        return e.value
+      }
       throw e.error || new Error('GitHub is cooling down after a rate limit; trying again shortly')
     }
-    const gen = currentGen(repo)
     reads += 1
     const since = seq
     if (!reading.has(key)) reading.set(key, [])
     reading.get(key).push(since)
-    const pending = (async () => {
-      try {
-        let value = await fetch()
-        // Writes made while this read was on its way are newer than its answer: apply them on top.
-        for (const p of patches.get(key) || []) if (p.seq > since) value = p.fn(value)
-        entries.set(key, { value, at: now(), gen, has: true })
-        failures.delete(key)
-        return value
-      } catch (err) {
-        // GitHub refused or is unreachable: show what we last knew, and wait before asking again.
-        const cur = entries.get(key) || e // a local write may have changed it since this read left
-        const failCount = (cur.failures || 0) + 1
-        const retryAt = now() + Math.min(BACKOFF_MS * 2 ** (failCount - 1), MAX_BACKOFF_MS)
-        entries.set(key, { ...cur, pending: null, failures: failCount, retryAt, error: err })
-        // marvin#422: remember which repos are being answered from an old copy (or not at all), so the screen can say so.
-        if (!failures.has(key)) failures.set(key, { kind, repo, since: now() })
-        failures.get(key).message = String(err?.message || err).split('\n')[0]
-        if (cur.has) return cur.value
-        throw err
-      } finally {
-        const left = reading.get(key) || []
-        left.splice(left.indexOf(since), 1)
-        if (!left.length) { reading.delete(key); patches.delete(key) }
-        else patches.set(key, (patches.get(key) || []).filter((p) => p.seq > Math.min(...left)))
-      }
-    })()
+    const pending = startFetch(key, gen, since, fetch, background ? onBackground : undefined)
     entries.set(key, { ...e, pending })
     return pending
   }
