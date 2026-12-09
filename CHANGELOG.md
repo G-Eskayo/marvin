@@ -1,5 +1,7 @@
 # Changelog
 
+- Support: the request link loads GitHub inside the app window, with no way back ([#1559](https://github.com/G-Eskayo/marvin/pull/1559))
+
 - test_helper_tab env tests fail inside WezTerm (tab rename counted as a launch) and dump GH_TOKEN on failure ([#1639](https://github.com/G-Eskayo/marvin/pull/1639))
 
 - Research reaches the brief again: match the digest's bullet format, use the merged or Mini digest, and stop calling a quarantined placeholder 'ready' ([#1646](https://github.com/G-Eskayo/marvin/pull/1646))
