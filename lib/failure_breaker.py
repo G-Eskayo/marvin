@@ -56,6 +56,9 @@ def signature(reason: str) -> str:
     m = re.search(r"(vitest|pytest) produced no test summary", low)
     if m:
         return f"measure:{m.group(1)}-no-summary"
+    # Simulator transient: produced no result (owner's finding 5)
+    if re.search(r"simulator.*produced no result", low) or re.search(r"produced no result.*simulator", low):
+        return "simulator-no-result"
     m = re.search(r"final verdict: (\w+)", low)
     if m:
         return f"verdict:{m.group(1)}"

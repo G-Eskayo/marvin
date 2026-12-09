@@ -38,6 +38,8 @@ VITEST = "Unhandled exception: vitest produced no test summary (crashed or never
 @pytest.mark.parametrize("reason,expected", [
     (VITEST, "measure:vitest-no-summary"),
     ("Unhandled exception: pytest produced no test summary (crashed or never ran): OSError", "measure:pytest-no-summary"),
+    ("Simulator produced no result after 10 retries", "simulator-no-result"),
+    ("The iOS simulator produced no result during test execution", "simulator-no-result"),
     ("Did not reach a passing comparison after 3 iterations (max_iterations). Final verdict: unchanged.", "verdict:unchanged"),
     ("Did not reach a passing comparison after 3 iterations (max_iterations). Final verdict: regressed.", "verdict:regressed"),
     ("Unhandled exception: Command '['claude', '-p', 'x', '--model', 'm']' timed out after 300 seconds", "claude-timeout"),

@@ -34,11 +34,12 @@ DEFAULTS = {
     "machine_slots": {"mac-mini-1": 2, "macbook-pro-1": 1},
     # Extra slots that open only while that machine's API credit is ready (#849): the plan's slots come first.
     "credit_slots": {},
-    "guards": {"min_disk_gb": 15, "min_github_budget_pct": 20},
+    "guards": {"min_disk_gb": 15, "min_github_budget_pct": 20, "park_margin_gb": 5},
     # Ticket builds on mac-mini-2012, each in a disposable VM (lib/box_build.py, marvin #951). Off unless the file turns
     # them on; at most BOX_MAX_SLOTS at once (ADR 0069 amendment 2). memory_mb is the VM's; reserve_mb stays free on the
     # box for its own trial and test work; timeout_s bounds the whole VM run.
     "box_builds": {"slots": 0, "memory_mb": 6144, "vcpus": 4, "timeout_s": 5400, "reserve_mb": 3072},
+    "park_candidates": [],  # List of items that can be parked when disk is low
 }
 BOX_MAX_SLOTS = 1
 # (low, high) for each box_builds number; slots is checked against BOX_MAX_SLOTS.
@@ -119,13 +120,19 @@ def validate(raw: dict) -> tuple[dict, list[str]]:
     if guards is not None and not isinstance(guards, dict):
         problems.append("guards must be an object")
     if isinstance(guards, dict):
-        for key, hi in (("min_disk_gb", 10_000), ("min_github_budget_pct", 100)):
+        for key, hi in (("min_disk_gb", 10_000), ("min_github_budget_pct", 100), ("park_margin_gb", 100)):
             if key in guards:
                 v = guards[key]
                 if isinstance(v, (int, float)) and not isinstance(v, bool) and 0 <= v <= hi:
                     out["guards"][key] = v
                 else:
                     problems.append(f"guards.{key} must be a number from 0 to {hi}")
+    park_candidates = raw.get("park_candidates")
+    if park_candidates is not None:
+        if isinstance(park_candidates, list):
+            out["park_candidates"] = park_candidates
+        else:
+            problems.append("park_candidates must be a list")
     return out, problems
 
 
@@ -196,7 +203,7 @@ def _safe(reader, *args):
 
 
 def can_start_another(machine: str, settings: dict, *, slots_in_use, disk_free_gb, github_budget_pct,
-                      breaker_tripped, missing_tools, credit_ready=None) -> tuple[bool, str | None]:
+                      breaker_tripped, missing_tools, credit_ready=None, park: Callable[[str, int], dict] | None = None) -> tuple[bool, str | None]:
     # An unreadable credit state means the plan's slots only: never a block, never extra builds on a guess.
     limit = effective_limit(settings, machine, credit_ready=bool(credit_ready and _safe(credit_ready, machine)))
     used = slots_in_use(machine)
@@ -207,7 +214,20 @@ def can_start_another(machine: str, settings: dict, *, slots_in_use, disk_free_g
     g = settings["guards"]
     disk = _safe(disk_free_gb, machine)
     if disk is not None and disk < g["min_disk_gb"]:
-        return False, f"disk {disk:g} GB free on {machine}, minimum {g['min_disk_gb']:g}"
+        # Try to park items to free up space before refusing
+        if park and disk < g["min_disk_gb"] + g.get("park_margin_gb", 5):
+            park_candidates = settings.get("park_candidates", [])
+            if park_candidates:
+                result = park(park_candidates[0], int(disk))
+                # Recheck disk after parking attempt
+                disk = _safe(disk_free_gb, machine)
+                if disk is None or disk < g["min_disk_gb"]:
+                    return False, f"disk {disk:g} GB free on {machine} after parking, minimum {g['min_disk_gb']:g}"
+            else:
+                # No parking candidates available, refuse
+                return False, f"disk {disk:g} GB free on {machine}, minimum {g['min_disk_gb']:g}"
+        else:
+            return False, f"disk {disk:g} GB free on {machine}, minimum {g['min_disk_gb']:g}"
     pct = _safe(github_budget_pct)
     if pct is not None and pct < g["min_github_budget_pct"]:
         return False, f"GitHub request budget {pct:g}% left, minimum {g['min_github_budget_pct']:g}%"

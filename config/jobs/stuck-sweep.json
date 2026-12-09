@@ -1,0 +1,9 @@
+{
+  "name": "stuck-sweep",
+  "description": "Stuck sweep (lib/stuck_sweep.py): identifies and restarts stuck items daily, escalates decisions to owner",
+  "command": ["~/.agents/venv/bin/python", "~/.agents/lib/stuck_sweep.py", "--run"],
+  "schedule": {"every_s": 86400, "at_load": false},
+  "env": {"HOME": "~", "PATH": "~/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:~/.agents/venv/bin"},
+  "log": "stuck-sweep",
+  "reports_itself": true
+}

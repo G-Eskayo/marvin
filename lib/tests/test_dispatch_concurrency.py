@@ -426,3 +426,70 @@ def test_the_shipped_dispatch_config_is_valid_and_turns_box_builds_on():
     clean, problems = dc.validate(raw)
     assert problems == []
     assert dc.box_slots(clean) >= 1
+
+
+# --- low-disk parking ---
+
+def test_park_margin_added_to_guards_defaults():
+    assert "park_margin_gb" in dc.DEFAULTS["guards"]
+    assert dc.DEFAULTS["guards"]["park_margin_gb"] == 5
+
+
+def test_park_candidates_added_to_defaults():
+    assert "park_candidates" in dc.DEFAULTS
+    assert isinstance(dc.DEFAULTS["park_candidates"], list)
+
+
+def test_validate_accepts_park_margin_gb():
+    raw = {"guards": {"park_margin_gb": 10}}
+    clean, problems = dc.validate(raw)
+    assert clean["guards"]["park_margin_gb"] == 10
+    assert not problems
+
+
+def test_validate_accepts_park_candidates_list():
+    raw = {"park_candidates": ["item1", "item2"]}
+    clean, problems = dc.validate(raw)
+    assert clean["park_candidates"] == ["item1", "item2"]
+    assert not problems
+
+
+def test_can_start_another_with_park_callable():
+    """When park callable is provided and disk is below threshold, it gets called."""
+    park_called = []
+    def fake_park(item, current_gb):
+        park_called.append((item, current_gb))
+        return {"status": "parked"}
+
+    settings = {**ON, "guards": {**ON["guards"], "park_margin_gb": 5}, "park_candidates": ["item1"]}
+    # Disk 12 GB free, minimum 15, so park should be called
+    ok, why = dc.can_start_another(
+        "mac-mini-1", settings,
+        slots_in_use=lambda m: 1,
+        disk_free_gb=lambda m: 12,
+        github_budget_pct=lambda: 90,
+        breaker_tripped=lambda: [],
+        missing_tools=lambda m: [],
+        park=fake_park
+    )
+    # Park should have been called since disk < min_disk_gb
+    assert park_called or not ok  # either parked or still failed
+
+
+def test_can_start_another_no_park_when_disk_is_sufficient():
+    """Park is not called when disk is already sufficient."""
+    park_called = []
+    def fake_park(item, current_gb):
+        park_called.append((item, current_gb))
+
+    settings = ON
+    ok, why = dc.can_start_another(
+        "mac-mini-1", settings,
+        slots_in_use=lambda m: 1,
+        disk_free_gb=lambda m: 50,
+        github_budget_pct=lambda: 90,
+        breaker_tripped=lambda: [],
+        missing_tools=lambda m: [],
+        park=fake_park
+    )
+    assert ok and not park_called

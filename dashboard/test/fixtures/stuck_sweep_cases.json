@@ -1,0 +1,101 @@
+{
+  "description": "Test cases for stuck sweep (parity between next_step.js and stuck_sweep.py)",
+  "cases": [
+    {
+      "name": "owner-decisions not acted on",
+      "ticket": {
+        "repo": "G-Eskayo/marvin",
+        "number": 100,
+        "title": "Some work",
+        "labels": ["owner-decisions"],
+        "createdAt": "2026-12-01T10:00:00Z",
+        "updatedAt": "2026-12-06T10:00:00Z",
+        "column": "ready",
+        "reason": ""
+      },
+      "expectedStuck": true,
+      "expectedReason": "owner-decisions not acted on"
+    },
+    {
+      "name": "in progress past time limit (30 min)",
+      "ticket": {
+        "repo": "G-Eskayo/marvin",
+        "number": 101,
+        "title": "Stuck work",
+        "labels": ["claimed:mac-mini-1"],
+        "createdAt": "2026-12-01T10:00:00Z",
+        "updatedAt": "2026-12-06T10:00:00Z",
+        "column": "progress"
+      },
+      "events": [
+        {
+          "stage": "claimed",
+          "status": "started",
+          "timestamp": "2026-12-06T10:00:00Z"
+        }
+      ],
+      "nowIso": "2026-12-06T10:31:00Z",
+      "expectedStuck": true,
+      "expectedReason": "in progress: no movement"
+    },
+    {
+      "name": "pipeline failed",
+      "ticket": {
+        "repo": "G-Eskayo/marvin",
+        "number": 102,
+        "title": "Failed work",
+        "labels": [],
+        "createdAt": "2026-12-01T10:00:00Z",
+        "updatedAt": "2026-12-05T14:00:00Z",
+        "column": "blocked",
+        "reason": "Pipeline failed: test suite returned non-zero"
+      },
+      "expectedStuck": true,
+      "expectedReason": "Pipeline failed"
+    },
+    {
+      "name": "no activity for X",
+      "ticket": {
+        "repo": "G-Eskayo/marvin",
+        "number": 103,
+        "title": "Stale work",
+        "labels": [],
+        "createdAt": "2026-12-01T10:00:00Z",
+        "updatedAt": "2026-12-04T10:00:00Z",
+        "column": "blocked",
+        "reason": "no activity for 48 hours"
+      },
+      "expectedStuck": true,
+      "expectedReason": "no activity for"
+    },
+    {
+      "name": "PR needs a rebuild",
+      "pr": {
+        "repo": "G-Eskayo/marvin",
+        "number": 200,
+        "title": "Some PR",
+        "createdAt": "2026-12-01T10:00:00Z",
+        "conflicts": true,
+        "mergeQueue": {
+          "reason": "PR needs a rebuild per the queue"
+        }
+      },
+      "expectedStuck": true,
+      "expectedReason": "needs a rebuild"
+    },
+    {
+      "name": "regular ready-for-agent not stuck",
+      "ticket": {
+        "repo": "G-Eskayo/marvin",
+        "number": 104,
+        "title": "Normal work",
+        "labels": ["ready-for-agent"],
+        "createdAt": "2026-12-01T10:00:00Z",
+        "updatedAt": "2026-12-06T10:00:00Z",
+        "column": "ready",
+        "reason": ""
+      },
+      "expectedStuck": false
+    }
+  ]
+}
