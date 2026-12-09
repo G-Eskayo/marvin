@@ -27,3 +27,17 @@ export function windowOpenHandler(open) {
     return { action: 'deny' }
   }
 }
+
+// will-navigate and will-redirect: frame navigation to external URLs is blocked; only browser opens them.
+// Denies all navigation by default; only allows safe external URLs to open in the browser.
+export function navigationGuard(open) {
+  return (event, url) => {
+    event.preventDefault()
+    const safe = safeExternalUrl(url)
+    if (safe) {
+      try {
+        Promise.resolve(open(safe)).catch(() => {})
+      } catch {}
+    }
+  }
+}

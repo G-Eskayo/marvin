@@ -201,33 +201,35 @@ def _default_remove_worktree(wt: dict) -> bool:
     return _git(Path(wt["clone"]), "worktree", "remove", str(wt["path"])).returncode == 0
 
 
-def _push_guard_allows(path: Path, head: str, ref: str) -> bool:
+def _push_guard_allows(path: Path, head: str, ref: str) -> tuple[bool, str]:
     """ADR 0071 guard on exactly what the backup push would publish, run directly so a repo without the hook
-    (clarity-captions) is still checked, always with MARVIN's shared patterns. Missing guard = refuse."""
+    (clarity-captions) is still checked, always with MARVIN's shared patterns. Returns (allowed, reason)."""
     if not PUSH_GUARD.exists():
-        return False
+        return False, "script is missing"
     env = {**os.environ, "PUSH_GUARD_SHARED": str(PUSH_GUARD_SHARED)}
     r = subprocess.run([str(PUSH_GUARD), "origin"], cwd=path, capture_output=True, text=True, env=env,
                        input=f"HEAD {head} refs/heads/{ref} {'0' * 40}\n")
-    return r.returncode == 0
+    if r.returncode == 0:
+        return True, ""
+    return False, r.stderr.strip() or "matches a push-guard pattern"
 
 
 def backup_worktree(wt: dict, today: str | None = None,
-                    guard: Callable[[Path, str, str], bool] | None = None) -> str | None:
+                    guard: Callable[[Path, str, str], tuple[bool, str]] | None = None) -> tuple[str | None, str]:
     """Commit every leftover edit (ignored build output stays out) and push the worktree's HEAD to
-    `backup/<branch>-<today>` on origin. Returns the ref only when origin's copy matches HEAD; None on any failure,
-    so the caller keeps the folder. The push guard runs first (it is the check that matters here); git hooks
+    `backup/<branch>-<today>` on origin. Returns (ref, reason): ref only when origin's copy matches HEAD, with an empty reason;
+    otherwise (None, reason_why_it_failed). The push guard runs first (it is the check that matters here); git hooks
     are then skipped (--no-verify), since the guard already ran and the commit hooks are for shipping, not saving."""
     path = Path(wt["path"])
     today = today or datetime.now(timezone.utc).strftime("%Y%m%d")
     ref = f"backup/{wt['branch']}-{today}"
     if _git(path, "add", "-A").returncode != 0:
-        return None
+        return None, "git add failed, couldn't be backed up"
     staged = _git(path, "diff", "--cached", "--name-only", "-z").stdout.split("\0")
     sizes = [(path / f).stat().st_size for f in staged if f and (path / f).is_file()]
     if sizes and (max(sizes) > BACKUP_MAX_FILE_BYTES or sum(sizes) > BACKUP_MAX_TOTAL_BYTES):
         _git(path, "reset", "-q")  # leave the edits exactly as they were
-        return None
+        return None, "leftover edits too large to back up, couldn't be backed up"
     if _git(path, "diff", "--cached", "--quiet").returncode != 0:
         msg = f"WIP backup by the cleanup sweep (#629): leftover edits from {path.name}"
         # core.hooksPath=/dev/null: --no-verify skips pre-commit only; a post-commit hook (marvin's graphify and
@@ -235,14 +237,19 @@ def backup_worktree(wt: dict, today: str | None = None,
         commit = _git(path, "-c", "user.name=MARVIN cleanup sweep", "-c", "user.email=marvin@localhost",
                       "-c", "core.hooksPath=/dev/null", "commit", "-q", "--no-verify", "-m", msg)
         if commit.returncode != 0:
-            return None
+            return None, "git commit failed, couldn't be backed up"
     head = _git(path, "rev-parse", "HEAD").stdout.strip()
-    if not (guard or _push_guard_allows)(path, head, ref):
-        return None  # personal data, a secret or a transcript: the commit stays local, nothing is published
-    if _git(path, "push", "-q", "--no-verify", "origin", f"HEAD:refs/heads/{ref}").returncode != 0:
-        return None
+    allowed, guard_reason = (guard or _push_guard_allows)(path, head, ref)
+    if not allowed:
+        return None, f"push guard: {guard_reason}"
+    push_result = _git(path, "push", "-q", "--no-verify", "origin", f"HEAD:refs/heads/{ref}")
+    if push_result.returncode != 0:
+        push_stderr = push_result.stderr.strip() or "(no details)"
+        return None, f"git push failed, couldn't be backed up: {push_stderr[-200:]}"
     remote = _git(path, "ls-remote", "origin", f"refs/heads/{ref}").stdout.split()
-    return ref if head and remote and remote[0] == head else None
+    if not (head and remote and remote[0] == head):
+        return None, "remote ref doesn't match HEAD after push, couldn't be backed up"
+    return ref, ""
 
 
 def trim_aerial_videos(folder: Path | None = None) -> int:
@@ -262,7 +269,8 @@ def trim_aerial_videos(folder: Path | None = None) -> int:
 
 def pytest_temp_roots() -> list[Path]:
     """The temp folders pytest-of-<user> can live in on this Mac: $TMPDIR (what pytest uses), macOS's per-user temp
-    folder (launchd jobs may run with a different $TMPDIR), and /tmp. TMP_ROOTS overrides (tests)."""
+    folder (launchd jobs may run with a different $TMPDIR), /tmp, and the cold drive's build-cache when connected.
+    TMP_ROOTS overrides (tests)."""
     if TMP_ROOTS is not None:
         return list(TMP_ROOTS)
     import tempfile
@@ -274,6 +282,18 @@ def pytest_temp_roots() -> list[Path]:
     except (ValueError, OSError, AttributeError):
         pass
     cands.append(Path("/tmp"))
+
+    # Add build-cache temp roots from the cold drive if connected
+    try:
+        import cold_store
+        drive_root = cold_store.drive_root()
+        if drive_root:
+            build_cache_root = Path(drive_root) / "build-cache"
+            if build_cache_root.exists() and build_cache_root.is_dir():
+                cands.append(build_cache_root)
+    except Exception:
+        pass  # Cold drive not available or error accessing it
+
     out: list[Path] = []
     for c in cands:
         try:
@@ -288,19 +308,30 @@ def pytest_temp_roots() -> list[Path]:
 @contextlib.contextmanager
 def disposable_basetemp():
     """A context manager that yields pytest CLI args [\"--basetemp\", path] for a fresh, non-colliding basetemp,
-    and unconditionally removes the path on exit. The path is created under the real pytest-of-<user> owner dir,
-    creating that dir if needed."""
+    and unconditionally removes the path on exit. The path is created via build_cache_root.temp_root() when available,
+    or falls back to the real pytest-of-<user> owner dir otherwise."""
+    import build_cache_root
     owner_dir = None
     path = None
     try:
-        roots = pytest_temp_roots()
-        if not roots:
-            raise OSError("No temp root available")
-        owner_dir = roots[0] / f"pytest-of-{os.getenv('USER', 'user')}"
-        owner_dir.mkdir(parents=True, exist_ok=True)
-        hex_suffix = uuid.uuid4().hex[:8]
-        path = owner_dir / f"marvin-pytest-{hex_suffix}"
-        path.mkdir(parents=True, exist_ok=True)
+        # Try to use the build_cache_root temp root (which falls back to SSD if cold drive is unavailable)
+        try:
+            path = build_cache_root.temp_root("pytest_basetemp", drive=None, catalog=None)
+            # The path is already created and cached, but add a unique suffix for this session
+            hex_suffix = uuid.uuid4().hex[:8]
+            session_path = path / f"marvin-pytest-{hex_suffix}"
+            session_path.mkdir(parents=True, exist_ok=True)
+            path = session_path
+        except Exception:
+            # Fallback: use the standard pytest temp root if build_cache_root fails
+            roots = pytest_temp_roots()
+            if not roots:
+                raise OSError("No temp root available")
+            owner_dir = roots[0] / f"pytest-of-{os.getenv('USER', 'user')}"
+            owner_dir.mkdir(parents=True, exist_ok=True)
+            hex_suffix = uuid.uuid4().hex[:8]
+            path = owner_dir / f"marvin-pytest-{hex_suffix}"
+            path.mkdir(parents=True, exist_ok=True)
         yield ["--basetemp", str(path)]
     finally:
         if path and path.exists():
@@ -502,6 +533,71 @@ def decide_worktree(wt: dict, pr_state: str | None, claimed: bool) -> tuple[str,
     return "remove", "empty attempt (no PR, no commits, no changes)"
 
 
+LOW_DISK_EMPTY_MIN_AGE_HOURS = 0.5  # below the floor, an empty attempt this old with no live run is disposable (#1520)
+_PIPELINE_NAME_RE = re.compile(r"^pipeline-g-eskayo-(?P<repo>.+)-(?P<n>\d+)$")
+
+
+def _running_ticket_lines() -> str:
+    """Command lines of live ticket runs on this Mac (run_ticket, box builds), for a cheap is-it-running check that
+    needs no GitHub call: the claim lives on GitHub, and during a cooldown that read is the one refused (#1520)."""
+    out = subprocess.run(["ps", "-Ao", "args"], capture_output=True, text=True).stdout
+    return "\n".join(l for l in out.splitlines() if "run_ticket" in l or "box_build" in l)
+
+
+def _ticket_run_alive(repo_slug: str, number: str, lines: str) -> bool:
+    for line in lines.splitlines():
+        if re.search(rf"run_ticket\.py\b.*(?<![\w#/-]){number}(?!\w)", line):
+            return True
+        if re.search(rf"/{re.escape(repo_slug)}#{number}(?!\d)", line, re.I):
+            return True
+    return False
+
+
+def _du_kb(path: Path) -> int:
+    r = subprocess.run(["du", "-sk", str(path)], capture_output=True, text=True)
+    try:
+        return int(r.stdout.split()[0])
+    except (IndexError, ValueError):
+        return 0
+
+
+def remove_empty_attempts(list_worktrees: Callable[[], list[dict]] | None = None,
+                          remove: Callable[[dict], bool] | None = None,
+                          size_kb: Callable[[Path], int] | None = None,
+                          running: Callable[[], str] | None = None,
+                          pipeline_root: Path | None = None,
+                          min_age_hours: float = LOW_DISK_EMPTY_MIN_AGE_HOURS) -> dict:
+    """Low-disk first aid (marvin#1520): pipeline worktrees of failed attempts that hold nothing, removed without
+    waiting out the daily sweep's 24 h hold. Only under the pipeline's root (never a helper's worktree), only with
+    zero commits ahead of origin/main, nothing uncommitted or untracked, no process inside, no live run of that
+    ticket on this Mac, and older than `min_age_hours`. Lossless removal (git refuses anything untracked); the branch
+    stays. No GitHub call, so a cooldown can't stop it. Called by disk_triggers.reclaim, which runs only below the
+    dispatch floor. Returns {"changed", "freed_bytes", "removed", "detail"}."""
+    list_worktrees = list_worktrees or _default_list_worktrees
+    remove = remove or _default_remove_worktree
+    size_kb = size_kb or _du_kb
+    root = Path(pipeline_root or WORKTREES_ROOT).resolve()
+    lines = (running or _running_ticket_lines)()
+    removed, refused, freed = [], [], 0
+    for wt in list_worktrees():
+        path = Path(wt.get("path", ""))
+        if wt.get("broken") or wt.get("repo") is None or path.resolve().parent != root:
+            continue
+        m = _PIPELINE_NAME_RE.match(path.name)
+        if not m or wt.get("ahead") != 0 or wt.get("dirty") or wt.get("in_use"):
+            continue
+        if wt.get("age_hours", 0) < min_age_hours or _ticket_run_alive(m.group("repo"), m.group("n"), lines):
+            continue
+        kb = size_kb(path)
+        if remove(wt):
+            removed.append(path.name)
+            freed += kb * 1024
+        else:
+            refused.append(path.name)
+    detail = f"removed {len(removed)} empty attempt(s)" + (f", git refused {len(refused)}" if refused else "")
+    return {"changed": bool(removed), "freed_bytes": freed, "removed": removed, "refused": refused, "detail": detail}
+
+
 def sweep_worktrees(
     list_worktrees: Callable[[], list[dict]] | None = None,
     pr_state: Callable[[str, str], str | None] | None = None,
@@ -534,9 +630,9 @@ def sweep_worktrees(
         if action == "backup" and not can_push:
             review.append({**wt, "reason": f"{reason}; not backed up: this is a pull-only node (ADR 0069), kept"})
         elif action == "backup":
-            ref = backup(wt)
+            ref, backup_reason = backup(wt)
             if not ref:
-                review.append({**wt, "reason": f"{reason}; backup failed, kept"})
+                review.append({**wt, "reason": f"{reason}; backup {backup_reason}, kept"})
             elif remove_worktree(wt):
                 removed.append({**wt, "reason": f"{reason}, backed up to {ref}"})
             else:
@@ -555,6 +651,7 @@ def sweep_worktrees(
 COLD_DAYS = 3  # owner decision 2026-11-30: an item untouched this long is cold; done work moves at once
 MIN_MOVE_BYTES = 50 * 10**6  # less than this isn't worth a drive spin-up and a catalog record
 DISPATCH_TASKS = Path.home() / ".claude" / "dispatch" / "tasks"
+MOVER_STATUS_PATH = Path.home() / ".claude" / "logs" / "mover-status.json"
 
 
 def _default_running() -> set[tuple[str, int]]:
@@ -693,9 +790,11 @@ def move_worktrees_to_cold(
             out["would_move"].append({"name": path.name, "path": str(path), "bytes": size, "reason": reason,
                                       "mode": mode})
             continue
-        if finished and (wt.get("dirty") or _unpushed(path)) and backup(wt) is None:
-            keep(wt, f"{reason}, but its leftover edits couldn't be backed up to GitHub, so it stays")
-            continue
+        if finished and (wt.get("dirty") or _unpushed(path)):
+            ref, backup_reason = backup(wt)
+            if ref is None:
+                keep(wt, f"{reason}, but its leftover edits couldn't be backed up to GitHub ({backup_reason}), so it stays")
+                continue
         rec = None
         if rels:
             try:
@@ -705,7 +804,7 @@ def move_worktrees_to_cold(
                                  marker=(mode == "parked"))
             except cold_store.ColdError as err:
                 keep(wt, str(err))
-                if err.code in (cold_store.UNREACHABLE, cold_store.NO_SPACE):
+                if err.code in (cold_store.UNREACHABLE, cold_store.NO_SPACE, cold_store.BUSY):
                     out["stopped"] = str(err)
                     break
                 continue
@@ -744,6 +843,42 @@ def _log_cold_moves(out: dict, path: Path) -> None:
     existing = path.read_text() if path.exists() else "# MR pipeline cleanup sweep\n\n"
     path.write_text(existing + f"\n## {datetime.now(timezone.utc).isoformat()} cold drive mover\n\n" +
                     "\n".join(lines) + "\n")
+
+
+def _write_mover_status(out: dict) -> None:
+    """Atomic temp+rename write of the mover status (moved count, freed bytes, stopped, refused backups)."""
+    refused = [
+        {"name": k["name"], "reason": k["reason"]}
+        for k in out.get("kept", [])
+        if "couldn't be backed up" in k.get("reason", "")
+    ]
+    status = {
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+        "moved": len(out.get("moved", [])),
+        "freed_bytes": out.get("freed_bytes", 0),
+        "stopped": out.get("stopped"),
+        "refused_backups": refused,
+    }
+    MOVER_STATUS_PATH.parent.mkdir(parents=True, exist_ok=True)
+    tmp = MOVER_STATUS_PATH.with_suffix(".tmp")
+    tmp.write_text(json.dumps(status, indent=1))
+    os.replace(tmp, MOVER_STATUS_PATH)
+
+
+def run_finished_mover(protected: frozenset = frozenset()) -> dict:
+    """Move finished worktrees to the cold drive: calls cold_store.default_drive(), turns ColdError into a printed
+    skip (stdout, not stderr, so it never trips cron_health's failure-pattern scan). Otherwise calls
+    move_worktrees_to_cold(drive, policy="finished", protected=protected), writes the mover-status file (moved count,
+    freed bytes, stopped, and refused backups), and returns the result."""
+    import cold_store
+    try:
+        drive = cold_store.default_drive()
+    except cold_store.ColdError as err:
+        print(f"[cold mover] skipped (drive unreachable or mounted elsewhere): {err}")
+        return {"moved": [], "would_move": [], "kept": [], "freed_bytes": 0, "stopped": str(err)}
+    result = move_worktrees_to_cold(drive, policy="finished", protected=protected)
+    _write_mover_status(result)
+    return result
 
 
 SIM_TICKET_RE = re.compile(r"[-_ #](\d+)$")  # "Seal-118", "clarity_140", "build #7"
@@ -1055,6 +1190,12 @@ def run_daily_sweep(
         tm = {"ok": False, "before": 0, "detail": f"failed ({type(exc).__name__})"}
     if tm["before"] or not tm["ok"]:  # a routine skip (no drive backup, none to thin) is not news every night
         notes.append(f"Time Machine local snapshots: {tm['detail']}")
+
+    if not pull_only:
+        try:
+            run_finished_mover()
+        except Exception as exc:  # noqa: BLE001 -- a mover failure must not break the daily sweep
+            notes.append(f"Cold drive mover failed: {type(exc).__name__}: {str(exc)[:200]}")
 
     _write_log(stale, worktrees, simulators, compressed, aerials_freed, pytest_temps, notes)
     return {"stale_claims_released": len(stale), "worktrees_removed": len(worktrees["removed"]),

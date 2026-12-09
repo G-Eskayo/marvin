@@ -108,6 +108,26 @@ def test_it_passes_calls_through_and_logs_them(tmp_path):
     assert log[-1]["cmd"] == "issue list" and log[-1]["rc"] == 0 and log[-1]["priority"] == "interactive"
 
 
+def test_a_304_is_logged_as_a_free_answer_not_a_failure(tmp_path):
+    # marvin#1501: the real gh exits 1 on a 304 and says "gh: HTTP 304". The log must show it as a 304 (GitHub doesn't
+    # count it), so the before/after measurement can count the free reads, and it is no strike against the gate.
+    (tmp_path / ".claude" / "logs").mkdir(parents=True)
+    (tmp_path / ".claude" / "logs" / "gh-gate.json").write_text(json.dumps({"strikes": 2}))
+    real = _fake_gh(tmp_path, stderr="gh: HTTP 304", rc=1, stdout="HTTP/2.0 304 Not Modified")
+    p = _run(tmp_path, real, "api", "--include", "repos/o/a/issues")
+    assert p.returncode == 1 and "304" in p.stdout
+    log = [json.loads(l) for l in (tmp_path / ".claude" / "logs" / "gh-calls.jsonl").read_text().splitlines()]
+    assert log[-1]["status"] == 304 and "refused" not in log[-1]
+    assert json.loads((tmp_path / ".claude" / "logs" / "gh-gate.json").read_text()).get("strikes", 0) == 0
+
+
+def test_an_ordinary_failure_is_not_logged_as_a_304(tmp_path):
+    real = _fake_gh(tmp_path, stderr="gh: HTTP 502", rc=1, stdout="HTTP/2.0 502 Bad Gateway")
+    _run(tmp_path, real, "api", "repos/o/a/issues")
+    log = [json.loads(l) for l in (tmp_path / ".claude" / "logs" / "gh-calls.jsonl").read_text().splitlines()]
+    assert "status" not in log[-1]
+
+
 def test_a_refusal_starts_a_cooldown_that_the_next_background_call_respects(tmp_path):
     real = _fake_gh(tmp_path, stderr="You have exceeded a secondary rate limit", rc=1)
     first = _run(tmp_path, real, "api", "x")

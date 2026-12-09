@@ -218,6 +218,20 @@ describe('a PR names its ticket as Closes or Part of, in any repo (marvin#1004)'
     expect(t[2].prs).toEqual([7])
   })
 
+  it('openTickets names a repo whose board read failed, so Workshop keeps its last good tickets (marvin#1466)', async () => {
+    const s = make({
+      getRepos: () => ['G-Eskayo/marvin', 'G-Eskayo/nourished'],
+      getBoardData: async (repo) => {
+        if (repo === 'G-Eskayo/nourished') throw new Error('gh-gate: API rate limit: interactive call deferred, cooldown until 10:15')
+        return { issues: [issue(1)], prs: [] }
+      }
+    })
+    const got = await s.openTickets()
+    expect(got.tickets.map((t) => t.number)).toEqual([1])
+    expect(got.failed).toEqual([{ repo: 'G-Eskayo/nourished', message: expect.stringMatching(/cooldown/) }])
+    expect((await make().openTickets()).failed).toEqual([])
+  })
+
   it('openTickets carries each ticket\'s open questions and open blockers, so Your move holds only real asks (Gil, 2026-12-02)', async () => {
     const asks = '## Decisions\n\n<!-- marvin:decisions -->\n### a: First?\n- [ ] yes\n- [ ] no\n\n### b: Second?\n- [x] yes\n- [ ] no\n'
     const s = make({ getBoardData: async () => ({ issues: [

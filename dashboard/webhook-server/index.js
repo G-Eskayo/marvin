@@ -471,6 +471,10 @@ function queuedPendingHeads() {
     const view = mergeQueue.view(repo)
     if (!view) continue
     for (const pr of view.prs || []) if (view.entries[pr.url]?.queued) heads.push(...pendingCheckHeads(repo, [pr]))
+    // Also watch main's own CI status so a change in main's CI pings mergeQueue.kick() promptly
+    if (repo === engineRepo() && view.main?.headSha) {
+      heads.push({ repo, sha: view.main.headSha, checkRuns: '', statuses: '' })
+    }
   }
   return heads
 }
@@ -487,9 +491,9 @@ server.listen(PORT, () => {
     if (repo) queueStore.resume(repo, url)
     forwardRefreshPing(DASHBOARD_REFRESH_URL, (u) => postJson(u, { topics: ['merge'], source: 'merge', merge: { url, event } }))
   }
-  // marvin#866: ...and that merge's temporary clone (~660 MB) died with it, its finally never ran. Clear any older than
-  // 2 h; a merge that has started since this process did is kept (merge.js sweepGateClones).
-  sweepGateClones().catch((e) => console.warn(`[merge] startup sweep of gate copies failed: ${e?.message || e}`))
+  // marvin#866: ...and that merge's temporary clone (~660 MB) died with it, its finally never ran. Clear every clone no
+  // live process owns (merge.js sweepGateClones).
+  sweepGateClones({ label: 'startup sweep' }).catch((e) => console.warn(`[merge] startup sweep of gate copies failed: ${e?.message || e}`))
 
   // marvin#762: this Mac can merge again. Saved approvals (on this Mac's dashboard, and on the other Mac's, which
   // could not reach this one) are retried on this, not on a timer.
