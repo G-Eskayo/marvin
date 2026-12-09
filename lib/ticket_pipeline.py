@@ -46,6 +46,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import instance  # noqa: E402
 import gh_env  # noqa: E402  (mark_background under __main__, marvin#1463)
 from task_dispatch import select_machine, dispatch  # noqa: E402
 import failure_breaker  # noqa: E402
@@ -134,10 +135,11 @@ def _rate_deferred(proc) -> bool:
     return proc.returncode == GH_DEFERRED_RC or "rate limit" in (proc.stderr or "").lower()
 
 
-def _open_issues(repo: str = REPO) -> list[dict] | None:
+def _open_issues(repo: str | None = None) -> list[dict] | None:
     """Every open ticket in `repo` (None when GitHub can't be read, with the reason in _UNREADABLE). The list is read
     with ETags (gh_etag_cache, marvin#1501): an unchanged page is a free 304. Any failure raises out of it, so a gate
     deferral waits and retries here and anything else is recorded as unreadable, never as an empty queue."""
+    repo = repo or instance.tickets_repo()
     import gh_etag_cache
     waited = 0
     for attempt in range(LIST_RETRIES + 1):
@@ -589,7 +591,8 @@ def _requeue_conflicted_prs(repo: str) -> list[int]:
 def _attempts(repo: str, number: int) -> int:
     """How many attempts at this ticket got as far as raising a PR. A claim that died earlier (a failed
     fetch, a missing tool) is not an attempt: those are the failure breaker's business, not this budget's."""
-    stages = ts.read_stages(number, None if repo == REPO else repo)
+    tickets_repo = instance.tickets_repo()
+    stages = ts.read_stages(number, None if repo == tickets_repo else repo)
     return sum(1 for e in stages if e.get("stage") == "done" and e.get("status") == "passed"
                and str(e.get("detail", "")).startswith("PR raised"))
 
@@ -597,7 +600,8 @@ def _attempts(repo: str, number: int) -> int:
 def _evidence_facts(repo: str):
     """Git/PR facts for the pre-dispatch guard (ticket_evidence), or None if unreadable."""
     try:
-        if repo == REPO:
+        tickets_repo = instance.tickets_repo()
+        if repo == tickets_repo:
             clone = str(Path.home() / ".agents")
         else:
             prof = pp.load_profile(repo)
@@ -673,7 +677,7 @@ def _run_ticket_agents(step, summary) -> None:
     try:
         cfg = ticket_agents.load_config()
         snap = ticket_agents.collect(ticket_agents.board_repos())
-        executable = {REPO, *pp.runnable_repos()}
+        executable = {instance.tickets_repo(), *pp.runnable_repos()}
         live = _live_runs()
         res = ticket_agents.run(snap, ticket_agents._gh, cfg, datetime.now(timezone.utc),
                                 in_flight=lambda repo: ticket_agents.in_flight_numbers(repo, snap),
@@ -750,19 +754,21 @@ def _active_project_repos() -> list[str]:
 
 
 def _discover_boards() -> list[str]:
-    return board_registry.discover(REPO.split("/")[0], extra_repos=_active_project_repos())
+    return board_registry.discover(instance.tickets_repo().split("/")[0], extra_repos=_active_project_repos())
 
 
-def _ensure_board(repo: str = REPO) -> None:
+def _ensure_board(repo: str | None = None) -> None:
     # MARVIN starting work on a project creates its dashboard board. Best
     # effort: a registry problem must never block or undo a claim.
+    repo = repo or instance.tickets_repo()
     try:
         board_registry.ensure_board(repo)
     except Exception as e:  # noqa: BLE001
         print(f"{LOG_PREFIX} board registry: {e}", file=sys.stderr)
 
 
-def _claim(issue_number: int, label: str, title: str = "", repo: str = REPO, run_id: str | None = None) -> bool:
+def _claim(issue_number: int, label: str, title: str = "", repo: str | None = None, run_id: str | None = None) -> bool:
+    repo = repo or instance.tickets_repo()
     cmd = ["gh", "issue", "edit", str(issue_number), "--repo", repo, "--add-label", f"claimed:{label}"]
     proc = subprocess.run(cmd, capture_output=True, text=True, timeout=15)
     if proc.returncode != 0 and "not found" in (proc.stderr or "").lower():
@@ -780,8 +786,9 @@ def _claim(issue_number: int, label: str, title: str = "", repo: str = REPO, run
     # title threaded through from main()'s own GitHub fetch -- the one
     # place in this flow that already has it, so the Activity tab never
     # has to show a bare number (feedback, 2026-10-01).
+    tickets_repo = instance.tickets_repo()
     ts.record_stage(issue_number, "claimed", "started", f"claimed:{label}", title=title or None, run_id=run_id,
-                    **({"repo": repo} if repo != REPO else {}))
+                    **({"repo": repo} if repo != tickets_repo else {}))
     _ensure_board(repo)
     return True
 
@@ -810,9 +817,11 @@ def _claim_is_ours_alone(issue_number: int, label: str, repo: str) -> bool:
     return False
 
 
-def _release(issue_number: int, label: str, repo: str = REPO, run_id: str | None = None) -> None:
+def _release(issue_number: int, label: str, repo: str | None = None, run_id: str | None = None) -> None:
+    repo = repo or instance.tickets_repo()
     if run_id is not None:
-        owner = ts.claim_owner(issue_number, None if repo == REPO else repo)
+        tickets_repo = instance.tickets_repo()
+        owner = ts.claim_owner(issue_number, None if repo == tickets_repo else repo)
         if owner is not None and owner != run_id:
             print(f"{LOG_PREFIX} skipping release of #{issue_number}: claim owned by {owner[:8]}, this run is {run_id[:8]}", file=sys.stderr)
             return
@@ -822,14 +831,16 @@ def _release(issue_number: int, label: str, repo: str = REPO, run_id: str | None
     )
 
 
-def _build_wrapper_command(issue_number: int, repo: str = REPO, run_id: str = "") -> str:
+def _build_wrapper_command(issue_number: int, repo: str | None = None, run_id: str = "") -> str:
     """run_ticket.py handles worktree creation (from origin/main, not
     whatever ~/.agents happens to be checked out to) internally via
     execute_ticket -- no git checkout/branch dance needed here, unlike
     the pre-#95 raw-prompt dispatch this replaced. Another project's ticket is named
     `owner/repo#n` and gets its own log file. run_id is threaded through
     the environment so run_ticket.py can check it on release."""
-    if repo == REPO:
+    repo = repo or instance.tickets_repo()
+    tickets_repo = instance.tickets_repo()
+    if repo == tickets_repo:
         return (
             f"MARVIN_RUN_ID={run_id} {VENV_PYTHON} {RUN_TICKET_SCRIPT} {issue_number} "
             f"> ~/dispatch_issue{issue_number}.log 2>&1"
@@ -1078,6 +1089,7 @@ def _select_for_profile(profile: dict, settings: dict | None = None, taken: dict
 
 
 def main() -> None:
+    instance.require_configured()
     dry_run = "--dry-run" in sys.argv
     if dry_run:  # a preview records nothing
         _scan(lambda *a, **k: None, dry_run=True)

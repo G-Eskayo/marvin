@@ -39,9 +39,8 @@ from pathlib import Path
 from typing import Callable
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import instance  # noqa: E402
 import ticket_claim  # noqa: E402
-
-REPO = ticket_claim.REPO
 
 # Reference config for a future launchd install step -- not enforced by this
 # module, since real cron scheduling can't be proven from a unit test.
@@ -53,7 +52,7 @@ MACHINE_CRON_OFFSETS = {
 
 def _default_list_claim_labels(issue_number: int) -> list[str]:
     result = subprocess.run(
-        ["gh", "issue", "view", str(issue_number), "--repo", REPO, "--json", "labels"],
+        ["gh", "issue", "view", str(issue_number), "--repo", instance.tickets_repo(), "--json", "labels"],
         capture_output=True, text=True, check=True,
     )
     labels = json.loads(result.stdout)["labels"]

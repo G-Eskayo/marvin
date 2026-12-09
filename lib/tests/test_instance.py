@@ -17,24 +17,17 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "lib"))
+sys.path.insert(0, str(ROOT / "lib" / "tests"))
 
 import instance  # noqa: E402
-
-
-def _engine(tmp_path: Path, origin: str | None) -> Path:
-    e = tmp_path / f"engine{len(list(tmp_path.glob('engine*')))}"
-    e.mkdir()
-    subprocess.run(["git", "init", "-q", str(e)], check=True)
-    if origin:
-        subprocess.run(["git", "-C", str(e), "remote", "add", "origin", origin], check=True)
-    return e
+import instance_support  # noqa: E402
 
 
 @pytest.fixture
 def at(tmp_path, monkeypatch):
     """Point instance.py at a temp engine checkout and a temp instance dir; returns a setter for both."""
     def _at(origin: str | None = None, config: dict | str | None = None) -> Path:
-        e = _engine(tmp_path, origin)
+        e = instance_support.engine(tmp_path, origin)
         d = tmp_path / "inst"
         d.mkdir(exist_ok=True)
         if config is not None:
@@ -206,3 +199,77 @@ def test_the_ratchet_catches_a_quoted_owner_but_not_a_comment(tmp_path):
     assert COMMENT.match("    # see G-Eskayo/marvin#21")
     assert COMMENT.match("  // G-Eskayo/marvin")
     assert not IDENTITY.search('msg = "Gilbert and Gilda"')
+
+
+# ── is_configured() / require_configured() (ADR 0071 step 1) ────────────────────────────────────────
+
+def test_is_configured_true_when_only_origin_resolves(at):
+    """Gil's real-world case: no instance.json keys at all."""
+    at(origin="https://github.com/pat-example/marvin.git")
+    assert instance.is_configured() is True
+
+
+def test_is_configured_true_with_config_keys_no_origin(at):
+    """instance.json sets engine_repo/owner/tickets_repo without an origin."""
+    at(origin=None, config={"engine_repo": "pat-example/marvin"})
+    assert instance.is_configured() is True
+
+
+def test_is_configured_false_with_no_origin_and_empty_config(at):
+    """The 2026-10-25 audit scenario: no origin and no instance.json."""
+    at(origin=None, config={})
+    assert instance.is_configured() is False
+
+
+def test_is_configured_false_with_upstream_as_fallback(at):
+    """When all sources fail, is_configured() returns False (falls back to UPSTREAM)."""
+    at(origin=None, config={})
+    assert instance.engine_repo() == instance.UPSTREAM
+    assert instance.is_configured() is False
+
+
+def test_require_configured_raises_notconfigurederror_when_unconfigured(at):
+    """require_configured() raises NotConfiguredError in the unconfigured case."""
+    at(origin=None, config={})
+    with pytest.raises(instance.NotConfiguredError):
+        instance.require_configured()
+
+
+def test_require_configured_silent_when_configured(at):
+    """require_configured() is a no-op when configured."""
+    at(origin="https://github.com/pat-example/marvin.git")
+    instance.require_configured()  # Should not raise
+
+
+def test_notconfigurederror_message_is_generic(at):
+    """The error message never mentions a real owner string (generic text only)."""
+    at(origin=None, config={})
+    try:
+        instance.require_configured()
+    except instance.NotConfiguredError as e:
+        msg = str(e)
+        assert "G-Eskayo" not in msg
+        assert "configured" in msg.lower()
+        assert "engine" in msg.lower() or "repo" in msg.lower()
+
+
+def test_malformed_instance_json_reads_as_unconfigured(at):
+    """Corrupt/wrong-shaped instance.json (invalid JSON, list, dir, empty) is unconfigured."""
+    at(origin=None, config="{not json")
+    assert instance.is_configured() is False
+
+    at(origin=None, config="[]")
+    assert instance.is_configured() is False
+
+    at(origin=None, config='"a string"')
+    assert instance.is_configured() is False
+
+
+def test_is_configured_caching(at, monkeypatch):
+    """is_configured() result is cached per process; reset() clears it."""
+    at(origin="https://github.com/pat-example/marvin.git")
+    assert instance.is_configured() is True
+    # The 'at' fixture calls instance.reset() on each call, which clears the cache
+    at(origin=None, config={})
+    # After reset via the fixture, the new unconfigured state is seen
+    assert instance.is_configured() is False

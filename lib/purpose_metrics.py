@@ -42,14 +42,19 @@ from pathlib import Path
 from typing import Callable
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import instance  # noqa: E402
 import gh_env  # noqa: E402  (mark_background under __main__, marvin#1463)
 
 LABEL = "purpose-metric"
 MISSED_LABEL = "missed-purpose"
 BUG_LABEL = "bug"
 OUTCOME_HEADING = "## Outcome check"
-REPOS = ("G-Eskayo/marvin",)
 SSH_OPTS = ["-o", "ConnectTimeout=5", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=accept-new"]
+
+
+def _get_repos() -> tuple[str, ...]:
+    """Get the tickets repo, resolved at runtime to support instance switching (tests)."""
+    return (instance.tickets_repo(),)
 
 
 # ── measures: named, reviewed code. A ticket can only pick one. ───────────────────────────────────────────
@@ -109,10 +114,11 @@ def _github_calls(path: Path | None = None, days: float = 1, now: datetime | Non
                      if isinstance(r.get("t"), (int, float)) and r["t"] >= cut))
 
 
-def _ci_python_minutes(fetch=None, repo: str = "G-Eskayo/marvin", runs: int = 20) -> float:
+def _ci_python_minutes(fetch=None, repo: str | None = None, runs: int = 20) -> float:
     """North star 1 (#1117): median minutes GitHub's "Python tests" job took from being queued to finishing, over its
     last `runs` successful runs. Queue time counts: waiting for a macOS runner was the cost. Cancelled and failed jobs
     have no meaningful duration and are left out. 1 + `runs` REST calls."""
+    repo = repo or instance.tickets_repo()
     fetch = fetch or (lambda path: _gh_json(path))
     listed = fetch(f"repos/{repo}/actions/workflows/ci.yml/runs?status=completed&per_page={runs}")
     minutes = []
@@ -393,7 +399,7 @@ def _marvin_verify_timeouts(days: float = PROBE_WINDOW_DAYS, path: Path | None =
         except (ValueError, TypeError, KeyError, AttributeError):
             continue
         if (isinstance(e, dict) and e.get("kind") == "failure" and e.get("sig") == "verify-timeout"
-                and e.get("project", "G-Eskayo/marvin") == "G-Eskayo/marvin" and cut <= when <= now):
+                and e.get("project", instance.tickets_repo()) == instance.tickets_repo() and cut <= when <= now):
             count += 1
     return float(count)
 
@@ -985,11 +991,12 @@ def labelled_issues(repo: str, name: str) -> list[dict]:
 
 
 def run(now: datetime | None = None, ladder_step: Callable | None = None) -> list[dict]:
+    instance.require_configured()
     now = now or datetime.now(timezone.utc)
     import incident_ladder
     ladder_step = ladder_step or incident_ladder.step
     results = []
-    for repo in REPOS:
+    for repo in _get_repos():
         # Every fix carries an outcome check, so `bug` tickets are read too (the newest 100; one list call each).
         issues = {}
         for name in (LABEL, BUG_LABEL, incident_ladder.WATCH_LABEL):

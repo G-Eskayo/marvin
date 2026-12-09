@@ -69,7 +69,6 @@ lib/run_ticket.py
 lib/sandbox_orchestration.py
 lib/session_start_report.py
 lib/ticket_agents.py
-lib/ticket_claim.py
 lib/ticket_pipeline.py
 lib/ticket_promotion.py
 lib/ticket_stages.py

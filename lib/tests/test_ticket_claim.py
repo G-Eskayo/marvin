@@ -159,7 +159,9 @@ def test_default_add_claim_label_invokes_gh(monkeypatch):
         return R()
     monkeypatch.setattr(tc.subprocess, "run", fake_run)
     tc._default_add_claim_label(5, "mac-mini")
-    cmd = calls[0]
+    # Find the first "gh" call (skip git calls from instance resolution)
+    cmd = next((c for c in calls if c[0] == "gh"), None)
+    assert cmd is not None, f"No gh call found in {calls}"
     assert "5" in cmd
     assert "claimed:mac-mini" in cmd
 
@@ -176,7 +178,7 @@ def test_default_add_claim_label_creates_label_if_missing(monkeypatch):
             pass
         r = R()
         r.stdout = ""
-        if cmd[1] == "issue":
+        if len(cmd) > 1 and cmd[0] == "gh" and cmd[1] == "issue":
             attempts["edit"] += 1
             if attempts["edit"] == 1:
                 r.returncode = 1
@@ -192,7 +194,9 @@ def test_default_add_claim_label_creates_label_if_missing(monkeypatch):
     monkeypatch.setattr(tc.subprocess, "run", fake_run)
     tc._default_add_claim_label(5, "mac-mini")
 
-    assert any(cmd[1] == "label" and cmd[2] == "create" for cmd in calls)
+    # Filter out git calls to find gh calls only
+    gh_calls = [cmd for cmd in calls if cmd[0] == "gh"]
+    assert any(cmd[1] == "label" and cmd[2] == "create" for cmd in gh_calls)
     assert attempts["edit"] == 2  # first failed, retried after label create succeeded
 
 
@@ -202,10 +206,14 @@ def test_default_remove_claim_label_invokes_gh(monkeypatch):
         calls.append(cmd)
         class R:
             returncode = 0
+            stdout = ""
+            stderr = ""
         return R()
     monkeypatch.setattr(tc.subprocess, "run", fake_run)
     tc._default_remove_claim_label(5, "mac-mini")
-    cmd = calls[0]
+    # Find the first "gh" call (skip git calls from instance resolution)
+    cmd = next((c for c in calls if c[0] == "gh"), None)
+    assert cmd is not None, f"No gh call found in {calls}"
     assert "5" in cmd
     assert "claimed:mac-mini" in cmd
 
@@ -219,8 +227,9 @@ def test_run_claim_cycle_hands_off_to_execute_when_claimed():
         claim=lambda machine_id: 5,
         execute=lambda ticket_ref: execute_calls.append(ticket_ref) or {"passing": True},
     )
-    assert execute_calls == ["G-Eskayo/marvin#5"]
-    assert result["claimed"] == "G-Eskayo/marvin#5"
+    # The autouse fixture configures the instance with "test-owner/marvin" as the ticket repo
+    assert execute_calls == ["test-owner/marvin#5"]
+    assert result["claimed"] == "test-owner/marvin#5"
     assert result["execution_result"] == {"passing": True}
 
 

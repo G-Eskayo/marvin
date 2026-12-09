@@ -18,6 +18,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import functools  # noqa: E402
+import instance  # noqa: E402
 import machine_profile  # noqa: E402
 import project_profile as pp  # noqa: E402
 from build_type_measure import PairedMeasure, _suite_label, suite_timeout, test_command_for  # noqa: E402
@@ -59,7 +60,8 @@ def _retry_line(attempt: int) -> tuple[str, str]:
     return when, ticket_policy.retry_marker(at)
 
 
-def _comment_failure(issue_number: int, reason: str, repo: str = REPO, retry: tuple[str, str] | None = None) -> None:
+def _comment_failure(issue_number: int, reason: str, repo: str | None = None, retry: tuple[str, str] | None = None) -> None:
+    repo = repo or instance.tickets_repo()
     tail = f"\n\nIt goes back to the queue, not before {retry[0]}.\n{retry[1]}" if retry else ""
     subprocess.run(
         ["gh", "issue", "comment", str(issue_number), "--repo", repo, "--body",
@@ -68,8 +70,9 @@ def _comment_failure(issue_number: int, reason: str, repo: str = REPO, retry: tu
     )
 
 
-def _issue_comments(issue_number: int, repo: str = REPO) -> list | None:
+def _issue_comments(issue_number: int, repo: str | None = None) -> list | None:
     """The ticket's comments, or None when they can't be read (no gh, offline, garbage): callers then count nothing."""
+    repo = repo or instance.tickets_repo()
     try:
         proc = subprocess.run(
             ["gh", "issue", "view", str(issue_number), "--repo", repo, "--json", "comments"],
@@ -83,8 +86,9 @@ def _issue_comments(issue_number: int, repo: str = REPO) -> list | None:
     return comments if isinstance(comments, list) else None
 
 
-def _trailing_model_failures(issue_number: int, repo: str = REPO) -> int:
+def _trailing_model_failures(issue_number: int, repo: str | None = None) -> int:
     """How many model-unavailable releases in a row this ticket has had (most recent first), for its backoff."""
+    repo = repo or instance.tickets_repo()
     n = 0
     for c in reversed(_issue_comments(issue_number, repo) or []):
         if isinstance(c, dict) and MODEL_MARKER in str(c.get("body", "")):
@@ -94,7 +98,7 @@ def _trailing_model_failures(issue_number: int, repo: str = REPO) -> int:
     return n
 
 
-def _consecutive_failure_streak(issue_number: int, repo: str = REPO) -> int:
+def _consecutive_failure_streak(issue_number: int, repo: str | None = None) -> int:
     """Count trailing automated-failure comments on this issue, most-recent
     first, stopping at the first non-matching comment (a human reply, a
     passing run, anything else). This is the cross-dispatch retry counter --
@@ -111,10 +115,11 @@ def _consecutive_failure_streak(issue_number: int, repo: str = REPO) -> int:
     loop across calls.
 
     Timeouts are not strikes, but no longer reset the count either (P6, 2026-10-21); see _trailing_streaks."""
+    repo = repo or instance.tickets_repo()
     return _trailing_streaks(issue_number, repo)[0]
 
 
-def _trailing_streaks(issue_number: int, repo: str = REPO) -> tuple[int, int]:
+def _trailing_streaks(issue_number: int, repo: str | None = None) -> tuple[int, int]:
     """(failures, verify timeouts) in the trailing run of automated comments, most recent first, up to the first
     comment from a person. Timeouts used to be free and to reset the failure count, so a ticket whose verify
     always times out was retried for ever (#563: three runs in 46 minutes on a loaded M4); now they have their own
@@ -125,6 +130,7 @@ def _trailing_streaks(issue_number: int, repo: str = REPO) -> tuple[int, int]:
     comments used to end the run, so #81 failed 5 times before parking. What ends it (ticket_policy.automated_comment):
     a person's comment, a passing run, or a hand-off to a person (a park or a loop guard: only a person can send it
     back, and that is a fresh start). O(comments x body length) over the one thread the caller already fetches."""
+    repo = repo or instance.tickets_repo()
     failures = timeouts = 0
     for c in reversed(_issue_comments(issue_number, repo) or []):
         body = c.get("body") if isinstance(c, dict) else None
@@ -144,7 +150,7 @@ PARKED_MARKER = "Parked after repeated failed builds"
 MAX_PARK_FINDINGS = 15
 
 
-def _park_stuck_ticket(issue_number: int, streak: int, repo: str = REPO, reason: str = "",
+def _park_stuck_ticket(issue_number: int, streak: int, repo: str | None = None, reason: str = "",
                        findings: list[str] | tuple = (), headline: str | None = None, label: str | None = None) -> None:
     """Stop re-dispatching a ticket that keeps failing, and hand it to a person WITH the cause.
 
@@ -152,6 +158,7 @@ def _park_stuck_ticket(issue_number: int, streak: int, repo: str = REPO, reason:
     a ticket with no state label as new, and would put a well-written one straight back to ready-for-agent (another
     round of builds; this comment, a hand-off, ends the failure streak) or bury the cause under a template complaint (#133,
     2026-10-09). Triage only re-checks needs-info it set itself, so this one stays until a person acts."""
+    repo = repo or instance.tickets_repo()
     label = label or _label_for_device(machine_profile.registry_id())
     subprocess.run(
         ["gh", "issue", "edit", str(issue_number), "--repo", repo, "--add-label", "needs-info"],
@@ -189,7 +196,7 @@ def _park_stuck_ticket(issue_number: int, streak: int, repo: str = REPO, reason:
         print(f"[run_ticket] needs-you notification failed: {exc}", file=sys.stderr)
 
 
-def _release_claim(issue_number: int, repo: str = REPO, run_id: str | None = None, label: str | None = None) -> None:
+def _release_claim(issue_number: int, repo: str | None = None, run_id: str | None = None, label: str | None = None) -> None:
     """A ticket that didn't raise a PR -- rate-limited, a worktree-creation
     failure, or genuinely never reached a passing comparison -- leaves this
     machine free again, but ticket_pipeline.py's claim happens before
@@ -199,8 +206,9 @@ def _release_claim(issue_number: int, repo: str = REPO, run_id: str | None = Non
     being retried. Found live 2026-08-29: a redispatch cascade during a
     Claude usage-limit window left 28 tickets claimed with zero real work
     done, none of them ever eligible for retry again."""
+    repo = repo or instance.tickets_repo()
     label = label or _label_for_device(machine_profile.registry_id())
-    _release(issue_number, label, run_id=run_id) if repo == REPO else _release(issue_number, label, repo, run_id=run_id)
+    _release(issue_number, label, run_id=run_id) if repo == instance.tickets_repo() else _release(issue_number, label, repo, run_id=run_id)
 
 
 def _trigger_redispatch() -> None:
@@ -228,7 +236,7 @@ def parse_ticket_arg(arg: str) -> tuple[str, int]:
     if m:
         return m.group(1), int(m.group(2))
     if arg.strip().isdigit():
-        return REPO, int(arg)
+        return instance.tickets_repo(), int(arg)
     raise ValueError(f"expected a ticket number or owner/repo#number, got {arg!r}")
 
 
@@ -278,18 +286,22 @@ BREAKER_EXEMPT = {
 }
 
 
-def _feed_breaker(issue_number: int, reason: str, repo: str = REPO) -> None:
+def _feed_breaker(issue_number: int, reason: str, repo: str | None = None) -> None:
     """Record a non-success for the cross-ticket breaker. Never raises: a full disk or unwritable log must not stop the
     run from releasing its claim (the breaker then reads as before, and Health shows its own state)."""
+    repo = repo or instance.tickets_repo()
     try:
-        failure_breaker.record_failure(issue_number, reason, **({"project": repo} if repo != REPO else {}))
+        tickets_repo = instance.tickets_repo()
+        failure_breaker.record_failure(issue_number, reason, **({"project": repo} if repo != tickets_repo else {}))
     except Exception as exc:
         print(f"[run_ticket] could not record #{issue_number} for the breaker: {exc}", file=sys.stderr)
 
 
-def run(issue_number: int, repo: str = REPO) -> dict:
+def run(issue_number: int, repo: str | None = None) -> dict:
     """Build the ticket here, then settle the outcome here: the whole run on a Mac."""
-    outcome, findings = build(issue_number, repo) if repo != REPO else build(issue_number)
+    instance.require_configured()
+    repo = repo or instance.tickets_repo()
+    outcome, findings = build(issue_number, repo)
     return settle(issue_number, outcome, findings, repo=repo, run_id=os.environ.get("MARVIN_RUN_ID"))
 
 
@@ -365,6 +377,7 @@ def build(issue_number: int, repo: str = REPO) -> tuple[dict, list[str]]:
     """execute_ticket -> raise_mr, never raising: (outcome, the last must-fix findings). The outcome is
     {raised, pr_url, reason} plus at most one kind flag (env_missing, timed_out, model_unavailable, too_vague) that
     settle() reads. A box build (lib/box_build.py, marvin #951) runs only this half, inside its VM."""
+    instance.require_configured()
     ticket_ref = f"{repo}#{issue_number}"
     other = repo != REPO
     profile = pp.load_profile(repo) if other else None
@@ -469,12 +482,14 @@ def build(issue_number: int, repo: str = REPO) -> tuple[dict, list[str]]:
     return outcome, findings
 
 
-def settle(issue_number: int, outcome: dict, findings: list[str] | tuple = (), repo: str = REPO,
+def settle(issue_number: int, outcome: dict, findings: list[str] | tuple = (), repo: str | None = None,
            run_id: str | None = None, claim_label: str | None = None) -> dict:
     """Everything after the build, wherever the build ran: the comment, the claim (released, kept or parked), the
     stage record, the breaker, the redispatch. `claim_label` is the claim's machine when it isn't this one (a box
     build settles on the Mac that dispatched it)."""
-    other = repo != REPO
+    repo = repo or instance.tickets_repo()
+    tickets_repo = instance.tickets_repo()
+    other = repo != tickets_repo
     kw = {"repo": repo} if other else {}
     lab = {"label": claim_label} if claim_label else {}
     findings = list(findings or [])

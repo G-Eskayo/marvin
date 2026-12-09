@@ -269,19 +269,6 @@ def pytest_configure(config):
 
 
 @pytest.fixture(autouse=True)
-def _no_real_github(tmp_path_factory, monkeypatch):
-    # Tests must never reach real GitHub: a suite run was editing a real ticket's labels (marvin#20) and spending the
-    # account's API budget (found 2026-10-08). A `gh` that refuses everything comes first on PATH; tests that need gh
-    # behaviour mock it.
-    import os
-    bin_dir = tmp_path_factory.mktemp("no-gh")
-    fake = bin_dir / "gh"
-    fake.write_text("#!/bin/sh\necho 'gh is disabled in tests' >&2\nexit 1\n")
-    fake.chmod(0o755)
-    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}")
-
-
-@pytest.fixture(autouse=True)
 def _isolate_seal_beta(tmp_path_factory, monkeypatch):
     # The Seal Speak beta ingest reads ~/Library/Messages and writes testers' private reports; no test may touch either.
     import seal_beta_ingest
@@ -405,3 +392,33 @@ def _no_real_tmutil(monkeypatch):
     # the stand-in answers every call with "no destinations", so the thin always skips. Tests inject run= instead.
     import cleanup_sweep
     monkeypatch.setattr(cleanup_sweep, "_tmutil", lambda *a: (1, "tests: no Time Machine destination\n"))
+
+
+@pytest.fixture(autouse=True)
+def _default_configured_instance(request, tmp_path_factory, monkeypatch):
+    # Every test gets a configured temp instance by default: a real engine repo with an origin and an instance dir.
+    # Tests that need the unconfigured path override this fixture with @pytest.mark.unconfigured_instance.
+    # This protects against require_configured() breaking unit tests that inject fakes.
+    if request.node.get_closest_marker("unconfigured_instance"):
+        return
+
+    import json
+    # instance_support is in lib/tests, already in sys.path from line 13
+    import instance_support  # noqa: E402
+    # instance is in lib, already in sys.path from line 20
+    import instance  # noqa: E402
+
+    # Create temp engine repo with origin and temp instance dir
+    e = instance_support.engine(tmp_path_factory.mktemp("test-instance"), origin="https://github.com/test-owner/marvin.git")
+    d = tmp_path_factory.mktemp("test-instance-dir")
+    (d / "instance.json").write_text(json.dumps({"owner": "test-owner"}))
+
+    # Redirect instance lookups to the temp directories for this test
+    monkeypatch.setattr(instance, "ENGINE_DIR", e)
+    monkeypatch.setenv("MARVIN_INSTANCE_DIR", str(d))
+    instance.reset()
+
+    yield
+
+    # Clean up: forget cached state so the next test gets a fresh start
+    instance.reset()

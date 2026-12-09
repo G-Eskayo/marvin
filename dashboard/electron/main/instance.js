@@ -71,6 +71,21 @@ export function featureEnabled(name) {
 // The support link (ADR 0073): { role: 'helped' | 'helper' | null, repos } from instance.json's "support" block.
 export const support = () => supportRole(load().config)
 
+export class NotConfiguredError extends Error {
+  constructor(message = 'No engine repo is configured.') {
+    super(message)
+    this.name = 'NotConfiguredError'
+  }
+}
+
+export const isConfigured = () => engineRepo() !== UPSTREAM
+
+export function requireConfigured() {
+  if (!isConfigured()) {
+    throw new NotConfiguredError('No engine repo is configured. Set an origin in this repo or add engine_repo/owner/tickets_repo to instance.json.')
+  }
+}
+
 export function reset() {
   cache = null
 }
@@ -79,6 +94,12 @@ const KNOWN_ADDONS = ['portfolio', 'resume_tailor', 'seal_ingest']
 
 export function createInstanceHandlers() {
   return {
+    get: async () => ({
+      owner: owner(),
+      engineRepo: engineRepo(),
+      ticketsRepo: ticketsRepo(),
+      configured: isConfigured()
+    }),
     features: async () => {
       const features = load().config.features || {}
       return {

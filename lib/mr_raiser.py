@@ -28,6 +28,7 @@ from typing import Callable
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from mr_notification import notify_mr_ready as _default_notify_mr_ready  # noqa: E402
+import instance  # noqa: E402
 import machine_profile  # noqa: E402
 
 # Gil authors every pipeline commit and MARVIN co-authors it: the ideas and direction are his, so the history
@@ -454,6 +455,7 @@ def raise_mr(
     disk before this call, since it's committed as part of the same
     `git add -A` this function makes. Returns
     {"raised", "pr_url", "reason"}."""
+    instance.require_configured()
     findings = review_blocked_findings(execution_result)
     if findings:
         branch = _commit_and_push(execution_result["worktree_path"], ticket_ref)

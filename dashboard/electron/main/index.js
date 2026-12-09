@@ -479,6 +479,7 @@ function registerSessionHandlers() {
 
 function registerInstanceHandlers() {
   const handlers = createInstanceHandlers()
+  ipcMain.handle('instance:get', handlers.get)
   ipcMain.handle('instance:features', handlers.features)
   ipcMain.handle('instance:setFeature', handlers.setFeature)
 }
@@ -1202,6 +1203,7 @@ function registerMrReviewHandlers() {
   ipcMain.handle('mr:openMockup', (_event, args) => mockupWindows.open(args || {}))
 
   ipcMain.handle('mr:ticketContext', (_event, ticketRef, repo = MARVIN_REPO) => {
+    instance.requireConfigured()
     if (repo !== MARVIN_REPO && !readRegistry().some((b) => b.repo === repo)) throw new Error(`No board registered for ${repo}`)
     return fetchTicketContext(ticketRef, (n) => ghIssueView(n, repo))
   })
@@ -1246,10 +1248,14 @@ function registerMrReviewHandlers() {
   // recorded as a comment. See decisions_submit.js.
   // Returns as soon as GitHub accepted the edit, with the PR card as it now stands (Approve unlocks from it); the record
   // comment follows as 'decisions:recorded'.
-  ipcMain.handle('decisions:submit', (_event, { repo, number, answers }) => mrActions.submitDecisions({ repo, number, answers }))
+  ipcMain.handle('decisions:submit', (_event, { repo, number, answers }) => {
+    instance.requireConfigured()
+    return mrActions.submitDecisions({ repo, number, answers })
+  })
 
   // "Too vague: needs options": ask the author to restate the questions as a Decisions section.
   ipcMain.handle('mr:sendBackForOptions', async (_event, { url, ticketNumber, reasons }) => {
+    instance.requireConfigured()
     assertActsHere()
     assertMergeable(url)
     const result = await sendBackForOptions({ prUrl: url, ticketNumber, reasons }, {

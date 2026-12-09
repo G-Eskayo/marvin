@@ -81,7 +81,25 @@ def feature_enabled(name: str) -> bool:
     return isinstance(features, dict) and features.get(name) is True
 
 
+class NotConfiguredError(Exception):
+    """Raised when no engine repo is configured."""
+    pass
+
+
+@lru_cache(maxsize=1)
+def is_configured() -> bool:
+    """True if engine_repo resolves to something other than the upstream UPSTREAM."""
+    return engine_repo() != UPSTREAM
+
+
+def require_configured() -> None:
+    """Raise NotConfiguredError if no engine repo is configured."""
+    if not is_configured():
+        raise NotConfiguredError("No engine repo is configured. Set an origin in this repo or add engine_repo/owner/tickets_repo to instance.json.")
+
+
 def reset() -> None:
     """Forget cached values (tests; a long-running process after the instance changes)."""
     _config.cache_clear()
     _origin_repo.cache_clear()
+    is_configured.cache_clear()
