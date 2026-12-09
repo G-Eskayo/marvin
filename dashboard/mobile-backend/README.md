@@ -281,6 +281,63 @@ Deny a PR with structured feedback (send feedback + re-engagement tag, or drop e
 - `500 { "ok": false, "error": "<message>" }` on webhook failure
 - `403 { "ok": false, "error": "Confirmed action required" }` if `confirmed` is missing or false
 
+## Mobile push notifications
+
+MARVIN Mobile clients receive push notifications via Apple Push Notification service (APNs). The backend exposes a deliver endpoint for MARVIN's alert infrastructure (#162, ADR 0083).
+
+### `POST /deliver` (separate server on port 7882)
+
+Send a push notification to all registered mobile devices. Runs on a separate HTTP server (not behind the Tailscale gate) on `127.0.0.1:${MARVIN_MOBILE_DELIVER_PORT}` (default 7882), listening for local requests only.
+
+**Request body**:
+```json
+{
+  "title": "<notification-title>",
+  "body": "<notification-body>",
+  "collapseId": "<optional-dedup-key>",
+  "urgency": "normal"
+}
+```
+
+- `title` and `body` are required, truncated to 200 chars each before sending.
+- `collapseId` (optional) deduplicates by threadStore lookup (matches existing message by `clientId`).
+- Returns `413 Payload Too Large` if body > 1 MB.
+
+**Response**:
+- `200 { "ok": true, "data": { sent, failed, results, messageId } }` on success
+  - `sent`: Count of successful deliveries.
+  - `failed`: Count of failed deliveries (per-token failures don't block others).
+  - `results`: Array of per-token status (token truncated to last 8 chars for privacy, status "sent"/"failed" + error detail).
+  - `messageId`: ID of thread message (source: `"proactive"`).
+- `400 { "ok": false, "error": "<message>" }` if validation fails or delivery fails (e.g., APNS connection).
+- `413 { "ok": false, "error": "Payload too large" }` if body > 1 MB.
+
+**Thread recording**: Each successful deliver appends a message with `source: "proactive"`, role `"assistant"`, and text `"{title}: {body}"` to the thread store. Per-token failures do not block the append.
+
+### Push token store
+
+User-managed list at `~/.claude/mobile-push-tokens.json`:
+
+```json
+{
+  "devices": ["<64-char-hex-token>", ...]
+}
+```
+
+Tokens are 64-char hex strings (APNs device tokens). The list is read on each `/deliver` request; no service restart needed.
+
+### Configuration
+
+Requires environment variables (set by `.plist` or `index.js` integration):
+- `APNS_KEY_ID` — Apple Push Key ID.
+- `APNS_TEAM_ID` — Apple Team ID.
+- `APNS_BUNDLE_ID` — App bundle identifier.
+- `APNS_KEY_PATH` — Path to private key file (PEM format).
+- `APNS_HOST` (optional, default: `api.push.apple.com`) — APNs server endpoint.
+- `MARVIN_MOBILE_DELIVER_PORT` (optional, default: `7882`) — Deliver server port.
+
+If APNS keys are not configured, the deliver server starts but returns 400 on requests (token generation fails).
+
 ## Deliberately out of scope
 
 Face ID authentication lives in the mobile client (iOS) per ADR 0043 — this backend only checks the `confirmed` flag it sets. Search endpoints are handled separately. This backend provides read-only access to dashboard data, managed session state with side-effecting permission gating, real-time updates, and the mobile client's write endpoints.

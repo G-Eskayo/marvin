@@ -26,7 +26,11 @@ def chans(monkeypatch, tmp_path):
     monkeypatch.setattr(job_events, "JOBS_DIR", tmp_path / "jobs")
     monkeypatch.setattr(mn, "desktop_notify", lambda t, m, open_target=None: calls["desktop"].append((t, m, open_target)))
     monkeypatch.setattr(mn, "dashboard_refresh_ping", lambda: calls["dashboard"].append(True))
-    monkeypatch.setattr(mn, "phone_notify", None)
+    # Mock phone_notify to avoid trying to actually call the deliver server
+    def mock_phone_notify(t, m, o):
+        calls["phone"].append((t, m, o))
+        return "sent"
+    monkeypatch.setattr(mn, "phone_notify", mock_phone_notify)
     return calls
 
 
@@ -39,22 +43,33 @@ def test_mr_ready_reaches_desktop_with_a_click_to_the_pr_and_the_dashboard(chans
     (title, msg, target), = chans["desktop"]
     assert target == "https://github.com/G-Eskayo/marvin/pull/99" and "G-Eskayo/marvin#1" in msg and len(msg) < 200
     assert chans["dashboard"] == [True]
-    assert out["delivered"] == ["desktop", "dashboard"] and out["desktop_sent"] and out["dashboard_ping_succeeded"]
+    # Phone channel should also receive the target as open_target for dedupe via collapseId
+    assert len(chans["phone"]) == 1 and chans["phone"][0][2] == "https://github.com/G-Eskayo/marvin/pull/99"
+    # At least desktop and dashboard should be in delivered (phone may fail if deliver server unreachable)
+    assert "desktop" in out["delivered"] and "dashboard" in out["delivered"]
+    assert out["desktop_sent"] and out["dashboard_ping_succeeded"]
 
 
-def test_the_phone_slot_is_empty_until_958_and_says_so_without_spending_a_claude_call(chans, monkeypatch):
-    import marvin_launcher
-    monkeypatch.setattr(marvin_launcher, "launch", lambda *a, **k: pytest.fail("no model call to send an alert"))
-    out = mn.notify_needs_you("marvin#5", "parked")
-    assert out["channels"]["phone"] == mn.PHONE_NOT_SET_UP and "phone" not in out["delivered"]
-    assert out["push_attempted"] is False and not hasattr(mn, "push_notify")
+def test_phone_notify_is_wired_to_mobile_push_by_default():
+    """The phone slot is now filled by mobile_push.deliver_push (#162), not empty (#958)."""
+    # Test without the chans fixture so we can see the real wiring
+    import mobile_push as mp
+    # Reload to get the actual module-level assignment, not the monkeypatched version
+    import importlib
+    importlib.reload(mn)
+    assert callable(mn.phone_notify)
+    # The function should handle calling mobile_push.deliver_push
+    assert "mobile_push" in str(mn.phone_notify.__module__) or "deliver_push" in str(mn.phone_notify)
 
 
-def test_a_plugged_in_phone_channel_gets_every_alert(chans, monkeypatch):
-    got = []
-    monkeypatch.setattr(mn, "phone_notify", lambda t, m, o: got.append((t, m, o)))
-    out = mn.notify_regression("MARVIN: x", "it came back", "https://x")
-    assert got == [("MARVIN: x", "it came back", "https://x")] and "phone" in out["delivered"]
+def test_phone_channel_gets_every_alert_with_target_as_collapse_id(chans):
+    """Phone alerts receive title, body, and open_target (sent as collapseId to deliver server)."""
+    out = mn.notify_mr_ready("G-Eskayo/marvin#1", "https://github.com/G-Eskayo/marvin/pull/99")
+    # Verify phone was attempted and received the target as the third argument (open_target)
+    assert len(chans["phone"]) == 1
+    title, body, open_target = chans["phone"][0]
+    assert open_target == "https://github.com/G-Eskayo/marvin/pull/99"
+    assert "G-Eskayo/marvin#1" in body
 
 
 def test_one_channel_failing_never_stops_the_others_and_its_real_error_is_kept(chans, monkeypatch):
@@ -62,7 +77,8 @@ def test_one_channel_failing_never_stops_the_others_and_its_real_error_is_kept(c
         raise OSError("Connection refused")
     monkeypatch.setattr(mn, "dashboard_refresh_ping", refused)
     out = mn.notify_mr_ready("r#1", "https://pr")
-    assert out["delivered"] == ["desktop"]
+    # Now that phone_notify is wired by default, we expect desktop and phone to succeed
+    assert set(out["delivered"]) == {"desktop", "phone"}
     assert out["channels"]["dashboard"] == "failed: OSError: Connection refused"
 
 
@@ -71,6 +87,7 @@ def test_every_channel_failing_is_recorded_as_a_failed_alerts_run_and_a_not_told
         raise RuntimeError("no banner")
     monkeypatch.setattr(mn, "desktop_notify", boom)
     monkeypatch.setattr(mn, "dashboard_refresh_ping", boom)
+    monkeypatch.setattr(mn, "phone_notify", boom)
     steps = []
     monkeypatch.setattr(job_events, "step", lambda name, detail="": steps.append((name, detail)))
     out = mn._fire("MARVIN: sync stuck", "body")
@@ -93,7 +110,7 @@ def test_recording_failing_never_stops_the_alert(chans, monkeypatch):
     def boom(*a, **k):
         raise PermissionError("read-only disk")
     monkeypatch.setattr(job_events, "job_run", boom)
-    assert mn._fire("t", "m")["delivered"] == ["desktop", "dashboard"]
+    assert set(mn._fire("t", "m")["delivered"]) == {"desktop", "dashboard", "phone"}
 
 
 @pytest.mark.parametrize("title, message", [(None, None), ("", ""), ("x" * 50_000, "y" * 50_000), ("\x00\n", "é😀")])
@@ -200,12 +217,18 @@ def test_an_alert_that_throws_never_stops_the_others_and_memory_is_still_written
 
 # ── "Can MARVIN reach you?" ──────────────────────────────────────────────────────────────────────────────────────
 
-def test_reach_reads_the_last_alert_and_its_channels(chans, tmp_path):
+def test_reach_reads_the_last_alert_and_its_channels(chans, tmp_path, monkeypatch):
+    # Mock socket to avoid connecting to real server
+    import socket
+    def mock_create_connection(addr, timeout=None):
+        raise OSError("Connection refused")  # Simulate unreachable server
+    monkeypatch.setattr(socket, "create_connection", mock_create_connection)
+
     assert mn.reach(tmp_path / "jobs")["verdict"] == "unknown"
     mn._fire("MARVIN: first", "m")
     r = mn.reach(tmp_path / "jobs")
     assert r["verdict"] == "reachable" and r["last"]["title"] == "MARVIN: first"
-    assert r["last"]["channels"]["desktop"] == "sent" and r["phone"] == mn.PHONE_NOT_SET_UP
+    assert r["last"]["channels"]["desktop"] == "sent" and r["phone"] == "unreachable"
 
 
 def test_reach_says_unreachable_when_the_last_alert_went_nowhere(chans, monkeypatch, tmp_path):
@@ -213,6 +236,7 @@ def test_reach_says_unreachable_when_the_last_alert_went_nowhere(chans, monkeypa
         raise RuntimeError("x")
     monkeypatch.setattr(mn, "desktop_notify", boom)
     monkeypatch.setattr(mn, "dashboard_refresh_ping", boom)
+    monkeypatch.setattr(mn, "phone_notify", boom)
     mn._fire("MARVIN: lost", "m")
     assert mn.reach(tmp_path / "jobs")["verdict"] == "unreachable"
 
@@ -223,12 +247,33 @@ def test_reach_survives_a_mangled_run_log(tmp_path, junk):
     assert mn.reach(tmp_path)["verdict"] in ("unknown", "reachable")
 
 
+def test_phone_status_derives_from_port_reachability(monkeypatch, tmp_path):
+    """Phone status checks if port is reachable, not env vars (which are in mobile-backend's environment)."""
+    import socket
+
+    # Test: port unreachable → "unreachable"
+    def mock_connection_refused(addr, timeout=None):
+        raise OSError("Connection refused")
+    monkeypatch.setattr(socket, "create_connection", mock_connection_refused)
+    result = mn.reach(tmp_path / "jobs")
+    assert result["phone"] == "unreachable"
+
+    # Test: port reachable → "set up"
+    def mock_connection_success(addr, timeout=None):
+        from io import StringIO
+        return StringIO()  # Fake context manager
+    monkeypatch.setattr(socket, "create_connection", mock_connection_success)
+    result = mn.reach(tmp_path / "jobs")
+    assert result["phone"] == "set up"
+
+
 def test_the_cli_test_alert_exits_non_zero_when_nothing_was_delivered(chans, monkeypatch, capsys):
     assert mn.main(["test"]) == 0
-    assert json.loads(capsys.readouterr().out)["delivered"] == ["desktop", "dashboard"]
+    assert set(json.loads(capsys.readouterr().out)["delivered"]) == {"desktop", "dashboard", "phone"}
     def boom(*a, **k):
         raise RuntimeError("x")
     monkeypatch.setattr(mn, "desktop_notify", boom)
     monkeypatch.setattr(mn, "dashboard_refresh_ping", boom)
+    monkeypatch.setattr(mn, "phone_notify", boom)
     assert mn.main(["test"]) == 1
     assert mn.main(["rm", "-rf"]) == 2

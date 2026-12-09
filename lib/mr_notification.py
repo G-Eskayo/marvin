@@ -6,9 +6,8 @@ Channels, each tried on its own so one failing never stops another, and each rep
 - **desktop**: this Mac's banner (`notify.desktop`: terminal-notifier with a click action, else osascript).
 - **dashboard**: a POST to the local webhook server's `/mr-ready`, so an open dashboard refreshes at once; the alert
   itself is in the `alerts` run log, which Vitals' "Can MARVIN reach you?" row reads.
-- **phone**: an empty slot until MARVIN Mobile's Apple push (#958) fills it (`phone_notify`). Gil's answer on #1123:
-  phone alerts wait for #958. The old headless `claude -p` PushNotification call is gone; it spent plan usage per
-  alert.
+- **phone**: MARVIN Mobile's Apple push via the deliver server (#162, filling #958). The deliver server POSTs fan-out
+  to all registered devices; it records each push in the thread store with source='proactive'.
 
 Every alert is recorded as a `job_events` run of job `alerts` (one step per channel; the run fails when no channel
 delivered), and as a "Told the owner" step on the caller's own run, so nothing logs "told" that wasn't.
@@ -31,11 +30,12 @@ from typing import Callable
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import notify as _notify  # noqa: E402
+import mobile_push as _mobile_push  # noqa: E402
 
 DASHBOARD_REFRESH_URL = "http://localhost:7878/mr-ready"
 DASHBOARD_REFRESH_TIMEOUT_S = 3
 CHANNELS = ("desktop", "dashboard", "phone")
-PHONE_NOT_SET_UP = "not set up (waits for MARVIN Mobile push, #958)"
+PHONE_NOT_SET_UP = "not set up"
 ALERTS_JOB = "alerts"
 GOOD_STATES = ("ok", "works", "green", "yellow")
 
@@ -49,7 +49,7 @@ def _default_dashboard_refresh_ping() -> None:
 
 desktop_notify: Callable = _notify.desktop
 dashboard_refresh_ping: Callable = _default_dashboard_refresh_ping
-phone_notify: Callable | None = None  # #958 plugs MARVIN Mobile's push in here: phone_notify(title, message, open_target)
+phone_notify: Callable = _mobile_push.deliver_push  # #162: MARVIN Mobile push via deliver server
 
 
 def _try(send: Callable[[], object]) -> str:
@@ -84,7 +84,7 @@ def _fire(title: str, message: str, open_target: str | None = None, desktop_resu
     results = {
         "desktop": desktop_result or _try(lambda: desktop_notify(title, message, open_target=open_target)),
         "dashboard": _try(dashboard_refresh_ping),
-        "phone": PHONE_NOT_SET_UP if phone_notify is None else _try(lambda: phone_notify(title, message, open_target)),
+        "phone": _try(lambda: phone_notify(title, message, open_target)),
     }
     delivered = [c for c in CHANNELS if results[c].startswith("sent")]
     _record(title, results, delivered)
@@ -92,7 +92,7 @@ def _fire(title: str, message: str, open_target: str | None = None, desktop_resu
         "channels": results,
         "delivered": delivered,
         "desktop_sent": "desktop" in delivered,
-        "push_attempted": phone_notify is not None,
+        "push_attempted": True,
         "push_succeeded": "phone" in delivered,
         "dashboard_ping_attempted": True,
         "dashboard_ping_succeeded": "dashboard" in delivered,
@@ -216,6 +216,18 @@ def alert_on_change(items: list[dict], path: Path, bad: tuple[str, ...] = ("red"
 
 # ── what Vitals shows: "Can MARVIN reach you?" ─────────────────────────────────────────────────────────────────
 
+def _derive_phone_status() -> str:
+    """Check if phone channel can reach the deliver server. Only checks reachability; env vars are in
+    the mobile-backend's environment, not this process's, so checking them here is unreliable."""
+    import socket
+    port = int(os.environ.get('MARVIN_MOBILE_DELIVER_PORT', '7882'))
+    try:
+        with socket.create_connection(('127.0.0.1', port), timeout=0.5):
+            return "set up"
+    except (OSError, socket.error):
+        return "unreachable"
+
+
 def reach(directory: Path | None = None) -> dict:
     """The last alerts and what each channel did, newest first. Read-only."""
     import job_events
@@ -234,8 +246,7 @@ def reach(directory: Path | None = None) -> dict:
                        "status": r.get("status"), "channels": {c: steps.get(c, "") for c in CHANNELS}})
     last = recent[0] if recent else None
     verdict = "unknown" if last is None else "unreachable" if last["status"] == "failed" else "reachable"
-    return {"verdict": verdict, "last": last, "recent": recent,
-            "phone": PHONE_NOT_SET_UP if phone_notify is None else "set up"}
+    return {"verdict": verdict, "last": last, "recent": recent, "phone": _derive_phone_status()}
 
 
 def main(argv: list[str]) -> int:
