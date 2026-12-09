@@ -4,6 +4,7 @@ const SEVERITY_LABEL = {
   red: 'Broken',
   yellow: 'Degraded',
   green: 'Healthy',
+  unknown: 'Couldn\'t measure',
   asleep: 'Asleep (lid closed or away)',
   unmonitored: 'Unmonitored'
 }
@@ -63,6 +64,20 @@ export default function HealthDrilldown({ check, onBack, onRebuildGraph }) {
         <dt className="text-neutral-500">Last checked</dt>
         <dd className="text-neutral-200">{formatTimestamp(check.checked_at)}</dd>
 
+        {check.confidence && (
+          <>
+            <dt className="text-neutral-500">Confidence</dt>
+            <dd className="text-neutral-200">{check.confidence}</dd>
+          </>
+        )}
+
+        {check.machine && (
+          <>
+            <dt className="text-neutral-500">Machine</dt>
+            <dd className="text-neutral-200">{check.machine}</dd>
+          </>
+        )}
+
         {check.value !== null && check.value !== undefined && (
           <>
             <dt className="text-neutral-500">Value</dt>
@@ -73,8 +88,15 @@ export default function HealthDrilldown({ check, onBack, onRebuildGraph }) {
 
       <div className="mt-4 rounded-lg border border-neutral-800 bg-neutral-900 p-4">
         <h3 className="mb-2 text-xs uppercase tracking-wide text-neutral-500">Detail</h3>
-        <p className="whitespace-pre-wrap font-mono text-sm text-neutral-200">{check.detail}</p>
+        <p className="whitespace-pre-wrap font-mono text-sm text-neutral-200">{check.reason ?? check.detail}</p>
       </div>
+
+      {check.fix && check.fix !== 'none' && (
+        <div className="mt-4 rounded-lg border border-neutral-800 bg-neutral-900 p-4">
+          <h3 className="mb-2 text-xs uppercase tracking-wide text-neutral-500">Fix</h3>
+          <p className="whitespace-pre-wrap font-mono text-sm text-neutral-200">{check.fix}</p>
+        </div>
+      )}
 
       {check.id === 'graphify:fresh' && onRebuildGraph && <RebuildGraphButton onRebuildGraph={onRebuildGraph} />}
     </div>

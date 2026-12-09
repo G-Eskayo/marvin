@@ -110,11 +110,8 @@ def _tb(n: int) -> str:
 
 def _result(severity: str, detail: str, value=None) -> dict:
     from datetime import datetime, timezone
-    r = {"id": CHECK_ID, "label": LABEL, "severity": severity, "detail": detail,
-         "checked_at": datetime.now(timezone.utc).isoformat(), "value": value}
-    if severity == "unknown":
-        r["measured"] = False
-    return r
+    return {"id": CHECK_ID, "label": LABEL, "severity": severity, "detail": detail,
+            "checked_at": datetime.now(timezone.utc).isoformat(), "value": value}
 
 
 def usable_free(cold: dict, tm: dict | None, tm_quota: int | None) -> int | None:

@@ -1,0 +1,69 @@
+## North-star fit
+
+**Reuses, by file and function (no new infrastructure):**
+- `lib/health_checks.py:guarded()` — the existing single choke-point every check result already passes through (proven by `test_health_sweep_p0.py`: it already turns exceptions/timeouts/garbage into one `_unknown()` row). This is where the new schema gets *backfilled and validated*, not 40+ individual call sites.
+- `lib/health_checks.py:_unknown()` / `UNKNOWN = "unknown"` / `overall_severity()` — the "new state `unknown` (grey)" the ticket asks for **already exists and is already tested** (`test_health_sweep_p0.py::test_couldnt_measure_reads_as_degraded_overall_never_green_and_never_red`). The only real gap is cosmetic: `dashboard/src/components/HealthDashboard.jsx`'s `SEVERITY_COLOR`/`HealthDrilldown.jsx`'s `SEVERITY_LABEL` have no explicit `unknown` entry (it currently falls through to the `unmonitored` grey by accident of a `??` default).
+- `lib/stamped.py` (`from_data`, `describe`) and its tested JS twin `dashboard/electron/main/stamped.js` (`fromData`, `describeCopy`) — **this is the exact "Mini, as of 2 min ago" string already built and dual-tested** (`describe()`'s own docstring example is "Mac mini, as of 2 min ago"), currently applied only at the whole-file level (`health.js:readHealthStatus`). Feeding each check's own `{host: machine, generated_at: checked_at, tolerance_s}` through the same function gets per-check age/Mac/staleness for free, with clock-skew and staleness arithmetic already covered by `lib/tests/test_stamped.py` + `dashboard/test/stamped.test.js` — no new algorithm needed.
+- `lib/job_catalog.py:JOBS[*]["healthy"]` — **already exists** for every job (added 2026-10-26, enforced by `test_job_catalog.py::test_every_job_declares_all_five_fields`). The ticket's "gains... healthy definition" is already true; only "which feeds its check" is an open wiring question (see Decisions).
+- `check_pipeline_breaker`'s existing `t.get("fix")` per-trip field, and the "Fix: ..." text already embedded in several `detail` strings (`check_intent_routing_collection`, `check_project_tags`, `check_hold_revisit`) — these get *extracted* into the new structured `fix` field, not invented from scratch.
+- The `{**_result(...), "measured": False}` dict-spread idiom already used in `lib/cold_drive.py:116` and `lib/profile_parity.py:420` is the precedent for how external check-producing modules attach extra keys — confirms the central-backfill design (below) needs **zero edits** to those modules beyond deleting the now-redundant `"measured": False` line.
+
+**Simplest sufficient approach:** add the 5 fields once, centrally, in `guarded()`'s normalize/validate step (with sane defaults — `reason`=detail, `fix`="none", `confidence`="measured"/"couldn't measure", `tolerance_s`=the existing `STATUS_TOLERANCE_S`, `machine`=this Mac's registry id) rather than editing every one of the ~42 check functions and the ~10 external modules (`cold_drive.py`, `profile_parity.py`, `stale_relay.py`, `parked.py`, `memory_lint.py`, `output_contracts.py`, `purpose_metrics.py`, `site_deploy.py`, `mirror_health.py`, `graphify_freshness.py`) that also feed the registry. Individual checks only need to *override* a default where they have something more specific to say (a real `fix=`, a remote `machine=`, a tighter `tolerance_s=`). This also implements "a check with `fix: none` can't be red" as one rule in one place, so it can never be forgotten by a future check author — which is what makes acceptance criterion 2 true by construction instead of by discipline.
+
+**Spends:** real, non-trivial effort threading explicit `fix=` text through the red branches that already have a known remedy buried in prose (a dozen-plus sites) — this is the part of the ticket that can't be made free; it's the actual "fix is buried in free-text detail" problem being fixed.
+
+**Phone-OS direction:** none directly; this is backend/dashboard plumbing on the Mac side.
+
+**User capability:** strictly more — every red/yellow now says why, what to do, how stale, and which Mac, instead of making Gil read prose or SSH in to check.
+
+## Decisions
+<!-- marvin:decisions -->
+### job_healthy_wiring: Does `job_catalog.JOBS[name]["healthy"]` get wired into a check's `reason` text?
+- [ ] A: Yes — add a small explicit `CHECK_ID_TO_JOB` map for the handful of checks that map 1:1 to a cataloged job (`pipeline:stalled`/`pipeline:breaker` → `ticket-pipeline`, `sync:stuck` → `code-sync-push`, `cron:*` → the matching job, `seal:beta-ingest` → `seal-beta-ingest`), and prepend `"healthy means: {healthy}. "` to those checks' `reason`.
+- [ ] B: No — leave it as documentation only for now (the catalog already feeds `JOB_PLACEMENT`/machine; `healthy` text isn't literally injected into any check output this round). Revisit when #279's full Vitals redo lands.
+
+### fix_text_scope: How much of the 40+ red-capable branches get a hand-written `fix=` this round?
+- [ ] A: Every currently-red branch that already has a known remedy in its `detail` text (the ~12 I identified while reading the file: token files, intent-routing zero-docs, pipeline breaker, project-tags, hold-revisit, gh-gate cooldown, github-budget exhausted, main-health, seal-beta-ingest, merge-service down, repo-sync conflicts/stashes, model-availability config-drift) gets its `fix=` extracted now; everything else relies on the central "no fix → yellow" rule this round (an intentional, visible severity change for those checks, called out in the PR).
+- [ ] B: Scope down to only the 4-5 checks named in the ticket's own motivating incidents (tokens, intent-routing collection, dispatch lock, pipeline breaker) for this ticket; file follow-up tickets for the rest.
+
+## Tests to write first
+
+In `lib/tests/test_health_checks.py` (schema/framework section) and `lib/tests/test_health_sweep_p0.py`:
+
+1. **A check that throws while measuring is `unknown`, not green** (ticket's own case) — extend the existing `test_a_check_that_raises_becomes_one_couldnt_measure_row_with_the_reason` to also assert `confidence == "couldn't measure"` and `severity != "green"`.
+2. **Clock skew between Macs never gives negative age** — a contract test, not a re-test of `stamped`: build a per-check envelope `{"host": "mac-mini-1", "generated_at": <5 min in the future>, "tolerance_s": 1200}` and assert `stamped.from_data(...)`/the JS `fromData(...)` twin returns `age_s == 0` and `future is True` (reusing, not reimplementing, the existing guarantee in `lib/stamped.py:from_data`/`dashboard/electron/main/stamped.js:fromData`).
+3. **A check older than its `tolerance_s` is marked stale** — same contract test against `stamped.from_data`: `checked_at` older than `tolerance_s` ago ⇒ `stale is True`; exactly at `tolerance_s` ⇒ not stale (matches `lib/stamped.py`'s documented "exactly at tolerance is not stale").
+4. **Every missing field gets a sane default** — a minimal `{"id","label","severity","detail","checked_at"}` dict run through `guarded()` comes back with `reason == detail`, `fix == "none"`, `confidence == "measured"`, `tolerance_s` a positive int, `machine == machine_profile.registry_id()`.
+5. **`unknown` severity defaults `confidence` to "couldn't measure", not "measured"**.
+6. **A red check with no fix is downgraded to yellow** (the ticket's own rule) — a check returning `severity="red"` with `fix` omitted/`"none"` comes back `severity="yellow"`, `fix` still `"none"`.
+7. **A red check with a real fix stays red** — `severity="red", fix="failure_breaker.py clear"` passes through unchanged.
+8. **`fix=None` and `fix="none"` are treated identically** (a person's mistake — inconsistent literal) by the coercion rule in #6.
+9. **An invalid `confidence` value is rejected, not trusted** — a check returning `confidence="guess"` becomes `unknown` (extends the existing "garbage is reported, not trusted" test philosophy, `test_a_check_returning_garbage_is_reported_not_trusted`, to the new fields).
+10. **A non-positive or malformed `tolerance_s` (0, -5, "soon") is rejected**, not silently accepted; a huge one (e.g. `10**9`) is accepted unchanged (bad/malformed vs. huge-but-valid input).
+11. **A cross-machine check's explicit `machine=` override survives the backfill** (the local-machine default must not stomp an explicitly-set remote device id) — using the existing `check_sync_stuck`/`check_repo_sync_everywhere` pattern of setting a per-row device id.
+12. **Running the backfill twice on an already-complete row is a no-op** (idempotent `setdefault`-style normalize) — repeats/person's-mistake case: calling `guarded()`/normalize more than once (e.g. a retry) never corrupts or re-derives an already-set field.
+13. **A full default-registry sweep never produces a red row with `fix == "none"`** — run `default_checks()` (or a representative subset) with the existing test doubles/monkeypatches already used elsewhere in the suite, assert the acceptance-criterion invariant directly end-to-end.
+14. **`cold_drive.py`/`profile_parity.py`'s `unknown` rows still carry `confidence == "couldn't measure"` after their now-redundant `"measured": False` line is deleted** — regression test on the two external producers that currently hand-set the old boolean.
+15. **`test_job_catalog.py::test_every_job_declares_all_five_fields` stays green unmodified** — confirms the job_catalog half of this ticket needed no code change (document this explicitly rather than silently relying on an untouched test).
+
+In `dashboard/test/` (whichever existing health-component test file, or a new one matching the project's convention):
+
+16. **`unknown` severity renders distinctly from `unmonitored`** in `SEVERITY_COLOR`/`SEVERITY_LABEL` (not just an accidental fallback).
+17. **A check missing the new fields (old `health-status.json` written before this change) still renders** without throwing — graceful fallback (`reason ?? detail`, `fix ?? 'none'`, etc.) during rollout.
+18. **The drilldown shows "‹Machine›, as of ‹age›" (+ " · stale" when past `tolerance_s`)** via `describeCopy`, for both a fresh and a stale fixture row — mirrors `dashboard/test/fixtures/stamped_cases.json`'s existing cases rather than inventing new fixtures.
+
+## Task List
+
+1. `lib/health_checks.py`: add `reason`, `fix`, `confidence`, `tolerance_s`, `machine` to `RESULT_TEMPLATE`; extend `_result()`'s signature with optional keyword-only `reason=None, fix=None, confidence=None, tolerance_s=None, machine=None` (default `None` = "let `guarded()` backfill"), unused by existing call sites so nothing already calling `_result()` breaks.
+2. `lib/health_checks.py:guarded()`: after the existing id/severity validation, add a normalize step that backfills the 5 fields with the central defaults, validates their types/enum values (invalid → `_unknown()`, same path as today's "garbage" handling), and applies the "red + fix in (None, "", "none") → yellow" coercion. Covers every producer (health_checks.py's own ~42 checks and every external module) with one change.
+3. `lib/health_checks.py:_unknown()`: set `confidence="couldn't measure"` explicitly (now redundant with the central default, but keep for clarity/directness at the call site).
+4. Thread explicit `fix=` through the red branches scoped by the `fix_text_scope` decision, extracting the remedy already sitting in each `detail` string (e.g. `check_intent_routing_collection`'s `--seed` command, `check_pipeline_breaker`'s `failure_breaker.py clear`, `check_hold_revisit`/`check_project_tags`' "waiting indefinitely" rows, `check_gh_gate`'s cooldown, `check_github_budget`'s exhaustion, `check_merge_service`'s "no Mac can merge").
+5. For checks reporting about a machine other than "here" (`check_sync_stuck`, `check_repo_sync_everywhere`, `check_machine_state_everywhere`, `check_stale_relay`, `check_pipeline_breaker`'s remote trips, `check_machine_reachability`), pass `machine=<device id>` explicitly so the central local-machine default doesn't mislabel them.
+6. Set `tolerance_s=` explicitly on checks that already have their own staleness constant (`check_catalog_fresh`, `check_hold_revisit`, `check_project_tags`, `check_main_health`, `check_seal_beta_ingest`, `check_sync_stuck_from_text`, `check_repo_sync_everywhere`), converting each existing `*_HOURS`/`*_MINUTES` constant to seconds; leave everything else on the central default (`STATUS_TOLERANCE_S`).
+7. Mark a handful of heuristic-not-direct-measurement branches `confidence="inferred"` (e.g. `evaluate_repo_sync`'s "git fetch failed — cannot verify convergence" branch, `evaluate_parallel_dispatch`'s stall-reason classification).
+8. `lib/cold_drive.py` and `lib/profile_parity.py`: delete the now-redundant `"measured": False` line (confidence is backfilled centrally for `unknown` severity).
+9. `lib/tests/test_health_sweep_p0.py`: change the one `assert r["measured"] is False` to `assert r["confidence"] == "couldn't measure"`.
+10. Write all tests in the list above (framework tests first, then the per-check `fix=` regression tests for whichever branches task 4 touches).
+11. `dashboard/src/components/HealthDashboard.jsx` / `HealthDrilldown.jsx`: add an `unknown` entry to `SEVERITY_COLOR` and `SEVERITY_LABEL`; render `check.reason ?? check.detail`, `check.fix` (hidden/muted when `"none"`), `check.confidence`, and a `describeCopy`-built "‹Machine›, as of ‹age› [· stale]" line (reusing `dashboard/electron/main/stamped.js`'s `fromData`/`describeCopy`, confirming how the renderer already gets the device registry it needs for the label lookup).
+12. Resolve the `job_healthy_wiring` decision; if **A**, add the small `CHECK_ID_TO_JOB` map and the `reason` prefix, plus a test that the mapped checks' `reason` includes the catalog's `healthy` text.
+13. Run the full Python + dashboard test suites (per the full-suites-before-hand-merge standard) and confirm `test_job_catalog.py` and `test_health_sweep_p0.py` are unaffected except where explicitly noted above.
