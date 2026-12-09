@@ -1,5 +1,7 @@
 # Changelog
 
+- Disk ledger: break down the 70% 'other' so recurring disk pressure has a visible cause ([#1578](https://github.com/G-Eskayo/marvin/pull/1578))
+
 - Dashboard scrollbars: hidden at rest, square amber on hover (terminal style) ([#1613](https://github.com/G-Eskayo/marvin/pull/1613))
 
 - Workshop carry-over 5: Approve / Deny on a PR row without opening it, as in MR Review ([#1642](https://github.com/G-Eskayo/marvin/pull/1642))
