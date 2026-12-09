@@ -35,7 +35,6 @@ local function smoothstep(t)
   return t * t * (3 - 2 * t)
 end
 
-local fade_gen = {}  -- per-window generation counters to guard against stale callbacks after focus changes
 
 function M.colors(t, alpha)
   local g = glass(alpha)
@@ -66,6 +65,72 @@ function M.fade_steps(from, to, n)
   return steps
 end
 
+function M.frame_font()
+  return wezterm.font_with_fallback({ 'MARVIN Term Mono', 'IBM 3270', 'Menlo' })
+end
+
+-- The tab bar's frame (the strip behind the tabs and the window buttons) in the window's own glass.
+function M.frame(t, alpha)
+  local g = glass(alpha)
+  return {
+    font = M.frame_font(), font_size = 11.0,
+    active_titlebar_bg = g, inactive_titlebar_bg = g,
+    active_titlebar_fg = t.foreground, inactive_titlebar_fg = t.tab_inactive_fg,
+    active_titlebar_border_bottom = g, inactive_titlebar_border_bottom = g,
+    button_bg = g, button_fg = t.tab_inactive_fg,
+    button_hover_bg = t.tab_active_bg, button_hover_fg = t.tab_active_fg,
+    border_left_width = 0, border_right_width = 0, border_top_height = 0, border_bottom_height = 0,
+  }
+end
+
+-- The glass settings from the palette, clamped: steps 1..60 (1 = an instant change), seconds >= 0.
+function M.glass_settings(t)
+  local steps = math.floor(tonumber(t.glass_fade_steps) or 1)
+  if steps ~= steps then steps = 1 end   -- NaN
+  local seconds = tonumber(t.glass_fade_seconds) or 0.18
+  if seconds ~= seconds or seconds < 0 then seconds = 0.18 end
+  return {
+    focused = t.glass_focused or 0.6,
+    unfocused = t.glass_unfocused or 0.3,
+    steps = math.min(60, math.max(1, steps)),
+    seconds = seconds,
+  }
+end
+
+-- The window-focus-changed handler (#1070), built from its parts so tests can drive it with a fake window and a fake
+-- call_after. Every opacity change also redraws the tab bar and frame at the same alpha, so the whole window is one
+-- piece of glass. A newer focus change cancels the steps of an older one (a per-window generation), a step that throws
+-- is contained (pcall), and a window already at its target does nothing.
+function M.focus_handler(t, s, call_after)
+  local gen = {}
+  return function(window)
+    local id = tostring(window:window_id())
+    local target = window:is_focused() and s.focused or s.unfocused
+    local current = (window:get_config_overrides() or {}).window_background_opacity or s.focused
+    if math.abs(current - target) < 0.001 then return end
+    gen[id] = (gen[id] or 0) + 1
+    local mine = gen[id]
+    local function set_glass(alpha)
+      local overrides = window:get_config_overrides() or {}
+      overrides.window_background_opacity = alpha
+      overrides.colors = M.colors(t, alpha)
+      overrides.window_frame = M.frame(t, alpha)
+      window:set_config_overrides(overrides)
+    end
+    if s.steps <= 1 then
+      pcall(set_glass, target)
+      return
+    end
+    local steps = M.fade_steps(current, target, s.steps)
+    local each = s.seconds / (s.steps - 1)
+    for i, alpha in ipairs(steps) do
+      call_after((i - 1) * each, function()
+        if gen[id] == mine then pcall(set_glass, alpha) end
+      end)
+    end
+  end
+end
+
 function M.apply(config)
   local t = read_palette()
   if t then
@@ -86,53 +151,13 @@ function M.apply(config)
   config.scrollback_lines = math.max(config.scrollback_lines or 0, 10000)
 
   if t then
-    local GLASS_FOCUSED = t.glass_focused or 0.6
-    local GLASS_UNFOCUSED = t.glass_unfocused or 0.3
-    local GLASS_FADE_STEPS = math.min(60, math.max(1, math.floor(tonumber(t.glass_fade_steps) or 1)))
-    local GLASS_FADE_SECONDS = tonumber(t.glass_fade_seconds) or 0.18
-
-    wezterm.on('window-focus-changed', function(window)
-      local window_id = tostring(window:window_id())
-      local is_focused = window:is_focused()
-      local target = is_focused and GLASS_FOCUSED or GLASS_UNFOCUSED
-      local current = (window:get_config_overrides() or {}).window_background_opacity or GLASS_FOCUSED
-
-      if math.abs(current - target) < 0.001 then return end
-
-      fade_gen[window_id] = (fade_gen[window_id] or 0) + 1
-      local gen = fade_gen[window_id]
-
-      local function set_glass(alpha)
-        local overrides = window:get_config_overrides() or {}
-        overrides.window_background_opacity = alpha
-        overrides.colors = M.colors(t, alpha)
-        window:set_config_overrides(overrides)
-      end
-
-      if GLASS_FADE_STEPS <= 1 then
-        set_glass(target)
-      else
-        local steps = M.fade_steps(current, target, GLASS_FADE_STEPS)
-        local delay_per_step = GLASS_FADE_SECONDS / (GLASS_FADE_STEPS - 1)
-        for i, alpha in ipairs(steps) do
-          local step_delay = (i - 1) * delay_per_step
-          wezterm.time.call_after(step_delay, function()
-            if fade_gen[window_id] == gen then
-              pcall(function()
-                set_glass(alpha)
-              end)
-            end
-          end)
-        end
-      end
-    end)
+    wezterm.on('window-focus-changed', M.focus_handler(t, M.glass_settings(t), wezterm.time.call_after))
   end
 
+  -- No macOS title bar: the window buttons sit in the tab bar, and the tab bar's frame is the same glass as the
+  -- window (no grey strip). Without a palette the frame keeps WezTerm's own colours but the title bar still goes.
   config.window_decorations = 'INTEGRATED_BUTTONS|RESIZE'
-  config.window_frame = {
-    font = wezterm.font_with_fallback({ 'MARVIN Term Mono', 'IBM 3270', 'Menlo' }),
-    font_size = 11.0,
-  }
+  config.window_frame = t and M.frame(t, t.glass_focused or 0.6) or { font = M.frame_font(), font_size = 11.0 }
 
   pcall(function() require('helper_tabs_marvin') end)   -- group colours for helper tabs (#753)
   return config

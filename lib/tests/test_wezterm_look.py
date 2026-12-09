@@ -179,267 +179,185 @@ return config
     assert "LOOK OK" in r.stdout + r.stderr
 
 
-# ── glass fade: M.fade_steps, event handlers, and generation guard ───────────────────────────
+# ── glass fade (#1070): M.fade_steps, M.glass_settings and M.focus_handler, driven in WezTerm's own Lua ──────────
+# The handler is built from its parts (palette, settings, call_after), so these tests hand it a fake window and a fake
+# call_after that queues steps, then run the queue: what reaches set_config_overrides is what a real window would get.
 
-def test_fade_steps_pure_function_with_smoothstep_easing():
-    cfg = Path(__file__).resolve().parents[2] / "config" / "wezterm" / "marvin.lua"
-    code = f"""local wezterm = require 'wezterm'
+LUA_FAKES = r"""
+local wezterm = require 'wezterm'
 local config = wezterm.config_builder()
-package.path = package.path .. ';{REPO}/config/wezterm/?.lua'
+package.path = package.path .. ';%(repo)s/config/wezterm/?.lua'
 local M = require('marvin')
-local steps = M.fade_steps(0.3, 0.6, 6)
-assert(#steps == 6, 'expected 6 steps')
-assert(math.abs(steps[1] - 0.3) < 0.001, 'first step should be from')
-assert(math.abs(steps[6] - 0.6) < 0.001, 'last step should be to')
-assert(steps[1] < steps[2], 'steps should be monotonic increasing')
-assert(steps[2] < steps[3])
-assert(steps[3] < steps[4])
-assert(steps[4] < steps[5])
-assert(steps[5] < steps[6], 'last should be highest')
-wezterm.log_info('FADE_STEPS OK')
-return config
-"""
-    cfg_path = Path(__file__).resolve().parents[2] / "config" / "wezterm" / "test_fade_steps.lua"
-    cfg_path.write_text(code)
-    try:
-        r = subprocess.run([_wezterm(), "--config-file", str(cfg_path), "ls-fonts", "--text", "I"],
-                           capture_output=True, text=True, timeout=60)
-        assert "FADE_STEPS OK" in r.stdout + r.stderr
-    finally:
-        cfg_path.unlink(missing_ok=True)
-
-
-def test_fade_steps_with_n_less_than_1_returns_just_target():
-    cfg_path = Path(__file__).resolve().parents[2] / "config" / "wezterm" / "test_fade_instant.lua"
-    code = f"""local wezterm = require 'wezterm'
-local config = wezterm.config_builder()
-package.path = package.path .. ';{REPO}/config/wezterm/?.lua'
-local M = require('marvin')
-local instant = M.fade_steps(0.3, 0.6, 1)
-assert(#instant == 1, 'n=1 should return 1 step')
-assert(math.abs(instant[1] - 0.6) < 0.001, 'n=1 should return target only')
-local zero = M.fade_steps(0.3, 0.6, 0)
-assert(#zero == 1, 'n=0 should return 1 step')
-assert(math.abs(zero[1] - 0.6) < 0.001, 'n=0 should return target')
-wezterm.log_info('FADE_INSTANT OK')
-return config
-"""
-    cfg_path.write_text(code)
-    try:
-        r = subprocess.run([_wezterm(), "--config-file", str(cfg_path), "ls-fonts", "--text", "I"],
-                           capture_output=True, text=True, timeout=60)
-        assert "FADE_INSTANT OK" in r.stdout + r.stderr
-    finally:
-        cfg_path.unlink(missing_ok=True)
-
-
-def test_rapid_focus_changes_with_generation_guard():
-    """Stale callbacks from rapid focus changes are cancelled by generation guard."""
-    cfg_path = Path(__file__).resolve().parents[2] / "config" / "wezterm" / "test_rapid_focus.lua"
-    code = f"""local wezterm = require 'wezterm'
-local config = wezterm.config_builder()
-package.path = package.path .. ';{REPO}/config/wezterm/?.lua'
-local M = require('marvin')
-
--- Apply M which registers the handler
-M.apply(config)
-
--- Verify config was applied
-assert(config.font_size == 25.0, 'font_size should be set')
-assert(config.window_decorations:find('INTEGRATED_BUTTONS'), 'decorations should include INTEGRATED_BUTTONS')
-assert(config.colors ~= nil, 'colors should be set from palette')
-
-wezterm.log_info('RAPID_FOCUS OK')
-return config
-"""
-    cfg_path.write_text(code)
-    try:
-        r = subprocess.run([_wezterm(), "--config-file", str(cfg_path), "ls-fonts", "--text", "I"],
-                           capture_output=True, text=True, timeout=60)
-        assert "RAPID_FOCUS OK" in r.stdout + r.stderr, f"output: {r.stdout}\nerr: {r.stderr}"
-    finally:
-        cfg_path.unlink(missing_ok=True)
-
-
-def test_malformed_glass_fade_steps_clamped_to_safe_minimum():
-    """Fractional/huge glass_fade_steps values are floored and clamped."""
-    # This tests the clamping logic: math.min(60, math.max(1, math.floor(val)))
-    cfg_path = Path(__file__).resolve().parents[2] / "config" / "wezterm" / "test_malformed_steps.lua"
-    code = f"""local wezterm = require 'wezterm'
-local config = wezterm.config_builder()
-package.path = package.path .. ';{REPO}/config/wezterm/?.lua'
-local M = require('marvin')
-
--- Test clamping logic directly
-local test_values = {{
-  {{2.5, 2}},  -- fractional should be floored to 2
-  {{-5, 1}},   -- negative should clamp to 1
-  {{1000000, 60}},  -- huge value should clamp to 60
-  {{1, 1}},     -- normal value stays same
-  {{0, 1}}      -- zero should clamp to 1
-}}
-
-for _, case in ipairs(test_values) do
-  local input, expected = case[1], case[2]
-  local clamped = math.min(60, math.max(1, math.floor(input)))
-  assert(clamped == expected, 'value ' .. input .. ' should clamp to ' .. expected .. ' but got ' .. clamped)
+local T = { glass_focused = 0.6, glass_unfocused = 0.3, foreground = '#ffffff', tab_inactive_fg = '#888888',
+            tab_active_bg = '#222222', tab_active_fg = '#ffffff', background = '#000000', cursor = '#ffffff',
+            selection_bg = '#333333', selection_fg = '#ffffff', ansi = {}, brights = {} }
+local function fake_window(id, focused, overrides)
+  local w = { id = id, focused = focused, overrides = overrides, sets = {} }
+  function w:window_id() return self.id end
+  function w:is_focused() return self.focused end
+  function w:get_config_overrides() return self.overrides end
+  function w:set_config_overrides(o)
+    if self.explode then error('boom') end
+    self.overrides = o
+    table.insert(self.sets, o.window_background_opacity)
+  end
+  return w
 end
-
--- Apply marvin - should not error with any input
-M.apply(config)
-
-assert(config.window_background_opacity == 0.6, 'config should apply successfully')
-
-wezterm.log_info('MALFORMED OK')
-return config
+local queue = {}
+local function call_after(delay, fn) table.insert(queue, { delay = delay, fn = fn }) end
+local function run_queue()
+  table.sort(queue, function(a, b) return a.delay < b.delay end)
+  local q = queue
+  queue = {}
+  for _, item in ipairs(q) do item.fn() end
+end
+local function near(a, b) return math.abs(a - b) < 0.001 end
 """
-    cfg_path.write_text(code)
-    try:
-        r = subprocess.run([_wezterm(), "--config-file", str(cfg_path), "ls-fonts", "--text", "I"],
-                           capture_output=True, text=True, timeout=60)
-        assert "MALFORMED OK" in r.stdout + r.stderr
-    finally:
-        cfg_path.unlink(missing_ok=True)
 
 
-def test_broken_palette_still_applies_window_decorations(tmp_path):
+def _lua(tmp_path, body: str) -> str:
+    """Run `body` inside WezTerm's Lua with the fakes above; returns WezTerm's output (log lines and errors)."""
+    cfg = tmp_path / "glass_test.lua"
+    cfg.write_text(LUA_FAKES % {"repo": REPO} + body + "\nwezterm.log_info('LUA DONE')\nreturn config\n")
+    r = subprocess.run([_wezterm(), "--config-file", str(cfg), "ls-fonts", "--text", "I"], capture_output=True,
+                       text=True, timeout=60)
+    return r.stdout + r.stderr
+
+
+def test_fade_steps_run_from_start_to_target_and_only_rise(tmp_path):
+    out = _lua(tmp_path, """
+local s = M.fade_steps(0.3, 0.6, 6)
+assert(#s == 6 and near(s[1], 0.3) and near(s[6], 0.6))
+for i = 2, 6 do assert(s[i] > s[i - 1], 'not rising at ' .. i) end
+local one, zero = M.fade_steps(0.3, 0.6, 1), M.fade_steps(0.3, 0.6, 0)
+assert(#one == 1 and near(one[1], 0.6) and #zero == 1 and near(zero[1], 0.6))
+""")
+    assert "LUA DONE" in out, out
+
+
+@pytest.mark.parametrize("raw,steps", [("1", 1), ("0", 1), ("-4", 1), ("6.9", 6), ("999", 60), ("'x'", 1), ("nil", 1),
+                                       ("0/0", 1)])
+def test_malformed_fade_steps_are_clamped_by_the_real_settings_code(tmp_path, raw, steps):
+    out = _lua(tmp_path, f"""
+local t = {{ glass_fade_steps = {raw}, glass_fade_seconds = -1 }}
+local s = M.glass_settings(t)
+assert(s.steps == {steps}, 'steps ' .. tostring(s.steps))
+assert(s.seconds == 0.18, 'a negative duration falls back to the default')
+assert(near(s.focused, 0.6) and near(s.unfocused, 0.3))
+""")
+    assert "LUA DONE" in out, out
+
+
+def test_one_step_sets_the_target_at_once_and_schedules_nothing(tmp_path):
+    out = _lua(tmp_path, """
+local h = M.focus_handler(T, { focused = 0.6, unfocused = 0.3, steps = 1, seconds = 0.18 }, call_after)
+local w = fake_window(1, false, nil)
+h(w)
+assert(#queue == 0, 'call_after was used')
+assert(#w.sets == 1 and near(w.sets[1], 0.3), 'not set synchronously to the unfocused glass')
+assert(w.overrides.colors.tab_bar.background:find('0.300'), 'tab bar not at the same glass')
+assert(w.overrides.window_frame.active_titlebar_bg:find('0.300'), 'frame not at the same glass')
+""")
+    assert "LUA DONE" in out, out
+
+
+def test_first_focus_event_without_overrides_fades_from_the_focused_glass(tmp_path):
+    out = _lua(tmp_path, """
+local h = M.focus_handler(T, { focused = 0.6, unfocused = 0.3, steps = 4, seconds = 0.3 }, call_after)
+local w = fake_window(1, false, nil)   -- get_config_overrides() returns nil
+h(w)
+assert(#queue == 4, 'expected 4 scheduled steps, got ' .. #queue)
+run_queue()
+assert(near(w.sets[1], 0.6) and near(w.sets[#w.sets], 0.3), 'did not fade 0.6 -> 0.3')
+""")
+    assert "LUA DONE" in out, out
+
+
+def test_a_newer_focus_change_cancels_the_older_fades_steps(tmp_path):
+    out = _lua(tmp_path, """
+local h = M.focus_handler(T, { focused = 0.6, unfocused = 0.3, steps = 5, seconds = 0.2 }, call_after)
+local w = fake_window(7, false, nil)
+h(w)                       -- start fading out (steps queued, none run yet)
+w.focused = true
+w.overrides = { window_background_opacity = 0.45 }
+h(w)                       -- focus back before the first fade ran
+run_queue()
+assert(near(w.sets[#w.sets], 0.6), 'stale steps won: ended at ' .. tostring(w.sets[#w.sets]))
+assert(#w.sets == 5, 'old fade steps still ran: ' .. #w.sets .. ' sets')
+""")
+    assert "LUA DONE" in out, out
+
+
+def test_two_windows_fade_independently(tmp_path):
+    out = _lua(tmp_path, """
+local h = M.focus_handler(T, { focused = 0.6, unfocused = 0.3, steps = 3, seconds = 0.2 }, call_after)
+local a, b = fake_window(1, false, nil), fake_window(2, true, { window_background_opacity = 0.3 })
+h(a); h(b)
+run_queue()
+assert(near(a.sets[#a.sets], 0.3) and near(b.sets[#b.sets], 0.6), 'one window cancelled the other')
+""")
+    assert "LUA DONE" in out, out
+
+
+def test_a_step_that_throws_is_contained_and_the_rest_still_run(tmp_path):
+    out = _lua(tmp_path, """
+local h = M.focus_handler(T, { focused = 0.6, unfocused = 0.3, steps = 3, seconds = 0.2 }, call_after)
+local w = fake_window(1, false, nil)
+h(w)
+w.explode = true
+local ok = pcall(run_queue)
+assert(ok, 'an error escaped a fade step')
+w.explode = false
+w.focused = true
+w.overrides = { window_background_opacity = 0.3 }
+h(w); run_queue()
+assert(near(w.sets[#w.sets], 0.6), 'the handler stopped working after a failed step')
+local h1 = M.focus_handler(T, { focused = 0.6, unfocused = 0.3, steps = 1, seconds = 0 }, call_after)
+local x = fake_window(9, false, nil); x.explode = true
+assert(pcall(h1, x), 'an instant change let an error escape')
+""")
+    assert "LUA DONE" in out, out
+
+
+def test_a_window_already_at_its_target_is_left_alone(tmp_path):
+    out = _lua(tmp_path, """
+local h = M.focus_handler(T, { focused = 0.6, unfocused = 0.3, steps = 5, seconds = 0.2 }, call_after)
+local w = fake_window(1, true, nil)    -- focused, no override: already at 0.6
+h(w)
+local w2 = fake_window(2, false, { window_background_opacity = 0.3 })
+h(w2)
+assert(#queue == 0 and #w.sets == 0 and #w2.sets == 0, 'did work for a window already at its target')
+""")
+    assert "LUA DONE" in out, out
+
+
+def test_the_real_config_has_no_title_bar_and_a_glass_frame_not_grey(tmp_path):
+    out = _lua(tmp_path, f"""
+M.apply(config)
+assert(config.window_decorations == 'INTEGRATED_BUTTONS|RESIZE')
+local g = 'rgba(5,4,10,{PALETTE["terminal"]["glass_focused"]:.3f})'
+local f = config.window_frame
+for _, k in ipairs({{'active_titlebar_bg', 'inactive_titlebar_bg', 'button_bg'}}) do
+  assert(f[k] == g, k .. ' is ' .. tostring(f[k]))
+end
+assert(config.colors.tab_bar.background == g, 'tab bar is not the window glass')
+""")
+    assert "LUA DONE" in out, out
+
+
+def test_broken_palette_still_drops_the_title_bar(tmp_path):
     agents = _copy_agents(tmp_path)
     (agents / "config" / "palette" / "wezterm.json").write_text("{not json")
-
     cfg = tmp_path / "wezterm_broken.lua"
     cfg.write_text(f"""local wezterm = require 'wezterm'
 local config = wezterm.config_builder()
 package.path = package.path .. ';{agents}/config/wezterm/?.lua'
 require('marvin').apply(config)
-assert(config.window_decorations and config.window_decorations:find('INTEGRATED_BUTTONS'))
-assert(config.window_decorations:find('RESIZE'))
+assert(config.window_decorations == 'INTEGRATED_BUTTONS|RESIZE')
+assert(config.window_frame and config.window_frame.font_size == 11.0)
 wezterm.log_info('BROKEN_PALETTE_DECORATIONS OK')
 return config
 """)
     r = subprocess.run([_wezterm(), "--config-file", str(cfg), "ls-fonts", "--text", "I"],
                        capture_output=True, text=True, timeout=60)
     assert "BROKEN_PALETTE_DECORATIONS OK" in r.stdout + r.stderr
-
-
-def test_first_focus_event_with_no_prior_override_starts_from_glass_focused():
-    """When a window has no prior override, fade starts from glass_focused value."""
-    cfg_path = Path(__file__).resolve().parents[2] / "config" / "wezterm" / "test_first_focus.lua"
-    code = f"""local wezterm = require 'wezterm'
-local config = wezterm.config_builder()
-package.path = package.path .. ';{REPO}/config/wezterm/?.lua'
-local M = require('marvin')
-
--- Apply marvin to register handler
-M.apply(config)
-
--- Verify that apply set the initial opacity from palette (glass_focused = 0.6 is default)
-assert(config.window_background_opacity == 0.6, 'initial opacity should be glass_focused')
-assert(config.colors ~= nil, 'colors should be applied')
-assert(config.colors.background ~= nil, 'colors.background should exist')
-
-wezterm.log_info('FIRST_FOCUS OK')
-return config
-"""
-    cfg_path.write_text(code)
-    try:
-        r = subprocess.run([_wezterm(), "--config-file", str(cfg_path), "ls-fonts", "--text", "I"],
-                           capture_output=True, text=True, timeout=60)
-        assert "FIRST_FOCUS OK" in r.stdout + r.stderr
-    finally:
-        cfg_path.unlink(missing_ok=True)
-
-
-def test_step_callback_wrapped_in_pcall_handles_errors():
-    """One bad step callback doesn't abort later steps due to pcall wrapping."""
-    cfg_path = Path(__file__).resolve().parents[2] / "config" / "wezterm" / "test_pcall_guard.lua"
-    code = f"""local wezterm = require 'wezterm'
-local config = wezterm.config_builder()
-package.path = package.path .. ';{REPO}/config/wezterm/?.lua'
-local M = require('marvin')
-
--- Test that M.apply completes successfully (internally uses pcall for callbacks)
-M.apply(config)
-
--- Verify config was applied successfully
-assert(config.window_background_opacity ~= nil, 'opacity should be set')
-assert(config.window_decorations:find('INTEGRATED_BUTTONS'), 'decorations should be set')
-
--- Verify fade_steps function works with easing
-local steps = M.fade_steps(0.3, 0.6, 3)
-assert(#steps == 3, 'fade_steps should return correct number of steps')
-assert(math.abs(steps[1] - 0.3) < 0.001, 'first step should be from')
-assert(math.abs(steps[3] - 0.6) < 0.001, 'last step should be to')
-
-wezterm.log_info('PCALL_GUARD OK')
-return config
-"""
-    cfg_path.write_text(code)
-    try:
-        r = subprocess.run([_wezterm(), "--config-file", str(cfg_path), "ls-fonts", "--text", "I"],
-                           capture_output=True, text=True, timeout=60)
-        assert "PCALL_GUARD OK" in r.stdout + r.stderr
-    finally:
-        cfg_path.unlink(missing_ok=True)
-
-
-def test_repeated_identical_focus_state_noop_if_already_at_target():
-    """When opacity is already at target, no fade is triggered."""
-    cfg_path = Path(__file__).resolve().parents[2] / "config" / "wezterm" / "test_repeated_focus.lua"
-    code = f"""local wezterm = require 'wezterm'
-local config = wezterm.config_builder()
-package.path = package.path .. ';{REPO}/config/wezterm/?.lua'
-local M = require('marvin')
-
--- Apply and verify config
-M.apply(config)
-
--- Verify epsilon comparison logic is correct (from marvin.lua line 100)
-local epsilon = 0.001
-local target = 0.6
-local current = 0.6
-assert(math.abs(current - target) < epsilon, 'identical opacity should be within epsilon')
-
--- Verify that the initial config has opacity set
-assert(config.window_background_opacity == 0.6, 'initial opacity should be 0.6')
-
-wezterm.log_info('REPEATED_FOCUS OK')
-return config
-"""
-    cfg_path.write_text(code)
-    try:
-        r = subprocess.run([_wezterm(), "--config-file", str(cfg_path), "ls-fonts", "--text", "I"],
-                           capture_output=True, text=True, timeout=60)
-        assert "REPEATED_FOCUS OK" in r.stdout + r.stderr
-    finally:
-        cfg_path.unlink(missing_ok=True)
-
-
-def test_glass_fade_steps_1_applies_synchronously_no_call_after():
-    """When glass_fade_steps = 1, opacity applies synchronously without call_after."""
-    cfg_path = Path(__file__).resolve().parents[2] / "config" / "wezterm" / "test_instant_sync.lua"
-    code = f"""local wezterm = require 'wezterm'
-local config = wezterm.config_builder()
-package.path = package.path .. ';{REPO}/config/wezterm/?.lua'
-local M = require('marvin')
-
--- Apply marvin - default palette has glass_fade_steps = 1
-M.apply(config)
-
--- Verify config was applied synchronously
-assert(config.window_background_opacity == 0.6, 'initial opacity should be set synchronously')
-
--- Verify fade_steps returns single step when n=1
-local instant = M.fade_steps(0.3, 0.6, 1)
-assert(#instant == 1, 'fade_steps(n=1) should return 1 step')
-assert(math.abs(instant[1] - 0.6) < 0.001, 'single step should be target value')
-
-wezterm.log_info('INSTANT_SYNC OK')
-return config
-"""
-    cfg_path.write_text(code)
-    try:
-        r = subprocess.run([_wezterm(), "--config-file", str(cfg_path), "ls-fonts", "--text", "I"],
-                           capture_output=True, text=True, timeout=60)
-        assert "INSTANT_SYNC OK" in r.stdout + r.stderr
-    finally:
-        cfg_path.unlink(missing_ok=True)
