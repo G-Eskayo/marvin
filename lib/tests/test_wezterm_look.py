@@ -354,10 +354,127 @@ local config = wezterm.config_builder()
 package.path = package.path .. ';{agents}/config/wezterm/?.lua'
 require('marvin').apply(config)
 assert(config.window_decorations == 'INTEGRATED_BUTTONS|RESIZE')
-assert(config.window_frame and config.window_frame.font_size == 11.0)
+assert(config.window_frame and config.window_frame.font_size == require('marvin').TAB_FONT_SIZE)
 wezterm.log_info('BROKEN_PALETTE_DECORATIONS OK')
 return config
 """)
     r = subprocess.run([_wezterm(), "--config-file", str(cfg), "ls-fonts", "--text", "I"],
                        capture_output=True, text=True, timeout=60)
     assert "BROKEN_PALETTE_DECORATIONS OK" in r.stdout + r.stderr
+
+
+# ── tab titles scroll when they don't fit (Gil, 2026-12-09) ────────────────────────────────────────────────────────
+# M.marquee(title, width, now) is pure: the title as it should read at time `now` in `width` columns.
+
+MARQUEE = r"""
+package.path = package.path .. ';%(repo)s/config/wezterm/?.lua'
+local Q = require('tab_marquee')
+local cw = wezterm.column_width
+"""
+
+
+def _marquee(tmp_path, body: str) -> str:
+    return _lua(tmp_path, MARQUEE % {"repo": REPO} + body)
+
+
+def test_a_title_that_fits_never_moves(tmp_path):
+    out = _marquee(tmp_path, """
+for _, now in ipairs({0, 1.3, 7, 99.9}) do assert(Q.marquee('short', 10, now) == 'short') end
+assert(Q.marquee('exactly10!', 10, 5) == 'exactly10!')
+""")
+    assert "LUA DONE" in out, out
+
+
+def test_a_long_title_starts_at_its_beginning_and_holds_there_first(tmp_path):
+    out = _marquee(tmp_path, """
+local t = 'Ticket status, merge pipeline, WezTerm dashboard'
+for _, now in ipairs({0, 0.5, Q.PAUSE - 0.01}) do
+  local s = Q.marquee(t, 12, now)
+  assert(s == 'Ticket statu', 'moved during the pause at ' .. now .. ': ' .. s)
+end
+""")
+    assert "LUA DONE" in out, out
+
+
+def test_a_long_title_scrolls_one_column_per_step_and_always_fills_the_width(tmp_path):
+    out = _marquee(tmp_path, """
+local t = 'Ticket status, merge pipeline'
+local a = Q.marquee(t, 10, Q.PAUSE + 0.01)
+local b = Q.marquee(t, 10, Q.PAUSE + Q.STEP + 0.01)
+assert(a == 'icket stat', a)
+assert(b == 'cket statu', b)
+for i = 0, 400 do
+  local s = Q.marquee(t, 10, i * 0.13)
+  assert(cw(s) == 10, 'width ' .. cw(s) .. ' at step ' .. i .. ': [' .. s .. ']')
+end
+""")
+    assert "LUA DONE" in out, out
+
+
+def test_every_part_of_the_title_is_shown_during_one_loop(tmp_path):
+    out = _marquee(tmp_path, """
+local t = 'abcdefghijklmnopqrstuvwxyz'
+local seen = {}
+local period = Q.period(t)
+local now = 0
+while now < period do
+  local s = Q.marquee(t, 5, now)
+  for c in s:gmatch('%a') do seen[c] = true end
+  now = now + Q.STEP / 2
+end
+for c in t:gmatch('.') do assert(seen[c], c .. ' never shown') end
+assert(Q.marquee(t, 5, period + 0.01) == Q.marquee(t, 5, 0.01), 'does not loop back to the start')
+""")
+    assert "LUA DONE" in out, out
+
+
+def test_multibyte_and_wide_characters_never_break_or_overflow(tmp_path):
+    out = _marquee(tmp_path, """
+local t = '◑ Pruning Café → 漢字 tickets ✓ done'
+for i = 0, 300 do
+  local s = Q.marquee(t, 9, i * 0.1)
+  assert(utf8.len(s), 'cut a character in half at step ' .. i)
+  assert(cw(s) <= 9 and cw(s) >= 8, 'width ' .. cw(s) .. ' at step ' .. i)
+end
+""")
+    assert "LUA DONE" in out, out
+
+
+def test_degenerate_widths_and_titles_are_safe(tmp_path):
+    out = _marquee(tmp_path, """
+assert(Q.marquee('anything', 0, 3) == '')
+assert(Q.marquee('anything', -4, 3) == '')
+assert(Q.marquee('', 5, 3) == '')
+assert(Q.marquee(nil, 5, 3) == '')
+assert(Q.marquee('abc', 1, 99) and cw(Q.marquee('abc', 1, 99)) == 1)
+""")
+    assert "LUA DONE" in out, out
+
+
+def test_tab_titles_use_the_marquee_for_chat_and_helper_tabs(tmp_path):
+    out = _lua(tmp_path, f"""
+package.path = package.path .. ';{REPO}/config/wezterm/?.lua'
+local Q = require('tab_marquee')
+local H = require('helper_tabs_marvin')
+local long = '◑ Ticket status, merge pipeline, WezTerm dashboard'
+local chat = {{ tab_title = '', is_active = true, active_pane = {{ title = long }} }}
+local r = H.format(chat, 16, 0)
+local text = r[#r].Text
+assert(text == ' ' .. Q.marquee(long, 14, 0) .. ' ', 'chat tab: [' .. text .. ']')
+local helper = {{ tab_title = '● MARVIN · a very long helper title here', is_active = false, active_pane = {{ title = 'x' }} }}
+local h = H.format(helper, 16, Q.PAUSE + 1)
+assert(h[1].Foreground, 'helper tab lost its group colour')
+assert(h[#h].Text == ' ' .. Q.marquee('● MARVIN · a very long helper title here', 14, Q.PAUSE + 1) .. ' ')
+local short = {{ tab_title = '', is_active = false, active_pane = {{ title = 'zsh' }} }}
+assert(H.format(short, 16, 3)[1].Text == ' zsh ')
+""")
+    assert "LUA DONE" in out, out
+
+
+def test_the_look_redraws_the_tab_bar_often_enough_to_scroll(tmp_path):
+    out = _lua(tmp_path, """
+M.apply(config)
+assert(config.status_update_interval and config.status_update_interval <= 250, 'tab bar redraws too rarely to scroll')
+assert(config.tab_max_width and config.tab_max_width >= 24, 'tabs cut titles too short before scrolling')
+""")
+    assert "LUA DONE" in out, out

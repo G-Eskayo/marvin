@@ -65,6 +65,10 @@ function M.fade_steps(from, to, n)
   return steps
 end
 
+-- Tab text size: MARVIN Term is a pixel font, and 12.5 pt (half the terminal's 25) keeps its pixels on the screen's
+-- grid; 11 pt smeared them (Gil, 2026-12-09: "the text in the tab is hard to read").
+M.TAB_FONT_SIZE = 12.5
+
 function M.frame_font()
   return wezterm.font_with_fallback({ 'MARVIN Term Mono', 'IBM 3270', 'Menlo' })
 end
@@ -73,7 +77,7 @@ end
 function M.frame(t, alpha)
   local g = glass(alpha)
   return {
-    font = M.frame_font(), font_size = 11.0,
+    font = M.frame_font(), font_size = M.TAB_FONT_SIZE,
     active_titlebar_bg = g, inactive_titlebar_bg = g,
     active_titlebar_fg = t.foreground, inactive_titlebar_fg = t.tab_inactive_fg,
     active_titlebar_border_bottom = g, inactive_titlebar_border_bottom = g,
@@ -157,9 +161,20 @@ function M.apply(config)
   -- No macOS title bar: the window buttons sit in the tab bar, and the tab bar's frame is the same glass as the
   -- window (no grey strip). Without a palette the frame keeps WezTerm's own colours but the title bar still goes.
   config.window_decorations = 'INTEGRATED_BUTTONS|RESIZE'
-  config.window_frame = t and M.frame(t, t.glass_focused or 0.6) or { font = M.frame_font(), font_size = 11.0 }
+  config.window_frame = t and M.frame(t, t.glass_focused or 0.6) or { font = M.frame_font(), font_size = M.TAB_FONT_SIZE }
 
-  pcall(function() require('helper_tabs_marvin') end)   -- group colours for helper tabs (#753)
+  -- Tab titles: group colours for helper tabs (#753), and titles that don't fit scroll (tab_marquee.lua). The tab bar
+  -- redraws on each status update, so a short interval is what moves them; tabs are wider before they need to.
+  config.tab_max_width = 32
+  config.status_update_interval = 250
+  -- The status alternates between '' and an invisible space so every update is a change, which is what makes WezTerm
+  -- redraw the tab bar (an unchanged status can be skipped).
+  local tick = false
+  wezterm.on('update-status', function(window)
+    tick = not tick
+    pcall(function() window:set_right_status(tick and ' ' or '') end)
+  end)
+  pcall(function() require('helper_tabs_marvin') end)
   return config
 end
 

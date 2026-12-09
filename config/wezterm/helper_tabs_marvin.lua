@@ -12,14 +12,30 @@ local function group_colour(group)
   return palette[(h % #palette) + 1]
 end
 
-wezterm.on('format-tab-title', function(tab, _, _, _, _, max_width)
+local Q = require('tab_marquee')
+local M = {}
+
+-- A tab's title as drawn: helper tabs in their group colour, every tab (chats too) scrolling when it doesn't fit.
+-- Pure apart from `now`, so tests call it directly.
+function M.format(tab, max_width, now)
   local title = tab.tab_title
-  local group = title and title:match('^[●✓✗] (.-) · ')
-  if not group then return nil end
+  if not title or title == '' then title = (tab.active_pane and tab.active_pane.title) or '' end
+  local text = ' ' .. Q.marquee(title, max_width - 2, now) .. ' '
+  -- Lua patterns work on bytes and the marks are multi-byte, so each mark is tried whole ([●✓✗] never matched one).
+  local group
+  for _, mark in ipairs({ '●', '✓', '✗' }) do
+    group = group or title:match('^' .. mark .. ' (.-) · ')
+  end
+  if not group then return { { Text = text } } end
   local colour = group_colour(group)
-  local text = wezterm.truncate_right(' ' .. title .. ' ', max_width)
   if tab.is_active then
     return { { Background = { Color = colour } }, { Foreground = { Color = '#1a1b26' } }, { Text = text } }
   end
   return { { Foreground = { Color = colour } }, { Text = text } }
+end
+
+wezterm.on('format-tab-title', function(tab, _, _, _, _, max_width)
+  return M.format(tab, max_width, Q.now())
 end)
+
+return M
