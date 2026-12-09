@@ -165,6 +165,10 @@ function M.apply(config)
 
   -- Tab titles: group colours for helper tabs (#753), and titles that don't fit scroll (tab_marquee.lua). The tab bar
   -- redraws on each status update, so a short interval is what moves them; tabs are wider before they need to.
+  -- The retro tab bar draws tabs on the terminal's own grid, in MARVIN Term at the terminal's size: the same letters as
+  -- the window, and nothing to re-lay out as a title scrolls. The fancy bar used a separate small font (unreadable)
+  -- and bounced while scrolling (Gil, 2026-12-09).
+  config.use_fancy_tab_bar = false
   config.tab_max_width = 32
   config.status_update_interval = 250
   -- The status alternates between '' and an invisible space so every update is a change, which is what makes WezTerm

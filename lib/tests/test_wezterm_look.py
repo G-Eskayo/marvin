@@ -476,5 +476,6 @@ def test_the_look_redraws_the_tab_bar_often_enough_to_scroll(tmp_path):
 M.apply(config)
 assert(config.status_update_interval and config.status_update_interval <= 250, 'tab bar redraws too rarely to scroll')
 assert(config.tab_max_width and config.tab_max_width >= 24, 'tabs cut titles too short before scrolling')
+assert(config.use_fancy_tab_bar == false, 'tabs must use the terminal grid and font (retro bar), not the fancy bar')
 """)
     assert "LUA DONE" in out, out
