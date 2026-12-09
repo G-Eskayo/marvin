@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Ticket pipeline: scans G-Eskayo/marvin for `ready-for-agent` issues with
+"""Ticket pipeline: scans the configured tickets repo for `ready-for-agent` issues with
 no existing claim, and dispatches the oldest one to an available machine,
 which runs it through run_ticket.py's execute_ticket -> raise_mr flow
-(G-Eskayo/marvin#95). Each ticket gets a real isolated git worktree
+(ADR 0095). Each ticket gets a real isolated git worktree
 (sandbox_orchestration._create_worktree), not the shared ~/.agents
 checkout -- eliminates the collision risk between a dispatched ticket and
 whatever an interactive session happens to be doing in that same checkout
@@ -14,7 +14,7 @@ documents -- run_ticket.py only needs a flagship+Haiku pair of nested
 scoped with `dontAsk` + an explicit allowlist.
 
 Supersedes the raw `claude -p --permission-mode acceptEdits` dispatch this
-module used before #95 -- see dispatch_ticket.sh for that older, still-
+module used before ADR 0095 -- see dispatch_ticket.sh for that older, still-
 valid manual-dispatch pattern (a different, non-worktree-isolated tool,
 kept for ad hoc one-off use, not rewired here).
 
@@ -23,7 +23,7 @@ task_dispatch's per-machine busy-lock do the concurrency control -- a
 still-running ticket keeps its machine "busy" (dispatch-state.json), so
 the next scan naturally skips it or picks the other machine instead.
 
-Concurrency safety (#255): _scan() holds an exclusive fcntl.flock on
+Concurrency safety (ADR 0255): _scan() holds an exclusive fcntl.flock on
 SCAN_LOCK_PATH while running, blocking a second concurrent scan from
 claiming the same ticket. Each dispatch generates a unique run_id
 (uuid.uuid4().hex[:12]) that gets recorded in the claimed event and
@@ -31,6 +31,7 @@ passed to the worker via MARVIN_RUN_ID; on failure paths, run_ticket.py
 only releases its claim if the current claim's run_id matches its own,
 protecting against stale runs from releasing another machine's active claim.
 
+Configure the instance with lib/instance.py; runs and repos come from there.
 Run standalone: ~/.agents/venv/bin/python ticket_pipeline.py [--dry-run]
 """
 from __future__ import annotations
@@ -60,11 +61,13 @@ import project_onboard  # noqa: E402
 import dispatch_concurrency  # noqa: E402
 from mr_raiser import REVIEW_FINDINGS_LABEL  # noqa: E402
 from sandbox_orchestration import _branch_for  # noqa: E402
+import instance  # noqa: E402
 
 VENV_PYTHON = str(Path.home() / ".agents" / "venv" / "bin" / "python")
 RUN_TICKET_SCRIPT = str(Path.home() / ".agents" / "lib" / "run_ticket.py")
 
-REPO = "G-Eskayo/marvin"
+def REPO():
+    return instance.tickets_repo()
 LOG_PREFIX = "[ticket-pipeline]"
 
 SCAN_LOCK_PATH = Path.home() / ".claude" / "dispatch" / "scan.lock"
@@ -134,10 +137,12 @@ def _rate_deferred(proc) -> bool:
     return proc.returncode == GH_DEFERRED_RC or "rate limit" in (proc.stderr or "").lower()
 
 
-def _open_issues(repo: str = REPO) -> list[dict] | None:
+def _open_issues(repo: str | None = None) -> list[dict] | None:
     """Every open ticket in `repo` (None when GitHub can't be read, with the reason in _UNREADABLE). The list is read
     with ETags (gh_etag_cache, marvin#1501): an unchanged page is a free 304. Any failure raises out of it, so a gate
     deferral waits and retries here and anything else is recorded as unreadable, never as an empty queue."""
+    if repo is None:
+        repo = REPO()
     import gh_etag_cache
     waited = 0
     for attempt in range(LIST_RETRIES + 1):
@@ -174,11 +179,13 @@ def queue_summary(pools: dict, unreadable: dict) -> str:
     return "no unclaimed ready-for-agent tickets"
 
 
-def _unclaimed_ready_tickets(repo: str = REPO, issues: list[dict] | None = None) -> list[dict]:
+def _unclaimed_ready_tickets(repo: str | None = None, issues: list[dict] | None = None) -> list[dict]:
     """What this machine may dispatch next, in order: ready-for-agent, unclaimed, not held, not with a person, not
     a parent PRD, and with no open blocker, highest priority first and oldest first among equals. One call fetches
     every open ticket because whether a blocker is still open depends on the others; a caller that already has that
     list passes it in (#324)."""
+    if repo is None:
+        repo = REPO()
     if issues is None:
         issues = _open_issues(repo)
         if issues is None:
@@ -589,7 +596,8 @@ def _requeue_conflicted_prs(repo: str) -> list[int]:
 def _attempts(repo: str, number: int) -> int:
     """How many attempts at this ticket got as far as raising a PR. A claim that died earlier (a failed
     fetch, a missing tool) is not an attempt: those are the failure breaker's business, not this budget's."""
-    stages = ts.read_stages(number, None if repo == REPO else repo)
+    default_repo = REPO()
+    stages = ts.read_stages(number, None if repo == default_repo else repo)
     return sum(1 for e in stages if e.get("stage") == "done" and e.get("status") == "passed"
                and str(e.get("detail", "")).startswith("PR raised"))
 
@@ -597,7 +605,7 @@ def _attempts(repo: str, number: int) -> int:
 def _evidence_facts(repo: str):
     """Git/PR facts for the pre-dispatch guard (ticket_evidence), or None if unreadable."""
     try:
-        if repo == REPO:
+        if repo == REPO():
             clone = str(Path.home() / ".agents")
         else:
             prof = pp.load_profile(repo)
@@ -673,7 +681,7 @@ def _run_ticket_agents(step, summary) -> None:
     try:
         cfg = ticket_agents.load_config()
         snap = ticket_agents.collect(ticket_agents.board_repos())
-        executable = {REPO, *pp.runnable_repos()}
+        executable = {REPO(), *pp.runnable_repos()}
         live = _live_runs()
         res = ticket_agents.run(snap, ticket_agents._gh, cfg, datetime.now(timezone.utc),
                                 in_flight=lambda repo: ticket_agents.in_flight_numbers(repo, snap),
@@ -750,19 +758,23 @@ def _active_project_repos() -> list[str]:
 
 
 def _discover_boards() -> list[str]:
-    return board_registry.discover(REPO.split("/")[0], extra_repos=_active_project_repos())
+    return board_registry.discover(REPO().split("/")[0], extra_repos=_active_project_repos())
 
 
-def _ensure_board(repo: str = REPO) -> None:
+def _ensure_board(repo: str | None = None) -> None:
     # MARVIN starting work on a project creates its dashboard board. Best
     # effort: a registry problem must never block or undo a claim.
+    if repo is None:
+        repo = REPO()
     try:
         board_registry.ensure_board(repo)
     except Exception as e:  # noqa: BLE001
         print(f"{LOG_PREFIX} board registry: {e}", file=sys.stderr)
 
 
-def _claim(issue_number: int, label: str, title: str = "", repo: str = REPO, run_id: str | None = None) -> bool:
+def _claim(issue_number: int, label: str, title: str = "", repo: str | None = None, run_id: str | None = None) -> bool:
+    if repo is None:
+        repo = REPO()
     cmd = ["gh", "issue", "edit", str(issue_number), "--repo", repo, "--add-label", f"claimed:{label}"]
     proc = subprocess.run(cmd, capture_output=True, text=True, timeout=15)
     if proc.returncode != 0 and "not found" in (proc.stderr or "").lower():
@@ -781,7 +793,7 @@ def _claim(issue_number: int, label: str, title: str = "", repo: str = REPO, run
     # place in this flow that already has it, so the Activity tab never
     # has to show a bare number (feedback, 2026-10-01).
     ts.record_stage(issue_number, "claimed", "started", f"claimed:{label}", title=title or None, run_id=run_id,
-                    **({"repo": repo} if repo != REPO else {}))
+                    **({"repo": repo} if repo != REPO() else {}))
     _ensure_board(repo)
     return True
 
@@ -810,9 +822,12 @@ def _claim_is_ours_alone(issue_number: int, label: str, repo: str) -> bool:
     return False
 
 
-def _release(issue_number: int, label: str, repo: str = REPO, run_id: str | None = None) -> None:
+def _release(issue_number: int, label: str, repo: str | None = None, run_id: str | None = None) -> None:
+    if repo is None:
+        repo = REPO()
+    default_repo = REPO()
     if run_id is not None:
-        owner = ts.claim_owner(issue_number, None if repo == REPO else repo)
+        owner = ts.claim_owner(issue_number, None if repo == default_repo else repo)
         if owner is not None and owner != run_id:
             print(f"{LOG_PREFIX} skipping release of #{issue_number}: claim owned by {owner[:8]}, this run is {run_id[:8]}", file=sys.stderr)
             return
@@ -822,14 +837,17 @@ def _release(issue_number: int, label: str, repo: str = REPO, run_id: str | None
     )
 
 
-def _build_wrapper_command(issue_number: int, repo: str = REPO, run_id: str = "") -> str:
+def _build_wrapper_command(issue_number: int, repo: str | None = None, run_id: str = "") -> str:
     """run_ticket.py handles worktree creation (from origin/main, not
     whatever ~/.agents happens to be checked out to) internally via
     execute_ticket -- no git checkout/branch dance needed here, unlike
     the pre-#95 raw-prompt dispatch this replaced. Another project's ticket is named
     `owner/repo#n` and gets its own log file. run_id is threaded through
     the environment so run_ticket.py can check it on release."""
-    if repo == REPO:
+    if repo is None:
+        repo = REPO()
+    default_repo = REPO()
+    if repo == default_repo:
         return (
             f"MARVIN_RUN_ID={run_id} {VENV_PYTHON} {RUN_TICKET_SCRIPT} {issue_number} "
             f"> ~/dispatch_issue{issue_number}.log 2>&1"
@@ -1078,6 +1096,7 @@ def _select_for_profile(profile: dict, settings: dict | None = None, taken: dict
 
 
 def main() -> None:
+    instance.require_configured()
     dry_run = "--dry-run" in sys.argv
     if dry_run:  # a preview records nothing
         _scan(lambda *a, **k: None, dry_run=True)
@@ -1151,7 +1170,7 @@ def _scan(run, dry_run: bool) -> str | None:
     if not dry_run:
         _background_checks()
         step("Conflicted PRs", "sending back PRs that no longer merge")
-        sent = _requeue_all([REPO, *pp.runnable_repos()])
+        sent = _requeue_all([REPO(), *pp.runnable_repos()])
         step("Conflicted PRs", ", ".join(sent) + " sent back" if sent else "none")
         step("Owner decisions", "PRs whose owner decisions went unanswered (#607)")
         step("Owner decisions", _owner_decisions())
@@ -1165,18 +1184,19 @@ def _scan(run, dry_run: bool) -> str | None:
     # (each would just burn its own strikes) until a success or a manual clear. The others carry on.
     step("Circuit breaker")
     trips = failure_breaker.tripped()
+    default_repo = REPO()
     if trips:
         for t in trips:
-            print(f"{LOG_PREFIX} dispatch PAUSED by circuit breaker ({t.get('project', REPO)}): {t['signature']} failed across "
+            print(f"{LOG_PREFIX} dispatch PAUSED by circuit breaker ({t.get('project', default_repo)}): {t['signature']} failed across "
                   f"tickets {t['tickets']} (since {t['first_seen']}); e.g. {t['example'][:140]}. "
                   f"Fix the cause, then `failure_breaker.py clear`.", file=sys.stderr)
-        step("Circuit breaker", "TRIPPED: " + "; ".join(f"{t.get('project', REPO).split('/')[-1]} {t['signature']}" for t in trips))
+        step("Circuit breaker", "TRIPPED: " + "; ".join(f"{t.get('project', default_repo).split('/')[-1]} {t['signature']}" for t in trips))
     else:
         step("Circuit breaker", "clear")
-    paused = {t.get("project", REPO) for t in trips}
+    paused = {t.get("project", default_repo) for t in trips}
     # A profile with dispatch on but no machines can never run: Health says so once (profile:no-machines), instead of
     # this scan logging "no suitable machine" for each of its tickets every hour (132 times each by 10-21).
-    repos = [r for r in [REPO, *pp.runnable_repos()] if r not in paused]
+    repos = [r for r in [default_repo, *pp.runnable_repos()] if r not in paused]
     breaker_tripped = bool(trips)
 
     settings = dispatch_concurrency.load()
@@ -1191,8 +1211,9 @@ def _scan(run, dry_run: bool) -> str | None:
     step("Scanning tickets", ", ".join(r.split("/")[-1] for r in repos) + ": ready-for-agent, unclaimed, unblocked")
     pools: dict[str, list] = {}
     _UNREADABLE.clear()
+    default_repo_scan = REPO()
     for r in repos:
-        ready = _unclaimed_ready_tickets() if r == REPO else _unclaimed_ready_tickets(repo=r)
+        ready = _unclaimed_ready_tickets() if r == default_repo_scan else _unclaimed_ready_tickets(repo=r)
         if ready:
             pools[r] = list(ready)
 
@@ -1288,7 +1309,8 @@ def _stall_reason(ready_total: int, refusals: list[str], repos, inflight: dict |
 
 def _dispatch_one(repo, ticket, ready_total, step, summary, fail, dry_run, settings, taken, local_base, refusals) -> str:
     """Claim one ticket and dispatch it. Returns "started", "backoff", "no-machine", "memory" or "failed"."""
-    other = repo != REPO
+    default_repo = REPO()
+    other = repo != default_repo
     issue_number = ticket["number"]
     where = f"{repo.split('/')[-1]} " if other else ""
     not_before = _retry_not_before(repo, ticket)
@@ -1364,14 +1386,15 @@ def _dispatch_one(repo, ticket, ready_total, step, summary, fail, dry_run, setti
         fail(f"could not claim {where}#{issue_number}")
         return "failed"
 
-    command = _build_wrapper_command(issue_number, repo, run_id) if other else _build_wrapper_command(issue_number, repo=REPO, run_id=run_id)
+    default_repo_cmd = REPO()
+    command = _build_wrapper_command(issue_number, repo, run_id) if other else _build_wrapper_command(issue_number, repo=default_repo_cmd, run_id=run_id)
 
     step("Dispatching", f"to {device_id}")
     label = f"ticket {repo}#{issue_number}: {ticket['title'][:40]}" if other else f"ticket #{issue_number}: {ticket['title'][:40]}"
     # Parallel: the selector already counted this Mac's live tickets against its slots, so the dispatch must not be
     # refused by the Mac's single busy flag (#1474).
     result = dispatch(command, target=device_id, mode="async", task_label=label,
-                     ticket=str(issue_number), repo=repo if other else REPO,
+                     ticket=str(issue_number), repo=repo if other else default_repo_cmd,
                      **({"ignore_busy": True} if settings and settings.get("parallel") else {}))
     if result.ok:
         taken[device_id] = taken.get(device_id, 0) + 1
@@ -1379,7 +1402,7 @@ def _dispatch_one(repo, ticket, ready_total, step, summary, fail, dry_run, setti
         summary(f"dispatched {where}#{issue_number} {ticket['title']} to {device_id}")
         return "started"
     print(f"{LOG_PREFIX} dispatch failed for {where}#{issue_number}: {result.error} -- releasing claim", file=sys.stderr)
-    _release(issue_number, claim_label, repo, run_id) if other else _release(issue_number, claim_label, REPO, run_id)
+    _release(issue_number, claim_label, repo, run_id) if other else _release(issue_number, claim_label, default_repo_cmd, run_id)
     fail(f"dispatch of {where}#{issue_number} to {device_id} failed: {result.error}")
     return "failed"
 
@@ -1419,7 +1442,8 @@ def _dispatch_to_box(repo, ticket, step, summary, fail, dry_run) -> str:
     """Claim the ticket as claimed:mac-mini-2012 and start the Mac-side box runner, which settles it when it ends."""
     import box_build
     issue_number = ticket["number"]
-    other = repo != REPO
+    default_repo = REPO()
+    other = repo != default_repo
     where = f"{repo.split('/')[-1]} " if other else ""
     step("Choosing a machine", f"{box_build.BOX} (a disposable VM)")
     if dry_run:

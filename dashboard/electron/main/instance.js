@@ -71,6 +71,26 @@ export function featureEnabled(name) {
 // The support link (ADR 0073): { role: 'helped' | 'helper' | null, repos } from instance.json's "support" block.
 export const support = () => supportRole(load().config)
 
+export function isConfigured() {
+  return load().origin !== null || str('engine_repo') !== null
+}
+
+export class NotConfiguredError extends Error {
+  constructor(message) {
+    super(message)
+    this.name = 'NotConfiguredError'
+  }
+}
+
+export function requireConfigured() {
+  if (!isConfigured()) {
+    throw new NotConfiguredError(
+      `No configured MARVIN instance. Set up ${instancePath('instance.json')} ` +
+      `with engine_repo, owner, or tickets_repo, or clone from a GitHub fork.`
+    )
+  }
+}
+
 export function reset() {
   cache = null
 }

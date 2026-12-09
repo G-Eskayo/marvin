@@ -184,7 +184,7 @@ def test_main_releases_claim_if_dispatch_fails(monkeypatch):
     monkeypatch.setattr(tp, "_claim", lambda n, l, **kw: True)
     monkeypatch.setattr(tp, "dispatch", lambda *a, **kw: SimpleNamespace(ok=False, error="boom"))
     release_calls = []
-    monkeypatch.setattr(tp, "_release", lambda n, l, repo=tp.REPO, run_id=None: release_calls.append((n, l)))
+    monkeypatch.setattr(tp, "_release", lambda n, l, repo=tp.REPO(), run_id=None: release_calls.append((n, l)))
     monkeypatch.setattr(sys, "argv", ["ticket_pipeline.py"])
 
     tp.main()
@@ -360,7 +360,7 @@ def _ticket(n, created="2026-02-01T00:00:00Z", labels=(), title="t"):
 
 def _setup_projects(monkeypatch, marvin=(), cc=(), profile=CC_PROFILE, missing_here=()):
     """marvin's tickets come from the zero-argument call exactly as before; another project's from repo=..."""
-    monkeypatch.setattr(tp, "_unclaimed_ready_tickets", lambda repo=tp.REPO: list(marvin) if repo == tp.REPO else (list(cc) if repo == CC else []))
+    monkeypatch.setattr(tp, "_unclaimed_ready_tickets", lambda repo=tp.REPO(): list(marvin) if repo == tp.REPO() else (list(cc) if repo == CC else []))
     monkeypatch.setattr(tp.pp, "dispatchable_repos", lambda directory=None: [CC] if profile and profile["dispatch"] == "on" else [])
     monkeypatch.setattr(tp.pp, "runnable_repos", lambda directory=None: [CC] if profile and profile["dispatch"] == "on" and profile.get("machines") else [])
     monkeypatch.setattr(tp.pp, "load_profile", lambda repo, directory=None: profile if repo == CC else None)
@@ -374,7 +374,7 @@ def _capture(monkeypatch, select=lambda target=None, **_: ("mac-mini-1", {"is_se
     monkeypatch.setattr(tp, "select_machine", select)
     monkeypatch.setattr(tp, "_claim", lambda n, l, **kw: got["claims"].append((n, l, kw.get("repo"))) or True)
     monkeypatch.setattr(tp, "dispatch", lambda *a, **kw: got["dispatches"].append((a, kw)) or SimpleNamespace(ok=True, device_id="mac-mini-1"))
-    monkeypatch.setattr(tp, "_release", lambda n, l, repo=tp.REPO, run_id=None: got["releases"].append((n, l, repo)))
+    monkeypatch.setattr(tp, "_release", lambda n, l, repo=tp.REPO(), run_id=None: got["releases"].append((n, l, repo)))
     return got
 
 
@@ -406,7 +406,7 @@ def test_a_profile_with_dispatch_off_is_never_dispatched(monkeypatch):
 def test_one_projects_tripped_breaker_pauses_only_that_project(monkeypatch):
     _setup_projects(monkeypatch, marvin=[_ticket(5)], cc=[_ticket(9)])
     monkeypatch.setattr(tp.failure_breaker, "tripped", lambda now=None, project=None: [
-        {"project": tp.REPO, "signature": "measure:vitest-no-summary", "tickets": [1, 2, 3], "first_seen": "x", "last_seen": "y", "example": "e"}])
+        {"project": tp.REPO(), "signature": "measure:vitest-no-summary", "tickets": [1, 2, 3], "first_seen": "x", "last_seen": "y", "example": "e"}])
     got = _capture(monkeypatch)
     tp.main()
     assert [c[0] for c in got["claims"]] == [9]  # marvin paused, clarity-captions carries on
@@ -1033,13 +1033,13 @@ def test_a_higher_per_project_limit_lets_one_project_use_both_machines(monkeypat
 
 
 def test_a_ticket_already_in_flight_counts_against_its_projects_limit(monkeypatch):
-    got = _parallel(monkeypatch, marvin=[_ticket(5)], cc=[_ticket(9)], inflight={tp.REPO: 1})
+    got = _parallel(monkeypatch, marvin=[_ticket(5)], cc=[_ticket(9)], inflight={tp.REPO(): 1})
     tp.main()
     assert [c[0] for c in got["claims"]] == [9]
 
 
 def test_the_total_limit_counts_tickets_already_running(monkeypatch):
-    got = _parallel(monkeypatch, marvin=[_ticket(5)], cc=[_ticket(9)], total=2, inflight={tp.REPO: 0, CC: 0, "other": 1})
+    got = _parallel(monkeypatch, marvin=[_ticket(5)], cc=[_ticket(9)], total=2, inflight={tp.REPO(): 0, CC: 0, "other": 1})
     tp.main()
     assert len(got["claims"]) == 1
 
@@ -1069,7 +1069,7 @@ def test_a_failed_dispatch_in_one_project_does_not_stop_the_other(monkeypatch):
         return SimpleNamespace(ok=len(calls) > 1, error="boom")
     monkeypatch.setattr(tp, "dispatch", flaky)
     # The test capture's _release mock needs to accept the run_id parameter now
-    monkeypatch.setattr(tp, "_release", lambda n, l, repo=tp.REPO, run_id=None: got["releases"].append((n, l, repo)))
+    monkeypatch.setattr(tp, "_release", lambda n, l, repo=tp.REPO(), run_id=None: got["releases"].append((n, l, repo)))
     tp.main()
     assert len(calls) == 2 and len(got["releases"]) == 1
 
@@ -1078,14 +1078,14 @@ def test_in_flight_means_a_live_run_not_a_claim_label_that_outlives_it(monkeypat
     """Seven claimed tickets (six of them waiting in review) made the scan think parallel dispatch was already full."""
     import running_tickets
     monkeypatch.undo()   # the autouse fixtures stub scanning; this reads only running_tickets, which is stubbed next
-    monkeypatch.setattr(running_tickets, "current", lambda: [{"machine": "mac-mini-1", "repo": tp.REPO, "number": 193}])
-    assert tp._inflight_by_repo([tp.REPO, CC]) == {tp.REPO: 1, CC: 0}
+    monkeypatch.setattr(running_tickets, "current", lambda: [{"machine": "mac-mini-1", "repo": tp.REPO(), "number": 193}])
+    assert tp._inflight_by_repo([tp.REPO(), CC]) == {tp.REPO(): 1, CC: 0}
 
 
 def test_in_flight_counts_nothing_when_the_process_tables_cannot_be_read(monkeypatch):
     import running_tickets
     monkeypatch.setattr(running_tickets, "current", lambda: (_ for _ in ()).throw(OSError("boom")))
-    assert tp._inflight_by_repo([tp.REPO]) == {tp.REPO: 0}
+    assert tp._inflight_by_repo([tp.REPO()]) == {tp.REPO(): 0}
 
 
 # ── bugs first (#237) ───────────────────────────────────────────────────────
@@ -1386,7 +1386,7 @@ def test_dispatch_one_generates_a_run_id_and_passes_it_to_claim_and_command(monk
     run = SimpleNamespace(step=lambda *a: None, summary=lambda *a: None, fail=lambda *a: None)
     ticket = {"number": 20, "title": "t"}
 
-    tp._dispatch_one(tp.REPO, ticket, 1, run.step, run.summary, run.fail, False, {}, {}, 0, [])
+    tp._dispatch_one(tp.REPO(), ticket, 1, run.step, run.summary, run.fail, False, {}, {}, 0, [])
 
     assert len(calls["claims"]) == 1
     assert len(calls["commands"]) == 1
@@ -1437,7 +1437,7 @@ def test_dispatch_one_retry_loop_skips_memory_held_machine_and_tries_next(monkey
     run = SimpleNamespace(step=lambda *a: None, summary=lambda *a: None, fail=lambda *a: None)
     ticket = {"number": 20, "title": "t"}
 
-    result = tp._dispatch_one(tp.REPO, ticket, 1, run.step, run.summary, run.fail, False, {}, {}, 0, [])
+    result = tp._dispatch_one(tp.REPO(), ticket, 1, run.step, run.summary, run.fail, False, {}, {}, 0, [])
 
     # Should have selected both machines, claimed and dispatched on the second
     assert calls["select"] == ["mac-mini-1", "macbook-pro-1"]
@@ -1469,7 +1469,7 @@ def test_dispatch_one_returns_memory_when_memory_guard_rejects_all_machines(monk
     run = SimpleNamespace(step=lambda *a: None, summary=lambda *a: None, fail=lambda *a: None)
     ticket = {"number": 20, "title": "t"}
 
-    result = tp._dispatch_one(tp.REPO, ticket, 1, run.step, run.summary, run.fail, False, {}, {}, 0, [])
+    result = tp._dispatch_one(tp.REPO(), ticket, 1, run.step, run.summary, run.fail, False, {}, {}, 0, [])
 
     assert result == "memory"
 
@@ -1485,7 +1485,7 @@ def test_dispatch_one_returns_no_machine_when_all_machines_unavailable_for_non_m
     run = SimpleNamespace(step=lambda *a: None, summary=lambda *a: None, fail=lambda *a: None)
     ticket = {"number": 20, "title": "t"}
 
-    result = tp._dispatch_one(tp.REPO, ticket, 1, run.step, run.summary, run.fail, False, {}, {}, 0, [])
+    result = tp._dispatch_one(tp.REPO(), ticket, 1, run.step, run.summary, run.fail, False, {}, {}, 0, [])
 
     assert result == "no-machine"
 
@@ -1513,7 +1513,7 @@ def test_dispatch_one_bounded_retry_loop_respects_max_iterations(monkeypatch, tm
     run = SimpleNamespace(step=lambda *a: None, summary=lambda *a: None, fail=lambda *a: None)
     ticket = {"number": 20, "title": "t"}
 
-    result = tp._dispatch_one(tp.REPO, ticket, 1, run.step, run.summary, run.fail, False, {}, {}, 0, [])
+    result = tp._dispatch_one(tp.REPO(), ticket, 1, run.step, run.summary, run.fail, False, {}, {}, 0, [])
 
     # Should call select exactly max_iterations times before breaking
     assert len(select_calls) == expected_max_iterations
@@ -1817,11 +1817,11 @@ def test_live_runs_is_none_when_any_machine_cannot_be_read(monkeypatch):
     import running_tickets
     def current(unreadable=None):
         unreadable.append("macbook-pro-1")
-        return [{"machine": "mac-mini-1", "repo": tp.REPO, "number": 5}]
+        return [{"machine": "mac-mini-1", "repo": tp.REPO(), "number": 5}]
     monkeypatch.setattr(running_tickets, "current", current)
     assert tp._live_runs() is None
-    monkeypatch.setattr(running_tickets, "current", lambda unreadable=None: [{"machine": "m", "repo": tp.REPO, "number": 5}])
-    assert tp._live_runs() == {(tp.REPO, 5)}
+    monkeypatch.setattr(running_tickets, "current", lambda unreadable=None: [{"machine": "m", "repo": tp.REPO(), "number": 5}])
+    assert tp._live_runs() == {(tp.REPO(), 5)}
     def boom(unreadable=None):
         raise RuntimeError("ps failed")
     monkeypatch.setattr(running_tickets, "current", boom)

@@ -34,9 +34,12 @@ from typing import Callable
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from machine_profile import machine_label  # noqa: E402
 from sandbox_orchestration import execute_ticket as _default_execute  # noqa: E402
+import instance  # noqa: E402
 
 MAX_QUEUE = 3
-REPO = "G-Eskayo/marvin"
+
+def REPO():
+    return instance.tickets_repo()
 
 
 def _claim_label(machine_id: str) -> str:
@@ -45,7 +48,7 @@ def _claim_label(machine_id: str) -> str:
 
 def _default_list_claimed(machine_id: str) -> list[dict]:
     result = subprocess.run(
-        ["gh", "issue", "list", "--repo", REPO, "--state", "open",
+        ["gh", "issue", "list", "--repo", REPO(), "--state", "open",
          "--label", _claim_label(machine_id), "--json", "number,labels"],
         capture_output=True, text=True, check=True,
     )
@@ -54,7 +57,7 @@ def _default_list_claimed(machine_id: str) -> list[dict]:
 
 def _default_list_unclaimed_ready() -> list[dict]:
     result = subprocess.run(
-        ["gh", "issue", "list", "--repo", REPO, "--state", "open",
+        ["gh", "issue", "list", "--repo", REPO(), "--state", "open",
          "--label", "ready-for-agent", "--json", "number,labels,body"],
         capture_output=True, text=True, check=True,
     )
@@ -73,13 +76,13 @@ def _default_list_unclaimed_ready() -> list[dict]:
 def _default_add_claim_label(issue_number: int, machine_id: str) -> None:
     label = _claim_label(machine_id)
     result = subprocess.run(
-        ["gh", "issue", "edit", str(issue_number), "--repo", REPO, "--add-label", label],
+        ["gh", "issue", "edit", str(issue_number), "--repo", REPO(), "--add-label", label],
         capture_output=True, text=True,
     )
     if result.returncode != 0 and "not found" in (result.stderr or "").lower():
-        subprocess.run(["gh", "label", "create", label, "--repo", REPO], capture_output=True, check=True)
+        subprocess.run(["gh", "label", "create", label, "--repo", REPO()], capture_output=True, check=True)
         subprocess.run(
-            ["gh", "issue", "edit", str(issue_number), "--repo", REPO, "--add-label", label],
+            ["gh", "issue", "edit", str(issue_number), "--repo", REPO(), "--add-label", label],
             capture_output=True, check=True,
         )
     elif result.returncode != 0:
@@ -88,7 +91,7 @@ def _default_add_claim_label(issue_number: int, machine_id: str) -> None:
 
 def _default_remove_claim_label(issue_number: int, machine_id: str) -> None:
     subprocess.run(
-        ["gh", "issue", "edit", str(issue_number), "--repo", REPO,
+        ["gh", "issue", "edit", str(issue_number), "--repo", REPO(),
          "--remove-label", _claim_label(machine_id)],
         capture_output=True, check=True,
     )
@@ -139,6 +142,7 @@ def run_claim_cycle(
 ) -> dict:
     """Cron entry point: claim a ticket if capacity allows, then hand it to
     sandbox orchestration automatically. Returns {"claimed", "execution_result"}."""
+    instance.require_configured()
     machine_id = machine_id or machine_label()
     claim = claim or claim_next_ticket
     execute = execute or (lambda ticket_ref: _default_execute(ticket_ref, ticket_ref, measure=lambda wt: {}))
@@ -147,6 +151,6 @@ def run_claim_cycle(
     if issue_number is None:
         return {"claimed": None, "execution_result": None}
 
-    ticket_ref = f"{REPO}#{issue_number}"
+    ticket_ref = f"{REPO()}#{issue_number}"
     execution_result = execute(ticket_ref)
     return {"claimed": ticket_ref, "execution_result": execution_result}

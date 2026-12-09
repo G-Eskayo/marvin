@@ -81,7 +81,42 @@ def feature_enabled(name: str) -> bool:
     return isinstance(features, dict) and features.get(name) is True
 
 
+def is_configured() -> bool:
+    """True iff a real origin resolves, or instance.json sets engine_repo/owner/tickets_repo."""
+    return _origin_repo() is not None or _str("engine_repo") is not None
+
+
+class NotConfiguredError(Exception):
+    """Raised when require_configured() finds no configured instance."""
+    pass
+
+
+def require_configured() -> None:
+    """Raise NotConfiguredError if no real origin or instance.json configuration found."""
+    if not is_configured():
+        raise NotConfiguredError(
+            f"No configured MARVIN instance. Set up {instance_dir() / 'instance.json'} "
+            f"with engine_repo, owner, or tickets_repo, or clone from a GitHub fork."
+        )
+
+
 def reset() -> None:
     """Forget cached values (tests; a long-running process after the instance changes)."""
     _config.cache_clear()
     _origin_repo.cache_clear()
+
+
+def main(argv: list[str] | None = None) -> int:
+    """CLI: `instance.py {engine_repo|owner|tickets_repo}` prints the value for dispatch_ticket.sh and similar."""
+    import sys
+    args = sys.argv[1:] if argv is None else argv
+    if not args or args[0] not in ("engine_repo", "owner", "tickets_repo"):
+        print("usage: instance.py {engine_repo|owner|tickets_repo}", file=sys.stderr)
+        return 2
+    result = globals()[args[0]]()
+    print(result)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

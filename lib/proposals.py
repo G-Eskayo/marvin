@@ -33,6 +33,7 @@ from typing import Callable
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import inbox  # noqa: E402  (the shared file rules)
+import instance  # noqa: E402
 import resume_check  # noqa: E402
 from inbox import ID_RE, MAX_FILE_BYTES, write_atomic as _write_atomic, locked as _locked  # noqa: E402,F401
 
@@ -41,7 +42,6 @@ NORTH_STARS = {1: "Minimise resources", 2: "Phone OS", 3: "Raise the human exper
 SIZES = ("Small", "Medium", "Large")
 LIMITS = {"title": 140, "problem": 600, "fix": 600, "why": 600, "area": 40, "source": 60, "technical": 5000}
 REQUIRED = ("title", "problem", "fix", "why")
-REPO = "G-Eskayo/marvin"
 GH = Path.home() / ".agents" / "bin" / "gh"
 
 
@@ -135,14 +135,15 @@ def _linked_ticket(rec: dict) -> int | None:
 def _check_tickets(tickets: list[int], run) -> dict[int, bool]:
     if not tickets:
         return {}
-    keys = [f"{REPO}#{t}" for t in tickets]
+    repo = instance.tickets_repo()
+    keys = [f"{repo}#{t}" for t in tickets]
     try:
         nodes = resume_check.fetch(keys, run=run, timeout=resume_check.BUDGET_S)
     except Exception:
         return {}
     out = {}
     for t in tickets:
-        key = f"{REPO}#{t}"
+        key = f"{repo}#{t}"
         node = nodes.get(key)
         if isinstance(node, dict) and node.get("state") == "CLOSED":
             out[t] = True
@@ -214,7 +215,8 @@ def run_gh(args: list[str], body: str) -> tuple[int, str, str]:
 
 
 def _create_issue(gh: Callable, title: str, body: str) -> int:
-    args = ["issue", "create", "-R", REPO, "--title", title[:120], "--label", "needs-triage", "--label", "project:marvin"]
+    repo = instance.tickets_repo()
+    args = ["issue", "create", "-R", repo, "--title", title[:120], "--label", "needs-triage", "--label", "project:marvin"]
     rc, out, err = gh(args, body)
     if rc != 0:
         raise ProposalError(f"gh couldn't create the ticket: {(err or out).strip()[:200]}")

@@ -43,12 +43,15 @@ from typing import Callable
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import gh_env  # noqa: E402  (mark_background under __main__, marvin#1463)
+import instance  # noqa: E402
 
 LABEL = "purpose-metric"
 MISSED_LABEL = "missed-purpose"
 BUG_LABEL = "bug"
 OUTCOME_HEADING = "## Outcome check"
-REPOS = ("G-Eskayo/marvin",)
+
+def REPOS():
+    return (instance.tickets_repo(),)
 SSH_OPTS = ["-o", "ConnectTimeout=5", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=accept-new"]
 
 
@@ -109,7 +112,9 @@ def _github_calls(path: Path | None = None, days: float = 1, now: datetime | Non
                      if isinstance(r.get("t"), (int, float)) and r["t"] >= cut))
 
 
-def _ci_python_minutes(fetch=None, repo: str = "G-Eskayo/marvin", runs: int = 20) -> float:
+def _ci_python_minutes(fetch=None, repo: str | None = None, runs: int = 20) -> float:
+    if repo is None:
+        repo = REPOS()[0]
     """North star 1 (#1117): median minutes GitHub's "Python tests" job took from being queued to finishing, over its
     last `runs` successful runs. Queue time counts: waiting for a macOS runner was the cost. Cancelled and failed jobs
     have no meaningful duration and are left out. 1 + `runs` REST calls."""
@@ -393,7 +398,7 @@ def _marvin_verify_timeouts(days: float = PROBE_WINDOW_DAYS, path: Path | None =
         except (ValueError, TypeError, KeyError, AttributeError):
             continue
         if (isinstance(e, dict) and e.get("kind") == "failure" and e.get("sig") == "verify-timeout"
-                and e.get("project", "G-Eskayo/marvin") == "G-Eskayo/marvin" and cut <= when <= now):
+                and e.get("project", REPOS()[0]) == REPOS()[0] and cut <= when <= now):
             count += 1
     return float(count)
 
@@ -449,8 +454,10 @@ def _banner_skill_count_drift(repo: Path | None = None, run=subprocess.run) -> f
         return 0.0
 
 
-def _ci_onnx_download_failures(fetch=None, repo: str = "G-Eskayo/marvin", runs: int = 20,
+def _ci_onnx_download_failures(fetch=None, repo: str | None = None, runs: int = 20,
                                days: float = PROBE_WINDOW_DAYS, now: datetime | None = None) -> float:
+    if repo is None:
+        repo = REPOS()[0]
     """#1098/#1156 (2026-11-09): GitHub's 'Python tests' job failures in the 7-day window. Option B: counts the job's
     `conclusion` field without inspecting logs, respecting the PROBES convention (no network-dependent log fetching).
     Reuses _ci_python_minutes' run-listing shape: 1 + `runs` REST calls. Noisier than exact-symptom-match but stable
@@ -989,7 +996,7 @@ def run(now: datetime | None = None, ladder_step: Callable | None = None) -> lis
     import incident_ladder
     ladder_step = ladder_step or incident_ladder.step
     results = []
-    for repo in REPOS:
+    for repo in REPOS():
         # Every fix carries an outcome check, so `bug` tickets are read too (the newest 100; one list call each).
         issues = {}
         for name in (LABEL, BUG_LABEL, incident_ladder.WATCH_LABEL):
@@ -1024,6 +1031,7 @@ def health_findings(missed: list[dict]) -> list[dict]:
 
 
 if __name__ == "__main__":
+    instance.require_configured()
     gh_env.mark_background()  # this run's gh calls are background for the gate unless the caller chose (marvin#1463)
     args = sys.argv[1:]
     days = float(args[args.index("--days") + 1]) if "--days" in args[:-1] else None

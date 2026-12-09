@@ -58,6 +58,7 @@ from typing import Callable
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import gh_env  # noqa: E402
 import host_os  # noqa: E402
+import instance  # noqa: E402
 import machine_profile  # noqa: E402
 import ticket_claim  # noqa: E402
 from sandbox_orchestration import WORKTREES_ROOT  # noqa: E402
@@ -90,7 +91,7 @@ PYTEST_BASETEMP_RE = re.compile(r"^(?:pytest-\d+|marvin-pytest-[0-9a-f]+)$")
 
 def _default_list_claimed_open_issues() -> list[dict]:
     result = gh_env.run(
-        ["gh", "issue", "list", "--repo", ticket_claim.REPO, "--state", "open",
+        ["gh", "issue", "list", "--repo", instance.tickets_repo(), "--state", "open",
          "--json", "number,labels,updatedAt"],
     )
     issues = json.loads(result.stdout)

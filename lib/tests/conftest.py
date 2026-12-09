@@ -54,6 +54,10 @@ def _gh_block_dir(tmp_path_factory) -> Path:
         fake.write_text('#!/bin/sh\nprintf "%s|%s %s\\n" "$PYTEST_CURRENT_TEST" "$1" "$2" >> "$(dirname "$0")/calls.log"\n'
                         'echo "gh is blocked in tests (lib/tests/conftest.py): inject a fake" >&2\nexit 1\n')
         fake.chmod(0o755)
+        # Also provide a fake git that returns a valid origin for instance._origin_repo()
+        fake_git = d / "git"
+        fake_git.write_text('#!/bin/sh\nif [ "$4" = "origin" ]; then echo "https://github.com/G-Eskayo/marvin.git"; else exit 1; fi\n')
+        fake_git.chmod(0o755)
         _GH_BLOCK_DIR = d
     return _GH_BLOCK_DIR
 
@@ -85,6 +89,24 @@ def _no_real_cold_drive(monkeypatch):
     # config and diskutil stand-in.
     import cold_drive
     monkeypatch.setattr(cold_drive, "load_config", lambda *a, **k: None)
+
+
+@pytest.fixture(autouse=True)
+def _isolate_instance(tmp_path_factory, monkeypatch):
+    # Every test suite module must work from a temp, configured instance (not the real ~/.agents/instance).
+    # Seed a minimal instance.json with tickets_repo explicitly to avoid git calls from _origin_repo.
+    import json
+    inst_dir = tmp_path_factory.mktemp("instance")
+    inst_file = inst_dir / "instance.json"
+    # Explicitly set tickets_repo so instance functions don't need to call git
+    inst_file.write_text(json.dumps({
+        "engine_repo": "G-Eskayo/marvin",
+        "tickets_repo": "G-Eskayo/marvin",
+    }))
+    monkeypatch.setenv("MARVIN_INSTANCE_DIR", str(inst_dir))
+    # Re-initialize the cache so all callers get the temp config.
+    import instance
+    instance.reset()
 
 
 @pytest.fixture(autouse=True)
