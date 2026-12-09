@@ -1,5 +1,7 @@
 # Changelog
 
+- Accounts card: false greens, a false red, a blind MacBook view and missing accounts (audit 2026-11-30) ([#1575](https://github.com/G-Eskayo/marvin/pull/1575))
+
 - Support: the request link loads GitHub inside the app window, with no way back ([#1559](https://github.com/G-Eskayo/marvin/pull/1559))
 
 - test_helper_tab env tests fail inside WezTerm (tab rename counted as a launch) and dump GH_TOKEN on failure ([#1639](https://github.com/G-Eskayo/marvin/pull/1639))
