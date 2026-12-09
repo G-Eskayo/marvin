@@ -88,7 +88,7 @@ def _no_real_cold_drive(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
-def _no_du_on_the_real_home(monkeypatch):
+def _no_du_on_the_real_home(tmp_path_factory, monkeypatch):
     # The hang behind the merge gate's 20-minute cuts (pipeline review 2026-10-21, F3): a test reached the real
     # disk_ledger.du on ~/Documents, which blocks forever under launchd (iCloud/TCC). du runs only on temp folders in
     # tests; anything else fails at once, naming the path. Tests that inject their own du are unaffected.
@@ -106,10 +106,14 @@ def _no_du_on_the_real_home(monkeypatch):
     real_many = disk_ledger.du_many
     system = [str(p) for p in disk_ledger.SYSTEM_PATHS.values()] + [str(disk_ledger.TEMP_ROOT)]
 
+    base = str(tmp_path_factory.getbasetemp().resolve())
+
     def du_many_temp_only(paths):
         for p in paths:
+            # A test's own tmp_path lives under /private/var/folders too: exempt this run's base temp, whatever its
+            # name (the merge gate passes --basetemp, so it isn't always pytest's default pytest-of-<user>).
             under_system = any(str(p) == r or str(p).startswith(r + "/") for r in system) \
-                and "/pytest-of-" not in str(p)          # a test's own tmp_path lives under /private/var/folders
+                and not (str(p) == base or str(p).startswith(base + "/"))
             if under_system or not real_home_guard.outside_real_home(p):
                 raise AssertionError(f"tests must not run du on {p}: pass du= / du_batch= or patch du_many")
         return real_many(paths)
