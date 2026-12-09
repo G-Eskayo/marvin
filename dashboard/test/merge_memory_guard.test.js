@@ -107,3 +107,22 @@ describe('kickMemoryGuard', () => {
     expect(() => kickMemoryGuard(() => { throw new Error('EAGAIN') })).not.toThrow()
   })
 })
+
+// marvin#845/#940: memory pressure hold waits until memory_guard re-approves
+describe('memory pressure refusal creates a hold with no queue timer', () => {
+  it('the memory pressure refusal is retryable with action retry', async () => {
+    const exec = ghExec()
+    const rebase = vi.fn().mockResolvedValue({ ok: true })
+    const memoryCheck = vi.fn().mockResolvedValue({ ok: false, queued: true, message: "The Mac mini's memory is under pressure" })
+    await expect(
+      mergePr(PR, exec, () => {}, () => {}, gated(), rebase, vi.fn(), vi.fn(), { memoryCheck })
+    ).rejects.toMatchObject({
+      payload: {
+        code: 'MEMORY_PRESSURE',
+        stage: 'gate',
+        action: 'retry',
+        retryable: true
+      }
+    })
+  })
+})

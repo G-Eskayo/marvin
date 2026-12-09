@@ -25,7 +25,7 @@ free now, leaving a reserve, at least 1 and at most the core count.
     test_slot.py run [--merge] [--what W] -- command args...   # run it in the slot; exit code is the command's
     test_slot.py hold [--merge] [--what W]   # hold the slot until stdin closes (prints "held" once taken)
     test_slot.py hold-merge     # mark a merge until stdin closes (prints "held" once marked)
-    test_slot.py workers        # how many test workers fit in free memory now
+    test_slot.py workers [--runner vitest]   # how many test workers fit in free memory now
     test_slot.py status         # one JSON line: who holds the slot, whether a merge is marked
 """
 from __future__ import annotations
@@ -46,6 +46,7 @@ from typing import Iterator
 DIR_ENV = "MARVIN_TEST_SLOT_DIR"
 HELD_ENV = "MARVIN_TEST_SLOT"
 WORKER_MB_ENV = "MARVIN_TEST_WORKER_MB"
+VITEST_WORKER_MB_ENV = "MARVIN_VITEST_WORKER_MB"
 # Outside ~/.claude (tests never write there) and from the account's real home: the conftest moves HOME to a temp
 # copy before the suite starts, and every run on the machine must find the same lock.
 DEFAULT_DIR = Path(pwd.getpwuid(os.getuid()).pw_dir) / ".cache" / "marvin" / "test-slot"
@@ -54,6 +55,11 @@ GB = 2**30
 # git, node and python processes tests start; 512 MB leaves room for those (override with MARVIN_TEST_WORKER_MB). The
 # reserve is what a run leaves free for everything else on the machine.
 PER_WORKER = 512 * 2**20
+# A vitest worker is far bigger: on 2026-12-07 the Mini's JetsamEvent showed the dashboard suite's workers at 1.5-4.4
+# GB each (about 2.2 GB on average, 22 of them holding ~49 GB) just before a kernel panic (marvin#1628). Sized at 512 MB
+# they got one worker per core. 3 GB covers the average with room to spare; the reserve absorbs a peak. Override with
+# MARVIN_VITEST_WORKER_MB.
+VITEST_PER_WORKER = 3 * 2**30
 RESERVE = GB
 UNKNOWN_WORKERS = 2
 # A run that waits says so twice, on stderr, as "test-slot: ...": when it starts waiting and when it takes the slot.
@@ -183,16 +189,25 @@ def free_memory() -> int | None:
         return None
 
 
+_RUNNERS = {"pytest": (WORKER_MB_ENV, PER_WORKER), "vitest": (VITEST_WORKER_MB_ENV, VITEST_PER_WORKER)}
+
+
 def workers(free_bytes: int | None = -1, cores: int | None = None, per_worker: int | None = None,
-            reserve: int = RESERVE) -> int:
-    """How many test workers fit: (free - reserve) / per worker, at least 1, at most the cores. Unknown free memory
-    gives a small safe number."""
+            reserve: int = RESERVE, runner: str = "pytest") -> int:
+    """How many `runner` workers fit: (free - reserve) / per worker, at least 1, at most the cores. Each runner has
+    its own per-worker size and override (vitest's workers are ~6x pytest's). Unknown free memory gives a small safe
+    number."""
+    if runner not in _RUNNERS:
+        raise ValueError(f"unknown test runner {runner!r}: one of {sorted(_RUNNERS)}")
     cores = cores or os.cpu_count() or 1
     if per_worker is None:
+        env_name, default = _RUNNERS[runner]
         try:
-            per_worker = int(os.environ.get(WORKER_MB_ENV, "")) * 2**20
+            per_worker = int(os.environ.get(env_name, "")) * 2**20
         except ValueError:
-            per_worker = PER_WORKER
+            per_worker = default
+        if per_worker <= 0:
+            per_worker = default
     free_bytes = free_memory() if free_bytes == -1 else free_bytes
     if free_bytes is None:
         return min(UNKNOWN_WORKERS, cores)
@@ -223,8 +238,10 @@ def main(argv: list[str] | None = None) -> int:
     h = sub.add_parser("hold")
     h.add_argument("--merge", action="store_true")
     h.add_argument("--what", default="a test run")
-    for name in ("hold-merge", "workers", "status"):
+    for name in ("hold-merge", "status"):
         sub.add_parser(name)
+    w = sub.add_parser("workers")
+    w.add_argument("--runner", choices=sorted(_RUNNERS), default="pytest")
     a = ap.parse_args(argv)
     if a.cmd == "run":
         command = a.command[1:] if a.command[:1] == ["--"] else a.command
@@ -246,7 +263,7 @@ def main(argv: list[str] | None = None) -> int:
             sys.stdin.read()   # until the webhook closes the pipe or dies
         return 0
     if a.cmd == "workers":
-        print(workers())
+        print(workers(runner=a.runner))
         return 0
     print(json.dumps({"holder": holder(), "merge_pending": merge_pending()}))
     return 0

@@ -1,5 +1,23 @@
 # Changelog
 
+- Research reaches the brief again: match the digest's bullet format, use the merged or Mini digest, and stop calling a quarantined placeholder 'ready' ([#1646](https://github.com/G-Eskayo/marvin/pull/1646))
+
+- Merge queue: a PR held for memory pressure drops out of the queue instead of starting when memory frees ([#1636](https://github.com/G-Eskayo/marvin/pull/1636))
+
+- iCloud mail sorter stuck since 12-04: TypeError retried silently as a lost connection ([#1634](https://github.com/G-Eskayo/marvin/pull/1634))
+
+- Plan-limited mark expires at the 5-hour reset, not only by age ([#1625](https://github.com/G-Eskayo/marvin/pull/1625))
+
+- GitHub calls, part 4: the dashboard refreshes on webhooks and reads the shared state ([#1615](https://github.com/G-Eskayo/marvin/pull/1615))
+
+- Workshop: "MARVIN is on it" only when something is; parked PRs are the owner's move, the rest Stuck with the reason ([#1600](https://github.com/G-Eskayo/marvin/pull/1600))
+
+- Build vitest runs sized to free memory: an unsized run panicked the Mac mini (2026-12-07) ([#1630](https://github.com/G-Eskayo/marvin/pull/1630))
+
+- Main is red at 4fda164: fix forward ([#1626](https://github.com/G-Eskayo/marvin/pull/1626))
+
+- Exam mode: one command quiets a Mac for a proctored test (Tailscale off, MARVIN paused) and puts it back ([#1621](https://github.com/G-Eskayo/marvin/pull/1621))
+
 - Improvement sweep: stop re-queuing the same findings (line-number drift) ([#1566](https://github.com/G-Eskayo/marvin/pull/1566))
 
 - Merge gate: a ticket's title and labels alone must not hold every merge ([#1567](https://github.com/G-Eskayo/marvin/pull/1567))

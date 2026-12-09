@@ -1366,6 +1366,36 @@ DISK_YELLOW_BELOW_PCT = 20
 DISK_RED_BELOW_PCT = 10
 
 
+# marvin#1556: within this much of the dispatch floor, one more build (or a merge-gate leak) stops the Mac taking work.
+BUILD_FLOOR_MARGIN_GB = 5
+
+
+def _dispatch_min_disk_gb() -> float:
+    try:
+        import dispatch_concurrency
+        return float(dispatch_concurrency.load()["guards"]["min_disk_gb"])
+    except Exception:
+        return 15.0
+
+
+def build_floor_check(free_kb: float | None, min_disk_gb: float | None = None) -> tuple[str, str] | None:
+    """(severity, detail) for free space against dispatch's floor (guards.min_disk_gb), or None with no reading.
+
+    Measured as dispatch measures it (decimal GB, ticket_pipeline._free_disk_gb), so "red" here is exactly "dispatch
+    is refusing this Mac". marvin#1556: on 2026-12-03 the Mini sat below it for ~7.5 h and nothing said so.
+    """
+    if free_kb is None:
+        return None
+    floor = _dispatch_min_disk_gb() if min_disk_gb is None else float(min_disk_gb)
+    free_gb = free_kb * 1024 / 1e9
+    if free_gb < floor:
+        return ("red", f"{free_gb:.0f} GB free, under dispatch's {floor:g} GB floor: this Mac takes no tickets until space is freed"
+                       " -- check $TMPDIR/mr-merge-gate-* and local Time Machine snapshots (tmutil listlocalsnapshots /)")
+    if free_gb < floor + BUILD_FLOOR_MARGIN_GB:
+        return ("yellow", f"{free_gb:.0f} GB free, within {BUILD_FLOOR_MARGIN_GB} GB of dispatch's {floor:g} GB floor: one more build could stop this Mac taking tickets")
+    return ("green", f"{free_gb:.0f} GB free, above dispatch's {floor:g} GB floor")
+
+
 def forecast_days_to_critical(ledger: list[dict], critical_kb: int = 15 * 1048576) -> tuple[str, float, str] | None:
     """Linear-regress free KB over ledger entries, forecast days until critical.
 
@@ -1453,7 +1483,7 @@ def memory_pressure(mg: dict | None) -> tuple[str, str] | None:
     return sev, detail
 
 
-def evaluate_machine_state(state: dict, now: datetime) -> list[tuple[str, str, str]]:
+def evaluate_machine_state(state: dict, now: datetime, min_disk_gb: float | None = None) -> list[tuple[str, str, str]]:
     """[(check_key, severity, detail)] for one machine. The dashboard app is a native
     build that only rebuilds where a merge happened, so it silently drifts behind the
     code (found 2026-10-02: a month behind, routing Approve to the wrong webhook);
@@ -1505,6 +1535,9 @@ def evaluate_machine_state(state: dict, now: datetime) -> list[tuple[str, str, s
         if sev != "green":
             detail += " -- check ~/.claude/logs/mr-pipeline-sweep.md and docs/plans/storage-and-distribution-2026-10-06.md"
         out.append(("disk:space", sev, detail))
+        floor = build_floor_check(free, min_disk_gb)
+        if floor:
+            out.append(("disk:build-floor", *floor))
     activity = disk_activity(state, now)
     if activity:
         out.append(("disk:activity", *activity))
@@ -1629,7 +1662,7 @@ def check_recent_errors(reachability: dict[str, str], local=_local_errors, remot
 MACHINE_STATE_LABELS = {
     "dashboard:build": "Dashboard app build", "webhook:build": "Webhook server build", "auth:gh": "GitHub credential",
     "desktoplive:running": "Desktop brain-map background", "jobs:placement": "Scheduled jobs vs. placement",
-    "disk:space": "Disk space", "disk:headroom": "Disk headroom forecast", "jobs:exit": "Scheduled jobs' last run",
+    "disk:space": "Disk space", "disk:build-floor": "Room to take tickets", "disk:headroom": "Disk headroom forecast", "jobs:exit": "Scheduled jobs' last run",
     "memory:pressure": "Memory pressure", "disk:activity": "Disk writes by work"}
 
 

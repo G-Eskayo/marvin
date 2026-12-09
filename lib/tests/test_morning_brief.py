@@ -2,9 +2,18 @@
 import json
 from datetime import datetime, timezone
 
+import pytest
+
 import morning_brief as mb
 
 NOW = datetime(2026, 10, 9, 9, 45, tzinfo=timezone.utc)
+
+
+@pytest.fixture(autouse=True)
+def stub_remote_read(monkeypatch):
+    """Stub brief_fallback.read_remote() to prevent tests from reaching real SSH calls."""
+    import brief_fallback
+    monkeypatch.setattr(brief_fallback, "read_remote", lambda path: None)
 
 
 def _sources(**over):
@@ -225,3 +234,178 @@ def test_build_called_with_explicit_parameters(tmp_path, monkeypatch):
     assert len(calls) == 1
     assert calls[0].get("usual_hour") == 9
     assert calls[0].get("usual_minute") == 15
+
+
+# Tests 1-20: new helper functions for research digest parsing
+def test_is_mini_returns_false_on_exception(monkeypatch):
+    """_is_mini() catches exceptions and returns False."""
+    import machine_profile
+    monkeypatch.setattr(machine_profile, "registry_id", lambda: (_ for _ in ()).throw(RuntimeError("test")))
+    result = mb._is_mini()
+    assert result is False
+
+
+def test_read_text_returns_content_on_success(tmp_path):
+    """_read_text() returns file content when file exists and is readable."""
+    test_file = tmp_path / "test.md"
+    test_file.write_text("test content")
+    assert mb._read_text(test_file) == "test content"
+
+
+def test_read_text_returns_none_on_missing(tmp_path):
+    """_read_text() returns None when file is missing."""
+    missing_file = tmp_path / "missing.md"
+    assert mb._read_text(missing_file) is None
+
+
+def test_read_text_returns_none_on_oserror(tmp_path, monkeypatch):
+    """_read_text() returns None on OSError."""
+    test_file = tmp_path / "test.md"
+    test_file.write_text("content")
+    monkeypatch.setattr("pathlib.Path.read_text", lambda self, *a, **k: (_ for _ in ()).throw(OSError("mock")))
+    assert mb._read_text(test_file) is None
+
+
+def test_read_text_returns_none_on_unicode_error(tmp_path, monkeypatch):
+    """_read_text() returns None on UnicodeDecodeError."""
+    test_file = tmp_path / "test.md"
+    test_file.write_bytes(b"\xff\xfe invalid")
+    monkeypatch.setattr("pathlib.Path.read_text", lambda self, *a, **k: (_ for _ in ()).throw(UnicodeDecodeError("utf-8", b"", 0, 1, "invalid")))
+    assert mb._read_text(test_file) is None
+
+
+def test_digest_texts_returns_local_merged_file(tmp_path, monkeypatch):
+    """_digest_texts() appends local {day}-merged.md if it exists."""
+    monkeypatch.setattr(mb, "_is_mini", lambda: True)
+    merged_file = tmp_path / "2026-10-09-merged.md"
+    merged_file.write_text("merged content")
+    result = mb._digest_texts(tmp_path, "2026-10-09")
+    assert result == ["merged content"]
+
+
+def test_digest_texts_returns_local_file(tmp_path, monkeypatch):
+    """_digest_texts() appends local {day}.md if it exists."""
+    monkeypatch.setattr(mb, "_is_mini", lambda: True)
+    local_file = tmp_path / "2026-10-09.md"
+    local_file.write_text("local content")
+    result = mb._digest_texts(tmp_path, "2026-10-09")
+    assert result == ["local content"]
+
+
+def test_digest_texts_skips_empty_files(tmp_path, monkeypatch):
+    """_digest_texts() skips files that are empty or whitespace-only."""
+    monkeypatch.setattr(mb, "_is_mini", lambda: True)
+    merged_file = tmp_path / "2026-10-09-merged.md"
+    merged_file.write_text("   \n  ")
+    local_file = tmp_path / "2026-10-09.md"
+    local_file.write_text("content")
+    result = mb._digest_texts(tmp_path, "2026-10-09")
+    assert result == ["content"]
+
+
+def test_first_item_extracts_bullet_item():
+    """_first_item() extracts text from a bullet-prefixed item."""
+    para = "- This is a bullet item."
+    assert mb._first_item(para) == "This is a bullet item."
+
+
+def test_first_item_extracts_numbered_item():
+    """_first_item() extracts text from a numbered item."""
+    para = "1. First item in a list."
+    assert mb._first_item(para) == "First item in a list."
+
+
+def test_first_item_handles_bold_title():
+    """_first_item() removes bold wrapper from titles."""
+    para = "- **Bold Title**: the rest of the text."
+    assert mb._first_item(para) == "Bold Title: the rest of the text."
+
+
+def test_first_item_rejects_non_items():
+    """_first_item() returns None for paragraphs that don't look like items."""
+    assert mb._first_item("Just plain text.") is None
+    assert mb._first_item("   ") is None
+    assert mb._first_item("") is None
+
+
+def test_research_item_finds_item_in_directly_relevant_section():
+    """_research_item() finds items in the Directly Relevant section."""
+    text = """## Directly Relevant
+
+- First relevant item is here.
+- Second one too.
+
+## Lateral Finds
+
+- Some lateral find."""
+    result = mb._research_item(text)
+    assert result == "First relevant item is here."
+
+
+def test_research_item_prioritizes_sections_in_order():
+    """_research_item() checks sections in order: Directly Relevant, Lateral Finds, Tools & Repos."""
+    text = """## Lateral Finds
+
+- Lateral item
+
+## Directly Relevant
+
+- Relevant item"""
+    result = mb._research_item(text)
+    assert result == "Relevant item"
+
+
+def test_research_item_skips_non_item_paragraphs():
+    """_research_item() skips paragraphs that don't look like items."""
+    text = """## Directly Relevant
+
+Just some prose that is not an item.
+
+- **This is**: an actual item in the section."""
+    result = mb._research_item(text)
+    assert result == "This is: an actual item in the section."
+
+
+def test_research_item_returns_none_when_no_items_found():
+    """_research_item() returns None when no sections or items are found."""
+    text = """## Some Other Section
+
+- An item that doesn't match."""
+    assert mb._research_item(text) is None
+
+
+def test_research_idea_uses_digest_texts(tmp_path, monkeypatch):
+    """_research_idea() calls _digest_texts() and finds the first research item."""
+    monkeypatch.setattr(mb, "_digest_texts", lambda dirpath, day: [
+        "## Directly Relevant\n\n- First research item.",
+        "## Directly Relevant\n\n- Second research item."
+    ])
+    result = mb._research_idea(NOW)
+    assert result == "First research item."
+
+
+def test_digest_texts_skips_quarantined_content(tmp_path, monkeypatch):
+    """_digest_texts() skips any text containing the _QUARANTINE_MARKER."""
+    monkeypatch.setattr(mb, "_is_mini", lambda: True)
+    merged_file = tmp_path / "2026-10-09-merged.md"
+    merged_file.write_text(f"## Content\n\n{mb._QUARANTINE_MARKER}\n\nQuarantined material.")
+    local_file = tmp_path / "2026-10-09.md"
+    local_file.write_text("## Usable\n\nLocal content.")
+    result = mb._digest_texts(tmp_path, "2026-10-09")
+    assert result == ["## Usable\n\nLocal content."]
+    assert mb._QUARANTINE_MARKER not in "\n".join(result)
+
+
+def test_research_idea_returns_none_when_all_content_quarantined(tmp_path, monkeypatch):
+    """_research_idea() returns None when all available digest texts contain the quarantine marker."""
+    monkeypatch.setattr(mb, "_is_mini", lambda: True)
+    monkeypatch.setattr(mb, "CLAUDE", tmp_path)
+
+    # Create a research digest with only quarantined content
+    research_digest_dir = tmp_path / "research-digest"
+    research_digest_dir.mkdir()
+    quarantined_file = research_digest_dir / "2026-10-09.md"
+    quarantined_file.write_text(f"## Directly Relevant\n\n{mb._QUARANTINE_MARKER}\n\n- Quarantined item.")
+
+    result = mb._research_idea(NOW)
+    assert result is None
