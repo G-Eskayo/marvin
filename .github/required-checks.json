@@ -61,6 +61,23 @@
         "gitleaks"
       ],
       "timeout_s": 300
+    },
+    {
+      "id": "workflows",
+      "name": "Workflow security (zizmor)",
+      "where": "both",
+      "command": [
+        "bash",
+        ".github/workflows-check.sh"
+      ],
+      "requires": [
+        "zizmor"
+      ],
+      "timeout_s": 300,
+      "paths": [
+        ".github/**",
+        "config/onboarding/*/ci.yml"
+      ]
     }
   ]
 }

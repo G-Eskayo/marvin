@@ -1,0 +1,18 @@
+{
+  "_readme": "Commit SHAs for pinned GitHub Actions. These should be discovered using 'python .github/pin-actions.py --fetch' and then applied with '--apply'. Format: 'owner/repo@tag': 'full-commit-sha'",
+  "actions": {
+    "actions/checkout@v4": "TODO_DISCOVER_SHA",
+    "actions/setup-python@v5": "TODO_DISCOVER_SHA",
+    "actions/setup-node@v4": "TODO_DISCOVER_SHA",
+    "actions/upload-artifact@v4": "TODO_DISCOVER_SHA",
+    "actions/upload-pages-artifact@v3": "TODO_DISCOVER_SHA",
+    "actions/deploy-pages@v4": "TODO_DISCOVER_SHA"
+  },
+  "tools": {
+    "zizmor": {
+      "version": "TODO_DISCOVER",
+      "url": "TODO_DISCOVER",
+      "sha256": "TODO_DISCOVER"
+    }
+  }
+}

@@ -118,6 +118,70 @@ def decisions_problems(repo: Path, paths: list[str], refusal=decisions_check.ref
     return out
 
 
+def workflow_problems(repo: Path, staged: list[str]) -> list[str]:
+    """Check GitHub Actions workflows for security issues using zizmor.
+
+    Scans only files under .github/** for unpinned actions, missing permissions, etc.
+    Returns a list of problems found, or empty list if all clean or zizmor is unavailable.
+    If zizmor is on PATH, returns findings; if not, fails open (empty list) so pre-commit
+    succeeds locally and CI/gate catches it.
+    """
+    # Only check if .github/** files are staged
+    has_github_changes = any(p.startswith(".github/") or p.startswith("./.github/") for p in staged)
+    if not has_github_changes:
+        return []
+
+    # Find zizmor
+    zizmor = None
+    try:
+        zizmor_path = subprocess.run(["which", "zizmor"], capture_output=True, text=True, timeout=5).stdout.strip()
+        if zizmor_path and Path(zizmor_path).is_file():
+            zizmor = zizmor_path
+    except (subprocess.TimeoutExpired, FileNotFoundError):
+        pass
+
+    if not zizmor:
+        # Fail open: zizmor not on PATH, let local pre-commit pass
+        # CI/gate check will refuse it later
+        return []
+
+    # Collect .github/workflows files to scan
+    repo = Path(repo)
+    files_to_scan = []
+    workflow_dir = repo / ".github" / "workflows"
+    if workflow_dir.exists():
+        for f in workflow_dir.glob("*.yml"):
+            files_to_scan.append(str(f))
+        for f in workflow_dir.glob("*.yaml"):
+            files_to_scan.append(str(f))
+
+    if not files_to_scan:
+        return []
+
+    # Run zizmor and parse output for high/medium findings
+    try:
+        result = subprocess.run([zizmor, *files_to_scan], capture_output=True, text=True, timeout=60, cwd=repo)
+        output = result.stdout + result.stderr
+
+        # Parse zizmor output for findings. zizmor's exit code is non-zero if findings exist.
+        # Look for high/medium severity issues.
+        problems = []
+
+        # If zizmor found any issues, include them in problems
+        # (we don't block pre-commit for low-severity, but high/medium matter)
+        if result.returncode != 0:
+            # zizmor found issues; check if they're high/medium severity
+            for line in output.split("\n"):
+                # Look for severity indicators in output
+                if any(severity in line.lower() for severity in ["high", "medium"]):
+                    problems.append(f"workflow security: {line.strip()}")
+
+        return problems
+    except (subprocess.TimeoutExpired, FileNotFoundError, Exception):
+        # If zizmor can't run or times out, fail open
+        return []
+
+
 def run_rule_tests(repo: Path, full: bool = False) -> tuple[bool, str]:
     repo = Path(repo)
     nodes = [n for n in (RULE_FILES if full else RULE_TESTS) if (repo / n.split("::")[0]).is_file()]
@@ -138,6 +202,7 @@ def pre_commit(repo: Path, env=os.environ, private: Path = PRIVATE, run_tests=ru
     problems = [f"secret: {h}" for h in secret_hits(repo, private)]
     if env.get("MARVIN_COMMIT_KIND") != "auto-sync":
         problems += [f"decisions: {d}" for d in decisions_problems(repo, staged)]
+        problems += [f"workflows: {w}" for w in workflow_problems(repo, staged)]
         if env.get("MARVIN_RULES_SKIP_TESTS") != "1":
             ok, out = run_tests(repo)
             if not ok:
