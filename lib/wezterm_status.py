@@ -10,7 +10,7 @@ the pane, picks a tier (full/compact/minimal) by window width, and renders accor
 
 The bundle holds:
     label               this Mac's registry label (e.g. "MacBook")
-    health              {overall, critical, warning, ...} or None when status not ok / file missing / stale (20-min)
+    health              {overall: red|yellow|green, red: n, yellow: n} or None when status not ok / file missing / stale (20-min)
     plan                {binding_limit, ...} or None when status not ok / file missing
     waiting.here        count of local chats with state="waiting" (not "unknown")
     waiting.remote      {device_id: {waiting, wezterm}} for each peer, errors skipped
@@ -45,7 +45,7 @@ REFRESH_INTERVAL_S = 15
 REFRESH_THROTTLE_S = 5  # Must be much smaller than REFRESH_INTERVAL_S (Lua timer) and TOLERANCE_S (Lua cache tolerance)
 HEALTH_TOLERANCE_S = 20 * 60
 PLAN_TOLERANCE_S = 20 * 60
-REAL_HEALTH_SEVERITIES = {"critical", "warning", "ok"}
+REAL_HEALTH_SEVERITIES = {"red", "yellow", "green"}   # the words health-status.json writes (health_checks)
 
 
 def build_bundle(
@@ -77,7 +77,10 @@ def build_bundle(
         if hc.value and not hc.stale:
             overall = hc.value.get("overall")
             if isinstance(overall, str) and overall in REAL_HEALTH_SEVERITIES:
-                health = hc.value
+                checks = [c for c in (hc.value.get("checks") or []) if isinstance(c, dict)]
+                health = {"overall": overall,
+                          "red": sum(1 for c in checks if c.get("severity") == "red"),
+                          "yellow": sum(1 for c in checks if c.get("severity") == "yellow")}
     except Exception:  # noqa: BLE001
         pass
 
@@ -139,70 +142,6 @@ def build_bundle(
         "waiting": {"here": waiting_here, "remote": waiting_remote},
         "chats": chats,
     }
-
-
-def format_status(bundle: dict, cols: int) -> str:
-    """Pure formatter: full/compact/minimal tiers, dropping least-important fields as cols shrinks.
-    Drops least-important fields first as space shrinks; session-time is not precomputed here (Lua shows current pane only).
-    Thresholds match Lua: minimal < 40 cols, compact 40-80 cols, full >= 80 cols."""
-    if cols < 40:
-        # Minimal: just waiting count
-        here = bundle.get("waiting", {}).get("here", 0)
-        return f"🕐 {here}" if here else ""
-
-    if cols < 80:
-        # Compact: label + waiting + health, no plan
-        label = bundle.get("label", "?")
-        here = bundle.get("waiting", {}).get("here", 0)
-        health = bundle.get("health")
-        health_str = ""
-        if health:
-            status = health.get("overall", "")
-            crit = health.get("critical", 0)
-            if status == "critical":
-                health_str = " 🔴"
-            elif crit > 0:
-                health_str = " ⚠️"
-        return f"{label}{health_str} · {here}w" if here else label
-
-    # Full: everything except session time (Lua handles session time for current pane)
-    parts = []
-
-    if bundle.get("label"):
-        parts.append(bundle["label"])
-
-    if bundle.get("health"):
-        health = bundle["health"]
-        status = health.get("overall", "")
-        crit = health.get("critical", 0)
-        if status == "critical":
-            parts.append("🔴")
-        elif crit > 0:
-            parts.append("⚠️")
-        else:
-            parts.append("✓")
-
-    if bundle.get("plan"):
-        plan = bundle["plan"]
-        binding = plan.get("binding_limit", "")
-        if binding == "five_hour":
-            parts.append("5h📊")
-        elif binding == "seven_day":
-            parts.append("7d📊")
-
-    waiting = bundle.get("waiting", {})
-    here = waiting.get("here", 0)
-    if here:
-        parts.append(f"{here}w")
-
-    remote = waiting.get("remote", {})
-    if remote:
-        for device_id, info in remote.items():
-            w = info.get("waiting", 0)
-            if w:
-                parts.append(f"{device_id[:4]}:{w}w")
-
-    return " · ".join(str(p) for p in parts if p)
 
 
 def refresh(cache_path: Path | str | None = None, tolerance_s: int = REFRESH_THROTTLE_S,

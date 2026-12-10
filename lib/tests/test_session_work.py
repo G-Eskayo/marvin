@@ -2,6 +2,7 @@
     ~/.agents/venv/bin/python -m pytest lib/tests/test_session_work.py -v
 """
 from __future__ import annotations
+import pytest
 import json
 import subprocess
 import sys
@@ -407,94 +408,43 @@ def test_broken_state_plus_reachable_remote_never_blocks(tmp_path, monkeypatch):
 
 # ── fetch_remote_chats ──────────────────────────────────────────────────────
 
-def test_fetch_remote_chats_returns_waiting_and_wezterm():
-    import io
-    class FakeResponse:
-        def read(self):
-            return b'{"waiting": 2, "wezterm": true}'
-        def __enter__(self):
-            return self
-        def __exit__(self, *args):
-            pass
 
-    def fake_urlopen(url, timeout=None):
-        assert "/chats" in url
-        return FakeResponse()
 
-    import urllib.request
+# ── fetch_remote_chats reads the real GET /chats shape (marvin#1064): {"wezterm": bool, "chats": [...]} ──
+
+def _serve(body):
     import unittest.mock
-    with unittest.mock.patch("urllib.request.urlopen", fake_urlopen):
-        result = sw.fetch_remote_chats("gils-mac-mini")
-        assert result == {"waiting": 2, "wezterm": True}
+    class R:
+        def read(self): return body
+        def __enter__(self): return self
+        def __exit__(self, *a): pass
+    return unittest.mock.patch("urllib.request.urlopen", lambda url, timeout=None: R())
+
+
+def test_fetch_remote_chats_counts_waiting_chats_in_the_real_shape():
+    body = json.dumps({"wezterm": True, "chats": [
+        {"state": "waiting", "pane": 1}, {"state": "your-turn", "pane": 2}, {"state": "waiting", "pane": 3},
+        {"state": "waiting", "pane": 4, "unknown": True}, {"state": "working", "pane": 5}, "junk"]}).encode()
+    with _serve(body):
+        assert sw.fetch_remote_chats("mini") == {"waiting": 2, "wezterm": True}
+
+
+def test_fetch_remote_chats_with_wezterm_closed_has_no_chats():
+    with _serve(b'{"wezterm": false, "chats": []}'):
+        assert sw.fetch_remote_chats("mini") == {"waiting": 0, "wezterm": False}
+
+
+@pytest.mark.parametrize("body", [b"not json", b"[1, 2]", b'"text"', b"null", b'{"chats": []}',
+                                  b'{"wezterm": true}', b'{"wezterm": "yes", "chats": []}', b'{"wezterm": true, "chats": {}}',
+                                  b'{"error": "chat list unavailable"}'])
+def test_fetch_remote_chats_never_raises_and_returns_none_for_any_other_body(body):
+    with _serve(body):
+        assert sw.fetch_remote_chats("mini") is None
 
 
 def test_fetch_remote_chats_returns_none_on_timeout():
-    import socket
-    def fake_urlopen_timeout(url, timeout=None):
+    import socket, unittest.mock
+    def boom(url, timeout=None):
         raise socket.timeout("timed out")
-
-    import urllib.request
-    import unittest.mock
-    with unittest.mock.patch("urllib.request.urlopen", fake_urlopen_timeout):
-        result = sw.fetch_remote_chats("gils-mac-mini")
-        assert result is None
-
-
-def test_fetch_remote_chats_returns_none_on_bad_json():
-    import io
-    class FakeResponse:
-        def read(self):
-            return b"not json"
-        def __enter__(self):
-            return self
-        def __exit__(self, *args):
-            pass
-
-    def fake_urlopen_bad_json(url, timeout=None):
-        return FakeResponse()
-
-    import urllib.request
-    import unittest.mock
-    with unittest.mock.patch("urllib.request.urlopen", fake_urlopen_bad_json):
-        result = sw.fetch_remote_chats("gils-mac-mini")
-        assert result is None
-
-
-def test_fetch_remote_chats_returns_none_on_missing_fields():
-    import io
-    class FakeResponse:
-        def read(self):
-            return b'{"waiting": 2}'  # missing wezterm
-        def __enter__(self):
-            return self
-        def __exit__(self, *args):
-            pass
-
-    def fake_urlopen_missing(url, timeout=None):
-        return FakeResponse()
-
-    import urllib.request
-    import unittest.mock
-    with unittest.mock.patch("urllib.request.urlopen", fake_urlopen_missing):
-        result = sw.fetch_remote_chats("gils-mac-mini")
-        assert result is None
-
-
-def test_fetch_remote_chats_returns_none_on_wrong_types():
-    import io
-    class FakeResponse:
-        def read(self):
-            return b'{"waiting": "2", "wezterm": true}'  # waiting should be int
-        def __enter__(self):
-            return self
-        def __exit__(self, *args):
-            pass
-
-    def fake_urlopen_bad_type(url, timeout=None):
-        return FakeResponse()
-
-    import urllib.request
-    import unittest.mock
-    with unittest.mock.patch("urllib.request.urlopen", fake_urlopen_bad_type):
-        result = sw.fetch_remote_chats("gils-mac-mini")
-        assert result is None
+    with unittest.mock.patch("urllib.request.urlopen", boom):
+        assert sw.fetch_remote_chats("mini") is None

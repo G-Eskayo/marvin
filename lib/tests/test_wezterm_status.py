@@ -4,6 +4,7 @@ Runs via:
     ~/.agents/venv/bin/python -m pytest lib/tests/test_wezterm_status.py -v
 """
 from __future__ import annotations
+import pytest
 import json
 import sys
 import tempfile
@@ -21,11 +22,12 @@ CURRENT_TIME = time.time()
 
 
 def health_ok(now_s):
-    return {"overall": "ok", "critical": 0, "warning": 2, "last_check": now_s}
+    # the shape health-status.json really has: overall red/yellow/green and a checks list
+    return {"overall": "yellow", "checks": [{"id": "a", "severity": "yellow"}, {"id": "b", "severity": "yellow"}], "last_check": now_s}
 
 
 def health_critical(now_s):
-    return {"overall": "critical", "critical": 3, "warning": 0, "last_check": now_s}
+    return {"overall": "red", "checks": [{"id": c, "severity": "red"} for c in "abc"], "last_check": now_s}
 
 
 def plan_ok():
@@ -94,7 +96,7 @@ def test_build_bundle_combines_all_fields(tmp_path, monkeypatch):
     )
 
     assert bundle["label"] == "MacBook"
-    assert bundle["health"]["overall"] == "ok"
+    assert bundle["health"] == {"overall": "yellow", "red": 0, "yellow": 2}
     assert bundle["plan"]["status"] == "ok"
     assert bundle["plan"]["binding_limit"] == "five_hour"
     assert len(bundle["chats"]) == 2
@@ -110,31 +112,6 @@ def test_build_bundle_health_missing_or_stale():
         health_path=Path("/missing/health.json"),
     )
     assert bundle["health"] is None
-
-
-def test_build_bundle_health_filter_validates_severity(tmp_path):
-    """Health filter rejects unknown severity values; only accepts ok/warning/critical."""
-    health_path = tmp_path / "health.json"
-
-    # Write health with invalid severity
-    ws.stamped.write(health_path, {"overall": "unknown", "critical": 0}, tolerance_s=1200)
-    bundle = ws.build_bundle(now=NOW, health_path=health_path)
-    assert bundle["health"] is None
-
-    # Write health with valid severity
-    ws.stamped.write(health_path, {"overall": "ok", "critical": 0}, tolerance_s=1200)
-    bundle = ws.build_bundle(now=NOW, health_path=health_path)
-    assert bundle["health"] is not None
-    assert bundle["health"]["overall"] == "ok"
-
-    # Verify critical and warning are accepted
-    ws.stamped.write(health_path, {"overall": "critical", "critical": 3}, tolerance_s=1200)
-    bundle = ws.build_bundle(now=NOW, health_path=health_path)
-    assert bundle["health"]["overall"] == "critical"
-
-    ws.stamped.write(health_path, {"overall": "warning", "warning": 1}, tolerance_s=1200)
-    bundle = ws.build_bundle(now=NOW, health_path=health_path)
-    assert bundle["health"]["overall"] == "warning"
 
 
 def test_build_bundle_plan_staleness_check(tmp_path, monkeypatch):
@@ -244,97 +221,6 @@ def test_build_bundle_remote_fetch_independent_try_except():
 
 
 # ---- format_status: pure formatter with tier logic ----
-
-def test_format_status_tier_thresholds_match_lua():
-    """Thresholds must match Lua: minimal < 40 cols, compact 40-80 cols, full >= 80 cols."""
-    bundle = {
-        "label": "MB",
-        "health": {"overall": "ok"},
-        "plan": {"status": "ok", "binding_limit": "five_hour"},
-        "waiting": {"here": 1, "remote": {}},
-        "chats": {"1": {"ticket": 1, "started_at": CURRENT_TIME - 100}},
-    }
-
-    # Full: cols >= 80, includes label, health (✓ for ok), plan, waiting
-    full = ws.format_status(bundle, cols=100)
-    assert "MB" in full
-    assert "✓" in full
-    assert "5h📊" in full
-    assert "1w" in full
-
-    # Compact: 40 <= cols < 80, includes label, waiting, NO plan, health only if not ok
-    compact = ws.format_status(bundle, cols=50)
-    assert "MB" in compact
-    assert "1w" in compact
-    assert "5h📊" not in compact  # plan not shown in compact
-    # Compact does not show ✓ for ok health, only warnings/critical
-
-    # Minimal: cols < 40, only waiting count
-    minimal = ws.format_status(bundle, cols=30)
-    assert "1" in minimal or "🕐" in minimal
-    assert "MB" not in minimal
-    assert "✓" not in minimal
-
-
-def test_format_status_compact_shows_critical_health():
-    """Compact tier shows critical/warning health indicators (critical count > 0)."""
-    bundle_critical = {
-        "label": "MB",
-        "health": {"overall": "critical", "critical": 1},
-        "plan": {"status": "ok", "binding_limit": "five_hour"},
-        "waiting": {"here": 1, "remote": {}},
-        "chats": {},
-    }
-    compact_critical = ws.format_status(bundle_critical, cols=50)
-    assert "🔴" in compact_critical  # critical shown in compact
-
-    bundle_warning = {
-        "label": "MB",
-        "health": {"overall": "warning", "critical": 1, "warning": 2},
-        "plan": {"status": "ok", "binding_limit": "five_hour"},
-        "waiting": {"here": 1, "remote": {}},
-        "chats": {},
-    }
-    compact_warning = ws.format_status(bundle_warning, cols=50)
-    assert "⚠️" in compact_warning  # warning indicator shown when critical > 0
-
-
-def test_format_status_session_time_not_precomputed():
-    """Session time is not precomputed in format_status (Lua shows current pane only).
-    The chats map should not add duration information."""
-    bundle = {
-        "label": "MB",
-        "health": None,
-        "plan": None,
-        "waiting": {"here": 0, "remote": {}},
-        "chats": {
-            "1": {"ticket": 1, "started_at": CURRENT_TIME - 720},  # 12 minutes ago
-            "2": {"ticket": 2, "started_at": CURRENT_TIME - 3660},  # 61 minutes ago
-        },
-    }
-
-    # Even with large cols, duration should not appear (Lua handles it)
-    result = ws.format_status(bundle, cols=200)
-    # Should not contain duration markers
-    assert "m" not in result or result.count("m") == 0  # No "120m" or similar
-
-
-def test_format_status_handles_none_fields():
-    """Fields that are None should be omitted cleanly."""
-    bundle = {
-        "label": "MacBook",
-        "health": None,  # no health
-        "plan": None,    # no plan
-        "waiting": {"here": 0, "remote": {}},
-        "chats": {},
-    }
-
-    result = ws.format_status(bundle, cols=200)
-    # Should still produce output, just without health/plan details
-    assert isinstance(result, str)
-
-
-# ---- refresh: self-throttling with caching ----
 
 def test_refresh_throttles_by_cache_age(tmp_path):
     """Refresh should skip rebuilding while cache is fresher than tolerance_s."""
@@ -470,3 +356,101 @@ def test_cli_unknown_command():
     """Test: unknown command returns 2."""
     result = ws.main(['unknown'])
     assert result == 2
+
+
+# ── health uses the words health-status.json really writes: red / yellow / green (review finding) ──
+
+def test_health_is_read_in_the_files_own_vocabulary_with_counts(tmp_path):
+    p = tmp_path / "health.json"
+    checks = [{"id": "a", "severity": "red"}, {"id": "b", "severity": "yellow"}, {"id": "c", "severity": "yellow"},
+              {"id": "d", "severity": "green"}, {"id": "e", "severity": "unknown"}, "junk"]
+    ws.stamped.write(p, {"overall": "red", "checks": checks}, tolerance_s=1200)
+    assert ws.build_bundle(now=NOW, health_path=p)["health"] == {"overall": "red", "red": 1, "yellow": 2}
+
+
+@pytest.mark.parametrize("overall", ["green", "yellow"])
+def test_green_and_yellow_are_real_severities(tmp_path, overall):
+    p = tmp_path / "health.json"
+    ws.stamped.write(p, {"overall": overall, "checks": []}, tolerance_s=1200)
+    assert ws.build_bundle(now=NOW, health_path=p)["health"]["overall"] == overall
+
+
+@pytest.mark.parametrize("overall", ["critical", "ok", "unknown", None, 3])
+def test_any_other_overall_means_no_health(tmp_path, overall):
+    p = tmp_path / "health.json"
+    ws.stamped.write(p, {"overall": overall, "checks": []}, tolerance_s=1200)
+    assert ws.build_bundle(now=NOW, health_path=p)["health"] is None
+
+
+def test_python_ships_no_second_formatter():
+    assert not hasattr(ws, "format_status"), "Lua renders the status; a Python copy would drift (review finding)"
+
+
+# ── the Lua renderer itself, run in real WezTerm Lua (skipped where WezTerm isn't installed) ──
+
+def _wezterm():
+    import shutil
+    for c in (Path.home() / ".local/bin/wezterm", Path("/Applications/WezTerm.app/Contents/MacOS/wezterm")):
+        if c.exists():
+            return str(c)
+    found = shutil.which("wezterm")
+    if not found:
+        pytest.skip("WezTerm isn't installed on this machine")
+    return found
+
+
+def _lua(tmp_path, code):
+    import subprocess
+    repo = Path(__file__).resolve().parents[2]
+    cfg = tmp_path / "wezterm.lua"
+    cfg.write_text(f"local wezterm = require 'wezterm'\nlocal config = wezterm.config_builder()\n"
+                   f"package.path = package.path .. ';{repo}/config/wezterm/?.lua'\n{code}\nreturn config\n")
+    r = subprocess.run([_wezterm(), "--config-file", str(cfg), "ls-fonts", "--text", "I"], capture_output=True, text=True, timeout=60)
+    return r.stdout + r.stderr
+
+
+LUA_BUNDLE = """local b = { label = 'Mini', health = { overall = 'red', red = 1, yellow = 2 },
+  plan = { binding_limit = 'five_hour' }, waiting = { here = 2, remote = { ['mac-laptop'] = { waiting = 1 } } },
+  chats = { ['7'] = { started_at = 1000 } } }
+"""
+
+
+def test_lua_render_tiers_by_columns_and_uses_the_real_health_words(tmp_path):
+    out = _lua(tmp_path, LUA_BUNDLE + """
+local s = require('status_line')
+local full = s.render(b, 120, '7', 1000 + 125 * 60)
+assert(full:find('Mini', 1, true) and full:find('2w', 1, true) and full:find('2h5m', 1, true), full)
+assert(full:find('5h', 1, true), 'plan shown: ' .. full)
+local compact = s.render(b, 60, '7', 1000)
+assert(compact:find('Mini', 1, true) and not compact:find('5h', 1, true), compact)
+assert(s.render(b, 30, '7', 1000):find('2', 1, true), 'minimal shows waiting')
+assert(s.render({ health = { overall = 'green' } }, 120, '1', 0) ~= s.render({ health = { overall = 'red', red = 1 } }, 120, '1', 0))
+assert(s.render(nil, 120, '1', 0) == '')
+assert(s.render({}, nil, '1', 0) == '', 'no width: nothing, never an error')
+wezterm.log_info('LUA_RENDER OK')
+""")
+    assert "LUA_RENDER OK" in out
+
+
+def test_lua_status_never_raises_on_a_window_without_cols(tmp_path):
+    out = _lua(tmp_path, LUA_BUNDLE + """
+local s = require('status_line')
+local pane = { pane_id = function() return 7 end, get_dimensions = function() return { cols = 100 } end }
+local window = { get_dimensions = function() return { pixel_width = 800, dpi = 144 } end }
+local ok, text = pcall(s.text, window, pane, function() return b end)
+assert(ok and type(text) == 'string' and text:find('Mini', 1, true), tostring(text))
+local bad = { pane_id = function() error('gone') end }
+local ok2, text2 = pcall(s.text, window, bad, function() return b end)
+assert(ok2 and text2 == '', 'a broken pane gives an empty status, never an error')
+wezterm.log_info('LUA_SAFE OK')
+""")
+    assert "LUA_SAFE OK" in out
+
+
+def test_only_one_handler_writes_the_right_status():
+    """main's tab marquee needs every update to be a change; a second writer would fight it (merge of main, 12-10)."""
+    lua = Path(__file__).resolve().parents[2] / "config" / "wezterm"
+    writers = [f.name for f in lua.glob("*.lua") if "set_right_status" in f.read_text()]
+    assert writers == ["marvin.lua"], writers
+    assert "update-right-status" not in (lua / "status_line.lua").read_text()
+    assert "status_line.text(window, pane)" in (lua / "marvin.lua").read_text()
