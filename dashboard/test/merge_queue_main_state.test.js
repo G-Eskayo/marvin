@@ -79,7 +79,7 @@ describe('mainStateFrom: GitHub CI is the one judge of main', () => {
 })
 
 describe('fetchMainCiStatus reads main\'s head check-runs', () => {
-  const run = (name, status, conclusion) => JSON.stringify({ name, status, conclusion })
+  const run = (name, status, conclusion, completed_at = null) => JSON.stringify({ name, status, conclusion, completed_at })
   const ex = (stdout) => vi.fn(async () => ({ stdout }))
   it('several pages (one JSON object per line), one failure among 120 successes -> failing', async () => {
     const lines = Array.from({ length: 120 }, (_, i) => run(i === 77 ? 'Rules' : 'Python tests', 'completed', i === 77 ? 'failure' : 'success'))
@@ -91,11 +91,11 @@ describe('fetchMainCiStatus reads main\'s head check-runs', () => {
     const out = await fetchMainCiStatus(ex(`${run('Rules', 'completed', 'success')}\n${run('Python tests', 'in_progress', null)}\n`), 'o/r', HEAD, { required: [] })
     expect(out.state).toBe('pending')
   })
-  it('a cancelled run on main without startedAt does not block: main can be green (marvin#1021 fix)', async () => {
+  it('a run on main cancelled before any runner started it leaves main untested: pending, never green (marvin#1021)', async () => {
     const out = await fetchMainCiStatus(ex(run('Rules', 'completed', 'cancelled')), 'o/r', HEAD, { required: ['Rules'] })
-    expect(out.state).toBe('passing')
+    expect(out.state).toBe('pending')
     expect(out.failing).toEqual([])
-    expect(out.pending).toEqual([])
+    expect(out.pending).toEqual(['Rules'])
   })
   it('a cancelled run on main that started then was cancelled is failing', async () => {
     const run_cancelled_started = JSON.stringify({ name: 'Rules', status: 'completed', conclusion: 'cancelled', startedAt: '2026-10-21T05:58:02Z', completedAt: '2026-10-21T05:58:50Z' })
@@ -121,6 +121,20 @@ describe('fetchMainCiStatus reads main\'s head check-runs', () => {
     const e = ex('')
     await fetchMainCiStatus(e, 'o/r', HEAD, { required: [] })
     expect(e.mock.calls[0][1]).toContain(`repos/o/r/commits/${HEAD}/check-runs`)
+  })
+  it('test 10: a check with conclusion but status not completed, with completedAt -> done', async () => {
+    const out = await fetchMainCiStatus(ex(run('build', 'in_progress', 'success', '2026-12-02T12:00:00Z')), 'o/r', HEAD, { required: ['build'] })
+    expect(out.state).toBe('passing')
+  })
+  it('test 11: REST payload with null completed_at and status not completed -> stays pending, not incorrectly finished', async () => {
+    const out = await fetchMainCiStatus(ex(run('build', 'in_progress', 'success', null)), 'o/r', HEAD, { required: ['build'] })
+    expect(out.state).toBe('pending')
+  })
+  it('test 12: 120 runs with one failure that has the edge case condition (conclusion but status not completed)', async () => {
+    const lines = Array.from({ length: 120 }, (_, i) => run(i === 77 ? 'Rules' : 'Python tests', i === 77 ? 'in_progress' : 'completed', i === 77 ? 'failure' : 'success', i === 77 ? '2026-12-02T12:00:00Z' : null))
+    const out = await fetchMainCiStatus(ex(lines.join('\n') + '\n'), 'o/r', HEAD, { required: ['Rules', 'Python tests'] })
+    expect(out.state).toBe('failing')
+    expect(out.failing).toEqual(['Rules'])
   })
 })
 

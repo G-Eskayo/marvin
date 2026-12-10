@@ -60,9 +60,9 @@ and `CONTEXT.md` "Third node". Every file the box needs outside the repos is in 
 
 ## 7. Register (only after work tags are on main)
 Add to `~/.claude/marvin-network.json` on a Mac:
-`"mac-mini-2012": {"tailscale_hostname": "mac-mini-2012", "os": "linux", "kind": "desktop", "accepts": ["security",
+`"mac-mini-2012": {"tailscale_hostname": "mac-mini-2012", "os": "linux", "pull_only": true, "kind": "desktop", "accepts": ["security",
 "quarantine", "test", "bench"], "hardware_uuid": "<from machine_profile on the box>"}` and give the Macs'
-entries `"accepts": ["general", "macos"]`.
+entries `"os": "macos", "pull_only": false` (though the Mac defaults if omitted).
 
 ## 8. Dashboard and live wallpaper
 - `cd ~/.agents/dashboard && npm ci` (npm 12 runs only the install scripts named in `package.json`'s `allowScripts`:

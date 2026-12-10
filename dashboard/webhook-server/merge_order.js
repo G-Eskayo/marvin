@@ -172,11 +172,12 @@ function ownReason(pr, base) {
   if (pr.decisionsUnbuilt) return { reason: "your answers aren't built yet", unbuilt: true }
   const ci = ciState(pr.statusCheckRollup, { ignore: pr.gateCovers })
   if (ci.state === 'failing') return { reason: `checks failing: ${ci.failing.join(', ')}` }
-  if (ci.state === 'pending') return { reason: `checks pending: ${ci.pending.join(', ')}` }
   if (pr.conflict) {
     const after = pr.conflictAfter ? ` after #${pr.conflictAfter}` : ''
     return { reason: `conflicts with ${base}${after} · ${pr.repairFailed ? 'needs a rebuild' : 'MARVIN is fixing it'}`, conflict: true }
   }
+  // After the conflict branch, so a conflicted PR keeps its conflict flag while its checks run (marvin#1021 review)
+  if (ci.state === 'pending') return { reason: `checks pending: ${ci.pending.join(', ')}` }
   if (pr.sentBack) return { reason: 'sent back for rework' }
   return null
 }

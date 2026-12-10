@@ -56,30 +56,20 @@ describe('checkRuns: one row per check, in GitHub order', () => {
       const rows = checkRuns([run('build', 'COMPLETED', 'CANCELLED', '2026-10-21T05:00:00Z', null), run('build', 'COMPLETED', 'CANCELLED', null, null)])
       expect(rows[0]).toMatchObject({ status: 'not-started', done: false, startedAt: null })
     })
-    it('ciState for CANCELLED+!startedAt: not-started in checkRuns, does not block in ciState (passing)', () => {
+    it('CANCELLED+!startedAt: a not-started row, and ciState waits for it (never green)', () => {
       const rollup = [run('build', 'COMPLETED', 'CANCELLED', null)]
       const rows = checkRuns(rollup)
       expect(rows[0].status).toBe('not-started')
       expect(rows[0].done).toBe(false)
-      // Does not block: not in failing or pending lists, state is passing
-      expect(ciState(rollup)).toMatchObject({ state: 'passing', failing: [], pending: [] })
+      expect(ciState(rollup)).toMatchObject({ state: 'pending', failing: [], pending: ['build'] })
     })
     it('handles zero-time sentinel (Go zero value "0001-01-01T00:00:00Z") as null for startedAt', () => {
       const zeroTime = '0001-01-01T00:00:00Z'
       const rows = checkRuns([run('build', 'COMPLETED', 'CANCELLED', zeroTime, '2026-10-21T05:58:50Z')])
-      expect(rows[0]).toMatchObject({ status: 'not-started', done: false, startedAt: zeroTime })
-      // ciState treats zero time as unset
-      expect(ciState([run('build', 'COMPLETED', 'CANCELLED', zeroTime)])).toMatchObject({ state: 'passing', failing: [], pending: [] })
-    })
-    it('a CANCELLED+!startedAt does not hide conflicts: PR can be identified as conflicted even with not-started checks', () => {
-      const rollup = [
-        run('build', 'COMPLETED', 'CANCELLED', null),
-        run('lint', 'COMPLETED', 'SUCCESS')
-      ]
-      const result = ciState(rollup)
-      expect(result.state).toBe('passing')
-      expect(result.failing).not.toContain('build')
-      expect(result.pending).not.toContain('build')
+      // the sentinel is normalized away, so no timer or newer() ranking ever reads a year-1 start
+      expect(rows[0]).toMatchObject({ status: 'not-started', done: false, startedAt: null })
+      expect(checkRuns([run('build', 'COMPLETED', 'SUCCESS', zeroTime, zeroTime)])[0]).toMatchObject({ startedAt: null, completedAt: null })
+      expect(ciState([run('build', 'COMPLETED', 'CANCELLED', zeroTime)])).toMatchObject({ state: 'pending', pending: ['build'] })
     })
   })
 
@@ -137,9 +127,20 @@ describe('checkRuns: one row per check, in GitHub order', () => {
       run('running', 'IN_PROGRESS', null)
     ]
     const result = ciState(checks)
-    // only the actual failures and running checks block; not-started-cancelled passes through
+    // a check no runner started waits beside the running one; it is never counted as passed
     expect(result.failing).toEqual(['failed', 'started-then-cancelled'])
-    expect(result.pending).toEqual(['running'])
+    expect(result.pending).toEqual(['not-started-cancelled', 'running'])
     expect(result.state).toBe('failing')
+  })
+})
+
+describe('checkRuns: finished predicate with conclusion and completedAt', () => {
+  it('test 8: a check with conclusion and completedAt but status not COMPLETED -> done=true (finished)', () => {
+    const rows = checkRuns([{ __typename: 'CheckRun', name: 'build', status: 'IN_PROGRESS', conclusion: 'SUCCESS', completedAt: '2026-12-02T12:00:00Z' }])
+    expect(rows[0]).toMatchObject({ done: true, status: 'passed' })
+  })
+  it('test 9: a check with conclusion FAILURE and completedAt but status IN_PROGRESS -> shows as failed, not running (the finished predicate applies)', () => {
+    const rows = checkRuns([{ __typename: 'CheckRun', name: 'tests', status: 'IN_PROGRESS', conclusion: 'FAILURE', completedAt: '2026-12-02T11:50:00Z', startedAt: '2026-12-02T11:45:00Z' }])
+    expect(rows[0]).toEqual({ name: 'tests', status: 'failed', done: true, startedAt: '2026-12-02T11:45:00Z', completedAt: '2026-12-02T11:50:00Z' })
   })
 })

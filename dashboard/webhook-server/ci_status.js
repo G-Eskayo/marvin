@@ -26,10 +26,11 @@ export function ciState(rollup, { ignore = null } = {}) {
       else if (c.state === 'PENDING' || c.state === 'EXPECTED') pending.push(name)
     } else {
       const name = c.name || 'check'
-      if (c.status !== 'COMPLETED') pending.push(name)
-      else if (c.conclusion === 'CANCELLED' && !isStartedAt(c.startedAt)) {
-        // Cancelled before any runner picked it up: doesn't block merges, doesn't send back (no recovery path yet)
-      } else if (c.conclusion === 'CANCELLED' && isStartedAt(c.startedAt)) failing.push(name)
+      const finished = c.status === 'COMPLETED' || (!!c.conclusion && !!c.completedAt)
+      if (!finished) pending.push(name)
+      // Cancelled before any runner picked it up (marvin#1021): it never ran, so it is waiting, never green.
+      else if (c.conclusion === 'CANCELLED' && !isStartedAt(c.startedAt)) pending.push(name)
+      else if (c.conclusion === 'CANCELLED') failing.push(name)
       else if (FAILED.has(c.conclusion)) failing.push(name)
     }
   }
@@ -50,18 +51,20 @@ function checkRow(c) {
   }
   const st = String(c.status || '').toUpperCase()
   const concl = String(c.conclusion || '').toUpperCase()
-  const done = st === 'COMPLETED'
+  const finished = st === 'COMPLETED' || (!!c.conclusion && !!c.completedAt)
+  const startedAt = isStartedAt(c.startedAt) ? c.startedAt : null
+  const completedAt = isStartedAt(c.completedAt) ? c.completedAt : null
   let status
-  let rowDone = done
-  if (done && concl === 'CANCELLED' && !isStartedAt(c.startedAt)) {
+  let done = finished
+  if (finished && concl === 'CANCELLED' && !startedAt) {
     status = 'not-started'
-    rowDone = false
-  } else if (done && concl === 'CANCELLED' && isStartedAt(c.startedAt)) {
+    done = false
+  } else if (finished && concl === 'CANCELLED') {
     status = 'failed'
   } else {
-    status = done ? (FAILED.has(concl) ? 'failed' : RUN_STATE[concl] || 'neutral') : st === 'IN_PROGRESS' ? 'running' : 'queued'
+    status = finished ? (FAILED.has(concl) ? 'failed' : RUN_STATE[concl] || 'neutral') : st === 'IN_PROGRESS' ? 'running' : 'queued'
   }
-  return { key: `run|${c.workflowName || ''}|${c.name}`, name: c.name || 'check', status, done: rowDone, startedAt: c.startedAt || null, completedAt: c.completedAt || null }
+  return { key: `run|${c.workflowName || ''}|${c.name}`, name: c.name || 'check', status, done, startedAt, completedAt }
 }
 
 // A re-run leaves the old run beside the new one: the newer wins. Newer = later start; a run not started yet (no start

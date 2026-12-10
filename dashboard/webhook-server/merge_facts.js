@@ -49,7 +49,7 @@ export async function fetchMainCiStatus(exec, repo, headSha, { required = requir
   const want = new Set(Array.isArray(required) ? required : [])
   const rollup = runs
     .filter((r) => r && typeof r === 'object' && (!want.size || want.has(r.name)))
-    .map((r) => ({ __typename: 'CheckRun', name: r.name, status: String(r.status || '').toUpperCase(), conclusion: String(r.conclusion || '').toUpperCase(), startedAt: normalizeTime(r.startedAt), completedAt: normalizeTime(r.completedAt) }))
+    .map((r) => ({ __typename: 'CheckRun', name: r.name, status: String(r.status || '').toUpperCase(), conclusion: String(r.conclusion || '').toUpperCase(), startedAt: normalizeTime(r.startedAt ?? r.started_at), completedAt: normalizeTime(r.completedAt ?? r.completed_at) }))
   return ciState(rollup)
 }
 

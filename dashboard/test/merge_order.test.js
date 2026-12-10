@@ -265,21 +265,25 @@ describe('checks the gate runs itself', () => {
     const out = mergeOrder(prs, green_main, q(1093))
     expect(out.next).toBe(url(1093))
   })
-  it('without gateCovers CANCELLED+!startedAt does not block: PR can merge (marvin#1021 fix)', () => {
-    // CANCELLED before any runner picked it up doesn't block merges (marvin#1117 fixed auto-rebuild, #1021 fixed classification)
+  it('without gateCovers, a required check no runner started holds the PR as pending, not failing (marvin#1021)', () => {
     const out = mergeOrder(enrichForOrder([pr(1093, { statusCheckRollup: cancelledPython })], { repo: REPO }), green_main, q(1093))
-    expect(out.next).toBe(url(1093))
-    expect(lineOf(out, 1093).reason).toBe('queued · 1st · starts next')
+    expect(out.next).toBeNull()
+    expect(lineOf(out, 1093).reason).toMatch(/checks pending: Python tests/)
+  })
+  it('a conflicted PR keeps its conflict flag while its checks are still running', () => {
+    const running = [{ __typename: 'CheckRun', name: 'Python tests', status: 'IN_PROGRESS', conclusion: null }]
+    const prs = enrichForOrder([pr(1093, { statusCheckRollup: running, mergeable: 'CONFLICTING' })], { repo: REPO })
+    const line = lineOf(mergeOrder(prs, green_main, q(1093)), 1093)
+    expect(line.reason).toMatch(/conflicts with/)
   })
   it('a failing check the gate does not run still holds it', () => {
     const prs = enrichForOrder([pr(1093, { statusCheckRollup: failedScan })], { repo: REPO, gateCovers: ['Python tests'] })
     expect(lineOf(mergeOrder(prs, green_main, q(1093)), 1093).reason).toMatch(/checks failing: Secret and transcript scan/)
   })
-  it('a junk gateCovers value covers nothing, but CANCELLED+!startedAt still does not block', () => {
+  it('a junk gateCovers value covers nothing: the not-started check still holds it', () => {
     for (const junk of [null, 'Python tests', 42, {}]) {
       const prs = enrichForOrder([pr(1093, { statusCheckRollup: cancelledPython })], { repo: REPO, gateCovers: junk })
-      // With junk gateCovers, the check is not covered/ignored, but CANCELLED+!startedAt doesn't block merges (marvin#1021 fix)
-      expect(mergeOrder(prs, green_main, q(1093)).next).toBe(url(1093))
+      expect(mergeOrder(prs, green_main, q(1093)).next).toBeNull()
     }
   })
 })

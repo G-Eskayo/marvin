@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import { renderToStaticMarkup } from 'react-dom/server'
 import CheckProgress from '../src/components/CheckProgress.jsx'
+import { ciState, checkRuns } from '../webhook-server/ci_status.js'
 
 // marvin#555: the approved look (Gil, 2026-10-21). Collapsed: bar, "N of M done", what's running, when last checked.
 // Expanded: one row per check.
@@ -86,25 +87,32 @@ describe('CheckProgress', () => {
     expect(h).toContain('t start this check (no runner)')
   })
 
-  it('a not-started check does not block the approval bar: 0 done of 1 total', () => {
-    const notStarted = { ...checks, state: 'passing', failing: [], pending: [], runs: [{ ...runs[0], status: 'not-started', done: false }] }
-    const h = renderToStaticMarkup(<CheckProgress checks={notStarted} now={NOW} tone="ready" />)
-    // Count completed: not-started has done: false, so 0 of 1
+  // The rows and the state come from the real classifier, not hand-set props (marvin#1021 review): a check GitHub never
+  // started is shown as not started, counts as not done, is never listed as running, and leaves the PR waiting.
+  const fromRollup = (rollup) => {
+    const { state, failing, pending } = ciState(rollup)
+    return { state, failing, pending, runs: checkRuns(rollup) }
+  }
+  const cr = (name, status, conclusion, startedAt = null, completedAt = null) => ({ __typename: 'CheckRun', name, status, conclusion, startedAt, completedAt })
+
+  it('a check GitHub never started: shown as not started, not done, not running, and the PR waits', () => {
+    const checks = fromRollup([cr('Python tests', 'COMPLETED', 'CANCELLED', null, '2026-10-21T05:58:50Z')])
+    expect(checks.state).toBe('pending')
+    const h = renderToStaticMarkup(<CheckProgress checks={checks} now={NOW} defaultOpen />)
+    expect(h).toContain('data-check-row="not-started"')
     expect(text(h)).toContain('0 of 1 done')
-    // Bar should be ready (green) tone, not amber: not-started is not waiting/blocking
-    expect(h).toContain('bg-emerald-400')
-    // Bar width at 0% because nothing is done
-    expect(h).toMatch(/style="width:0%"/)
+    expect(text(h)).not.toMatch(/Still running: Python tests/)
   })
 
-  it('a not-started check among passing checks allows merge (ready tone)', () => {
-    const notStarted = { ...checks, state: 'passing', failing: [], pending: [], runs: [
-      { ...runs[0], status: 'passed', done: true },
-      { ...runs[1], status: 'not-started', done: false }
-    ] }
-    const h = renderToStaticMarkup(<CheckProgress checks={notStarted} now={NOW} tone="ready" />)
+  it('a not-started check beside a passed one: 1 of 2 done and the PR still waits', () => {
+    const checks = fromRollup([
+      cr('Rules', 'COMPLETED', 'SUCCESS', '2026-10-21T05:58:02Z', '2026-10-21T05:58:40Z'),
+      cr('Python tests', 'COMPLETED', 'CANCELLED', null, '2026-10-21T05:58:50Z')
+    ])
+    expect(checks).toMatchObject({ state: 'pending', pending: ['Python tests'] })
+    const h = renderToStaticMarkup(<CheckProgress checks={checks} now={NOW} defaultOpen />)
     expect(text(h)).toContain('1 of 2 done')
-    expect(h).toContain('bg-emerald-400')
+    expect(h).toContain('data-check-row="not-started"')
   })
 
   it('a not-started check with other pending checks shows all pending but not-started still counts as incomplete', () => {
