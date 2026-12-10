@@ -590,3 +590,27 @@ def test_the_main_answer_says_it_focused_an_existing_chat(ticket_dir, monkeypatc
     assert ms.main(["open", "--ticket", "1063"]) == 0
     out = json.loads(capsys.readouterr().out)
     assert out["ok"] and out["focused"] is True and out["pane"] == 16
+
+
+# ── a chat in another WezTerm GUI never steers the pick (live verification of marvin#1654) ───────────────
+# Pane ids are per GUI and restart at 0, so pane 11 in another WezTerm (or a GUI that didn't answer) says nothing
+# about pane 11 here. The window answer must come from this GUI's own chats.
+
+@pytest.fixture
+def this_gui(monkeypatch):
+    gui = wz.Gui(2279, "Wed Sep 30 15:46:12 2026", "/s/gui-mine")
+    monkeypatch.setattr(wz, "main_gui", lambda run=None, **kw: gui)
+    return gui
+
+
+@pytest.mark.parametrize("stranger", [
+    dict(socket="/s/gui-other"),                     # the same pane id, but in another WezTerm GUI
+    dict(socket="/s/gui-mine", unknown=True),        # this GUI didn't answer for it: its pane is a guess
+    dict(socket=""),                                 # recorded outside any known GUI
+])
+def test_a_newer_chat_from_another_gui_never_picks_the_window(tmp_path, this_gui, stranger):
+    wez = FakeWezTerm({0: [1], 1: [11]})
+    chats = [_chat(pane=11, seen_at=999, **stranger), _chat(socket="/s/gui-mine", pane=1, seen_at=100)]
+    _open(tmp_path, wez, chats=lambda: chats)
+    spawn = wez.spawns[-1]
+    assert spawn[spawn.index("--window-id") + 1] == "0"  # this GUI's own chat (pane 1, window 0), not pane 11's

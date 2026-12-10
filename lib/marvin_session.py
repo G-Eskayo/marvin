@@ -194,7 +194,9 @@ def open_in_wezterm(directory: Path, wezterm: str | None = None, run: Callable =
         if window is None and gui is not None:
             # Try best_window to pick from current live windows (window IDs from current GUI are valid)
             try:
-                chats_list = (chats or _live_chats)()
+                # Pane ids are per GUI and restart at 0: only this GUI's answered chats say where a pane is.
+                chats_list = [c for c in (chats or _live_chats)() if isinstance(c, dict) and wez.socket
+                              and c.get("socket") == wez.socket and not c.get("unknown")]
                 focused_panes = wez.focused_panes()
                 window = _best_window(windows, chats_list, focused_panes)
             except Exception:
