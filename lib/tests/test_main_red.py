@@ -28,9 +28,13 @@ RUN = "https://github.com/o/marvin/actions/runs/1"
 class FakeGh:
     """Records every gh call; answers `issue list` with the open main-red tickets it holds."""
 
-    def __init__(self, open_tickets=()):
+    def __init__(self, open_tickets=(), failing_jobs_attempt1=(), failing_jobs_attempt2=(), issue_body="Main went red"):
         self.calls: list[list[str]] = []
         self.open = list(open_tickets)
+        self.failing_jobs_attempt1 = failing_jobs_attempt1
+        self.failing_jobs_attempt2 = failing_jobs_attempt2 or failing_jobs_attempt1
+        self.issue_body = issue_body
+        self.comments = []
 
     def __call__(self, args: list[str]) -> str:
         self.calls.append(args)
@@ -38,6 +42,25 @@ class FakeGh:
             return json.dumps([{"number": n, "title": f"Main is red ({n})"} for n in self.open])
         if args[:2] == ["issue", "create"]:
             return "https://github.com/o/marvin/issues/901\n"
+        if args[:2] == ["issue", "view"]:
+            return json.dumps({"number": int(args[2]), "body": self.issue_body, "comments": [{"body": c} for c in self.comments]})
+        if args[:2] == ["run", "view"]:
+            # Check which attempt is requested
+            attempt = 1
+            if "--attempt" in args:
+                attempt_idx = args.index("--attempt")
+                if attempt_idx + 1 < len(args):
+                    attempt = int(args[attempt_idx + 1])
+            failing_jobs = self.failing_jobs_attempt1 if attempt == 1 else self.failing_jobs_attempt2
+            jobs = [{"name": j, "conclusion": "failure"} for j in failing_jobs]
+            return json.dumps({"jobs": jobs})
+        if args[:2] == ["run", "rerun"]:
+            return ""
+        if args[:2] == ["issue", "comment"]:
+            body_idx = args.index("--body") if "--body" in args else -1
+            if body_idx >= 0 and body_idx + 1 < len(args):
+                self.comments.append(args[body_idx + 1])
+            return ""
         return ""
 
     def made(self, *prefix: str) -> list[list[str]]:
@@ -54,7 +77,7 @@ GREEN = {"Rules": "success", "Python tests": "success", "Dashboard unit tests": 
 
 def test_a_red_main_opens_one_p0_fix_forward_ticket_that_names_what_failed():
     gh = FakeGh()
-    r = mr.report(RED, sha="abc1234def", run_url=RUN, repo="o/marvin", gh=gh)
+    r = mr.report(RED, sha="abc1234def", run_url=RUN, repo="o/marvin", attempt=2, run_id="123", gh=gh)
     assert r == {"state": "red", "ticket": 901, "action": "opened"}
     (create,) = gh.made("issue", "create")
     labels = _flag(create, "--label")
@@ -72,7 +95,7 @@ def test_the_ticket_passes_triage_as_ready_for_an_agent():
 
 def test_a_second_red_push_adds_to_the_open_ticket_instead_of_opening_another():
     gh = FakeGh(open_tickets=[777])
-    r = mr.report(RED, sha="fff0000", run_url=RUN, repo="o/marvin", gh=gh)
+    r = mr.report(RED, sha="fff0000", run_url=RUN, repo="o/marvin", attempt=2, run_id="123", gh=gh)
     assert r == {"state": "red", "ticket": 777, "action": "attached"}
     assert gh.made("issue", "create") == []
     (comment,) = gh.made("issue", "comment")
@@ -81,7 +104,7 @@ def test_a_second_red_push_adds_to_the_open_ticket_instead_of_opening_another():
 
 def test_green_again_closes_the_open_ticket_and_says_at_which_commit():
     gh = FakeGh(open_tickets=[777])
-    assert mr.report(GREEN, sha="9999999", run_url=RUN, repo="o/marvin", gh=gh) == \
+    assert mr.report(GREEN, sha="9999999", run_url=RUN, repo="o/marvin", attempt=2, run_id="123", gh=gh) == \
         {"state": "green", "ticket": 777, "action": "closed"}
     (close,) = gh.made("issue", "close")
     assert close[2] == "777" and "9999999" in _flag(close, "--comment")[0]
@@ -89,8 +112,10 @@ def test_green_again_closes_the_open_ticket_and_says_at_which_commit():
 
 def test_green_with_nothing_open_does_nothing():
     gh = FakeGh()
-    assert mr.report(GREEN, sha="1", run_url=RUN, repo="o/marvin", gh=gh)["action"] == "none"
-    assert [c[:2] for c in gh.calls] == [["issue", "list"]]
+    assert mr.report(GREEN, sha="1", run_url=RUN, repo="o/marvin", attempt=2, run_id="123", gh=gh)["action"] == "none"
+    # On attempt >= 2, we fetch attempt 1's failing tests for flaky detection
+    calls = [c[:2] for c in gh.calls]
+    assert calls.count(["issue", "list"]) == 1 and calls.count(["run", "view"]) == 1
 
 
 @pytest.mark.parametrize("results", [
@@ -106,7 +131,7 @@ def test_a_cancelled_or_empty_run_is_neither_red_nor_green(results):
 
 def test_the_label_is_made_if_missing_and_an_existing_one_is_left_alone():
     gh = FakeGh()
-    mr.report(RED, sha="1", run_url=RUN, repo="o/marvin", gh=gh)
+    mr.report(RED, sha="1", run_url=RUN, repo="o/marvin", attempt=2, run_id="123", gh=gh)
     made = gh.made("label", "create")
     assert {c[2] for c in made} == {mr.LABEL, "project:marvin"}
     assert all("--force" not in c for c in made)  # never rewrites a label someone already set up
@@ -116,7 +141,7 @@ def test_the_cli_reads_the_results_ci_hands_it(monkeypatch, capsys):
     gh = FakeGh()
     monkeypatch.setattr(mr, "_gh", gh)
     monkeypatch.setenv("GITHUB_REPOSITORY", "o/marvin")
-    code = mr.main(["report", "--sha", "abc", "--run", RUN, "--results", json.dumps(RED)])
+    code = mr.main(["report", "--sha", "abc", "--run", RUN, "--results", json.dumps(RED), "--attempt", "2", "--run-id", "123"])
     assert code == 0 and json.loads(capsys.readouterr().out)["ticket"] == 901
 
 
@@ -160,6 +185,71 @@ def test_ci_reports_main_after_every_push_to_it_with_every_checks_result():
     import required_checks
     test_jobs = {k for k, j in jobs.items() if j.get("name") in required_checks.names(ROOT) and k != "secret-scan"}
     assert test_jobs <= set(job["needs"])
-    assert job["permissions"] == {"issues": "write", "contents": "read"}
+    assert job["permissions"] == {"issues": "write", "actions": "write", "contents": "read"}
     run = " ".join(s.get("run", "") for s in job["steps"])
     assert "lib/main_red.py report" in run and "toJSON(needs)" in json.dumps(job)
+    assert "--attempt" in run and "--run-id" in run
+
+
+# ── attempt-based re-run and flaky tracking ──────────────────────────────────
+
+def test_on_attempt_1_red_reruns_failed_tests():
+    gh = FakeGh(failing_jobs_attempt1=["Python tests"])
+    r = mr.report(RED, sha="abc1234def", run_url=RUN, repo="o/marvin", attempt=1, run_id="123", gh=gh)
+    assert r == {"state": "red", "ticket": None, "action": "rerunning"}
+    (rerun,) = gh.made("run", "rerun")
+    assert rerun[2] == "123" and "--failed" in rerun
+
+
+def test_on_attempt_1_red_without_run_id_does_nothing():
+    gh = FakeGh()
+    r = mr.report(RED, sha="abc1234def", run_url=RUN, repo="o/marvin", attempt=1, run_id=None, gh=gh)
+    assert r == {"state": "red", "ticket": None, "action": "rerunning"}
+    assert gh.made("run", "rerun") == []  # no rerun call without run_id
+
+
+def test_on_attempt_2_red_opens_or_attaches_to_ticket_as_normal():
+    gh = FakeGh(open_tickets=[777], failing_jobs_attempt1=["Python tests"])
+    r = mr.report(RED, sha="abc1234def", run_url=RUN, repo="o/marvin", attempt=2, run_id="123", gh=gh)
+    assert r["action"] in ["attached", "already"]
+    assert r["ticket"] == 777
+
+
+def test_flaky_tests_are_filed_on_attempt_2_when_a_test_failed_then_passed():
+    gh = FakeGh(open_tickets=[777], failing_jobs_attempt1=["Python tests", "Dashboard unit tests"], failing_jobs_attempt2=["Dashboard unit tests"])
+    RED_v2 = {"Rules": "success", "Python tests": "success", "Dashboard unit tests": "failure"}
+    r = mr.report(RED_v2, sha="def5678abc", run_url=RUN, repo="o/marvin", attempt=2, run_id="123", gh=gh)
+    comments = gh.made("issue", "comment")
+    assert len([c for c in comments if "Flaky:" in str(c)]) >= 1
+
+
+def test_multiple_flaky_tests_are_tracked_separately():
+    gh = FakeGh(open_tickets=[777], failing_jobs_attempt1=["Python tests", "Rules", "Dashboard unit tests"], failing_jobs_attempt2=["Dashboard unit tests"])
+    RED_v2 = {"Rules": "success", "Python tests": "success", "Dashboard unit tests": "failure"}
+    mr.report(RED_v2, sha="def5678abc", run_url=RUN, repo="o/marvin", attempt=2, run_id="123", gh=gh)
+    comments = gh.made("issue", "comment")
+    flaky_comments = [c for c in comments if "Flaky:" in str(c)]
+    assert len(flaky_comments) == 2
+
+
+def test_already_mentioned_flaky_tests_are_not_duplicated():
+    body = "Main went red\n**Flaky: Python tests** — test failed on attempt 1 but passed on attempt 2"
+    gh = FakeGh(open_tickets=[777], failing_jobs_attempt1=["Python tests", "Rules", "Dashboard unit tests"], failing_jobs_attempt2=["Dashboard unit tests"], issue_body=body)
+    mr.report(RED, sha="def5678abc", run_url=RUN, repo="o/marvin", attempt=2, run_id="123", gh=gh)
+    comments = gh.made("issue", "comment")
+    flaky_comments = [c for c in comments if "Flaky: Python tests" in str(c)]
+    assert len(flaky_comments) == 0
+
+
+def test_on_attempt_3_or_higher_red_reopens_the_ticket_if_still_failing():
+    gh = FakeGh(open_tickets=[777], failing_jobs_attempt1=["Python tests"])
+    r = mr.report(RED, sha="abc1234def", run_url=RUN, repo="o/marvin", attempt=3, run_id="123", gh=gh)
+    assert r == {"state": "red", "ticket": 777, "action": "attached"}
+    comments = gh.made("issue", "comment")
+    assert len(comments) >= 1
+
+
+def test_green_on_any_attempt_closes_the_ticket():
+    gh = FakeGh(open_tickets=[777], failing_jobs_attempt1=["Python tests"])
+    r = mr.report(GREEN, sha="9999999", run_url=RUN, repo="o/marvin", attempt=2, run_id="123", gh=gh)
+    assert r == {"state": "green", "ticket": 777, "action": "closed"}

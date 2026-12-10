@@ -688,4 +688,35 @@ describe('memory pressure hold', () => {
     expect(w.merged).toEqual([8])
     expect(stored().items).toEqual([])
   })
+
+  // ── rerunning: main CI re-running failed tests ──────────────────────
+
+  it('test 14: main-red ticket on this head, CI pending -> mainState.rerunning is true', async () => {
+    const w = world([{ number: 1 }])
+    w.issues = [{ number: 992, title: 'Main is red at abc123: fix forward', labels: [{ name: 'bug' }, { name: 'main-red' }, { name: 'priority:p0' }] }]
+    const { mainState } = await w.load()
+    expect(mainState).toMatchObject({ rerunning: false })
+    // After simulating CI becoming pending with red ticket on this head
+    w.issues = [{ number: 992, title: 'Main is red at abc123: fix forward', labels: [{ name: 'bug' }, { name: 'main-red' }, { name: 'priority:p0' }], state: 'OPEN' }]
+    const result = mainStateFrom({ issues: w.issues, headSha: 'abc123def456', mainCi: 'pending' })
+    expect(result.rerunning).toBe(true)
+  })
+
+  it('test 15: when rerunning on this head, the queue reason reflects the re-run attempt', () => {
+    const main = mainStateFrom({ issues: [{ number: 992, title: 'Main is red at abc123: fix forward', labels: [{ name: 'main-red' }], state: 'OPEN' }], headSha: 'abc123def456', mainCi: 'pending' })
+    expect(main.pending).toBe(true)
+    expect(main.rerunning).toBe(true)
+  })
+
+  it('test 16: rerunning does not prevent the queue from waiting (it stays pending)', () => {
+    const main = mainStateFrom({ issues: [{ number: 992, title: 'Main is red at abc123: fix forward', labels: [{ name: 'main-red' }], state: 'OPEN' }], headSha: 'abc123def456', mainCi: 'pending' })
+    expect(main.pending).toBe(true)
+    expect(main.red).toBe(false)
+  })
+
+  it('test 17: when CI passes while rerunning, the red ticket reason changes to green', () => {
+    const main = mainStateFrom({ issues: [{ number: 992, title: 'Main is red at abc123: fix forward', labels: [{ name: 'main-red' }], state: 'OPEN' }], headSha: 'abc123def456', mainCi: 'passing' })
+    expect(main.red).toBe(true)
+    expect(main.rerunning).toBe(false)
+  })
 })

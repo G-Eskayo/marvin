@@ -162,3 +162,39 @@ describe('the queue loader reads main\'s current commit and its CI from GitHub',
     expect(mainState.ciDeadlineAt).toBe(Date.parse(date) + MAIN_CI_SILENT_MS)
   })
 })
+
+describe('rerunning: when CI failed then becomes pending, the queue sees it as re-running', () => {
+  it('no main-red ticket, CI pending -> not rerunning', () => {
+    const m = mainStateFrom({ issues: [], headSha: HEAD, mainCi: 'pending', ciSince: ago(10 * 60 * 1000), now: NOW })
+    expect(m.rerunning).toBe(false)
+  })
+  it('main-red ticket open on this head, CI pending -> rerunning; not red while rerunning', () => {
+    const issues = [{ number: 992, title: `Main is red at ${HEAD.slice(0, 7)}: fix forward`, labels: [{ name: 'bug' }, { name: 'main-red' }, { name: 'priority:p0' }], state: 'OPEN' }]
+    const m = mainStateFrom({ issues, headSha: HEAD, mainCi: 'pending', ciSince: ago(10 * 60 * 1000), now: NOW })
+    expect(m.rerunning).toBe(true)
+    expect(m.pending).toBe(true)
+    expect(m.red).toBe(false)
+  })
+  it('main-red ticket on old commit, CI pending on new head -> not rerunning; ticket is for different commit', () => {
+    const issues = [{ number: 992, title: 'Main is red at abc0000: fix forward', labels: [{ name: 'bug' }, { name: 'main-red' }, { name: 'priority:p0' }], state: 'OPEN' }]
+    const m = mainStateFrom({ issues, headSha: HEAD, mainCi: 'pending', ciSince: ago(10 * 60 * 1000), now: NOW })
+    expect(m.rerunning).toBe(false)
+    expect(m.red).toBe(true)
+  })
+  it('main-red ticket open on this head, CI passing -> not rerunning; main stays red until ticket closes', () => {
+    const issues = [{ number: 992, title: `Main is red at ${HEAD.slice(0, 7)}: fix forward`, labels: [{ name: 'bug' }, { name: 'main-red' }, { name: 'priority:p0' }], state: 'OPEN' }]
+    const m = mainStateFrom({ issues, headSha: HEAD, mainCi: 'passing', ciSince: ago(10 * 60 * 1000), now: NOW })
+    expect(m.rerunning).toBe(false)
+    expect(m.red).toBe(true)
+  })
+  it('main-red ticket open on this head, CI failing -> not rerunning; still red', () => {
+    const issues = [{ number: 992, title: `Main is red at ${HEAD.slice(0, 7)}: fix forward`, labels: [{ name: 'bug' }, { name: 'main-red' }, { name: 'priority:p0' }], state: 'OPEN' }]
+    const m = mainStateFrom({ issues, headSha: HEAD, mainCi: 'failing', ciSince: ago(10 * 60 * 1000), now: NOW })
+    expect(m.rerunning).toBe(false)
+    expect(m.red).toBe(true)
+  })
+  it('rerunning can be passed explicitly', () => {
+    const m = mainStateFrom({ issues: [], headSha: HEAD, mainCi: 'pending', rerunning: true })
+    expect(m.rerunning).toBe(true)
+  })
+})

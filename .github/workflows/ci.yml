@@ -106,6 +106,7 @@ jobs:
     timeout-minutes: 5
     permissions:
       issues: write
+      actions: write
       contents: read
     steps:
       - uses: actions/checkout@v4
@@ -119,7 +120,8 @@ jobs:
           RESULTS: ${{ toJSON(needs) }}
         run: >-
           python lib/main_red.py report --sha "$GITHUB_SHA"
-          --run "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --results "$RESULTS"
+          --run "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          --attempt "$GITHUB_RUN_ATTEMPT" --run-id "$GITHUB_RUN_ID" --results "$RESULTS"
 
   secret-scan:
     # ADR 0071: the server-side gate. Scans only the commits this PR or push adds, with gitleaks and with the same

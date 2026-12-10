@@ -66,7 +66,8 @@ export const MAIN_CI_SILENT_MS = 90 * 60 * 1000
 // could not be read, or null when not read (not the engine repo). GitHub CI is the one judge of main: the local health
 // check (healthRed) is display-only, except as the stand-in once CI has been silent past the deadline.
 // ciSince: when the silent-CI clock started for this head (its commit date). now: for tests.
-export function mainStateFrom({ issues = [], health = null, base = 'main', headSha = null, mainCi = null, ciSince = null, now = Date.now() } = {}) {
+// rerunning: true when a main-red ticket is open and CI is pending/in_progress (indicates failed tests are being re-run).
+export function mainStateFrom({ issues = [], health = null, base = 'main', headSha = null, mainCi = null, ciSince = null, rerunning = false, now = Date.now() } = {}) {
   const open = (issues || []).filter((i) => i && (!i.state || String(i.state).toUpperCase() === 'OPEN'))
   const byNumber = (a, b) => a - b
   const redTickets = open.filter(isRedTicket).map((i) => i.number).sort(byNumber)
@@ -77,9 +78,23 @@ export function mainStateFrom({ issues = [], health = null, base = 'main', headS
   const since = ciSince == null ? NaN : (typeof ciSince === 'number' ? ciSince : Date.parse(ciSince))
   const ciDeadlineAt = silentState && Number.isFinite(since) ? since + MAIN_CI_SILENT_MS : null
   const ciSilent = ciDeadlineAt != null && now >= ciDeadlineAt
+
+  // Detect rerunning: only if CI is pending (not silent or timed out) and a red ticket exists on THIS commit.
+  // Extract commit SHA from ticket title: "Main is red at abc1234: fix forward"
+  let ticketCommitMatch = null
+  if (redTickets.length > 0 && headSha && ci === 'pending') {
+    for (const issue of open.filter(isRedTicket)) {
+      const match = /Main is red at ([a-f0-9]{6,})/.exec(issue.title || '')
+      if (match && headSha.toLowerCase().startsWith(match[1].toLowerCase())) {
+        ticketCommitMatch = match[1]
+        break
+      }
+    }
+  }
+  const isRerunning = rerunning || (ticketCommitMatch != null)
   const pending = ci === 'unreachable' || (silentState && !ciSilent)
-  const red = redTickets.length > 0 || ci === 'failing' || (ciSilent && healthRed)
-  return { base, red, pending, redTickets, fixTickets, healthRed, mainCi: ci, ciSilent, ciDeadlineAt: ciSilent ? null : ciDeadlineAt, headSha: headSha || null }
+  const red = !isRerunning && (redTickets.length > 0 || ci === 'failing' || (ciSilent && healthRed))
+  return { base, red, pending, redTickets, fixTickets, healthRed, mainCi: ci, ciSilent, ciDeadlineAt: ciSilent ? null : ciDeadlineAt, headSha: headSha || null, rerunning: isRerunning }
 }
 
 // The facts mergeOrder reads off each PR, from what each side already has. One implementation for both.
@@ -264,7 +279,9 @@ export function mergeOrder(openPrs, mainState, queue) {
       why = failed[up.url] ? { reason: `waits for #${up.number} (it failed: ${short(failed[up.url].reason, 60)})` } : { reason: `waits for #${up.number} (it's built on it)` }
     }
     if (!why && main.pending) {
-      const reason = main.mainCi === 'unreachable' ? "can't reach GitHub to check main" : "CI is still checking main"
+      let reason = "CI is still checking main"
+      if (main.mainCi === 'unreachable') reason = "can't reach GitHub to check main"
+      else if (main.rerunning) reason = "CI is re-running failed tests from the previous attempt"
       why = { reason }
     }
     if (!why && main.red && !isFix(p)) {
