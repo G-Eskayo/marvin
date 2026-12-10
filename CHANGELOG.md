@@ -1,5 +1,7 @@
 # Changelog
 
+- A failed pipeline run keeps its claim: the dashboard says 'running' for hours and the ticket is never retried ([#1705](https://github.com/G-Eskayo/marvin/pull/1705))
+
 - Shipped tickets come back: a hand-finished pipeline draft merges with "Part of", so its ticket reopens to the queue and is rebuilt ([#1703](https://github.com/G-Eskayo/marvin/pull/1703))
 
 - Dashboard code style enforced on the files each PR changes ([#1697](https://github.com/G-Eskayo/marvin/pull/1697))
