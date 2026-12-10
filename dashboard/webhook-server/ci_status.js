@@ -21,7 +21,8 @@ export function ciState(rollup, { ignore = null } = {}) {
       else if (c.state === 'PENDING' || c.state === 'EXPECTED') pending.push(name)
     } else {
       const name = c.name || 'check'
-      if (c.status !== 'COMPLETED') pending.push(name)
+      const finished = c.status === 'COMPLETED' || (!!c.conclusion && !!c.completedAt)
+      if (!finished) pending.push(name)
       else if (FAILED.has(c.conclusion)) failing.push(name)
     }
   }
@@ -42,7 +43,8 @@ function checkRow(c) {
   }
   const st = String(c.status || '').toUpperCase()
   const concl = String(c.conclusion || '').toUpperCase()
-  const done = st === 'COMPLETED'
+  const finished = st === 'COMPLETED' || (!!c.conclusion && !!c.completedAt)
+  const done = finished
   const status = done ? (FAILED.has(concl) ? 'failed' : RUN_STATE[concl] || 'neutral') : st === 'IN_PROGRESS' ? 'running' : 'queued'
   return { key: `run|${c.workflowName || ''}|${c.name}`, name: c.name || 'check', status, done, startedAt: c.startedAt || null, completedAt: c.completedAt || null }
 }

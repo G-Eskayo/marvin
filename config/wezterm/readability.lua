@@ -174,6 +174,32 @@ function M.palette_entries(action_toggle, action_size_up, action_size_down)
   }
 end
 
+-- The key and palette callbacks, built once. apply binds exactly these, and tests drive exactly these, so a test
+-- can never pass on a copy of the code while the shipped closure is broken. bounds = { lo, hi } in points (optional).
+-- Each callback reads the window's overrides, changes only its own fields, and writes them back.
+function M.callbacks(t, bounds)
+  t = t or {}
+  bounds = bounds or {}
+  local function marvin() return require 'marvin' end
+  local function toggle(window, pane)
+    if not window then return end
+    local overrides = window:get_config_overrides() or {}
+    local m = marvin()
+    M.toggle(overrides, t, m.colors)
+    if m.frame then overrides.window_frame = m.frame(t, overrides.window_background_opacity) end  -- one piece of glass (#1070)
+    window:set_config_overrides(overrides)
+  end
+  local function size(dir)
+    return function(window, pane)
+      if not window then return end
+      local overrides = window:get_config_overrides() or {}
+      M.size_step(overrides, window, dir, bounds.lo, bounds.hi)
+      window:set_config_overrides(overrides)
+    end
+  end
+  return { toggle = toggle, size_up = size(1), size_down = size(-1) }
+end
+
 -- Applies readability controls to the config: adds key bindings and palette handler.
 -- Requires decisions to be provided to know which keys to use.
 function M.apply(config, t, decisions)
@@ -181,31 +207,8 @@ function M.apply(config, t, decisions)
   t = t or {}
 
   local wezterm = require 'wezterm'
-
-  -- Callback for toggle action (called with window, pane from key/palette)
-  local function do_toggle(window, pane)
-    if not window then return end
-    local overrides = window:get_config_overrides() or {}
-    local marvin = require 'marvin'
-    M.toggle(overrides, t, marvin.colors)
-    window:set_config_overrides(overrides)
-  end
-
-  -- Callback for size-up action (called with window, pane from key/palette)
-  local function do_size_up(window, pane)
-    if not window then return end
-    local overrides = window:get_config_overrides() or {}
-    M.size_step(overrides, window, 1)
-    window:set_config_overrides(overrides)
-  end
-
-  -- Callback for size-down action (called with window, pane from key/palette)
-  local function do_size_down(window, pane)
-    if not window then return end
-    local overrides = window:get_config_overrides() or {}
-    M.size_step(overrides, window, -1)
-    window:set_config_overrides(overrides)
-  end
+  local cb = M.callbacks(t)
+  local do_toggle, do_size_up, do_size_down = cb.toggle, cb.size_up, cb.size_down
 
   -- Create actions once (not inside augment-command-palette) to avoid unbounded handler pileup
   local action_toggle = wezterm.action_callback(do_toggle)

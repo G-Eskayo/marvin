@@ -116,3 +116,40 @@ describe('the peer feed path never hides errors (review findings on pr_fetch_sta
     expect(reviewDotStatus({ status: 'green', fetch: { errors: [], projects: 2, source: peer({ state: 'missing', via: 'direct', dataAt: null }) } }, now)).toEqual({ dot: 'green', note: null })
   })
 })
+
+describe('the local feed path (marvin#1463): primary host reads github-feed.json locally', () => {
+  const now = new Date(2026, 11, 1, 10, 20).getTime()
+  const local = (extra) => ({ from: 'local', state: 'fresh', dataAt: now - 30_000, ageMs: 30_000, text: 'x', ...extra })
+  it('fresh feed, no errors: no banner', () => {
+    expect(prFetchBanner({ errors: [], projects: 3, source: local() }, now)).toBeNull()
+  })
+  it('fresh feed with a failing repo shows the actual error cause, not "not in feed yet"', () => {
+    const b = prFetchBanner({ errors: [{ repo: 'G-Eskayo/nourished', message: 'HTTP 401' }], projects: 3, source: local() }, now)
+    expect(b.tone).toBe('amber')
+    expect(b.text).toMatch(/nourished: GitHub sign-in expired/)
+    expect(b.text).not.toMatch(/not in.*feed/i)
+  })
+  it('stale feed says how old the data is and that it fell back to direct gh read', () => {
+    const b = prFetchBanner({ errors: [], projects: 2, source: local({ state: 'stale', dataAt: now - 60_000 }) }, now)
+    expect(b.text).toMatch(/The feed last updated 1 min ago.*so this list was read from GitHub directly/)
+  })
+  it('stale feed with errors shows the actual error causes and repos, not just age', () => {
+    const b = prFetchBanner({ errors: [{ repo: 'G-Eskayo/marvin', message: 'ETIMEDOUT' }], projects: 2, source: local({ state: 'stale', dataAt: now - 60_000 }) }, now)
+    expect(b.tone).toBe('amber')
+    expect(b.text).toMatch(/Couldn't read 1 project \(marvin: no network/)
+    expect(b.text).not.toMatch(/feed last updated.*1 min ago/)
+  })
+  it('missing feed without errors shows info tone (fallback succeeded)', () => {
+    const b = prFetchBanner({ errors: [], projects: 2, source: local({ state: 'missing', dataAt: null }) }, now)
+    expect(b.tone).toBe('info')
+    expect(b.text).toMatch(/The local feed is unavailable.*read from GitHub directly/)
+  })
+  it('missing feed with errors shows the actual error causes and repos', () => {
+    const b = prFetchBanner({ errors: [{ repo: 'G-Eskayo/clarity-captions', message: 'HTTP 403' }], projects: 2, source: local({ state: 'missing', dataAt: null }) }, now)
+    expect(b.tone).toBe('amber')
+    expect(b.text).toMatch(/Couldn't read 1 project \(clarity-captions: GitHub rate limit/)
+  })
+  it('the status dot ignores the info line', () => {
+    expect(reviewDotStatus({ status: 'green', fetch: { errors: [], projects: 2, source: local({ state: 'fresh' }) } }, now)).toEqual({ dot: 'green', note: null })
+  })
+})

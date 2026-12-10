@@ -378,25 +378,14 @@ local t = { glass_focused = 0.6, background = '#000', foreground = '#fff', curso
 -- Mock window that holds overrides and simulates get_config_overrides/set_config_overrides
 local mock_window = {
   _overrides = { window_background_opacity = 0.6, font_size = 25.0 },
-  get_config_overrides = function(self) return self._overrides end,
+  get_config_overrides = function(self) local c = {} for k, v in pairs(self._overrides) do c[k] = v end return c end,
   set_config_overrides = function(self, o) self._overrides = o end,
   get_dimensions = function(self) return { dpi = 144 } end  -- Retina: 144 dpi = 144/72 = scale 2
 }
 
--- Simulate the callbacks created by readability.apply
-local do_toggle = function(window, pane)
-  if not window then return end
-  local overrides = window:get_config_overrides() or {}
-  readability.toggle(overrides, t, marvin.colors)
-  window:set_config_overrides(overrides)
-end
-
-local do_size_up = function(window, pane)
-  if not window then return end
-  local overrides = window:get_config_overrides() or {}
-  readability.size_step(overrides, window, 1, 10, 50)
-  window:set_config_overrides(overrides)
-end
+-- The shipped callbacks, the same closures readability.apply binds to keys and the palette
+local cb = readability.callbacks(t, { lo = 10, hi = 50 })
+local do_toggle, do_size_up = cb.toggle, cb.size_up
 
 -- Toggle from glass (0.6) to solid (1.0)
 do_toggle(mock_window, nil)
@@ -427,25 +416,14 @@ local t = { glass_focused = 0.6, background = '#000', foreground = '#fff', curso
 -- Mock window that holds overrides and simulates get_config_overrides/set_config_overrides
 local mock_window = {
   _overrides = { window_background_opacity = 0.6, font_size = 25.0 },
-  get_config_overrides = function(self) return self._overrides end,
+  get_config_overrides = function(self) local c = {} for k, v in pairs(self._overrides) do c[k] = v end return c end,
   set_config_overrides = function(self, o) self._overrides = o end,
   get_dimensions = function(self) return { dpi = 144 } end  -- Retina: 144 dpi = scale 2
 }
 
--- Simulate the callbacks created by readability.apply
-local do_size_up = function(window, pane)
-  if not window then return end
-  local overrides = window:get_config_overrides() or {}
-  readability.size_step(overrides, window, 1, 10, 50)
-  window:set_config_overrides(overrides)
-end
-
-local do_toggle = function(window, pane)
-  if not window then return end
-  local overrides = window:get_config_overrides() or {}
-  readability.toggle(overrides, t, marvin.colors)
-  window:set_config_overrides(overrides)
-end
+-- The shipped callbacks, the same closures readability.apply binds to keys and the palette
+local cb = readability.callbacks(t, { lo = 10, hi = 50 })
+local do_toggle, do_size_up = cb.toggle, cb.size_up
 
 -- Resize first (simulate size-up key press)
 do_size_up(mock_window, nil)
@@ -560,3 +538,80 @@ wezterm.log_info('EXISTING_KEYS_OK: ' .. tostring(#config.keys) .. ' total')
 """
     output = _run_lua_test(tmp_path, agents, code)
     assert "EXISTING_KEYS_OK" in output
+
+
+# ── Main's glass fade (#1070) and the solid toggle live together (merge of main, 2026-12-10) ──
+
+_T = """local t = { glass_focused = 0.6, glass_unfocused = 0.3, background = '#000', foreground = '#fff', cursor = '#fff',
+           selection_bg = '#fff', selection_fg = '#000', tab_active_bg = '#fff', tab_active_fg = '#000',
+           tab_inactive_fg = '#888', ansi = {}, brights = {} }
+local function win(o, focused)
+  return { _overrides = o, _focused = focused,
+    window_id = function(self) return 1 end,
+    is_focused = function(self) return self._focused end,
+    get_config_overrides = function(self) local c = {} for k, v in pairs(self._overrides) do c[k] = v end return c end,
+    set_config_overrides = function(self, n) self._overrides = n end,
+    get_dimensions = function(self) return { dpi = 144 } end }
+end
+"""
+
+
+def test_a_focus_change_never_turns_a_solid_window_back_to_glass(tmp_path):
+    agents = _copy_agents(tmp_path)
+    code = """
+local readability = require('readability')
+local marvin = require('marvin')
+local wezterm = require 'wezterm'
+""" + _T + """
+local w = win({ window_background_opacity = 0.6 }, true)
+readability.callbacks(t).toggle(w)
+assert(w._overrides.window_background_opacity == 1.0, 'solid')
+local handler = marvin.focus_handler(t, marvin.glass_settings(t), function(_, f) f() end)
+w._focused = false; handler(w)
+assert(w._overrides.window_background_opacity == 1.0, 'still solid after losing focus')
+w._focused = true; handler(w)
+assert(w._overrides.window_background_opacity == 1.0, 'still solid after regaining focus')
+readability.callbacks(t).toggle(w)
+w._focused = false; handler(w)
+assert(math.abs(w._overrides.window_background_opacity - 0.3) < 0.001, 'glass again: the fade works')
+wezterm.log_info('SOLID_SURVIVES_FOCUS OK')
+"""
+    assert "SOLID_SURVIVES_FOCUS OK" in _run_lua_test(tmp_path, agents, code)
+
+
+def test_the_toggle_moves_the_tab_bar_frame_with_the_window(tmp_path):
+    agents = _copy_agents(tmp_path)
+    code = """
+local readability = require('readability')
+local marvin = require('marvin')
+local wezterm = require 'wezterm'
+""" + _T + """
+local w = win({ window_background_opacity = 0.6 }, true)
+readability.callbacks(t).toggle(w)
+assert(w._overrides.window_frame ~= nil, 'frame set on toggle')
+local want = marvin.frame(t, 1.0)
+assert(w._overrides.window_frame.active_titlebar_bg == want.active_titlebar_bg, 'solid frame')
+wezterm.log_info('FRAME_FOLLOWS_TOGGLE OK')
+"""
+    assert "FRAME_FOLLOWS_TOGGLE OK" in _run_lua_test(tmp_path, agents, code)
+
+
+def test_a_toggle_to_solid_during_a_fade_is_not_overwritten_by_the_fade(tmp_path):
+    agents = _copy_agents(tmp_path)
+    code = """
+local readability = require('readability')
+local marvin = require('marvin')
+local wezterm = require 'wezterm'
+""" + _T + """
+t.glass_fade_steps = 4
+local queued = {}
+local w = win({ window_background_opacity = 0.6 }, false)
+local handler = marvin.focus_handler(t, marvin.glass_settings(t), function(_, f) table.insert(queued, f) end)
+handler(w)                                  -- fade 0.6 -> 0.3 is queued
+queued[1]()                                 -- first step runs
+readability.callbacks(t).toggle(w)          -- now solid, mid-fade
+for i = 2, #queued do queued[i]() end       -- the rest of the fade fires
+assert(w._overrides.window_background_opacity == 1.0, 'solid survives the rest of the fade')
+wezterm.log_info('SOLID_SURVIVES_FADE OK')
+"""
+    assert "SOLID_SURVIVES_FADE OK" in _run_lua_test(tmp_path, agents, code)
