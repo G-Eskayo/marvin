@@ -52,6 +52,27 @@ TAILSCALE_ENV = {**os.environ, "TERM": "dumb"}
 SSH_OPTS = ["-o", "ConnectTimeout=5", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=accept-new"]
 
 
+def _ssh(host: str, cmd: str, *, timeout: int = 10, input: str | None = None,
+         retry: bool = False) -> subprocess.CompletedProcess:
+    """Run cmd on host over SSH (SSH_OPTS). retry=True, ONLY for calls that are safe to run twice (reading state,
+    probes, writing the script file), tries once more with a 20 s connect timeout when the first attempt timed out:
+    exit 255 with "timed out", or the whole call timing out (design test 22). Running the ticket's script, sync or
+    nohup, never retries: a session that drops after the script started would run it a second time (#1479 review).
+    Without retry, subprocess.TimeoutExpired propagates as before."""
+    def once(connect_timeout: str, wait: int):
+        opts = [o if o != "ConnectTimeout=5" else f"ConnectTimeout={connect_timeout}" for o in SSH_OPTS]
+        return subprocess.run(["ssh", *opts, host, cmd], capture_output=True, text=True, timeout=wait, input=input)
+    try:
+        result = once("5", timeout)
+    except subprocess.TimeoutExpired:
+        if not retry:
+            raise
+        return once("20", timeout + 15)
+    if retry and result.returncode == 255 and "timed out" in (result.stderr or "").lower():
+        return once("20", timeout + 15)
+    return result
+
+
 @dataclass
 class DispatchResult:
     ok: bool
@@ -112,10 +133,7 @@ def _read_local_dispatch_state() -> dict:
 
 def _read_remote_dispatch_state(host: str) -> dict:
     try:
-        proc = subprocess.run(
-            ["ssh", *SSH_OPTS, host, f"cat {SHELL_STATE_PATH}"],
-            capture_output=True, text=True, timeout=10,
-        )
+        proc = _ssh(host, f"cat {SHELL_STATE_PATH}", timeout=10, retry=True)
         if proc.returncode != 0:
             _log_hook_error_safe("_read_remote_dispatch_state", RuntimeError(f"ssh to {host} exited {proc.returncode}: {proc.stderr[:300]}"))
             return {"busy": False}
@@ -214,8 +232,7 @@ def machine_load(device_id: str, info: dict) -> tuple[float, int, int] | None:
         return load1, os.cpu_count() or 0, _live_task_count(Path.home() / ".claude" / "dispatch" / "tasks")
     cmd = f"sysctl -n vm.loadavg hw.ncpu; ls {SHELL_TASKS_DIR} 2>/dev/null | grep -c '\\.json$'"
     try:
-        proc = subprocess.run(["ssh", *SSH_OPTS, info["tailscale_hostname"], cmd],
-                              capture_output=True, text=True, timeout=10)
+        proc = _ssh(info["tailscale_hostname"], cmd, timeout=10, retry=True)
         lines = proc.stdout.split("\n")
         load1 = float(lines[0].strip("{} ").split()[0])
         return load1, int(lines[1]), int((lines[2] if len(lines) > 2 else "0").strip() or 0)
@@ -533,26 +550,17 @@ def _run_remote(host: str, script: str, mode: str, timeout: int, device_id: str,
                 remote_os: str = "macos", stdin: str | None = None) -> DispatchResult:
     remote_path = f"/tmp/dispatch-{uuid.uuid4().hex[:8]}.sh"
     try:
-        write_proc = subprocess.run(
-            ["ssh", *SSH_OPTS, host, f"cat > {remote_path} && chmod +x {remote_path}"],
-            input=script, capture_output=True, text=True, timeout=10,
-        )
+        write_proc = _ssh(host, f"cat > {remote_path} && chmod +x {remote_path}", timeout=10, input=script, retry=True)
         if write_proc.returncode != 0:
             return DispatchResult(ok=False, device_id=device_id, unreachable=write_proc.returncode == 255,
                                   error=f"failed to write script to {host}: {write_proc.stderr[:300]}")
 
         if mode == "async":
-            subprocess.run(
-                ["ssh", *SSH_OPTS, host, f"nohup {remote_path} > /tmp/dispatch-{device_id}.log 2>&1 & disown"],
-                capture_output=True, text=True, timeout=10,
-            )
+            _ssh(host, f"nohup {remote_path} > /tmp/dispatch-{device_id}.log 2>&1 & disown", timeout=10)   # never retried
             return DispatchResult(ok=True, device_id=device_id, output=None)
 
         remote_cmd, ssh_wait = _remote_invocation(remote_path, timeout, remote_os)
-        proc = subprocess.run(
-            ["ssh", *SSH_OPTS, host, remote_cmd],
-            capture_output=True, text=True, timeout=ssh_wait, input=stdin,
-        )
+        proc = _ssh(host, remote_cmd, timeout=ssh_wait, input=stdin)   # never retried: the script may have started
         if proc.returncode != 0:
             stall = _classify_remote_exit(proc.returncode) if remote_os == "linux" else (
                 "unreachable" if proc.returncode == 255 else None)

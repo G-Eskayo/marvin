@@ -106,3 +106,82 @@ def test_memory_dir_falls_back_to_claude_codes_own_default_when_the_setting_is_m
     claude = _settings(tmp_path, monkeypatch, body)
     home = str(tmp_path / "home")
     assert host_os.memory_dir() == claude / "projects" / home.replace("/", "-") / "memory"
+
+
+# ── low-priority task wrapping (#1479) ────────────────────────────────────────────────────────────────────────────
+
+def _tools(monkeypatch, osname, present):
+    monkeypatch.setattr(host_os, "os_name", lambda: osname)
+    monkeypatch.setattr(host_os.os, "access", lambda p, mode: p in present)
+    monkeypatch.setattr(host_os.shutil, "which", lambda name: None)
+
+
+def test_macos_uses_taskpolicy_background_the_decided_qos(monkeypatch):
+    _tools(monkeypatch, "macos", {"/usr/sbin/taskpolicy", "/usr/bin/nice"})
+    assert host_os.low_priority_cmd(["pytest", "-q"]) == ["/usr/sbin/taskpolicy", "-b", "pytest", "-q"]
+
+
+def test_macos_without_taskpolicy_falls_back_to_nice(monkeypatch):
+    _tools(monkeypatch, "macos", {"/usr/bin/nice"})
+    assert host_os.low_priority_cmd(["pytest"]) == ["/usr/bin/nice", "-n", "10", "pytest"]
+
+
+def test_linux_never_uses_taskpolicy_even_if_a_file_by_that_name_exists(monkeypatch):
+    _tools(monkeypatch, "linux", {"/usr/sbin/taskpolicy", "/bin/nice"})
+    assert host_os.low_priority_cmd(["pytest"]) == ["/bin/nice", "-n", "10", "pytest"]
+
+
+def test_nice_found_only_on_path(monkeypatch):
+    _tools(monkeypatch, "linux", set())
+    monkeypatch.setattr(host_os.shutil, "which", lambda name: "/opt/bin/nice" if name == "nice" else None)
+    assert host_os.low_priority_cmd(["x"]) == ["/opt/bin/nice", "-n", "10", "x"]
+
+
+def test_no_tool_runs_the_command_unchanged_and_says_so(monkeypatch, capsys):
+    _tools(monkeypatch, "linux", set())
+    assert host_os.low_priority_cmd(["x", "y"]) == ["x", "y"]
+    assert "normal priority" in capsys.readouterr().err
+
+
+def test_the_taskpolicy_constant_is_used_not_a_second_inline_copy(monkeypatch):
+    _tools(monkeypatch, "macos", {"/opt/tp"})
+    monkeypatch.setattr(host_os, "TASKPOLICY_BIN", "/opt/tp")
+    assert host_os.low_priority_cmd(["x"])[:2] == ["/opt/tp", "-b"]
+
+
+def _sh(script: str, path_dir: str) -> str:
+    import subprocess
+    return subprocess.run(["/bin/sh", "-c", script], capture_output=True, text=True, timeout=20,
+                          env={"PATH": f"{path_dir}:/usr/bin:/bin"}).stdout
+
+
+@pytest.mark.parametrize("cmd,want", [
+    ("X=hello; echo $X", "hello"),                       # an assignment then a command
+    ("MARVIN_RUN_ID=abc sh -c 'echo $MARVIN_RUN_ID'", "abc"),   # an env assignment prefixing a program
+    ("cd /tmp && pwd", "/tmp"),                          # a builtin and a compound list
+    ("echo 'it'\\''s $HOME'", "it's $HOME"),             # single quotes inside survive shlex quoting
+])
+def test_the_shell_wrapper_really_runs_assignments_builtins_and_lists(tmp_path, cmd, want):
+    assert _sh(host_os.low_priority_shell_wrapper(cmd), str(tmp_path)).strip() == want
+
+
+def test_the_shell_wrapper_lowers_the_whole_command_at_run_time(tmp_path):
+    # A fake `nice` on PATH records that it ran, and with what: the tool is chosen by the target's shell, not here
+    fake = tmp_path / "nice"
+    fake.write_text('#!/bin/sh\necho "NICE:$1:$2" >&2\nshift 2\nexec "$@"\n')
+    fake.chmod(0o755)
+    import subprocess
+    script = host_os.low_priority_shell_wrapper("cd /tmp && echo done > " + str(tmp_path / "out.txt"))
+    if __import__("os").access(host_os.TASKPOLICY_BIN, __import__("os").X_OK):
+        script = script.replace(host_os.TASKPOLICY_BIN, str(tmp_path / "no-taskpolicy"))
+    r = subprocess.run(["/bin/sh", "-c", script], capture_output=True, text=True, timeout=20,
+                       env={"PATH": f"{tmp_path}:/usr/bin:/bin"})
+    assert "NICE:-n:10" in r.stderr
+    assert (tmp_path / "out.txt").read_text().strip() == "done"     # the redirect is inside the lowered command
+
+
+def test_the_real_taskpolicy_path_exists_on_this_mac():
+    import sys as _sys
+    if _sys.platform != "darwin":
+        pytest.skip("macOS only")
+    assert __import__("os").access(host_os.TASKPOLICY_BIN, __import__("os").X_OK)
