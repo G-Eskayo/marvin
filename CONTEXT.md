@@ -1597,6 +1597,15 @@ Mac has no push channel. Gil applies the hooks on each Mac with `marvin_hooks.py
   queue with its reason; one that conflicts stays queued while MARVIN resolves the conflict.
 - **Merge order**: the queue's order, worked out by MARVIN, never listed by the owner. A stacked PR goes after the PR it
   is built on; then the order approved. While main is red, only a PR that fixes main goes.
+- **Auto-restack** (marvin#1680, `dashboard/webhook-server/restack.js`): a stacked PR (its base is another open PR's
+  branch) follows that PR. On the GitHub change ping, each stacked PR whose base PR's head is not in its history is
+  rebased onto that head and retested with the gate's tests, base first (a three-deep stack restacks the middle, then
+  the top onto the middle's new head). A base whose history was rewritten is restacked `--onto` the head last seen in
+  step, so its old commits are dropped, not replayed. A push to the base mid-restack starts it over, and nothing is
+  pushed unless it contains the base's live head. A conflict goes to conflict repair (`conflict_repair.py restack`,
+  code-only); one it cannot fix goes on the ticket's timeline. Low disk: it waits for the next ping. A base closed
+  without merging closes the PRs stacked on it, with the reason, and sends their tickets back (claim off,
+  `needs-reengagement`). A merged base is still the post-merge step's (it moves the stacked PRs onto main).
 - **Main-red fix**: a PR that closes the ticket saying main is red (or an incident ticket). It jumps the queue; every
   other PR waits for it.
 - **Queue line**: the one line under a PR's title in MR Review saying where it stands: its place ("queued · 2nd · starts

@@ -315,3 +315,27 @@ def attempt(repo: str, pr: dict, budget: Budget, state_path: Path | None = None,
                       "resolver": RESOLVER_VERSION}
         _save(state, state_path)
     return res
+
+
+def restack_cli(argv: list[str], do_repair=None, where_fn=None) -> tuple[int, dict]:
+    """`conflict_repair.py restack <repo> <head> <base>` (marvin#1680): the auto-restack (dashboard/webhook-server/
+    restack.js) hands a stacked PR whose rebase onto its base PR's branch conflicted. Same repair as the scan's, with
+    that branch as the base; code-only (no model: a restack runs on every push to a base PR, so it must cost nothing).
+    Prints one JSON line, repair()'s answer. Exit 0 when repaired, 1 otherwise, 2 for bad arguments."""
+    if len(argv) != 4 or argv[0] != "restack" or not all(argv[1:]):
+        return 2, {"outcome": "error", "reason": "usage: conflict_repair.py restack <repo> <head> <base>"}
+    _, repo, head, base = argv
+    clone, _base = (where_fn or where)(repo)
+    if not clone:
+        return 1, {"outcome": "rebuild", "files": [], "reason": "no clone of this project here to repair it in", "cost_usd": 0.0}
+    try:
+        res = (do_repair or repair)(repo, head, clone, base, run_tests=default_tests, pr=None)
+    except Exception as e:  # noqa: BLE001 -- a broken repair is an answer, not a crash in the webhook
+        res = {"outcome": "error", "reason": f"repair crashed: {e}"[:500], "cost_usd": 0.0}
+    return (0 if res.get("outcome") == "repaired" else 1), res
+
+
+if __name__ == "__main__":
+    code, out = restack_cli(sys.argv[1:])
+    print(json.dumps(out))
+    sys.exit(code)

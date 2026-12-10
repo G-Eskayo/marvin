@@ -563,7 +563,7 @@ export async function mergeInstead(exec, dir, headRef, base) {
   }
 }
 
-export async function rebaseAndRetest(headRef, exec = execFileAsync, repoPath = REPO_PATH, runTests = _defaultRunTests, base = 'main', resolveConflicts = null, sleep = null, progress = noProgress, freeBytes = freeDiskBytes, firstAid = null, rerun = null) {
+export async function rebaseAndRetest(headRef, exec = execFileAsync, repoPath = REPO_PATH, runTests = _defaultRunTests, base = 'main', resolveConflicts = null, sleep = null, progress = noProgress, freeBytes = freeDiskBytes, firstAid = null, rerun = null, { onto = null, stillCurrent = null } = {}) {
   await sweepBeforeNewClone(exec, repoPath)   // first, so the space it frees counts toward the disk check
   let free = await freeBytes(tmpdir()).catch(() => null) // unreadable: carry on, as before this check
   const gb = (n) => `${(n / 1024 ** 3).toFixed(1)} GB`
@@ -583,7 +583,7 @@ export async function rebaseAndRetest(headRef, exec = execFileAsync, repoPath = 
   if (free !== null && free < MIN_GATE_FREE_BYTES) {
     // Worded so summarizeGateFailure files it as GATE_INFRA (the machine, not the PR, and nothing is sent back) and
     // infraCause can name the disk and both numbers.
-    return { ok: false, reason: `Disk check before rebasing onto ${base}:\n\nNo space left on device for the check: ${gb(free)} free, the gate needs ${gb(MIN_GATE_FREE_BYTES)}. Free up space on this Mac, then approve again.${aidNote}` }
+    return { ok: false, disk: true, reason: `Disk check before rebasing onto ${base}:\n\nNo space left on device for the check: ${gb(free)} free, the gate needs ${gb(MIN_GATE_FREE_BYTES)}. Free up space on this Mac, then approve again.${aidNote}` }
   }
   const scratchDir = await makeGateClone('mr-merge-gate-')
   try {
@@ -593,7 +593,9 @@ export async function rebaseAndRetest(headRef, exec = execFileAsync, repoPath = 
 
     let merged = false   // marvin#1183: main merged in instead of a rebase; pushed without force
     try {
-      await exec('git', ['rebase', `origin/${base}`], { cwd: scratchDir })
+      // marvin#1680: a restack names the base PR's old head (`onto`), so commits the base has since rewritten are
+      // dropped rather than replayed over their new versions.
+      await exec('git', onto ? ['rebase', '--onto', `origin/${base}`, onto] : ['rebase', `origin/${base}`], { cwd: scratchDir })
     } catch (err) {
       // A project can declare generated files (profile "generated"); a rebase that conflicts ONLY in those
       // is finished by the resolver (main's copy, regenerated). Real code conflicts still end here.
@@ -605,7 +607,7 @@ export async function rebaseAndRetest(headRef, exec = execFileAsync, repoPath = 
         merged = await mergeInstead(exec, scratchDir, headRef, base)
         if (!merged) {
           const why = resolved?.reason ? `\n\nGenerated-file resolution: ${resolved.reason}` : ''
-          return { ok: false, reason: `Rebase onto main failed:\n\n${String(err.stderr || err.message || err)}${why}` }
+          return { ok: false, conflict: true, reason: `Rebase onto main failed:\n\n${String(err.stderr || err.message || err)}${why}` }
         }
         progress('rebasing', 'running', { detail: `merged ${base} in (its base PR was squash-merged)` })
       }
@@ -626,6 +628,14 @@ export async function rebaseAndRetest(headRef, exec = execFileAsync, repoPath = 
       flaky = names
     }
     progress('tests', 'done')
+
+    // marvin#1680: a restack's base can move while its tests run. Pushed now, the result would be built on a head that
+    // is already old, so ask first; an answer that is not a plain yes (false, or a failed check) pushes nothing.
+    if (stillCurrent) {
+      let current = false
+      try { current = (await stillCurrent(scratchDir)) === true } catch { current = false }
+      if (!current) return { ok: false, stale: true, reason: `${base} moved while ${headRef} was being retested on it: nothing was pushed` }
+    }
 
     // The retest above may have taken many minutes; a GitHub blip on the push must not discard it.
     // A merge keeps the branch's history, so a plain push: if the branch moved meanwhile, it is refused, not overwritten.
@@ -1244,4 +1254,45 @@ export function triggerAfterMerge(spawnFn = spawn) {
   for (const start of [triggerTicketPipeline, triggerDiskCleanup]) {
     try { start(spawnFn) } catch (e) { console.error(`[post-merge] ${start.name}: ${String(e?.message || e).slice(0, 200)}`) }
   }
+}
+
+// marvin#1680 (auto-restack, restack.js): the gate's rebase + retest, aimed at a stacked PR's base PR instead of main.
+// It runs in the repo's job line, so it never overlaps a merge or a post-merge step there, under the gate's own time
+// limit (a cut-off run is killed). Same tests as the gate; `onto` and `stillCurrent` as rebaseAndRetest documents.
+export async function restackBranch({ repo, head, parent, onto = null, stillCurrent = null }, deps = {}) {
+  const { exec = execWithGroupTimeout, gateContext = defaultGateContext, rebase = rebaseAndRetest, timeoutMs = GATE_TIMEOUT_MS, firstAid = null } = deps
+  return inRepoQueue(repo || '(unknown)', async () => {
+    const abort = new AbortController()
+    const run = gateExec(exec, abort.signal)
+    const ctx = repo && repo !== MARVIN_REPO ? await gateContext(repo, exec) : null
+    const opts = { onto, stillCurrent }
+    const work = ctx
+      ? rebase(head, run, ctx.clone, ctx.runTests, parent, ctx.resolveConflicts, null, noProgress, undefined, firstAid, null, opts)
+      : rebase(head, run, REPO_PATH, marvinRunTests, parent, generatedResolver(MARVIN_REPO, run), null, noProgress, undefined, firstAid, rerunFailingTests, opts)
+    return withGateTimeout(Promise.resolve(work), timeoutMs, undefined, undefined, () => abort.abort())
+  })
+}
+
+// Where restack.js works on a repo: { clone, base }. Throws for a project the gate cannot merge from here.
+export async function restackWhere(repo, exec = execFileAsync, gateContext = defaultGateContext) {
+  if (!repo || repo === MARVIN_REPO) return { clone: REPO_PATH, base: 'main' }
+  const ctx = await gateContext(repo, exec)
+  return { clone: ctx.clone, base: ctx.base }
+}
+
+// A restack conflict goes to conflict repair (lib/conflict_repair.py: safe conflicts resolved by code, then tests, then
+// a push), with the base PR's branch as the base. In the repo's job line, like the restack. Its answer is the JSON
+// `repair` returns ({ outcome: 'repaired' | 'rebuild' | ..., reason?, detail? }); a run that fails says so.
+export const CONFLICT_REPAIR_SCRIPT = path.resolve(__dirname, '..', '..', 'lib', 'conflict_repair.py')
+export async function restackRepair({ repo, head, base }, exec = execWithGroupTimeout) {
+  return inRepoQueue(repo || '(unknown)', async () => {
+    try {
+      const { stdout } = await exec(VENV_PYTHON, [CONFLICT_REPAIR_SCRIPT, 'restack', repo, head, base])
+      return JSON.parse(String(stdout).trim().split('\n').pop())
+    } catch (e) {
+      let parsed = null
+      try { parsed = JSON.parse(String(e.stdout || '').trim().split('\n').pop()) } catch { /* not JSON */ }
+      return parsed || { outcome: 'error', reason: String(e?.message || e).slice(0, 300) }
+    }
+  })
 }
