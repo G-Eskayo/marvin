@@ -162,3 +162,126 @@ describe('approveResponder (the webhook side)', () => {
     expect(wrote).toBe('ok')
   })
 })
+
+// #1562 review findings: following a merge after contact is lost. A real server speaks the webhook's protocol; its
+// /merge-progress answers in the real shape ({ merge: { url, progress, machine, at } }, merge_stage_relay.createLiveMerges).
+describe('following a merge after contact is lost (#1562 review)', () => {
+  const entry = (progress, at = Date.now()) => ({ merge: { url: PR, progress, machine: null, at } })
+  const prog = (id, outcome, stages = {}) => ({ id, seq: 3, stages, machine: null, estimateMs: null, outcome })
+  // stream(req, res, reply): what the approve stream does. progress()/inflight(): each GET's JSON, or a throw for a 500.
+  function serveFollow({ stream, progress = () => ({ merge: null }), inflight = () => ({}) }) {
+    const seen = { progress: 0, inflight: 0, closed: false }
+    server = createServer((req, res) => {
+      if (req.method === 'GET') {
+        const path = req.url.split('?')[0]
+        const fn = path === '/merge-progress' ? progress : path === '/inflight' ? inflight : null
+        if (!fn) { res.writeHead(404).end(); return }
+        seen[path === '/merge-progress' ? 'progress' : 'inflight'] += 1
+        let out
+        try { out = JSON.stringify(fn(seen)) } catch { res.writeHead(500).end(); return }
+        res.writeHead(200, { 'Content-Type': 'application/json' }).end(out)
+        return
+      }
+      res.on('close', () => { seen.closed = true })
+      let raw = ''
+      req.on('data', (c) => (raw += c))
+      req.on('end', () => stream(req, res, approveResponder(res, { streaming: true })))
+    })
+    return new Promise((r) => server.listen(0, '127.0.0.1', () => r({ url: `http://127.0.0.1:${server.address().port}/approve`, seen })))
+  }
+  const fast = { sleep: () => new Promise((r) => setTimeout(r, 0)) }
+  const drop = async (res, reply) => { reply.event(ev(1, 'queued', 'running')); await tick(); res.socket.destroy() }
+
+  it('finding 1: a real restart (no progress entry, nothing in flight) is "interrupted" at once, not after the 45 min bound', async () => {
+    const { url, seen } = await serveFollow({ stream: (req, res, reply) => drop(res, reply) })
+    const r = await approveMrStream(PR, url, { ...fast, followMaxMs: 45 * 60_000 })
+    expect(r).toMatchObject({ merged: false, interrupted: true })
+    expect(seen.inflight).toBe(1)
+  })
+
+  it('finding 1: while the merge server cannot be reached (restarting), it keeps following', async () => {
+    let calls = 0
+    const { url } = await serveFollow({
+      stream: (req, res, reply) => drop(res, reply),
+      progress: () => { calls += 1; if (calls < 4) throw new Error('down'); return entry(prog('a1', 'merged')) }
+    })
+    expect(await approveMrStream(PR, url, { ...fast, followMaxMs: 60_000 })).toEqual({ merged: true, reengaged: false, reason: null })
+  })
+
+  it('finding 2: the follow bound counts from when contact was lost, not from the request', async () => {
+    let t = 0
+    const now = () => t
+    const { url } = await serveFollow({
+      stream: async (req, res, reply) => { reply.event(ev(1, 'queued', 'running')); await tick(); t = 44 * 60_000; res.socket.destroy() },
+      progress: (seen) => entry(prog('a1', seen.progress >= 10 ? 'merged' : null)),
+      inflight: () => ({ [PR]: { at: 1 } })
+    })
+    const sleep = async () => { t += 20_000 }
+    expect(await approveMrStream(PR, url, { now, sleep, followMaxMs: 45 * 60_000 })).toEqual({ merged: true, reengaged: false, reason: null })
+  })
+
+  it('findings 3 and 4: the watchdog then the socket closing start ONE follow, and the dead socket is closed', async () => {
+    const lost = []
+    const { url, seen } = await serveFollow({
+      stream: (req, res, reply) => { reply.event(ev(1, 'queued', 'running')) },   // then silence: a half-open socket
+      progress: (s) => entry(prog('a1', s.progress >= 3 ? 'merged' : null)),
+      inflight: () => ({ [PR]: {} })
+    })
+    const r = await approveMrStream(PR, url, { ...fast, deadSocketMs: 30, onLostContact: () => lost.push(1) })
+    expect(r).toEqual({ merged: true, reengaged: false, reason: null })
+    await tick()
+    expect(lost).toHaveLength(1)
+    expect(seen.closed).toBe(true)
+  })
+
+  it('finding 5: an older webhook (plain JSON, silent until the end) never gets a "Lost contact" notice', async () => {
+    const lost = []
+    server = createServer((req, res) => {
+      req.resume()
+      req.on('end', () => setTimeout(() => res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ merged: true })), 80))
+    })
+    const url = await new Promise((r) => server.listen(0, '127.0.0.1', () => r(`http://127.0.0.1:${server.address().port}/approve`)))
+    expect(await approveMrStream(PR, url, { deadSocketMs: 20, onLostContact: () => lost.push(1) })).toEqual({ merged: true })
+    expect(lost).toEqual([])
+  })
+
+  it('finding 6: a failure found by following is an answer (merged: false, with its reason), not a bare error', async () => {
+    const { url } = await serveFollow({
+      stream: (req, res, reply) => drop(res, reply),
+      progress: () => entry(prog('a1', 'failed', { tests: { state: 'failed', detail: '3 tests failed' } }))
+    })
+    const r = await approveMrStream(PR, url, fast)
+    expect(r).toMatchObject({ merged: false, reason: '3 tests failed', followed: true })
+    expect(r.reengaged).toBeNull()   // the progress record can't say whether it was sent back: unknown, never guessed
+  })
+
+  it('finding 7: a finished merge with no failed stage detail stops the follow at once, with a plain reason', async () => {
+    const { url, seen } = await serveFollow({
+      stream: (req, res, reply) => drop(res, reply),
+      progress: () => entry(prog('a1', 'failed', {})),
+      inflight: () => ({ [PR]: {} })
+    })
+    const r = await approveMrStream(PR, url, { ...fast, followMaxMs: 60_000 })
+    expect(r).toMatchObject({ merged: false, followed: true })
+    expect(r.reason).toMatch(/did not merge/i)
+    expect(seen.progress).toBe(1)
+  })
+
+  it("finding 8: an earlier attempt's outcome for the same PR is not this attempt's answer", async () => {
+    const { url } = await serveFollow({
+      stream: (req, res, reply) => drop(res, reply),   // this attempt is id 'a1'
+      progress: (s) => (s.progress < 3 ? entry(prog('old', 'failed', { tests: { state: 'failed', detail: 'old failure' } })) : entry(prog('a1', 'merged'))),
+      inflight: () => ({ [PR]: {} })
+    })
+    expect(await approveMrStream(PR, url, { ...fast, followMaxMs: 60_000 })).toEqual({ merged: true, reengaged: false, reason: null })
+  })
+
+  it('finding 8: dropped before the first event (no attempt id yet), an entry older than the request is ignored', async () => {
+    const before = Date.now() - 60_000
+    const { url } = await serveFollow({
+      stream: async (req, res) => { res.flushHeaders(); await tick(); res.socket.destroy() },   // the responder wrote the stream's headers; no event yet
+      progress: () => entry(prog('old', 'failed', { tests: { state: 'failed', detail: 'old failure' } }), before)
+    })
+    expect(await approveMrStream(PR, url, fast)).toMatchObject({ merged: false, interrupted: true })
+  })
+})

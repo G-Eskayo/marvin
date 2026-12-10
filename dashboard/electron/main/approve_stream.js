@@ -29,87 +29,93 @@ function unreachable(err, code = err?.code) {
   return Object.assign(err instanceof Error ? err : new Error(String(err)), { unreachable: true, code })
 }
 
-// Extract the result from a progress snapshot, matching merge_ops.js.
-function resultFromProgress(progress) {
-  if (!progress || typeof progress !== 'object') return null
-  const failed = Object.values(progress.stages || {}).find((s) => s?.state === 'failed')
-  return failed?.detail || null
+// What a /merge-progress answer says about THIS attempt (marvin#1488, #1562 review). The webhook answers
+// { merge: { url, progress, machine, at } } (merge_stage_relay.createLiveMerges) and keeps finished entries for late
+// readers, so an entry counts only if it is this attempt: its progress id matches the stream's events, or, before any
+// event arrived, it was updated after this request began. Returns null (nothing known yet), or a finished answer.
+export function followedOutcome(answer, { attemptId = null, since = 0 } = {}) {
+  const entry = answer && typeof answer === 'object' ? answer.merge : null
+  if (!entry || typeof entry !== 'object') return null
+  const progress = entry.progress && typeof entry.progress === 'object' ? entry.progress : entry
+  if (attemptId ? progress.id !== attemptId : !(Number(entry.at) >= since)) return null
+  if (!progress.outcome) return { running: true, progress }
+  if (progress.outcome === 'merged') return { merged: true, reengaged: false, reason: null }
+  const failed = Object.values(progress.stages || {}).find((st) => st?.state === 'failed')
+  // A resolved answer, like a send-back: whether it was sent back or refused isn't in the progress record (null).
+  return { merged: false, reengaged: null, followed: true, reason: failed?.detail || 'The merge did not merge; its record names no reason. See the PR.' }
 }
 
-export function approveMrStream(prUrl, webhookUrl, { onEvent = () => {}, onProgress = () => {}, onLostContact = () => {}, request = null, connectTimeoutMs = CONNECT_TIMEOUT_MS, followMaxMs = DEFAULT_MAX_MERGING_MS, sleep = (ms) => new Promise((r) => setTimeout(r, ms)) } = {}) {
+const LOST = 'Lost contact with the merge service and could not verify the status. Approve again.'
+
+export function approveMrStream(prUrl, webhookUrl, { onEvent = () => {}, onProgress = () => {}, onLostContact = () => {}, request = null, connectTimeoutMs = CONNECT_TIMEOUT_MS, followMaxMs = DEFAULT_MAX_MERGING_MS, deadSocketMs = DEAD_SOCKET_MS, now = Date.now, sleep = (ms) => new Promise((r) => setTimeout(r, ms)) } = {}) {
   return new Promise((resolve, reject) => {
     let target
     try { target = new URL(webhookUrl) } catch { reject(new Error(`Not a webhook URL: ${webhookUrl}`)); return }
     const send = request || (target.protocol === 'https:' ? https.request : http.request)
     const body = JSON.stringify({ pr_url: prUrl })
-    let answered = false, started = false, connected = false, connectTimer = null, deadSocketTimer = null, lastDataTime = Date.now()
+    const requestedAt = now()
+    let answered = false, started = false, connected = false, connectTimer = null, deadSocketTimer = null
+    let following = false, attemptId = null, req = null, res = null
     const done = (fn, v) => { clearTimeout(connectTimer); clearTimeout(deadSocketTimer); if (!answered) { answered = true; fn(v) } }
 
-    // Dead-socket watchdog: if no data for DEAD_SOCKET_MS, assume connection is dead and follow.
-    const startDeadSocketWatch = () => {
-      if (deadSocketTimer) clearTimeout(deadSocketTimer)
-      deadSocketTimer = setTimeout(() => {
-        if (!answered) {
-          try { onLostContact() } catch { /* a listener never stops */ }
-          followAfterDrop().then(
-            (result) => {
-              if (result?.merged === true) {
-                done(resolve, { merged: true, reengaged: false, reason: null })
-              } else if (result?.reason) {
-                const error = new Error(result.reason)
-                done(reject, error)
-              } else {
-                done(resolve, { merged: false, interrupted: true, reason: 'Lost contact with the merge service and could not verify the status. Approve again.' })
-              }
-            },
-            (e) => done(reject, e)
-          )
-        }
-      }, DEAD_SOCKET_MS)
+    const probe = async (pathname, search = '') => {
+      const u = new URL(webhookUrl)
+      u.pathname = pathname
+      u.search = search
+      return getJson(u.toString(), {}, FOLLOW_PROBE_TIMEOUT_MS)
     }
 
-    // marvin#1488: bounded loop to follow a merge after the stream drops, checking /merge-progress then /inflight.
-    const startMs = Date.now()
+    // Bounded follow after contact is lost (marvin#1488): /merge-progress for this attempt's outcome, /inflight for
+    // whether it still runs. The bound counts from the loss, not the request (#1562). When both probes answer and
+    // neither knows this merge, the webhook restarted and forgot it: interrupted at once, not after the bound.
     const followAfterDrop = async () => {
-      let lastProgress = null
-      let shouldContinue
-      while (!answered && Date.now() - startMs < followMaxMs) {
-        shouldContinue = false
+      const lostAt = now()
+      while (!answered && now() - lostAt < followMaxMs) {
+        let progressAnswered = false, inflightAnswered = false, known = false
         try {
-          const progressUrl = new URL(webhookUrl)
-          progressUrl.pathname = '/merge-progress'
-          progressUrl.search = `?url=${encodeURIComponent(prUrl)}`
-          const progress = await getJson(progressUrl.toString(), {}, FOLLOW_PROBE_TIMEOUT_MS)
-          if (progress?.merge) {
-            lastProgress = progress.merge
-            try { onProgress(progress.merge) } catch { /* a listener never stops */ }
-            if (progress.merge.outcome) {
-              const detail = resultFromProgress(progress.merge)
-              if (progress.merge.outcome === 'merged') return { merged: true, reengaged: false, reason: null }
-              if (detail) return { merged: false, reason: detail, reengaged: false }
-            }
-          }
-        } catch { /* probe failed, try inflight */ }
-
+          const found = followedOutcome(await probe('/merge-progress', `?url=${encodeURIComponent(prUrl)}`), { attemptId, since: requestedAt })
+          progressAnswered = true
+          if (found?.running) {
+            known = true
+            try { onProgress(found.progress) } catch { /* a listener never stops */ }
+          } else if (found) return found
+        } catch { /* unreachable: the webhook may be restarting */ }
         try {
-          const inflightUrl = new URL(webhookUrl)
-          inflightUrl.pathname = '/inflight'
-          const inflight = await getJson(inflightUrl.toString(), {}, FOLLOW_PROBE_TIMEOUT_MS)
-          if (inflight && prUrl in inflight) {
-            shouldContinue = true
-          }
-        } catch { /* inflight probe failed */ }
-
+          const inflight = await probe('/inflight')
+          inflightAnswered = true
+          if (inflight && typeof inflight === 'object' && prUrl in inflight) known = true
+        } catch { /* unreachable */ }
+        if (progressAnswered && inflightAnswered && !known) return null
         await sleep(FOLLOW_POLL_MS)
-        if (shouldContinue) continue
       }
       return null
     }
 
-    const req = send(target, { method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/x-ndjson', 'Content-Length': Buffer.byteLength(body) } }, (res) => {
+    // One follow per request, however contact was lost (watchdog, end, aborted, close, error), so no duplicate loops
+    // or notices (#1562). The dead connection is closed: a half-open socket must not linger or feed a settled answer.
+    const lostContact = () => {
+      if (answered || following) return
+      following = true
+      clearTimeout(deadSocketTimer)
+      try { res?.destroy() } catch { /* already gone */ }
+      try { req?.destroy() } catch { /* already gone */ }
+      try { onLostContact() } catch { /* a listener never stops */ }
+      followAfterDrop().then(
+        (result) => done(resolve, result || { merged: false, interrupted: true, reason: LOST }),
+        (e) => done(reject, e)
+      )
+    }
+
+    // Dead-socket watchdog, on the streamed answer only: an older webhook's plain JSON is silent until the merge ends.
+    const armDeadSocketWatch = () => {
+      if (following || answered) return
+      clearTimeout(deadSocketTimer)
+      deadSocketTimer = setTimeout(lostContact, deadSocketMs)
+    }
+
+    req = send(target, { method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/x-ndjson', 'Content-Length': Buffer.byteLength(body) } }, (response) => {
+      res = response
       started = true
-      lastDataTime = Date.now()
-      startDeadSocketWatch()
       const type = String(res.headers['content-type'] || '')
       if (!type.includes('application/x-ndjson')) {
         // An older webhook: one plain JSON answer, read through the same code approveMr uses.
@@ -123,6 +129,7 @@ export function approveMrStream(prUrl, webhookUrl, { onEvent = () => {}, onProgr
         res.on('error', (e) => done(reject, e))
         return
       }
+      armDeadSocketWatch()
       let buf = ''
 
       const line = (text) => {
@@ -130,6 +137,7 @@ export function approveMrStream(prUrl, webhookUrl, { onEvent = () => {}, onProgr
         let msg
         try { msg = JSON.parse(text) } catch { return } // a garbled line is skipped, never fatal
         if (msg?.type === 'progress' && msg.event && typeof msg.event === 'object') {
+          if (!attemptId && typeof msg.event.id === 'string') attemptId = msg.event.id   // this attempt, for following
           try { onEvent(msg.event) } catch { /* a listener's mistake never stops the merge's answer */ }
         } else if (msg?.type === 'ping') {
           // keepalive ping, just ignore
@@ -145,32 +153,17 @@ export function approveMrStream(prUrl, webhookUrl, { onEvent = () => {}, onProgr
       }
       res.setEncoding('utf8')
       res.on('data', (chunk) => {
-        lastDataTime = Date.now() // reset dead-socket debounce on every chunk
-        startDeadSocketWatch()
+        if (following) return   // the follow owns the answer now
+        armDeadSocketWatch()
         buf += chunk
         let i
         while ((i = buf.indexOf('\n')) >= 0) { line(buf.slice(0, i)); buf = buf.slice(i + 1) }
         if (buf.length > MAX_LINE) buf = '' // one absurd line cannot grow without bound
       })
       const ended = () => {
-        if (buf) { line(buf); buf = '' }
-        if (!answered) {
-          // Stream dropped with no result; immediately start following, don't wait for dead-socket timeout
-          try { onLostContact() } catch { /* a listener never stops */ }
-          followAfterDrop().then(
-            (result) => {
-              if (result?.merged === true) {
-                done(resolve, { merged: true, reengaged: false, reason: null })
-              } else if (result?.reason) {
-                const error = new Error(result.reason)
-                done(reject, error)
-              } else {
-                done(resolve, { merged: false, interrupted: true, reason: 'Lost contact with the merge service and could not verify the status. Approve again.' })
-              }
-            },
-            (e) => done(reject, e)
-          )
-        }
+        if (buf && !following) { line(buf); buf = '' }
+        // Stream dropped with no result: follow at once, without waiting for the dead-socket watchdog.
+        lostContact()
       }
       res.on('end', ended)
       res.on('aborted', ended)
@@ -187,22 +180,8 @@ export function approveMrStream(prUrl, webhookUrl, { onEvent = () => {}, onProgr
     req.on('error', (e) => {
       if (!started) {
         done(reject, connected ? e : unreachable(e))
-      } else if (!answered) {
-        // Stream started but errored mid-merge; follow to find the outcome
-        try { onLostContact() } catch { /* a listener never stops */ }
-        followAfterDrop().then(
-          (result) => {
-            if (result?.merged === true) {
-              done(resolve, { merged: true, reengaged: false, reason: null })
-            } else if (result?.reason) {
-              const error = new Error(result.reason)
-              done(reject, error)
-            } else {
-              done(resolve, { merged: false, interrupted: true, reason: 'Lost contact with the merge service and could not verify the status. Approve again.' })
-            }
-          },
-          (err) => done(reject, err)
-        )
+      } else {
+        lostContact()   // started, then errored mid-merge: follow to find the outcome
       }
     })
     if (Number.isFinite(connectTimeoutMs) && connectTimeoutMs > 0) {
