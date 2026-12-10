@@ -1,5 +1,7 @@
 # Changelog
 
+- Health turns red when conflict repair keeps failing ([#1691](https://github.com/G-Eskayo/marvin/pull/1691))
+
 - Voice endpoint: words in, a spoken reply out, in the Thread; actions confirmed on the phone (ADR 0075) ([#1401](https://github.com/G-Eskayo/marvin/pull/1401))
 
 - Conflict repair can't edit: the model runs in dontAsk without Edit allowed, so every review-held draft stalls ([#1672](https://github.com/G-Eskayo/marvin/pull/1672))
