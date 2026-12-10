@@ -1118,6 +1118,77 @@ def test_a_feature_with_a_hard_deadline_three_days_away_still_beats_a_bare_bug()
     assert _first(_scored(1, ["bug"]), _scored(2, ["enhancement"], due=due)) == 2
 
 
+def test_finishing_tickets_come_before_new_work_at_the_same_priority():
+    # A ticket with _finishing set is ordered before those without
+    new_work = _scored(1, ["priority:p2"])
+    finishing = _scored(2, ["priority:p2"])
+    finishing["_finishing"] = "needs-reengagement"
+    assert _first(new_work, finishing) == 2
+
+
+def test_wip_cap_filters_out_new_work_when_too_much_finishing():
+    import dispatch_concurrency as dc
+    # Create issues list with some finishing and some new work
+    new1 = {"number": 1, "title": "new", "createdAt": "2026-10-01T00:00:00Z",
+            "labels": [{"name": "ready-for-agent"}]}
+    new2 = {"number": 2, "title": "new2", "createdAt": "2026-10-02T00:00:00Z",
+            "labels": [{"name": "ready-for-agent"}]}
+    finishing1 = {"number": 3, "title": "finishing", "createdAt": "2026-10-03T00:00:00Z",
+                  "labels": [{"name": "ready-for-agent"}, {"name": "needs-reengagement"}]}
+    finishing2 = {"number": 4, "title": "finishing2", "createdAt": "2026-10-04T00:00:00Z",
+                  "labels": [{"name": "ready-for-agent"}, {"name": tp.ticket_policy.FINDINGS_PENDING_LABEL}]}
+    finishing3 = {"number": 5, "title": "finishing3", "createdAt": "2026-10-05T00:00:00Z",
+                  "labels": [{"name": "ready-for-agent"}, {"name": "review-findings"}]}
+    all_issues = [new1, new2, finishing1, finishing2, finishing3]
+
+    # With a wip_cap of 2, only 2 finishing tickets fit
+    result = tp._unclaimed_ready_tickets(repo=tp.REPO, issues=all_issues, wip_cap=2)
+    # New work should be filtered out since we have >= 2 finishing
+    new_numbers = [i["number"] for i in result if i["number"] in (1, 2)]
+    finishing_numbers = [i["number"] for i in result if i["number"] in (3, 4, 5)]
+    assert len(new_numbers) == 0, "new work should be filtered when WIP cap exceeded"
+    assert len(finishing_numbers) > 0, "finishing tickets should be included"
+
+
+def test_wip_cap_exempt_includes_bug_and_owner_decisions():
+    # Bugs, owner-decisions, main-red, and finishing tickets are all exempt from WIP cap; regular tickets are not.
+    bug = {"number": 1, "title": "bug", "createdAt": "2026-10-01T00:00:00Z",
+           "labels": [{"name": "ready-for-agent"}, {"name": "bug"}]}
+    owner_decision = {"number": 2, "title": "decision", "createdAt": "2026-10-02T00:00:00Z",
+                      "labels": [{"name": "ready-for-agent"}, {"name": "owner-decisions"}]}
+    main_red = {"number": 3, "title": "main-red", "createdAt": "2026-10-03T00:00:00Z",
+                "labels": [{"name": "ready-for-agent"}, {"name": "main-red"}]}
+    finishing = {"number": 4, "title": "finishing", "createdAt": "2026-10-04T00:00:00Z",
+                 "labels": [{"name": "ready-for-agent"}, {"name": "needs-reengagement"}], "_finishing": "needs-reengagement"}
+    regular1 = {"number": 5, "title": "regular1", "createdAt": "2026-10-05T00:00:00Z",
+                "labels": [{"name": "ready-for-agent"}]}
+    regular2 = {"number": 6, "title": "regular2", "createdAt": "2026-10-06T00:00:00Z",
+                "labels": [{"name": "ready-for-agent"}]}
+    all_issues = [bug, owner_decision, main_red, finishing, regular1, regular2]
+
+    # With wip_cap=1 and one finishing ticket (wip_count=1), no filtering needed: cap not exceeded
+    result = tp._unclaimed_ready_tickets(repo=tp.REPO, issues=all_issues, wip_cap=1)
+    numbers = [i["number"] for i in result]
+    assert 1 in numbers, "bug should be in result"
+    assert 2 in numbers, "owner-decisions should be in result"
+    assert 3 in numbers, "main-red should be in result"
+    assert 4 in numbers, "finishing should be in result"
+    # Regular tickets should be in result when cap not exceeded (wip_count=1 is not > wip_cap=1)
+    assert 5 in numbers, "regular1 should be in result when cap not exceeded"
+    assert 6 in numbers, "regular2 should be in result when cap not exceeded"
+
+    # Now test with wip_cap=0: wip_count=1 > wip_cap=0, so only exempt tickets are kept
+    result_capped = tp._unclaimed_ready_tickets(repo=tp.REPO, issues=all_issues, wip_cap=0)
+    numbers_capped = [i["number"] for i in result_capped]
+    assert 1 in numbers_capped, "bug should be in result even with cap exceeded"
+    assert 2 in numbers_capped, "owner-decisions should be in result even with cap exceeded"
+    assert 3 in numbers_capped, "main-red should be in result even with cap exceeded"
+    assert 4 in numbers_capped, "finishing is exempt so should be in result even with cap exceeded"
+    # Regular tickets should NOT be in result when cap is exceeded
+    assert 5 not in numbers_capped, "regular1 should be filtered by WIP cap"
+    assert 6 not in numbers_capped, "regular2 should be filtered by WIP cap"
+
+
 import ticket_pipeline as _tp_for_refresh  # noqa: E402
 _REAL_REFRESH_CATALOG = _tp_for_refresh._refresh_catalog  # captured before the autouse isolation fixture swaps it out
 
@@ -2656,3 +2727,43 @@ def test_the_conflict_resolver_may_actually_edit_in_dont_ask(monkeypatch, tmp_pa
     tp._resolve_hunks_with_model(str(tmp_path), "resolve")
     allowed = {t.strip().split("(")[0] for t in (seen.get("allowed_tools") or "").split(",")}
     assert "Edit" in allowed or seen.get("permission_mode") in (None, "acceptEdits")
+
+
+# ── #1544 review findings ──
+
+def test_within_a_tier_a_labelled_ticket_still_beats_an_unlabelled_bug():
+    # ADR 0086 §3 keeps the old rule "labelled first, then bugs (#237)"; the draft had silently swapped them
+    labelled = {"number": 1, "title": "a", "createdAt": "2026-10-02T00:00:00Z", "_score": 12.0,
+                "labels": [{"name": "priority:p1"}, {"name": "enhancement"}]}
+    bug = {"number": 2, "title": "b", "createdAt": "2026-10-01T00:00:00Z", "_score": 12.0, "labels": [{"name": "bug"}]}
+    assert tp.ticket_policy.priority_for(12.0) == "priority:p1"     # same tier, one by label, one by score
+    assert _first(labelled, bug) == 1
+
+
+def _stale_ticket():
+    return {"number": 20, "title": "old spec", "createdAt": "2026-08-01T00:00:00Z", "labels": [{"name": "ready-for-agent"}]}
+
+
+def test_the_spec_recheck_reads_the_stamped_list_and_never_lists_issues_again(monkeypatch):
+    import spec_recheck
+    finishing = {"number": 30, "title": "newer work", "createdAt": "2026-12-01T00:00:00Z", "labels": [], "_finishing": "review-findings"}
+    monkeypatch.setitem(tp._SCAN_ISSUES_CACHE, tp.REPO, [_stale_ticket(), finishing])
+    monkeypatch.setattr(tp, "_open_issues", lambda *a, **k: (_ for _ in ()).throw(AssertionError("listed issues again")))
+    seen = []
+    monkeypatch.setattr(spec_recheck, "is_stale", lambda t, now: True)
+    monkeypatch.setattr(spec_recheck, "check", lambda t, cands: seen.append([c["number"] for c in cands]) or {"verdict": "supersede", "reason": "x"})
+    edits = []
+    monkeypatch.setattr(tp.subprocess, "run", lambda cmd, **k: edits.append(cmd) or SimpleNamespace(returncode=0, stdout="", stderr=""))
+    run = SimpleNamespace(step=lambda *a: None, summary=lambda *a: None, fail=lambda *a: None)
+    out = tp._dispatch_one(tp.REPO, _stale_ticket(), 1, run.step, run.summary, run.fail, False, {}, {}, 0, [])
+    assert seen == [[30]] and out == "superseded"
+
+
+def test_the_ready_list_leaves_its_stamped_issues_for_the_recheck(monkeypatch):
+    monkeypatch.setattr(tp, "_evidence_facts", lambda repo: None)
+    monkeypatch.setattr(tp, "_score_ready", lambda *a, **k: None)
+    tp._SCAN_ISSUES_CACHE.pop(tp.REPO, None)
+    t = {"number": 1, "title": "a", "createdAt": "2026-10-01T00:00:00Z", "labels": [{"name": "ready-for-agent"}, {"name": "needs-reengagement"}], "_score": 0.0}
+    tp._unclaimed_ready_tickets(repo=tp.REPO, issues=[t], wip_cap=5)
+    cached = tp._SCAN_ISSUES_CACHE.get(tp.REPO)
+    assert cached and cached[0].get("_finishing") == "needs-reengagement"

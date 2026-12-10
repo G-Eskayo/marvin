@@ -13,6 +13,7 @@ STALE_CLAIM_HOURS = 48
 PRIORITY_LABELS = ("priority:p0", "priority:p1", "priority:p2", "priority:p3")
 STATE_LABELS = {"ready-for-agent", "ready-for-human", "needs-info", "needs-reengagement", "wontfix"}
 SKIP_LABELS = {"pinned"}  # a person has taken the wheel: no agent touches it
+FINDINGS_PENDING_LABEL = "findings-pending"  # review findings submitted; PR draft waiting
 
 # ── needs a person (#605) ───────────────────────────────────────────────────
 # ONE state: a ticket labelled ready-for-human or needs-info is a person's, whatever else it still carries. On
@@ -406,3 +407,21 @@ def is_revisit_due(revisit: dict | None, now: datetime, ref_issue_state: dict | 
             if ref_info and isinstance(ref_info, dict):
                 return ref_info.get("state") == "CLOSED"
     return False
+
+
+# ── finishing tier ─────────────────────────────────────────────────────────
+
+def finishing_kind(issue: dict, has_open_branch: bool) -> str | None:
+    """What finishing tier a ticket is in, or None. Finishing tickets are those
+    already invested in (have results to review): review-findings (while there's an
+    open branch to review), needs-reengagement (sent back for rework), or findings-pending
+    (review findings submitted, PR still in draft). Used by _unclaimed_ready_tickets
+    to track WIP and sort by finishing tier."""
+    names = set(label_names(issue))
+    if has_open_branch and "review-findings" in names:
+        return "review-findings"
+    if "needs-reengagement" in names:
+        return "needs-reengagement"
+    if FINDINGS_PENDING_LABEL in names:
+        return FINDINGS_PENDING_LABEL
+    return None

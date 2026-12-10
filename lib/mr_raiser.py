@@ -414,10 +414,13 @@ def _default_comment_on_ticket(ticket_ref: str, pr_url: str) -> None:
         check=True, capture_output=True,
     )
     # A reworked ticket was tagged needs-reengagement when it was sent back; it has a fresh PR now, so the
-    # board should stop calling it "sent back". A draft-PR round may have added review-findings; remove it too.
-    # Best effort: the labels may not be there.
-    subprocess.run(["gh", "issue", "edit", issue_number, *(["--repo", repo] if repo else []),
-                    "--remove-label", "needs-reengagement", "--remove-label", REVIEW_FINDINGS_LABEL], capture_output=True)
+    # board should stop calling it "sent back". A draft-PR round may have added review-findings or findings-pending;
+    # remove those too. One call per label: gh rejects a whole edit when any one label doesn't exist in the repo, which
+    # would leave needs-reengagement on (#1544 review). Best effort: the labels may not be there.
+    import ticket_policy  # noqa: E402
+    for label in ("needs-reengagement", REVIEW_FINDINGS_LABEL, ticket_policy.FINDINGS_PENDING_LABEL):
+        subprocess.run(["gh", "issue", "edit", issue_number, *(["--repo", repo] if repo else []),
+                        "--remove-label", label], capture_output=True)
 
 
 def _post_fit_check(ticket_ref: str, worktree_path, pr_url: str) -> None:
