@@ -125,6 +125,17 @@ def linked_worktrees(clone: Path) -> list[dict]:
             for w in items[1:] if isinstance(w.get("branch"), str)]
 
 
+def has_linked_worktrees(clone: Path) -> bool:
+    """The cold mover's safety gate: does this clone have ANY linked worktree, detached-HEAD ones included? Fails
+    closed: a `git worktree list` that fails counts as yes. linked_worktrees() lists only branch worktrees (for the
+    trimmers), so it can't be this gate: a detached pipeline/bisect worktree would break when its clone is packed
+    (#1456 review)."""
+    out = _git(clone, "worktree", "list", "--porcelain")
+    if out.returncode != 0:
+        return True
+    return sum(1 for line in out.stdout.splitlines() if line.startswith("worktree ")) > 1
+
+
 def worktree_roots() -> list[Path]:
     """Where worktrees live: the pipeline's root plus every repo's helper worktrees (`.claude/worktrees` under
     ~/Developer/* and ~/.agents), found on disk so a new repo is covered with no code change (#629)."""
@@ -1104,10 +1115,11 @@ def _dev_clones() -> list[Path]:
     return sorted(c for c in dev.iterdir() if c.is_dir() and (c / ".git").is_dir())
 
 
-def _resolve_clone_bases() -> set[Path]:
+def _resolve_clone_bases() -> set[Path] | None:
     """Clone paths the pipeline or other systems depend on: live working copies we should not move.
     Loads the project catalog and resolves every project's clone to get the set of base clones.
-    Fails closed: if project_profile is unavailable or errors, skip the mover."""
+    Fails closed: None if project_profile is unavailable or errors, and the mover then skips its run (an empty set
+    would mean "nothing depends on any clone", #1456 review)."""
     bases = set()
     try:
         import project_profile
@@ -1118,6 +1130,7 @@ def _resolve_clone_bases() -> set[Path]:
     except Exception as exc:  # noqa: BLE001
         # Fail closed: if the catalog can't be loaded, don't move clones
         print(f"[cleanup-sweep] warning: could not load project profiles, skipping clone discovery: {exc}", file=sys.stderr)
+        return None
     return bases
 
 
@@ -1136,12 +1149,12 @@ def _clone_git_state(path: Path) -> dict:
     # Check for uncommitted/untracked changes
     status = _git(path, "status", "--porcelain")
     if status.returncode != 0:
-        return state  # Fail closed: can't determine state, treat as dirty
+        return {**state, "dirty": True}  # fail closed: state unreadable counts as dirty
     state["dirty"] = bool(status.stdout.strip())
     # Check for stashed changes
     stash = _git(path, "stash", "list")
     if stash.returncode != 0:
-        return state  # Fail closed: can't determine state, treat as dirty
+        return {**state, "stashed": True}  # fail closed: stash unreadable counts as stashed
     state["stashed"] = bool(stash.stdout.strip())
     # Check for unpushed commits: reuse the existing _unpushed() which is fail-closed
     state["unpushed"] = _unpushed(path)
@@ -1254,16 +1267,12 @@ def move_dev_clones_to_cold(drive, dry_run: bool = False, keep: list[str] | None
     kept = []
     cwds = _cwds_in_use()
     resolve_bases = _resolve_clone_bases()
-
-    try:
-        import task_dispatch
-        running_repos = set(task_dispatch.running_repos())
-    except (AttributeError, ImportError, Exception) as exc:  # noqa: BLE001
-        # Fail closed: if running_repos() doesn't exist or fails, treat all as not-running to avoid false negatives
-        # (clones being moved while still being used)
-        print(f"[cleanup-sweep] warning: could not check running repos, skipping clone discovery: {exc}", file=sys.stderr)
-        return {"moved": [], "kept": [{"path": str(p), "reason": "could not determine if running"} for p in _dev_clones()],
-                "detail": "skipped: could not determine running repos"}
+    if resolve_bases is None:
+        return {"moved": [], "kept": [{"path": str(p), "reason": "could not load the project catalog"} for p in _dev_clones()],
+                "detail": "skipped: could not load the project catalog"}
+    # Repos with a pipeline task on this Mac, from the pipeline's own task records (the design's reuse of
+    # _default_running; task_dispatch has no running_repos, so the draft skipped every run, #1456 review).
+    running_repos = {repo for repo, _ in _default_running() if repo}
 
     for path in _dev_clones():
         if path.name in keep_names:
@@ -1271,13 +1280,13 @@ def move_dev_clones_to_cold(drive, dry_run: bool = False, keep: list[str] | None
             continue
 
         age_hours = (time.time() - _clone_last_access(path)) / 3600
-        wts = linked_worktrees(path)
+        wts = has_linked_worktrees(path)
         is_base = path in resolve_bases
         in_use = _in_use(path, cwds)
         repo = _repo_of(path)
         repo_running = repo in running_repos if repo else False
 
-        action, reason = _decide_cold_clone(path, age_hours, bool(wts), is_base, repo_running, in_use)
+        action, reason = _decide_cold_clone(path, age_hours, wts, is_base, repo_running, in_use)
 
         if action is None:
             kept.append({"path": str(path), "reason": reason})
