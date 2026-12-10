@@ -1,0 +1,8 @@
+1. Write the precise Shortcut build spec (exact ordered actions, fields, variable names) mapping the ticket's 4 steps onto the `/voice` contract (`source`, `text`, response `speech`/error handling) — doc only, no code yet.
+2. Build the Shortcut in the GUI per Decision `shortcut-authoring`, name it "MARVIN" (so "Hey Siri, MARVIN" invokes it directly per ADR 0075's doorway design), export/sign it, commit the `.shortcut` file.
+3. Write the stop-condition and response-to-speech helper logic as a small, directly testable module (even though Shortcuts itself can't import JS, this module is the authoritative spec the GUI build must match, and it's what the validator checks against).
+4. Write the validator script that inspects the committed `.shortcut`'s plist content against invariants 2, 3, 6, 7, 8 above.
+5. Write the vitest suite (tests 1–8) against the helper module and validator.
+6. Add the "Siri doorway" subsection to `dashboard/mobile-backend/README.md` under the existing `## Voice endpoint (ADR 0075)` section: import steps, naming it "MARVIN", setting the Tailscale address input, enabling Personal Requests on the iPhone for HomePod use (exact current Apple menu wording to be confirmed against live iOS/HomePod settings at build time, not asserted from memory).
+7. Document the manual install-link step (Decision `install-link`) in the README once Gil generates it.
+8. Run the manual/device verification checklist above and capture the video evidence the ticket's "Evidence" section requires.

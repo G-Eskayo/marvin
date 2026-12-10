@@ -355,6 +355,43 @@ speak). Add or change one in `~/.claude/voice-endpoints.json`, without a restart
 { "endpoints": { "kitchen-dot": { "abilities": ["listen", "speak"] } } }
 ```
 
+### Siri doorway (ADR 0075)
+
+The Siri doorway lets a HomePod or iPhone user say "Hey Siri, MARVIN" to start a voice conversation with MARVIN instead of Siri. It's implemented as a Shortcut (the iOS automation format) that:
+
+1. Listens for speech input (via iOS's Siri voice recognizer)
+2. Sends the dictated text to `/voice` endpoint with `source: "homepod"` or `source: "iphone"`
+3. Speaks MARVIN's response out loud
+4. Loops back to step 1 until the user says "that's all" or stays silent for 10 seconds
+5. Exits with a closing message
+
+**Setup for HomePod use:**
+
+The iPhone running the Shortcut must reach the mobile backend over Tailscale. Configure once:
+
+1. **iPhone → Settings → Siri & Search → All Shortcuts → MARVIN** — the Shortcut named "MARVIN" (not a URL, the actual installed Shortcut)
+2. **Allow Siri to Suggest when Running Personally → ON** (or manually added to Home or Siri)
+3. **iPhone → Settings → Home → Personal Requests → Choose a Home** — select the home where your HomePods are
+4. **Input the Tailscale address** of your Mini running the backend (e.g., `100.100.100.100` or `mvm123.ts.net`) when the Shortcut first runs
+
+The Shortcut then appears in Personal Requests on any HomePod in that home. Say "Hey Siri, MARVIN" on the HomePod to start a conversation; the microphone is Siri's, but all the listening, thinking and speaking is MARVIN's.
+
+**Install the Shortcut:**
+
+Gil generates an iCloud link from his own device: **Shortcuts app → Share → Copy iCloud Link** (this requires his iCloud account and cannot be done headlessly). Once generated, the link goes in `~/.claude/voice-endpoints.json` or the README for other users to import.
+
+**How the Shortcut works:**
+
+- **Loop**: Listens → sends `{text, source}` to `/voice` → speaks `response.data.speech` → asks to continue
+- **Stop conditions**: User says "that's all", or stays silent for 10 seconds (the iOS dictation timeout)
+- **Network error**: If the Mini is unreachable, speaks `"MARVIN's Mac mini isn't answering."` and exits
+- **API errors**: If `/voice` returns `ok: false`, speaks the error message from `response.data.speech` and loops (user can retry)
+- **Stateless**: Each "Hey Siri, MARVIN" invocation is independent; no state persists between separate Siri calls
+
+**Build and validation:**
+
+The Shortcut is built once in the Shortcuts GUI from the precise spec in `docs/siri-doorway-shortcut-spec.md`. Once built and exported, it's committed to this repo as `docs/siri-doorway-shortcut.shortcut` (the unsigned export format). The validator expects the unsigned export (not the signed export, which is wrapped in an Apple Encrypted Archive). Tests validate the spec against the committed Shortcut. See the spec doc for the detailed action-by-action build steps, error handling, and testing checklist.
+
 ## Deliberately out of scope
 
 Face ID authentication lives in the mobile client (iOS) per ADR 0043 — this backend only checks the `confirmed` flag it sets. Search endpoints are handled separately. This backend provides read-only access to dashboard data, managed session state with side-effecting permission gating, real-time updates, and the mobile client's write endpoints.
