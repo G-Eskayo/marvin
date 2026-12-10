@@ -1,7 +1,7 @@
 import { readFileSync, writeFileSync, renameSync, mkdirSync, unlinkSync } from 'fs'
 import { dirname } from 'path'
 import { FEED_PATH } from '../electron/main/github_feed.js'
-import { prListArgs, pendingCheckHeads } from '../electron/main/mr_repos.js'
+import { prListArgs, mergedPrListArgs, pendingCheckHeads } from '../electron/main/mr_repos.js'
 import { fetchBoardData } from '../electron/main/boards.js'
 
 // marvin#954: the Mini's half of the box's GitHub view (electron/main/github_feed.js has the shape and the box half).
@@ -53,7 +53,18 @@ export function createGithubFeedWriter({
     const prs = JSON.parse(await gh(prListArgs(repo, { light: false })))
     const at = now()
     const entry = { ...(feed.repos[repo] || {}), prs: { at, value: prs } }
+    // Merged PRs are only needed on full reads; keep the last good value if the fetch fails separately
     if (!prsOnly) {
+      try {
+        const mergedPrs = JSON.parse(await gh(mergedPrListArgs(repo)))
+        entry.merged_prs = { at, value: mergedPrs }
+      } catch (err) {
+        // Merged fetch failed: keep the last known merged list (if any), log it, but continue.
+        // This isolates merged-PR outages from open-PR and board freshness.
+        log(`[github-feed] could not read merged PRs for ${repo}: ${String(err?.message || err).split('\n')[0].slice(0, 160)}`)
+        // Don't set a placeholder; let the reader fall back when no earlier value exists.
+        // If entry.merged_prs doesn't exist, the reader will trigger a direct read instead of serving stale data.
+      }
       // The board's own PR list is the list just read, cut to its fields (it asks for --state open --limit 100).
       const boardGh = async (args) => {
         if (args[0] === 'pr' && args[1] === 'list') {
