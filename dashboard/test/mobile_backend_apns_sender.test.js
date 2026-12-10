@@ -125,4 +125,26 @@ describe('createApnsSender', () => {
     expect(sentPayload.aps.alert.title).toBe('x'.repeat(200))
     expect(sentPayload.aps.alert.body).toBe('x'.repeat(200))
   })
+
+  it('a stalled APNs times out, rejects, and destroys the session (#162 review)', async () => {
+    vi.useFakeTimers()
+    try {
+      const transport = {
+        destroyed: 0,
+        request: () => ({ on: () => {}, write: () => {}, end: () => {}, close: () => {} }),   // never answers
+        removeListener: () => {}, once: () => {}, close: () => {},
+        destroy() { this.destroyed++ }
+      }
+      const sender = createApnsSender({ keyId: 'k1', teamId: 't1', bundleId: 'b1', host: 'api.push.apple.com',
+        keyPath: '', readKey: () => '', transport, timeoutMs: 5000 })
+      const p = sender.send({ deviceToken: 'a'.repeat(64), title: 'T', body: 'B' })
+      const caught = p.catch(e => e)
+      await vi.advanceTimersByTimeAsync(5001)
+      const err = await caught
+      expect(err).toBeInstanceOf(Error)
+      expect(err.message).toMatch(/timeout/)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })

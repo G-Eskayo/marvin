@@ -140,72 +140,52 @@ describe('createProactiveDelivery', () => {
     expect(sentMessages[0].body).toHaveLength(200)
   })
 
-  it('deduplicates within time window (1 minute)', async () => {
-    const threadStore = {
-      append: vi.fn((msg) => ({ id: 'msg-1', ...msg })),
-      findByClientId: vi.fn(() => null)
+  // #162 review: one delivery per collapseId, ever, read from the thread store (no window, survives a restart)
+  function memoryStore() {
+    const messages = []
+    return {
+      messages,
+      append: vi.fn((msg) => { const m = { id: `msg-${messages.length + 1}`, ...msg }; messages.push(m); return m }),
+      findByClientId: vi.fn((id) => messages.find(m => m.clientId === id) || null)
     }
-    const apnsSender = { send: vi.fn(() => Promise.resolve('sent')) }
-    const loadDeviceTokens = vi.fn(() => ['a'.repeat(64)])
+  }
 
-    const delivery = createProactiveDelivery({ threadStore, apnsSender, loadDeviceTokens })
-
-    // First send with collapseId succeeds
-    const result1 = await delivery.deliver({
-      title: 'Test',
-      body: 'Body',
-      collapseId: 'collapse-1'
-    })
-    expect(result1.sent).toBe(1)
-    expect(result1.deduplicated).toBeUndefined()
-    expect(apnsSender.send).toHaveBeenCalledTimes(1)
-
-    // Immediate second send is deduped
-    const result2 = await delivery.deliver({
-      title: 'Test',
-      body: 'Body',
-      collapseId: 'collapse-1'
-    })
-    expect(result2.deduplicated).toBe(true)
-    expect(result2.sent).toBe(0)
-    expect(apnsSender.send).toHaveBeenCalledTimes(1) // Not called again
-  })
-
-  it('allows resend after dedupe window expires', async () => {
+  it('a repeat collapseId is deduplicated, however long after', async () => {
     vi.useFakeTimers()
     try {
-      const threadStore = {
-        append: vi.fn((msg) => ({ id: `msg-${Math.random()}`, ...msg })),
-        findByClientId: vi.fn(() => null)
-      }
+      const threadStore = memoryStore()
       const apnsSender = { send: vi.fn(() => Promise.resolve('sent')) }
-      const loadDeviceTokens = vi.fn(() => ['a'.repeat(64)])
-
-      const delivery = createProactiveDelivery({ threadStore, apnsSender, loadDeviceTokens })
-
-      // First send succeeds
-      const result1 = await delivery.deliver({
-        title: 'Test',
-        body: 'Body',
-        collapseId: 'collapse-1'
-      })
-      expect(result1.sent).toBe(1)
-
-      // Advance time past dedupe window (60s)
-      vi.advanceTimersByTime(61 * 1000)
-
-      // Now resend is allowed
-      const result2 = await delivery.deliver({
-        title: 'Test',
-        body: 'Body',
-        collapseId: 'collapse-1'
-      })
-      expect(result2.deduplicated).toBeUndefined()
-      expect(result2.sent).toBe(1)
-      expect(apnsSender.send).toHaveBeenCalledTimes(2)
+      const delivery = createProactiveDelivery({ threadStore, apnsSender, loadDeviceTokens: () => ['a'.repeat(64)] })
+      const first = await delivery.deliver({ title: 'T', body: 'B', collapseId: 'c-1' })
+      expect(first.sent).toBe(1)
+      vi.advanceTimersByTime(60 * 60 * 1000)
+      const again = await delivery.deliver({ title: 'T', body: 'B', collapseId: 'c-1' })
+      expect(again).toMatchObject({ sent: 0, deduplicated: true, messageId: first.messageId })
+      expect(apnsSender.send).toHaveBeenCalledTimes(1)
+      expect(threadStore.messages).toHaveLength(1)
     } finally {
       vi.useRealTimers()
     }
+  })
+
+  it('a retry after a restart (a new delivery, same store) is deduplicated too', async () => {
+    const threadStore = memoryStore()
+    const apnsSender = { send: vi.fn(() => Promise.resolve('sent')) }
+    const opts = { threadStore, apnsSender, loadDeviceTokens: () => ['a'.repeat(64)] }
+    await createProactiveDelivery(opts).deliver({ title: 'T', body: 'B', collapseId: 'c-1' })
+    const after = await createProactiveDelivery(opts).deliver({ title: 'T', body: 'B', collapseId: 'c-1' })
+    expect(after.deduplicated).toBe(true)
+    expect(apnsSender.send).toHaveBeenCalledTimes(1)
+    expect(threadStore.messages).toHaveLength(1)
+  })
+
+  it('without a collapseId every message is delivered', async () => {
+    const threadStore = memoryStore()
+    const apnsSender = { send: vi.fn(() => Promise.resolve('sent')) }
+    const delivery = createProactiveDelivery({ threadStore, apnsSender, loadDeviceTokens: () => ['a'.repeat(64)] })
+    await delivery.deliver({ title: 'T', body: 'B' })
+    await delivery.deliver({ title: 'T', body: 'B' })
+    expect(apnsSender.send).toHaveBeenCalledTimes(2)
   })
 
   it('returns empty result if no tokens are registered', async () => {

@@ -5,10 +5,6 @@ export function createProactiveDelivery(opts = {}) {
     throw new Error('threadStore, apnsSender, and loadDeviceTokens are required')
   }
 
-  // Dedupe state: { collapseId: { timestamp, messageId } } to allow repeated messages after time window
-  const DEDUPE_WINDOW_MS = 60 * 1000 // 1 minute: allow retries within window, block duplicates after
-  const dedupeCache = {}
-
   // Deliver a message to all registered tokens, with thread append and per-token failure isolation
   async function deliver(message, urgency = 'normal') {
     const { title, body, collapseId } = message
@@ -27,12 +23,12 @@ export function createProactiveDelivery(opts = {}) {
       return { sent: 0, failed: 0, results: [] }
     }
 
-    // Check for duplicate message: if collapseId was sent recently and at least one succeeded, skip this one
-    const now = Date.now()
-    if (collapseId && dedupeCache[collapseId]) {
-      const cached = dedupeCache[collapseId]
-      if (now - cached.timestamp < DEDUPE_WINDOW_MS && cached.messageId) {
-        return { sent: 0, failed: 0, results: [], deduplicated: true }
+    // One delivery per collapseId, ever: the thread store is the record (it survives restarts and has no window),
+    // so a retry minutes later or after a restart is not pushed or appended twice (#162 review).
+    if (collapseId) {
+      const existing = threadStore.findByClientId(collapseId)
+      if (existing) {
+        return { sent: 0, failed: 0, results: [], deduplicated: true, messageId: existing.id }
       }
     }
 
@@ -66,9 +62,6 @@ export function createProactiveDelivery(opts = {}) {
         text: `${finalTitle}: ${finalBody}`,
         clientId: collapseId || null
       })
-      if (collapseId) {
-        dedupeCache[collapseId] = { timestamp: now, messageId: threadMessage.id }
-      }
     }
 
     return { sent, failed, results, messageId: threadMessage?.id }

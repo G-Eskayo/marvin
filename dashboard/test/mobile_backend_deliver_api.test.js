@@ -94,7 +94,7 @@ describe('createDeliverServer', () => {
   })
 
   it('returns 400 when onDeliver sends nothing (sent === 0)', async () => {
-    const onDeliver = vi.fn(() => Promise.resolve({ sent: 0, failed: 2, deduplicated: true }))
+    const onDeliver = vi.fn(() => Promise.resolve({ sent: 0, failed: 2 }))
     server = createDeliverServer(onDeliver)
     const port = await listen(server)
 

@@ -49,7 +49,8 @@ export function createDeliverServer(onDeliver) {
 
         try {
           const result = await onDeliver({ title, body: messageBody, collapseId }, urgency)
-          const ok = result && result.sent > 0
+          // Already delivered (deduplicated) is a success: the phone has it (#162 review)
+          const ok = !!result && (result.sent > 0 || result.deduplicated === true)
           res.writeHead(ok ? 200 : 400, { 'Content-Type': 'application/json' }).end(
             JSON.stringify({ ok, data: result, error: ok ? undefined : `No tokens reached (sent: ${result?.sent || 0})` })
           )

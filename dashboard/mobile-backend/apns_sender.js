@@ -2,7 +2,7 @@ import { createPrivateKey, sign } from 'crypto'
 import { readFileSync } from 'fs'
 
 export function createApnsSender(opts = {}) {
-  const { keyId, teamId, bundleId, host, keyPath, readKey = readFileSync, transport = null } = opts
+  const { keyId, teamId, bundleId, host, keyPath, readKey = readFileSync, transport = null, timeoutMs = 10000 } = opts
 
   if (!keyId || !teamId || !bundleId || !host) {
     throw new Error('keyId, teamId, bundleId, and host are required')
@@ -87,10 +87,25 @@ export function createApnsSender(opts = {}) {
     }
 
     return new Promise((resolve, reject) => {
+      let settled = false
+      const finish = (fn, value) => {
+        if (settled) return
+        settled = true
+        clearTimeout(deadline)
+        fn(value)
+      }
       const sessionErrorHandler = (err) => {
         actualTransport.destroy()
-        reject(err)
+        finish(reject, err)
       }
+      // A stalled APNs (no response, no error) must not hang the fan-out or leak the session (#162 review)
+      const deadline = setTimeout(() => {
+        actualTransport.removeListener('error', sessionErrorHandler)
+        try { req?.close?.() } catch {}
+        if (closeSessionAfter) actualTransport.destroy()
+        finish(reject, new Error(`APNS timeout after ${timeoutMs} ms`))
+      }, timeoutMs)
+      let req
       // Session-level errors (DNS, TLS, ECONNREFUSED, GOAWAY) emit on the session, not the stream
       actualTransport.once('error', sessionErrorHandler)
 
@@ -108,7 +123,7 @@ export function createApnsSender(opts = {}) {
         headers['apns-collapse-id'] = String(collapseId).slice(0, 64)
       }
 
-      const req = actualTransport.request({ ':path': path, ':method': 'POST', ...headers }, (res) => {
+      req = actualTransport.request({ ':path': path, ':method': 'POST', ...headers }, (res) => {
         let data = ''
         res.on('data', (chunk) => { data += chunk })
         res.on('end', () => {
@@ -119,15 +134,15 @@ export function createApnsSender(opts = {}) {
           try {
             const result = JSON.parse(data)
             if (res.statusCode === 200) {
-              resolve('sent')
+              finish(resolve, 'sent')
             } else {
-              reject(new Error(`APNS error (${res.statusCode}): ${result.reason || data}`))
+              finish(reject, new Error(`APNS error (${res.statusCode}): ${result.reason || data}`))
             }
           } catch {
             if (res.statusCode === 200) {
-              resolve('sent')
+              finish(resolve, 'sent')
             } else {
-              reject(new Error(`APNS error (${res.statusCode}): ${data}`))
+              finish(reject, new Error(`APNS error (${res.statusCode}): ${data}`))
             }
           }
         })
@@ -138,7 +153,7 @@ export function createApnsSender(opts = {}) {
         if (closeSessionAfter) {
           actualTransport.close()
         }
-        reject(err)
+        finish(reject, err)
       })
       req.write(JSON.stringify(payload))
       req.end()

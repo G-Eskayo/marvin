@@ -88,7 +88,7 @@ def _no_real_cold_drive(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
-def _no_du_on_the_real_home(monkeypatch):
+def _no_du_on_the_real_home(tmp_path_factory, monkeypatch):
     # The hang behind the merge gate's 20-minute cuts (pipeline review 2026-10-21, F3): a test reached the real
     # disk_ledger.du on ~/Documents, which blocks forever under launchd (iCloud/TCC). du runs only on temp folders in
     # tests; anything else fails at once, naming the path. Tests that inject their own du are unaffected.
@@ -101,6 +101,23 @@ def _no_du_on_the_real_home(monkeypatch):
             raise AssertionError(f"tests must not run du on the real home ({path}): pass du= or patch _default_du_kb")
         return real_du(path)
     monkeypatch.setattr(disk_ledger, "_default_du_kb", du_temp_only)
+    # ticket 1574: the joint walk (du_many) too, and never the machine-wide folders it adds (/Applications, ...):
+    # a test that reaches the daily run without its own stub fails at once instead of walking the real disk.
+    real_many = disk_ledger.du_many
+    system = [str(p) for p in disk_ledger.SYSTEM_PATHS.values()] + [str(disk_ledger.TEMP_ROOT)]
+
+    base = str(tmp_path_factory.getbasetemp().resolve())
+
+    def du_many_temp_only(paths):
+        for p in paths:
+            # A test's own tmp_path lives under /private/var/folders too: exempt this run's base temp, whatever its
+            # name (the merge gate passes --basetemp, so it isn't always pytest's default pytest-of-<user>).
+            under_system = any(str(p) == r or str(p).startswith(r + "/") for r in system) \
+                and not (str(p) == base or str(p).startswith(base + "/"))
+            if under_system or not real_home_guard.outside_real_home(p):
+                raise AssertionError(f"tests must not run du on {p}: pass du= / du_batch= or patch du_many")
+        return real_many(paths)
+    monkeypatch.setattr(disk_ledger, "du_many", du_many_temp_only)
 
 
 def pytest_terminal_summary(terminalreporter):
@@ -321,6 +338,17 @@ def _isolate_node_modules_cache(tmp_path_factory, monkeypatch):
     import node_modules_seed
     monkeypatch.setattr(node_modules_seed, "CACHE_ROOT", tmp_path_factory.mktemp("node-modules-cache"))
     monkeypatch.setattr(node_modules_seed, "_runtime", lambda: "node-test")
+
+
+@pytest.fixture(autouse=True)
+def _isolate_session_report(tmp_path_factory, monkeypatch):
+    # marvin#1675: session_start_report.main() always saves the full report. Three tests called it without moving
+    # FULL_REPORT, so every suite run overwrote the real ~/.agents/var/session-start-report.md the hook points Gil to.
+    # The env var also covers a test that reloads the module (a reload resets FULL_REPORT from it).
+    import session_start_report
+    path = tmp_path_factory.mktemp("session-report") / "session-start-report.md"
+    monkeypatch.setenv("MARVIN_SESSION_REPORT", str(path))
+    monkeypatch.setattr(session_start_report, "FULL_REPORT", path)
 
 
 @pytest.fixture(autouse=True)

@@ -34,16 +34,17 @@ export class FeedError extends Error {
   }
 }
 
-// Same rule as lib/machine_profile.py pull_only(): a registered device is pull-only when it doesn't accept untagged
-// ("general") work; an unregistered machine is pull-only unless it is a Mac. MARVIN_PULL_ONLY=1/0 overrides (tests,
-// screenshots). O(1).
+// Same rule as lib/machine_profile.py pull_only(): check for an explicit `pull_only` bool on the registry entry,
+// fall back to its `os` field, then to the unregistered-platform rule (pull-only unless a Mac).
+// MARVIN_PULL_ONLY=1/0 overrides (tests, screenshots). O(1).
 export function isPullOnlyNode({ deviceId = null, registry = {}, platform = process.platform, env = process.env } = {}) {
   if (env.MARVIN_PULL_ONLY === '1') return true
   if (env.MARVIN_PULL_ONLY === '0') return false
   const me = deviceId ? registry?.[deviceId] : null
   if (!me) return platform !== 'darwin'
-  const accepts = me.accepts ?? ['general']
-  return !Array.isArray(accepts) || !accepts.includes('general')
+  if (typeof me.pull_only === 'boolean') return me.pull_only
+  const osField = me.os ?? 'macos'
+  return osField !== 'macos'
 }
 
 // The device registry (~/.claude/marvin-network.json) as { id: entry }; {} when missing or unreadable.
