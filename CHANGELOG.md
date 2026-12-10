@@ -1,5 +1,7 @@
 # Changelog
 
+- Dashboard code style enforced on the files each PR changes ([#1697](https://github.com/G-Eskayo/marvin/pull/1697))
+
 - Measure: open PRs that conflict with main, counted daily ([#1695](https://github.com/G-Eskayo/marvin/pull/1695))
 
 - Footprint: a ticket's expected files, a PR's actual files, and one overlap check ([#1696](https://github.com/G-Eskayo/marvin/pull/1696))
