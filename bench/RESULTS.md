@@ -1431,3 +1431,55 @@ line and re-run only that brief.
 prompt replaced. Five of the six settings pages put Gil's real email and a garbled form of his name on the account
 row. They were redacted before anything was shown or pinned. The base prompt now says to invent every name and
 contact detail, which applies to later runs; this run was generated without that line.
+
+---
+
+## Infrastructure: Local Model Benchmarking (marvin#1212)
+
+**Status:** Infrastructure implementation complete (PR in progress).
+
+This is not a benchmark *result*, but the instrumentation to measure local model engines
+(Ollama, vLLM, llama-server) across compute environments. No actual sweep has run yet.
+
+**Decisions Made** (all using recommended options A/A/A):
+
+1. **Fixtures**: Built from existing repo data
+   - 100 classify inputs: merged compare_route_classifiers + holdout_fixture + 20 new
+   - 500 embeddings: technical docs + system design + operational knowledge
+   - Judge fixtures: reuse from test_logic_auditor and validate_holdout ground truth
+
+2. **Baseline**: qwen2.5:3b (the only classify-capable model currently on both Macs)
+   - Matches real current state, not aspirational registry intent
+   - Follow-up: update baseline when config/models.json settles (#1211)
+
+3. **Provisioning**: Included in this PR
+   - Ollama (Arm A): baseline on all systems
+   - vLLM (Arm B): M-series Macs only, faster with dynamic batching
+   - llama-server (Arm C): mac-mini-2012, CPU-optimized with AVX
+   - Arm D: reserved for future engines
+
+**Components Implemented**:
+
+- `/v1 Client` (bench/lib/v1_client.py): OpenAI-compatible wrapper for all engines
+- Metrics Wrapper: Warm/cold tracking, memory sampling, TTFT percentiles, concurrent-safe attribution
+- Arm Scheduler: Interleaved runs (A, B, C, D pattern), 3 repeats, 1 and 4 concurrency, memory gating
+- Accuracy Gate: 95% accuracy + 87.5% holdout + no case flips + cosine ≥0.999 (short-circuits before speed metrics)
+- Result Writer: Per-arm tables, raw data preservation, GitHub PR generation
+- Orchestrator: Full benchmark coordination across machines
+- Provisioning Guide: Setup for all three arms
+- Test Suite: 16 test cases (ready for implementation once engines are provisioned)
+
+**Known Limitation**: #1210 (model-call logging) is not done. This benchmark uses fixed
+synthetic prefill sizes (1k–32k) rather than real production prompt distributions. The
+throughput numbers will measure performance on these synthetic sizes. File follow-up once
+#1210 is resolved.
+
+**Next Steps**:
+
+1. Provision the three arms per `docs/guides/provisioning-local-benchmark.md`
+2. Run the full benchmark: `python3 bench/lib/benchmark_orchestrator.py --machines local,mini,box`
+3. Evaluate accuracy gates; collect per-arm verdicts
+4. Update `config/models.json` baseline decision (follow-up #1211)
+5. File deferred tickets for Arm D and long-term nightly runs
+
+**Cost**: One-time setup (documentation + code); actual sweep cost depends on run size and machine availability.
