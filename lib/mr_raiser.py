@@ -18,6 +18,7 @@ subprocess calls) -- same testability seam as sandbox_orchestration's
 committed) is testable without hitting the real GitHub API.
 """
 from __future__ import annotations
+import json
 import re
 import os
 import subprocess
@@ -197,10 +198,54 @@ def review_blocked_findings(execution_result: dict) -> list[str]:
     return [str(f).strip() for f in comparison.get("fix_these") or [] if str(f).strip()]
 
 
-def _format_open_findings(findings: list[str]) -> str:
+_FINDINGS_BLOCK = re.compile(r"<!-- marvin:review-findings(?: rounds=(\S*))? -->(.*?)<!-- /marvin:review-findings -->", re.DOTALL)
+# Drafts raised before the block existed (2026-12-03/04, ~30 of them) carry only the visible list under this sentence.
+_LEGACY_LEAD = "Fix these on this branch, then mark the PR ready:"
+
+
+def _bullets(text: str) -> list[str]:
+    return [line.strip()[2:].strip() for line in text.splitlines() if line.strip().startswith("- ") and line.strip()[2:].strip()]
+
+
+def parse_open_findings(pr_body: str) -> list[str]:
+    """The must-fix findings a review-held draft lists, in order. Reads the marked block, else the list a draft raised
+    before the block existed shows under its lead sentence (the bullets right after it, up to the first other line).
+    Nothing recognisable: [] (the caller parks it to a person rather than guess)."""
+    if not pr_body:
+        return []
+    m = _FINDINGS_BLOCK.search(pr_body)
+    if m:
+        return _bullets(m.group(2))
+    at = pr_body.find(_LEGACY_LEAD)
+    if at < 0:
+        return []
+    found: list[str] = []
+    for line in pr_body[at + len(_LEGACY_LEAD):].splitlines():
+        stripped = line.strip()
+        if stripped.startswith("- ") and stripped[2:].strip():
+            found.append(stripped[2:].strip())
+        elif stripped or found:
+            break
+    return found
+
+
+def review_rounds(pr_body: str) -> int:
+    """How many finishing rounds a review-held draft has had (the block's `rounds=`). A draft from before rounds were
+    counted, or a junk value, is 0."""
+    m = _FINDINGS_BLOCK.search(pr_body or "")
+    try:
+        return max(0, int(m.group(1))) if m and m.group(1) else 0
+    except ValueError:
+        return 0
+
+
+def _format_open_findings(findings: list[str], rounds: int = 0) -> str:
+    """The visible list IS the machine-readable block (markers around it, invisible on GitHub), so each finding shows
+    once. `rounds` counts finishing rounds for the cap (run_ticket.REVIEW_ROUND_CAP)."""
+    listed = "\n".join(f"- {f}" for f in findings)
     return ("⚠ **Not ready to merge: code review left must-fix findings the builder could not clear in its rounds.** "
-            "The tests and metrics passed. Fix these on this branch, then mark the PR ready:\n\n"
-            + "\n".join(f"- {f}" for f in findings))
+            f"The tests and metrics passed. {_LEGACY_LEAD}\n\n"
+            f"<!-- marvin:review-findings rounds={int(rounds)} -->\n{listed}\n<!-- /marvin:review-findings -->")
 
 
 def _format_device() -> str:
@@ -262,8 +307,45 @@ def _default_open_pr(
             raise
     # A re-engaged ticket's earlier PR is still open on this branch and the push above already updated it:
     # refresh its description with the new results instead of opening a duplicate.
-    url = subprocess.run(["gh", "pr", "view", branch, *repo_args, "--json", "url", "-q", ".url"],
-                         check=True, capture_output=True, text=True).stdout.strip()
+    # Try to fetch draft status and URL; if it fails, fall back to old behavior.
+    is_draft = False
+    url = None
+    try:
+        pr_view = subprocess.run(["gh", "pr", "view", branch, *repo_args, "--json", "isDraft,url"],
+                                capture_output=True, text=True, timeout=10, check=False)
+        if pr_view.returncode == 0:
+            try:
+                pr_data = json.loads(pr_view.stdout)
+                is_draft = pr_data.get("isDraft", False)
+                url = pr_data.get("url")
+            except (json.JSONDecodeError, ValueError):
+                pass
+    except subprocess.TimeoutExpired:
+        # Timeout trying to fetch PR data; fall back
+        pass
+
+    if url is None:
+        # Couldn't get URL from the combined fetch; try a simple fetch
+        try:
+            url_check = subprocess.run(["gh", "pr", "view", branch, *repo_args, "--json", "url", "-q", ".url"],
+                                      capture_output=True, text=True, timeout=10, check=True)
+            url = url_check.stdout.strip()
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+            raise RuntimeError(f"Could not fetch URL for PR on branch {branch}")
+
+    # If this is a draft PR from review-findings, mark it ready and remove the label
+    if is_draft:
+        try:
+            subprocess.run(["gh", "pr", "ready", url], capture_output=True, text=True, timeout=10, check=False)
+        except subprocess.TimeoutExpired:
+            # Timeout marking ready, but proceed anyway
+            pass
+        # Remove review-findings label from the PR
+        subprocess.run(["gh", "pr", "edit", url, "--remove-label", REVIEW_FINDINGS_LABEL], capture_output=True, text=True, check=False)
+        # Remove review-findings label from the issue too
+        issue_number = ticket_ref.rsplit("#", 1)[-1]
+        subprocess.run(["gh", "issue", "edit", issue_number, *repo_args, "--remove-label", REVIEW_FINDINGS_LABEL], capture_output=True, text=True, check=False)
+
     subprocess.run(["gh", "pr", "edit", url, "--title", _subject(ticket_ref), "--body", body], check=True, capture_output=True, text=True)
     subprocess.run(["gh", "pr", "comment", url, "--body",
                     "Reworked after being sent back: rebuilt on the current base branch and re-verified. The results above are the new ones."],
@@ -279,7 +361,7 @@ def _default_open_draft_pr(ticket_ref: str, branch: str, comparison: dict, findi
     body = _pr_body(f"Part of {ticket_ref}",
                     "Built by the MR pipeline: tests and metrics passed, code review did not. Draft until the findings "
                     "below are fixed.", ticket_ref, branch, comparison, test_results, dev_evidence,
-                    _format_open_findings(findings))
+                    _format_open_findings(findings, rounds=int((comparison or {}).get("review_rounds") or 0)))
     repo = _repo_of(ticket_ref)
     repo_args = ["--repo", repo] if repo else []
     try:
@@ -332,9 +414,10 @@ def _default_comment_on_ticket(ticket_ref: str, pr_url: str) -> None:
         check=True, capture_output=True,
     )
     # A reworked ticket was tagged needs-reengagement when it was sent back; it has a fresh PR now, so the
-    # board should stop calling it "sent back". Best effort: the label may not be there.
+    # board should stop calling it "sent back". A draft-PR round may have added review-findings; remove it too.
+    # Best effort: the labels may not be there.
     subprocess.run(["gh", "issue", "edit", issue_number, *(["--repo", repo] if repo else []),
-                    "--remove-label", "needs-reengagement"], capture_output=True)
+                    "--remove-label", "needs-reengagement", "--remove-label", REVIEW_FINDINGS_LABEL], capture_output=True)
 
 
 def _post_fit_check(ticket_ref: str, worktree_path, pr_url: str) -> None:
