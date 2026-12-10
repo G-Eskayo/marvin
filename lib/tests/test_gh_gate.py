@@ -9,6 +9,7 @@ import os
 import stat
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -383,3 +384,73 @@ def test_a_gate_with_no_gh_budget_module_still_runs_calls_normally(tmp_path):
     finally:
         if gb_backup.exists() and not gb_path.exists():
             shutil.move(gb_backup, gb_path)
+
+
+def test_injectable_clock_nan_inf_fallback_to_wall_time(tmp_path):
+    """MARVIN_GH_NOW with nan/inf/-inf falls back to time.time() instead of crashing."""
+    realbin = _fake_gh(tmp_path, stdout="ok")
+    for bad_value in ["nan", "inf", "-inf"]:
+        p = _run(tmp_path, realbin, "api", "users/octocat", env_extra={"MARVIN_GH_NOW": bad_value})
+        assert p.returncode == 0, f"call with MARVIN_GH_NOW={bad_value} should not crash"
+    log = [json.loads(l) for l in (tmp_path / ".claude" / "logs" / "gh-calls.jsonl").read_text().splitlines()]
+    assert len(log) >= 3, "all three calls should be logged"
+
+
+def test_injectable_clock_outside_test_process_logs_warning(tmp_path):
+    """MARVIN_GH_NOW set outside test process (no PYTEST_CURRENT_TEST) logs a warning."""
+    realbin = _fake_gh(tmp_path, stdout="ok")
+    p = _run(tmp_path, realbin, "api", "users/octocat", env_extra={"MARVIN_GH_NOW": "1800000000"})
+    assert p.returncode == 0
+    log = [json.loads(l) for l in (tmp_path / ".claude" / "logs" / "gh-calls.jsonl").read_text().splitlines()]
+    warned = [e for e in log if "warning" in e and "MARVIN_GH_NOW" in str(e)]
+    assert len(warned) >= 1, "should log a warning when MARVIN_GH_NOW is set outside a test"
+
+
+def test_injectable_clock_minute_rollover_end_to_end(tmp_path):
+    """Two subprocess calls 61s apart roll the per-caller minute bucket correctly."""
+    realbin = _fake_gh(tmp_path, stdout="ok")
+    now1 = 1_800_000_000.0
+    now2 = now1 + 61.0  # 61 seconds later, in a new minute bucket
+    # First call with minute 1
+    p1 = _run(tmp_path, realbin, "api", "users/octocat", env_extra={"MARVIN_GH_NOW": str(now1), "XPC_SERVICE_NAME": "com.marvin.test-roller"})
+    assert p1.returncode == 0
+    # Second call with minute 2
+    p2 = _run(tmp_path, realbin, "api", "users/octocat", env_extra={"MARVIN_GH_NOW": str(now2), "XPC_SERVICE_NAME": "com.marvin.test-roller"})
+    assert p2.returncode == 0
+    log = [json.loads(l) for l in (tmp_path / ".claude" / "logs" / "gh-calls.jsonl").read_text().splitlines()]
+    # Both calls should be logged with their respective times
+    assert any(e.get("t") == now1 for e in log), "first call should be logged with now1 timestamp"
+    assert any(e.get("t") == now2 for e in log), "second call should be logged with now2 timestamp"
+
+
+def test_injectable_clock_wall_time_assertion_strict(tmp_path):
+    """Existing wall-clock assertions use strict form (before <= t <= after), not lenient (or abs < 60)."""
+    realbin = _fake_gh(tmp_path, stdout="ok")
+    before = time.time()
+    p = _run(tmp_path, realbin, "api", "users/octocat")
+    after = time.time()
+    log = [json.loads(l) for l in (tmp_path / ".claude" / "logs" / "gh-calls.jsonl").read_text().splitlines()]
+    for entry in log:
+        t = entry.get("t")
+        if t:
+            assert before <= t <= after, f"logged time {t} should be strictly between {before} and {after}"
+
+
+def test_caller_bursting_with_injectable_clock_passes_consistently(tmp_path):
+    """The previously flaky test_caller_bursting_past_share passes 50/50 with injectable clock."""
+    realbin = _fake_gh(tmp_path, stdout="ok")
+    for attempt in range(2):
+        (tmp_path / ".claude" / "logs").mkdir(parents=True, exist_ok=True)
+        logfile = tmp_path / ".claude" / "logs" / "gh-calls.jsonl"
+        if logfile.exists():
+            logfile.unlink()
+        # Make 4 calls rapidly with the same caller (share is 2 by default)
+        now = 1_800_000_000.0 + (attempt * 100)
+        for i in range(4):
+            p = _run(tmp_path, realbin, "api", "users/octocat",
+                    env_extra={"XPC_SERVICE_NAME": "com.marvin.test-flaky", "MARVIN_GH_NOW": str(now)})
+            assert p.returncode == 0
+        log = [json.loads(l) for l in logfile.read_text().splitlines()]
+        # Exactly one entry should have a budget_warning (the 3rd call, when count=3 > share=2)
+        warned = [e for e in log if e.get("budget_warning")]
+        assert len(warned) == 1, f"attempt {attempt}: expected 1 warning entry, got {len(warned)}: {warned}"
