@@ -167,6 +167,25 @@ def _with_setup_token(env: dict) -> dict:
     return {**env, TOKEN_ENV: tok}
 
 
+# Tools that write. In dontAsk mode a tool offered by --tools but not allowed by --allowedTools is refused on every
+# use, so the run can only fail; the conflict resolver did exactly that for weeks (#1670).
+WRITE_TOOLS = frozenset({"Edit", "Write", "MultiEdit", "NotebookEdit", "Bash"})
+
+
+def _tool_names(spec: str | None) -> set[str]:
+    """{"Edit", "Bash"} from "Read, Edit(/x/**),Bash(git status:*)": names only, rule bodies dropped."""
+    return {t.strip().split("(")[0].strip() for t in (spec or "").split(",") if t.strip()}
+
+
+def _check_leash(tools: str | None, allowed_tools: str | None, permission_mode: str | None) -> None:
+    if permission_mode != "dontAsk":
+        return
+    blocked = (_tool_names(tools) & WRITE_TOOLS) - _tool_names(allowed_tools)
+    if blocked:
+        raise ValueError(f"dontAsk run offered {', '.join(sorted(blocked))} without allowing it (allowed_tools): "
+                         "every use would be refused, so the run could only fail")
+
+
 def launch(kind: str, prompt: str, *, cwd: Path | None = None, model: str | None = None,
            allowed_tools: str | None = None, disallowed_tools: str | None = None, tools: str | None = None,
            permission_mode: str | None = "dontAsk", timeout: float | None = None, env: dict | None = None,
@@ -176,6 +195,7 @@ def launch(kind: str, prompt: str, *, cwd: Path | None = None, model: str | None
 
     Flags left as None aren't passed, so the caller's leash is exactly what it asks for. A Judge with no
     folder given runs in a fresh empty one, so it can't see the workspace of what it judges."""
+    _check_leash(tools, allowed_tools, permission_mode)
     context = assemble_context(kind)
     if preflight is not None:
         preflight()

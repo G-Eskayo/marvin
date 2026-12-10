@@ -118,6 +118,7 @@ export function prepareIssueBody(body, { stripDecisions = true } = {}) {
 export function safeUrl(url) {
   const u = String(url || '').trim()
   if (!u) return null
+  if (/[\u0000-\u001f]/.test(u)) return null
   if (/^(https?:|mailto:|dash:\/\/(ticket|doc)\/)/i.test(u)) return u
   if (/^data:image\/(png|jpe?g|gif|webp);/i.test(u)) return u
   if (u.startsWith('#')) return u

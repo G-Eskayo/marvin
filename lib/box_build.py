@@ -447,16 +447,17 @@ def run(ref: str, run_id: str, *, settings: dict | None = None, ssh=ssh_holding_
                 ready = bool(credit_ready() if credit_ready else dispatch_concurrency.credit_ready_local())
             except Exception:  # noqa: BLE001
                 ready = False
-            if ready:
+            retry_key = _read_secret(API_KEY) if ready else ""
+            # The key is checked BEFORE dispatching, as the first dispatch does: _dispatch_and_classify bills the run
+            # as api first, so a missing key would write a billing line for a run that never happened (#1524 review).
+            if ready and retry_key:
+                secrets.append(retry_key)
                 retry_outcome, retry_findings, retry_kind, retry_result = _dispatch_and_classify(LOGINS[1], API_KEY, "api", "plan-limit", retry=True)
                 # If retry fails due to unreadable API key, keep the original outcome instead
                 if retry_outcome.get("env_missing") and "Claude login" in retry_outcome.get("reason", ""):
                     pass  # Keep original_outcome
                 else:
                     outcome, findings, kind, result = retry_outcome, retry_findings, retry_kind, retry_result
-                retry_key = _read_secret(API_KEY)
-                if retry_key:
-                    secrets.append(retry_key)
     except _Stopped as exc:
         outcome, findings, kind = _infra(f"the Mac-side runner was stopped mid-build ({exc}); the box destroyed the VM "
                                          "when its link closed")[0], [], "infra"

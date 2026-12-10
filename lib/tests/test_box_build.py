@@ -214,8 +214,50 @@ def test_plan_mode_usage_limit_keeps_original_outcome_when_api_key_unreadable(is
            label_pr=lambda url, result: None,
            credit_ready=lambda: True,
            plan_limited=lambda: False)
-    # Only one SSH call because choose_login prevents attempt with unreadable key
+    # No retry: the key is checked before dispatching, so no api run happens and nothing bills it as one
     assert call_count[0] == 1
+    billed = [json.loads(l) for l in bb.BILLING_LOG.read_text().splitlines()] if bb.BILLING_LOG.exists() else []
+    assert [b for b in billed if b.get("mode") == "api"] == []
+    assert settled and settled[0][1].get("model_unavailable") is True
+
+
+def _usage_limit_then(second):
+    calls = []
+    def ssh(cmd, input=None, **kw):
+        calls.append(cmd)
+        if len(calls) == 1:
+            return SimpleNamespace(returncode=0, stdout=box_says(
+                outcome={"raised": False, "model_unavailable": True, "reason": "You've hit your session limit"}), stderr="")
+        return SimpleNamespace(returncode=0, stdout=box_says(outcome=second), stderr="")
+    return ssh, calls
+
+
+def _run_limited(ssh, credit_ready, settled):
+    with_credit = {**ON, "credit_slots": {"mac-mini-2012": 1}}
+    bb.run("G-Eskayo/marvin#7", "abc123def456", settings=with_credit, ssh=ssh, sha=SHA,
+           settle=lambda n, outcome, findings, **k: settled.append(outcome) or outcome,
+           record_failure=lambda n, reason, **k: None, label_pr=lambda url, result: None,
+           credit_ready=credit_ready, plan_limited=lambda: False)
+
+
+def test_a_credit_check_that_crashes_means_no_api_retry(isolated, monkeypatch):
+    monkeypatch.setattr(dc, "mark_plan_limited", lambda **k: None)
+    ssh, calls = _usage_limit_then({"raised": False})
+    settled = []
+    def boom():
+        raise RuntimeError("credit file unreadable")
+    _run_limited(ssh, boom, settled)
+    assert len(calls) == 1 and settled[0].get("model_unavailable") is True
+
+
+def test_a_usage_limit_with_credit_and_a_key_retries_once_on_the_api(isolated, monkeypatch):
+    monkeypatch.setattr(dc, "mark_plan_limited", lambda **k: None)
+    ssh, calls = _usage_limit_then({"raised": False})
+    settled = []
+    _run_limited(ssh, lambda: True, settled)
+    assert len(calls) == 2 and not settled[0].get("model_unavailable")
+    billed = [json.loads(l) for l in bb.BILLING_LOG.read_text().splitlines()]
+    assert [b["mode"] for b in billed if b.get("why") == "plan-limit"] == ["api"]
 
 
 # ── the Mac side: secrets, outcomes, settling ───────────────────────────────────────────────────────────────────
