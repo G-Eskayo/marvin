@@ -2,7 +2,7 @@ import { describe, it, expect, vi } from 'vitest'
 import { ciState, assertChecksGreen } from '../webhook-server/ci_status.js'
 import { MergeFailure } from '../webhook-server/failure.js'
 
-const run = (name, status, conclusion) => ({ __typename: 'CheckRun', name, status, conclusion })
+const run = (name, status, conclusion, completedAt) => ({ __typename: 'CheckRun', name, status, conclusion, completedAt })
 const ctx = (name, state) => ({ __typename: 'StatusContext', context: name, state })
 
 describe('ciState: what GitHub says about a PR\'s checks', () => {
@@ -145,5 +145,30 @@ describe('requiredCheckNames (marvin#1094): every name branch protection require
     expect(requiredCheckNames(d)).toEqual(['Rules', 'Secret scan'])
     expect(gateCheckNames(d)).toEqual(['Rules'])
     expect(requiredCheckNames(join(d, 'missing'))).toEqual([])
+  })
+})
+
+// Tests for the "finished" predicate: a check is finished if status=COMPLETED OR (conclusion AND completedAt)
+describe('ciState: finished predicate edge cases (marvin#1200)', () => {
+  it('test 1: status=COMPLETED with conclusion and completedAt -> finished, not pending', () => {
+    expect(ciState([run('build', 'COMPLETED', 'SUCCESS', '2026-12-02T12:00:00Z')]).state).toBe('passing')
+  })
+  it('test 2: status=COMPLETED with conclusion but missing completedAt -> still finished by status', () => {
+    expect(ciState([run('build', 'COMPLETED', 'SUCCESS')]).pending).not.toContain('build')
+  })
+  it('test 3: status not COMPLETED but has both conclusion and completedAt -> finished, not pending', () => {
+    expect(ciState([run('build', 'IN_PROGRESS', 'SUCCESS', '2026-12-02T12:00:00Z')]).pending).not.toContain('build')
+  })
+  it('test 4: status not COMPLETED, has conclusion but no completedAt -> pending', () => {
+    expect(ciState([run('build', 'IN_PROGRESS', 'SUCCESS')]).state).toBe('pending')
+  })
+  it('test 5: status not COMPLETED, no conclusion but has completedAt -> pending', () => {
+    expect(ciState([run('build', 'IN_PROGRESS', null, '2026-12-02T12:00:00Z')]).state).toBe('pending')
+  })
+  it('test 6: status=IN_PROGRESS with conclusion but completedAt is empty string (falsy) -> pending, not finished', () => {
+    expect(ciState([run('build', 'IN_PROGRESS', 'SUCCESS', '')]).state).toBe('pending')
+  })
+  it('test 7: status=IN_PROGRESS with unrecognized conclusion but has completedAt -> finished, not pending', () => {
+    expect(ciState([run('build', 'IN_PROGRESS', 'UNKNOWN_VERDICT', '2026-12-02T12:00:00Z')]).pending).not.toContain('build')
   })
 })

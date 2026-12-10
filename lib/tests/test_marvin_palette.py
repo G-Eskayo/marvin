@@ -1,3 +1,4 @@
+from pathlib import Path
 """Tests for marvin_palette.py command palette actions."""
 import json
 import pytest
@@ -23,25 +24,6 @@ def test_chat_for_pane_returns_none_when_no_match():
     assert result is None
 
 
-def test_open_action_returns_ok_true_with_ticket():
-    """open_action returns ok:true when ticket is already open in current pane."""
-    import marvin_palette as mp
-    seen = {}
-    # Pane 1 already has ticket 456, so opening should not call open_session again
-    chats = [{"pane": 1, "mac": "mac-mini-1", "ticket": 456}]
-    def fake_list_chats():
-        return chats
-    def fake_mac():
-        return "mac-mini-1"
-    def fake_open_session(ticket):
-        seen["session_opened"] = True
-        return {"ok": True, "dir": "/path"}
-    result = mp.open_action(1, list_chats=fake_list_chats, mac=fake_mac, open_session=fake_open_session)
-    assert result["ok"] is True
-    assert seen.get("session_opened") is None, "should not open a session when ticket is already in this pane"
-    assert "already open in this pane" in result.get("message", "").lower()
-
-
 def test_open_action_returns_error_when_no_chat_in_pane():
     """open_action returns ok:false when pane has no chat entry."""
     import marvin_palette as mp
@@ -58,28 +40,6 @@ def test_open_action_returns_error_when_no_chat_in_pane():
     result = mp.open_action(1, list_chats=fake_list_chats, mac=fake_mac, open_session=fake_open_session)
     assert result["ok"] is False
     assert "no ticket" in result.get("message", "").lower()
-
-
-def test_open_action_does_not_reopen_in_same_pane():
-    """open_action does not try to open a new session when ticket is already in this pane."""
-    import marvin_palette as mp
-    # Pane 1 and pane 2 both have the same ticket 123 - one is a session window, one is the tab we're calling from
-    chats = [
-        {"pane": 1, "mac": "mac-mini-1", "id": "chat-1", "ticket": 123},
-        {"pane": 2, "mac": "mac-mini-1", "id": "chat-2", "ticket": 123},
-    ]
-    seen = {}
-    def fake_list_chats():
-        return chats
-    def fake_mac():
-        return "mac-mini-1"
-    def fake_open_session(ticket):
-        seen["session_opened"] = True
-        return {"ok": True, "dir": "/path"}
-    result = mp.open_action(1, list_chats=fake_list_chats, mac=fake_mac, open_session=fake_open_session)
-    assert result["ok"] is True
-    assert seen.get("session_opened") is None, "should not open a new session when ticket is already in this pane"
-    assert "already open in this pane" in result.get("message", "").lower()
 
 
 def test_show_action_returns_error_when_no_chat():
@@ -210,27 +170,6 @@ def test_main_open_action():
     assert seen["pane"] == 1
 
 
-def test_main_dispatch_action_reads_json_from_stdin(monkeypatch, capsys):
-    """main() reads command from stdin for dispatch action."""
-    import marvin_palette as mp
-    import sys
-    from io import StringIO
-    seen = {}
-    def fake_dispatch_action(pane, cmd, **kw):
-        seen["pane"] = pane
-        seen["cmd"] = cmd
-        return {"ok": True, "message": "dispatched"}
-    stdin_data = json.dumps({"command": "echo test"})
-    monkeypatch.setattr(sys, "stdin", StringIO(stdin_data))
-    result = mp.main(["dispatch", "--pane", "1"], dispatch_action=fake_dispatch_action)
-    assert result == 0, "should exit 0 on successful dispatch"
-    assert seen["pane"] == 1
-    assert seen["cmd"] == "echo test"
-    captured = capsys.readouterr()
-    output = json.loads(captured.out)
-    assert output.get("ok") is True
-
-
 def test_main_returns_1_on_invalid_action():
     """main() returns 1 for invalid action."""
     import marvin_palette as mp
@@ -245,22 +184,116 @@ def test_main_returns_1_on_missing_pane():
     assert result in [1, 2], "should return error code when --pane is missing"
 
 
-def test_open_action_never_opens_duplicate_session():
-    """open_action never attempts to open a session when ticket is in this pane (regression test for marvin#1076)."""
+
+
+# ── open routes to marvin_session.open_session (review finding, design tests 1, 2, 8) ──
+
+def _chats(**extra):
+    return lambda: [{"pane": 1, "mac": "m", "ticket": 456, "repo": "G-Eskayo/marvin", **extra}]
+
+
+def test_open_action_routes_to_open_session_with_the_chats_ticket_and_repo():
     import marvin_palette as mp
-    seen = {}
-    # Ticket 789 is in pane 5
-    chats = [{"pane": 5, "mac": "mac-mini-1", "ticket": 789}]
-    def fake_list_chats():
-        return chats
-    def fake_mac():
-        return "mac-mini-1"
-    def fake_open_session(ticket):
-        seen["open_session_called"] = ticket
-        return {"ok": True, "dir": "/path"}
-    # Call from pane 5 where the ticket is already open
-    result = mp.open_action(5, list_chats=fake_list_chats, mac=fake_mac, open_session=fake_open_session)
-    assert result["ok"] is True
-    assert "already open in this pane" in result.get("message", "").lower()
-    # Most importantly: open_session should NEVER be called
-    assert "open_session_called" not in seen, "open_session was incorrectly called when ticket already in this pane"
+    seen = []
+    def fake_open(ticket, repo="G-Eskayo/marvin", **kw):
+        seen.append((ticket, repo)); return Path("/wt/ticket-456")
+    r = mp.open_action(1, list_chats=_chats(repo="G-Eskayo/other"), mac=lambda: "m", open_session=fake_open)
+    assert seen == [(456, "G-Eskayo/other")]
+    assert r["ok"] is True and "456" in r["message"]
+
+
+def test_open_action_session_error_surfaces_as_message():
+    import marvin_palette as mp, marvin_session
+    def boom(ticket, repo="x", **kw):
+        raise marvin_session.SessionError("WezTerm isn't installed on this Mac")
+    r = mp.open_action(1, list_chats=_chats(), mac=lambda: "m", open_session=boom)
+    assert r == {"ok": False, "message": "WezTerm isn't installed on this Mac"}
+
+
+def test_open_action_bare_oserror_is_caught():
+    import marvin_palette as mp
+    def boom(ticket, repo="x", **kw):
+        raise FileNotFoundError("gh")
+    r = mp.open_action(1, list_chats=_chats(), mac=lambda: "m", open_session=boom)
+    assert r["ok"] is False and "gh" in r["message"]
+
+
+def test_open_action_ticket_set_but_repo_none_is_no_ticket():
+    import marvin_palette as mp
+    called = []
+    r = mp.open_action(1, list_chats=_chats(repo=None), mac=lambda: "m", open_session=lambda *a, **k: called.append(a))
+    assert r["ok"] is False and "no ticket" in r["message"].lower() and not called
+
+
+# ── dispatch takes the command as an argument: no temp file left behind (review finding) ──
+
+def test_main_dispatch_takes_the_command_as_an_argument(capsys):
+    import marvin_palette as mp
+    seen = []
+    def fake_dispatch(pane, command):
+        seen.append((pane, command)); return {"ok": True, "message": "sent"}
+    assert mp.main(["dispatch", "--pane", "3", "--command", "run the tests"], dispatch_action=fake_dispatch) == 0
+    assert seen == [(3, "run the tests")]
+
+
+def test_main_dispatch_without_a_command_refuses_cleanly(capsys):
+    import marvin_palette as mp
+    assert mp.main(["dispatch", "--pane", "3"], dispatch_action=lambda *a: {"ok": True}) == 1
+    out = json.loads(capsys.readouterr().out)
+    assert out["ok"] is False and "command" in out["message"]
+
+
+def test_a_failed_action_prints_its_reason_on_stdout(capsys):
+    import marvin_palette as mp
+    assert mp.main(["open", "--pane", "1"], open_action=lambda p: {"ok": False, "message": "no ticket for this tab"}) == 1
+    assert json.loads(capsys.readouterr().out)["message"] == "no ticket for this tab"
+
+
+# ── the Lua glue, run in real WezTerm Lua (skipped where WezTerm isn't installed) ──
+
+def _wezterm():
+    import shutil
+    for c in (Path.home() / ".local/bin/wezterm", Path("/Applications/WezTerm.app/Contents/MacOS/wezterm")):
+        if c.exists():
+            return str(c)
+    found = shutil.which("wezterm")
+    if not found:
+        pytest.skip("WezTerm isn't installed on this machine")
+    return found
+
+
+def _lua(tmp_path, code):
+    import subprocess
+    repo = Path(__file__).resolve().parents[2]
+    cfg = tmp_path / "wezterm.lua"
+    cfg.write_text(f"local wezterm = require 'wezterm'\nlocal config = wezterm.config_builder()\n"
+                   f"package.path = package.path .. ';{repo}/config/wezterm/?.lua'\n{code}\nreturn config\n")
+    r = subprocess.run([_wezterm(), "--config-file", str(cfg), "ls-fonts", "--text", "I"], capture_output=True, text=True, timeout=60)
+    return r.stdout + r.stderr
+
+
+def test_lua_reads_the_reason_from_stdout_even_when_the_action_failed(tmp_path):
+    out = _lua(tmp_path, """
+local p = require('command_palette_marvin')
+assert(p.message(false, '{"ok": false, "message": "Mac Mini is not available"}', '') == 'Mac Mini is not available')
+assert(p.message(true, '{"ok": true, "message": "showing ticket #5"}', '') == 'showing ticket #5')
+assert(p.message(false, '', 'Traceback boom') == 'Error: Traceback boom')
+assert(p.message(false, '', '') == 'Error: no output')
+wezterm.log_info('LUA_MESSAGE OK')
+""")
+    assert "LUA_MESSAGE OK" in out
+
+
+def test_lua_runs_actions_with_a_plain_argv_and_no_temp_file(tmp_path):
+    out = _lua(tmp_path, """
+local p = require('command_palette_marvin')
+local calls = {}
+local fake = function(argv) table.insert(calls, argv) return false, '{"ok": false, "message": "nope"}', '' end
+assert(p.run({ 'dispatch', '--pane', '7', '--command', 'hi there' }, fake) == 'nope')
+local argv = calls[1]
+assert(type(argv) == 'table' and argv[1]:match('python$'), 'plain argv, python first')
+assert(argv[#argv] == 'hi there' and argv[#argv - 1] == '--command', 'command passed as an argument')
+for _, a in ipairs(argv) do assert(not tostring(a):match('/tmp/'), 'no temp file') end
+wezterm.log_info('LUA_ARGV OK')
+""")
+    assert "LUA_ARGV OK" in out

@@ -1,107 +1,70 @@
--- MARVIN command palette actions (marvin#1076): open ticket session, show on dashboard, dispatch to Mini
--- Loaded via marvin.lua, guarded with pcall so a broken Lua file doesn't break WezTerm globally
+-- MARVIN command palette actions (marvin#1076): open ticket session, show on dashboard, hand off, dispatch to the Mini.
+-- Loaded via marvin.lua, guarded with pcall so a broken Lua file doesn't break WezTerm globally.
+-- wezterm.run_child_process is synchronous: it takes a plain argv and returns (success, stdout, stderr). The Python
+-- side prints one JSON line on stdout whether it succeeds or not, so the reason is read from stdout every time.
 
 local wezterm = require 'wezterm'
-local PYTHON = os.getenv('HOME') .. '/.agents/venv/bin/python'
-local MARVIN_PALETTE = os.getenv('HOME') .. '/.agents/lib/marvin_palette.py'
+local HOME = os.getenv('HOME') or ''
+local PYTHON = HOME .. '/.agents/venv/bin/python'
+local MARVIN_PALETTE = HOME .. '/.agents/lib/marvin_palette.py'
 
-local function run_action_async(action, pane_id, window)
-    -- Run action asynchronously to avoid freezing the GUI thread
-    wezterm.run_child_process {
-        args = { PYTHON, MARVIN_PALETTE, action, '--pane', tostring(pane_id) },
-        stdout_capture = 'Temporary',
-    }:and_then(function(success, stdout, stderr)
-        local output = success and stdout or stderr
-        local ok, result = pcall(wezterm.json_parse, output)
-        if ok and type(result) == 'table' then
-            local msg = result.message or (result.ok and 'done' or 'failed')
-            if window then
-                window:toast_notification('MARVIN', msg, nil, 4000)
-            end
-        else
-            if window then
-                window:toast_notification('MARVIN', 'Error: ' .. tostring(output), nil, 4000)
-            end
-        end
-    end)
+local M = {}
+
+-- The toast text for one finished run: the JSON message from stdout, else whatever explains the failure.
+function M.message(success, stdout, stderr)
+  local ok, result = pcall(wezterm.json_parse, stdout or '')
+  if ok and type(result) == 'table' then
+    return result.message or (result.ok and 'done' or 'failed')
+  end
+  local why = (stderr and stderr ~= '' and stderr) or (stdout and stdout ~= '' and stdout) or 'no output'
+  return 'Error: ' .. tostring(why):sub(1, 200)
 end
 
-local function run_dispatch_action_async(pane_id, window, pane)
-    -- Prompt for command text
-    pane:send_text('', false) -- ensure pane is ready
-    wezterm.time.call_after(0, function()
-        window:perform_action(
-            wezterm.action.PromptInputLine {
-                description = 'Command to dispatch to Mac Mini:',
-                action = wezterm.action_callback(function(inner_window, inner_pane, line)
-                    if not line or line == '' then
-                        return
-                    end
-                    -- Dispatch the command asynchronously
-                    local tmp = os.tmpname()
-                    local f = io.open(tmp, 'w')
-                    f:write(wezterm.json_encode({ command = line }))
-                    f:close()
-
-                    wezterm.run_child_process {
-                        args = { 'bash', '-c', string.format('%s %s dispatch --pane %d < %s', PYTHON, MARVIN_PALETTE, pane_id, tmp) },
-                        stdout_capture = 'Temporary',
-                    }:and_then(function(success, stdout, stderr)
-                        os.remove(tmp)
-                        local output = success and stdout or stderr
-                        local ok, result = pcall(wezterm.json_parse, output)
-                        if ok and type(result) == 'table' then
-                            local msg = result.message or (result.ok and 'dispatched' or 'failed')
-                            if inner_window then
-                                inner_window:toast_notification('MARVIN', msg, nil, 4000)
-                            end
-                        else
-                            if inner_window then
-                                inner_window:toast_notification('MARVIN', 'Error: ' .. tostring(output), nil, 4000)
-                            end
-                        end
-                    end)
-                end),
-            },
-            inner_pane
-        )
-    end)
+-- Runs marvin_palette.py with these arguments and returns the toast text. `spawn` is run_child_process (a seam for tests).
+function M.run(args, spawn)
+  spawn = spawn or wezterm.run_child_process
+  local argv = { PYTHON, MARVIN_PALETTE }
+  for _, a in ipairs(args) do table.insert(argv, a) end
+  local ok, success, stdout, stderr = pcall(spawn, argv)
+  if not ok then return 'Error: ' .. tostring(success) end
+  return M.message(success, stdout, stderr)
 end
+
+local function toast(window, msg)
+  if window then window:toast_notification('MARVIN', msg, nil, 4000) end
+end
+
+local function action(name)
+  return wezterm.action_callback(function(window, pane)
+    toast(window, M.run({ name, '--pane', tostring(pane:pane_id()) }))
+  end)
+end
+
+local function dispatch_action()
+  return wezterm.action_callback(function(window, pane)
+    local pane_id = tostring(pane:pane_id())
+    window:perform_action(wezterm.action.PromptInputLine {
+      description = 'Command to send to the Mac Mini:',
+      action = wezterm.action_callback(function(inner_window, _, line)
+        if not line or line == '' then return end
+        toast(inner_window, M.run({ 'dispatch', '--pane', pane_id, '--command', line }))
+      end),
+    }, pane)
+  end)
+end
+
+-- Built once, not per palette open, so handlers don't pile up.
+local ENTRIES = {
+  { brief = "MARVIN: Open this ticket's session", icon = 'md_folder_open', action = action('open') },
+  { brief = 'MARVIN: Show this ticket in the dashboard', icon = 'md_eye', action = action('show') },
+  { brief = 'MARVIN: Hand off this chat', icon = 'md_transfer_up', action = action('handoff') },
+  { brief = 'MARVIN: Send a command to the Mac Mini', icon = 'md_send', action = dispatch_action() },
+}
+
+function M.entries() return ENTRIES end
 
 wezterm.on('augment-command-palette', function(window, pane)
-    if not window then
-        return {}
-    end
-    local pane_id = pane:pane_id()
-
-    return {
-        {
-            brief = 'MARVIN: Open this ticket\'s session',
-            icon = 'md_folder_open',
-            action = wezterm.action_callback(function(cb_window, cb_pane)
-                run_action_async('open', pane_id, cb_window)
-            end),
-        },
-        {
-            brief = 'MARVIN: Show this ticket in the dashboard',
-            icon = 'md_eye',
-            action = wezterm.action_callback(function(cb_window, cb_pane)
-                run_action_async('show', pane_id, cb_window)
-            end),
-        },
-        {
-            brief = 'MARVIN: Hand off this chat',
-            icon = 'md_transfer_up',
-            action = wezterm.action_callback(function(cb_window, cb_pane)
-                run_action_async('handoff', pane_id, cb_window)
-            end),
-        },
-        {
-            brief = 'MARVIN: Send a command to the Mac Mini',
-            icon = 'md_send',
-            action = wezterm.action_callback(function(cb_window, cb_pane)
-                run_dispatch_action_async(pane_id, cb_window, cb_pane)
-            end),
-        },
-    }
+  return ENTRIES
 end)
+
+return M

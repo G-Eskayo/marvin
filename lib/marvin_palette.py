@@ -3,7 +3,7 @@
 
 Calls from WezTerm's Lua:
     wezterm.run_child_process(python marvin_palette.py <action> --pane <pane_id>)
-        or for dispatch: pipes {"command": "..."} to stdin
+        dispatch: ... dispatch --pane <pane_id> --command <text>
 
 Each action returns JSON: {"ok": bool, "message": str}
 
@@ -11,7 +11,7 @@ Actions:
 - open <pane>: open/focus this ticket's Interactive session
 - show <pane>: show this ticket in the dashboard
 - handoff <pane>: send /handoff to this chat
-- dispatch <pane>: read {"command": "..."} from stdin, dispatch to Mini async
+- dispatch <pane> --command <text>: dispatch the text to the Mini, async
 """
 from __future__ import annotations
 
@@ -49,12 +49,17 @@ def open_action(pane: int, *, list_chats: Callable = session_work.list_chats,
     if not chat:
         return {"ok": False, "message": "no ticket for this tab"}
 
-    ticket = chat.get("ticket")
-    if not ticket:
-        return {"ok": False, "message": "this chat has no ticket"}
-
-    # Ticket is already open in this pane (we found it via chat_for_pane)
-    return {"ok": True, "message": f"ticket #{ticket} is already open in this pane"}
+    ticket, repo = chat.get("ticket"), chat.get("repo")
+    if not ticket or not repo:   # a plain tab, or a worktree with no GitHub remote: nothing to open (design test 8)
+        return {"ok": False, "message": "no ticket for this tab"}
+    # open_session focuses the ticket's chat if one is already open (marvin#1654) and opens it otherwise
+    try:
+        where = open_session(int(ticket), repo=repo)
+    except marvin_session.SessionError as exc:
+        return {"ok": False, "message": str(exc)}
+    except OSError as exc:       # e.g. gh missing: _ticket_title doesn't catch it (design test 2)
+        return {"ok": False, "message": f"couldn't open ticket #{ticket}: {exc}"}
+    return {"ok": True, "message": f"ticket #{ticket}'s session: {where}"}
 
 
 def show_action(pane: int, *, list_chats: Callable = session_work.list_chats,
@@ -134,7 +139,7 @@ def handoff_action(pane: int, *, wezterm: wezterm_cli.Wezterm | None = None,
 
 def main(argv: list[str] | None = None, open_action: Callable | None = None, show_action: Callable | None = None,
          handoff_action: Callable | None = None, dispatch_action: Callable | None = None) -> int:
-    """CLI entry point: open|show|handoff --pane N; dispatch --pane N reads {"command": "..."} from stdin."""
+    """CLI entry point: open|show|handoff --pane N; dispatch --pane N --command TEXT. Always one JSON line on stdout."""
     if open_action is None:
         open_action = globals()["open_action"]
     if show_action is None:
@@ -154,6 +159,7 @@ def main(argv: list[str] | None = None, open_action: Callable | None = None, sho
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=["open", "show", "handoff", "dispatch"])
     parser.add_argument("--pane", type=int, required=True, help="WezTerm pane ID")
+    parser.add_argument("--command", help="dispatch: the command text (an argument, so no temp file is left behind)")
 
     try:
         args = parser.parse_args(argv)
@@ -170,15 +176,10 @@ def main(argv: list[str] | None = None, open_action: Callable | None = None, sho
         elif args.action == "handoff":
             result = handoff_action(pane)
         elif args.action == "dispatch":
-            # Read command from stdin
-            try:
-                req = json.load(sys.stdin)
-                command = req.get("command", "")
-            except (ValueError, TypeError, KeyError):
-                result = {"ok": False, "message": "stdin must be JSON with 'command' field"}
-                print(json.dumps(result))
+            if not (args.command or "").strip():
+                print(json.dumps({"ok": False, "message": "dispatch needs --command with the text to send"}))
                 return 1
-            result = dispatch_action(pane, command)
+            result = dispatch_action(pane, args.command)
         else:
             result = {"ok": False, "message": f"unknown action: {args.action}"}
 
