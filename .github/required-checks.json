@@ -12,9 +12,10 @@
       ],
       "requires": [
         "python",
-        "node"
+        "node",
+        "npm"
       ],
-      "timeout_s": 300
+      "timeout_s": 600
     },
     {
       "id": "python",
