@@ -1925,6 +1925,7 @@ def test_box_lane_health_check_shows_idle_when_nothing_running(tmp_path, monkeyp
     assert result["severity"] == "green"
     assert "idle" in result["detail"].lower()
     assert "no eligible" in result["detail"].lower()
+    assert "slots busy" not in result["detail"]       # busy slots would mean something IS running
 
 
 def test_box_lane_health_check_shows_pass_fail_stats(tmp_path, monkeypatch):
@@ -1960,3 +1961,59 @@ def test_box_lane_health_check_shows_red_while_lane_rests(tmp_path, monkeypatch)
     result = hc.check_box_build_lane()
     assert result["severity"] == "red"
     assert rest_reason in result["detail"]
+
+
+def test_box_lane_shows_its_record_while_idle_too(tmp_path, monkeypatch):
+    # #1276 review: the pass/send-back rate showed only while a build was running, which is backwards
+    import box_build
+    monkeypatch.setattr(box_build, "running", lambda: [])
+    monkeypatch.setattr(box_build, "lane_down", lambda now=None, path=None: None)
+    log_path = tmp_path / "box-builds.jsonl"
+    log_path.write_text(json.dumps({"raised": True}) + "\n" + json.dumps({"raised": False, "rest": None}) + "\n")
+    monkeypatch.setattr(box_build, "LOG_PATH", log_path)
+    d = hc.check_box_build_lane()["detail"]
+    assert "1 passed" in d and "1 sent back" in d and "idle now" in d
+
+
+def test_box_lane_calls_the_real_running_with_no_arguments(tmp_path, monkeypatch):
+    # #1276 review asked whether running() needs an argument: it doesn't (all its parameters have defaults). Call the
+    # real one against an empty records folder instead of a zero-arg stand-in.
+    import box_build
+    monkeypatch.setattr(box_build, "RECORDS_DIR", tmp_path / "records")
+    monkeypatch.setattr(box_build, "lane_down", lambda now=None, path=None: None)
+    monkeypatch.setattr(box_build, "LOG_PATH", tmp_path / "none.jsonl")
+    assert "idle now" in hc.check_box_build_lane()["detail"]
+
+
+# ── marvin#1556: below the dispatch floor (guards.min_disk_gb, default 15 GB) a Mac silently took no tickets for ~7.5 h
+# on 2026-12-03. Health says so, in dispatch's own units (decimal GB, shutil free / 1e9).
+def _floor_state(free_gb, total_gb=228):
+    return _mstate(disk_free_kb=int(free_gb * 1e9 / 1024), disk_total_kb=int(total_gb * 1e9 / 1024))
+
+
+def test_below_the_dispatch_floor_is_red_and_says_no_tickets():
+    res = dict((k, (s, d)) for k, s, d in hc.evaluate_machine_state(_floor_state(4.1), NOW, min_disk_gb=15))
+    sev, detail = res["disk:build-floor"]
+    assert sev == "red"
+    assert "4 GB free" in detail and "15 GB" in detail and "no tickets" in detail
+
+
+def test_just_above_the_floor_is_yellow_one_build_from_stalling():
+    sev, _ = dict((k, (s, d)) for k, s, d in hc.evaluate_machine_state(_floor_state(17), NOW, min_disk_gb=15))["disk:build-floor"]
+    assert sev == "yellow"
+
+
+def test_plenty_above_the_floor_is_green():
+    sev, _ = dict((k, (s, d)) for k, s, d in hc.evaluate_machine_state(_floor_state(60), NOW, min_disk_gb=15))["disk:build-floor"]
+    assert sev == "green"
+
+
+def test_the_floor_defaults_to_dispatchs_own_setting():
+    import dispatch_concurrency
+    floor = dispatch_concurrency.load()["guards"]["min_disk_gb"]
+    sev, detail = dict((k, (s, d)) for k, s, d in hc.evaluate_machine_state(_floor_state(floor - 1), NOW))["disk:build-floor"]
+    assert sev == "red" and f"{floor:g} GB" in detail
+
+
+def test_no_disk_reading_means_no_floor_check():
+    assert "disk:build-floor" not in dict((k, s) for k, s, _ in hc.evaluate_machine_state(_mstate(), NOW, min_disk_gb=15))

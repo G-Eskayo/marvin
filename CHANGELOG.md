@@ -1,5 +1,49 @@
 # Changelog
 
+- Health turns red when conflict repair keeps failing ([#1691](https://github.com/G-Eskayo/marvin/pull/1691))
+
+- Voice endpoint: words in, a spoken reply out, in the Thread; actions confirmed on the phone (ADR 0075) ([#1401](https://github.com/G-Eskayo/marvin/pull/1401))
+
+- Conflict repair can't edit: the model runs in dontAsk without Edit allowed, so every review-held draft stalls ([#1672](https://github.com/G-Eskayo/marvin/pull/1672))
+
+- New chat reuses an existing WezTerm window instead of opening a new one ([#1668](https://github.com/G-Eskayo/marvin/pull/1668))
+
+- Merge gate: a check with a result but a stale 'in progress' status holds the whole queue ([#1651](https://github.com/G-Eskayo/marvin/pull/1651))
+
+- Session start shows today's brief on whichever Mac Gil starts on ([#1648](https://github.com/G-Eskayo/marvin/pull/1648))
+
+- Pausing a Mac for dispatch must not flip its dashboard to pull-only (and 0 slots should mean paused) ([#1614](https://github.com/G-Eskayo/marvin/pull/1614))
+
+- Disk ledger: break down the 70% 'other' so recurring disk pressure has a visible cause ([#1578](https://github.com/G-Eskayo/marvin/pull/1578))
+
+- Dashboard scrollbars: hidden at rest, square amber on hover (terminal style) ([#1613](https://github.com/G-Eskayo/marvin/pull/1613))
+
+- Workshop carry-over 5: Approve / Deny on a PR row without opening it, as in MR Review ([#1642](https://github.com/G-Eskayo/marvin/pull/1642))
+
+- Accounts card: false greens, a false red, a blind MacBook view and missing accounts (audit 2026-11-30) ([#1575](https://github.com/G-Eskayo/marvin/pull/1575))
+
+- Support: the request link loads GitHub inside the app window, with no way back ([#1559](https://github.com/G-Eskayo/marvin/pull/1559))
+
+- test_helper_tab env tests fail inside WezTerm (tab rename counted as a launch) and dump GH_TOKEN on failure ([#1639](https://github.com/G-Eskayo/marvin/pull/1639))
+
+- Research reaches the brief again: match the digest's bullet format, use the merged or Mini digest, and stop calling a quarantined placeholder 'ready' ([#1646](https://github.com/G-Eskayo/marvin/pull/1646))
+
+- Merge queue: a PR held for memory pressure drops out of the queue instead of starting when memory frees ([#1636](https://github.com/G-Eskayo/marvin/pull/1636))
+
+- iCloud mail sorter stuck since 12-04: TypeError retried silently as a lost connection ([#1634](https://github.com/G-Eskayo/marvin/pull/1634))
+
+- Plan-limited mark expires at the 5-hour reset, not only by age ([#1625](https://github.com/G-Eskayo/marvin/pull/1625))
+
+- GitHub calls, part 4: the dashboard refreshes on webhooks and reads the shared state ([#1615](https://github.com/G-Eskayo/marvin/pull/1615))
+
+- Workshop: "MARVIN is on it" only when something is; parked PRs are the owner's move, the rest Stuck with the reason ([#1600](https://github.com/G-Eskayo/marvin/pull/1600))
+
+- Build vitest runs sized to free memory: an unsized run panicked the Mac mini (2026-12-07) ([#1630](https://github.com/G-Eskayo/marvin/pull/1630))
+
+- Main is red at 4fda164: fix forward ([#1626](https://github.com/G-Eskayo/marvin/pull/1626))
+
+- Exam mode: one command quiets a Mac for a proctored test (Tailscale off, MARVIN paused) and puts it back ([#1621](https://github.com/G-Eskayo/marvin/pull/1621))
+
 - Improvement sweep: stop re-queuing the same findings (line-number drift) ([#1566](https://github.com/G-Eskayo/marvin/pull/1566))
 
 - Merge gate: a ticket's title and labels alone must not hold every merge ([#1567](https://github.com/G-Eskayo/marvin/pull/1567))

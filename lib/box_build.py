@@ -742,6 +742,20 @@ def box_vm(ref: str, sha: str, run_id: str, login: str, *, timeout: float, memor
         # two concurrent builds from both passing checks before either VM starts (breaking overcommit protection).
         # Single-slot builds don't need this lock.
         admission_lock = None
+
+        def release_admission():
+            # Idempotent: called when the VM has started (vm.run's on_started) and again on the way out. Holding it
+            # across the whole build made two slots run one build at a time (#1276 review).
+            nonlocal admission_lock
+            if admission_lock is None:
+                return
+            try:
+                fcntl.flock(admission_lock, fcntl.LOCK_UN)
+            except OSError:
+                pass
+            admission_lock.close()
+            admission_lock = None
+
         if dispatch_concurrency.BOX_MAX_SLOTS > 1:
             try:
                 admission_lock_path = lock_dir.parent / "admission.lock"
@@ -762,7 +776,7 @@ def box_vm(ref: str, sha: str, run_id: str, login: str, *, timeout: float, memor
             started = time.monotonic()
             with (sampler or Sampler(meminfo=meminfo)) as smp:
                 r = vm.run(IMAGE, command, timeout=timeout, memory_mb=memory_mb, vcpus=vcpus,
-                           secrets={"GH_TOKEN": gh_token, login: key})
+                           secrets={"GH_TOKEN": gh_token, login: key}, on_started=release_admission)
             out = scrub(r.output or "", [gh_token, key])
             result = {"vm_ok": r.ok, "vm_error": scrub(r.error or "", [gh_token, key])[:300], "exit_code": r.exit_code,
                       "vm_wall_s": round(time.monotonic() - started, 1), "host_peak_used_mb": smp.peak_used,
@@ -780,12 +794,7 @@ def box_vm(ref: str, sha: str, run_id: str, login: str, *, timeout: float, memor
                     break
             return result
         finally:
-            if admission_lock:
-                try:
-                    fcntl.flock(admission_lock, fcntl.LOCK_UN)
-                except OSError:
-                    pass
-                admission_lock.close()
+            release_admission()
     finally:
         try:
             fcntl.flock(lock, fcntl.LOCK_UN)

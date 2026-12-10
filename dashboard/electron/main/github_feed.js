@@ -34,16 +34,17 @@ export class FeedError extends Error {
   }
 }
 
-// Same rule as lib/machine_profile.py pull_only(): a registered device is pull-only when it doesn't accept untagged
-// ("general") work; an unregistered machine is pull-only unless it is a Mac. MARVIN_PULL_ONLY=1/0 overrides (tests,
-// screenshots). O(1).
+// Same rule as lib/machine_profile.py pull_only(): check for an explicit `pull_only` bool on the registry entry,
+// fall back to its `os` field, then to the unregistered-platform rule (pull-only unless a Mac).
+// MARVIN_PULL_ONLY=1/0 overrides (tests, screenshots). O(1).
 export function isPullOnlyNode({ deviceId = null, registry = {}, platform = process.platform, env = process.env } = {}) {
   if (env.MARVIN_PULL_ONLY === '1') return true
   if (env.MARVIN_PULL_ONLY === '0') return false
   const me = deviceId ? registry?.[deviceId] : null
   if (!me) return platform !== 'darwin'
-  const accepts = me.accepts ?? ['general']
-  return !Array.isArray(accepts) || !accepts.includes('general')
+  if (typeof me.pull_only === 'boolean') return me.pull_only
+  const osField = me.os ?? 'macos'
+  return osField !== 'macos'
 }
 
 // The device registry (~/.claude/marvin-network.json) as { id: entry }; {} when missing or unreadable.
@@ -110,7 +111,7 @@ export function feedStatus(got, now = Date.now(), staleMs = STALE_MS) {
 const LIGHT = ['number', 'title', 'url']
 
 // The box's answers. Reads the copy at most once per change of its mtime (O(size of the feed) per change, O(1) else).
-export function createFeedSource({ path = FEED_PATH, now = Date.now, read, mtime } = {}) {
+export function createFeedSource({ path = FEED_PATH, now = Date.now, read, mtime, staleMs = STALE_MS, from = 'mini' } = {}) {
   const opts = { ...(read && { read }), ...(mtime && { mtime }) }
   const stat = mtime || ((p) => statSync(p).mtimeMs)
   let cache = null
@@ -129,7 +130,7 @@ export function createFeedSource({ path = FEED_PATH, now = Date.now, read, mtime
   }
   const entry = (repo, kind) => {
     const got = current()
-    if (!got.feed) throw new FeedError(feedStatus(got, now()).text)
+    if (!got.feed) throw new FeedError(feedStatus(got, now(), staleMs).text)
     const e = got.feed.repos[repo]?.[kind]
     if (!isObj(e) || e.value == null) throw new FeedError(`${repo} isn't in the Mini's GitHub feed yet.`)
     return e
@@ -151,7 +152,9 @@ export function createFeedSource({ path = FEED_PATH, now = Date.now, read, mtime
       const at = current().feed?.repos?.[repo]?.[kind]?.at
       return Number.isFinite(at) ? at : null
     },
-    status: () => feedStatus(current(), now())
+    status: () => ({ ...feedStatus(current(), now(), staleMs), from }),
+    load: async () => {},
+    refresh: () => {}
   }
 }
 

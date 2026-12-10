@@ -875,66 +875,74 @@ def test_podfile_basename_matching_works_correctly():
     assert reason is None, f"repo/podfiles/setup.py wrongly flagged, got: {reason}"
 
 
-def test_memory_disk_check_race_with_admission_lock():
-    """Fix: with BOX_MAX_SLOTS > 1, admission lock prevents overcommit race.
-    When two box_vm calls race, they both pass memory/disk checks but only one starts."""
-    import tempfile
-    lock_dir = Path(tempfile.mkdtemp())
+class _StartsThen(FakeVM):
+    """A VM that calls on_started (booted, holding its memory) and then, while 'still running', runs `during`."""
+    def __init__(self, during, **kw):
+        super().__init__(vm_outcome(), **kw)
+        self.during, self.seen = during, None
 
-    # Simulate two concurrent box_vm calls competing for a slot with tight memory.
-    # The first gets the slot and runs; the second should be refused if memory is exhausted.
-    def fake_meminfo_first_call():
-        return {"MemAvailable": 10000}  # 10 GB available initially
-
-    call_count = [0]
-    def fake_meminfo_tight():
-        call_count[0] += 1
-        if call_count[0] <= 2:
-            return {"MemAvailable": 10000}  # Pre-VM reads: 10 GB
-        else:
-            return {"MemAvailable": 2000}  # Post-VM read: only 2 GB left (VM took memory)
-
-    # This is a simplified check: with the admission lock, concurrent reads should be serialized.
-    # For full race testing, see test_two_builds_racing_for_two_slots_both_run_a_third_is_refused_busy.
-    # For now, verify the lock file is created and used.
-    orig_max_slots = dc.BOX_MAX_SLOTS
-    try:
-        dc.BOX_MAX_SLOTS = 2
-        # With 2 slots, the admission lock should be used
-        assert dc.BOX_MAX_SLOTS > 1, "BOX_MAX_SLOTS should be 2 for this test"
-    finally:
-        dc.BOX_MAX_SLOTS = orig_max_slots
+    def run(self, image, command, **kw):
+        # `during` runs in a thread with a deadline: if the admission lock were still held it would block, and the
+        # test reports "blocked" instead of hanging (the lock comes free when this outer build returns).
+        import threading
+        self.calls.append((image, command, kw))
+        kw["on_started"]()
+        box_ = {}
+        t = threading.Thread(target=lambda: box_.setdefault("r", self.during()), daemon=True)
+        t.start()
+        t.join(timeout=10)
+        self.seen = box_.get("r", "blocked")
+        return SimpleNamespace(ok=True, output=self.output, error="", exit_code=0)
 
 
-def test_second_vm_refused_memory_when_first_already_took_headroom():
-    """Fix: second box_vm call is refused when memory is exhausted, not given a slot that fails mid-build.
-    The admission lock serializes memory/disk checks, so both don't pass on stale reads.
-    This is a simplified check that the slot locking mechanism works with 2 slots."""
-    import tempfile
-    lock_dir = Path(tempfile.mkdtemp())
-
-    # Test that multiple slots can be acquired and released
-    slot_1_info = bb._acquire_slot(lock_dir, 2)  # 2 slots total
-    assert slot_1_info is not None, "Should acquire first slot"
-    slot_num_1, lock_1 = slot_1_info
-
-    # Acquire a second slot
-    slot_2_info = bb._acquire_slot(lock_dir, 2)
-    assert slot_2_info is not None, "Should acquire second slot"
-    slot_num_2, lock_2 = slot_2_info
-
-    # They should be different slots
-    assert slot_num_1 != slot_num_2, f"Should get different slots, got {slot_num_1} and {slot_num_2}"
-
-    # Try to acquire a third (all slots busy)
-    slot_3_info = bb._acquire_slot(lock_dir, 2)
-    assert slot_3_info is None, "Should refuse third slot when all are busy"
-
-    # Clean up
+def _admission_free(lock_dir):
     import fcntl
-    for lock in [lock_1, lock_2]:
+    with open(lock_dir.parent / "admission.lock", "a+") as fh:
         try:
-            fcntl.flock(lock, fcntl.LOCK_UN)
+            fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.flock(fh, fcntl.LOCK_UN)
+            return True
         except OSError:
-            pass
-        lock.close()
+            return False
+
+
+def test_the_admission_lock_is_released_once_the_vm_has_started(tmp_path, monkeypatch):
+    monkeypatch.setattr(dc, "BOX_MAX_SLOTS", 2)
+    lock_dir = tmp_path / "slots"
+    vm = _StartsThen(lambda: _admission_free(lock_dir))
+    out = box(vm=vm, lock_dir=lock_dir)
+    assert vm.seen is True, "while the first VM runs, a second build can take the admission lock"
+    assert out.get("outcome", {}).get("raised") is True
+
+
+def test_a_second_vm_is_refused_on_memory_the_first_already_took(tmp_path, monkeypatch):
+    monkeypatch.setattr(dc, "BOX_MAX_SLOTS", 2)
+    lock_dir = tmp_path / "slots"
+    # the first build's VM has started and holds its 6 GB: MemAvailable is now 7000, under 6144 + 3072
+    vm = _StartsThen(lambda: box(lock_dir=lock_dir, avail=7000))
+    box(vm=vm, lock_dir=lock_dir, avail=13500)
+    assert vm.seen != "blocked" and vm.seen["refused"] == "memory"
+
+
+def test_a_second_vm_is_refused_on_disk_the_first_already_took(tmp_path, monkeypatch):
+    monkeypatch.setattr(dc, "BOX_MAX_SLOTS", 2)
+    lock_dir = tmp_path / "slots"
+    vm = _StartsThen(lambda: box(lock_dir=lock_dir, free=10.0))
+    box(vm=vm, lock_dir=lock_dir, free=100.0)
+    assert vm.seen != "blocked" and vm.seen["refused"] == "disk"
+
+
+def test_a_third_build_is_busy_while_two_run(tmp_path, monkeypatch):
+    monkeypatch.setattr(dc, "BOX_MAX_SLOTS", 2)
+    lock_dir = tmp_path / "slots"
+    inner = _StartsThen(lambda: box(lock_dir=lock_dir))
+    outer = _StartsThen(lambda: box(vm=inner, lock_dir=lock_dir))
+    box(vm=outer, lock_dir=lock_dir)
+    assert inner.seen != "blocked" and inner.seen["refused"] == "busy"
+
+
+def test_a_build_that_never_starts_still_releases_the_admission_lock(tmp_path, monkeypatch):
+    monkeypatch.setattr(dc, "BOX_MAX_SLOTS", 2)
+    lock_dir = tmp_path / "slots"
+    box(lock_dir=lock_dir, avail=1000)        # refused on memory before any VM
+    assert _admission_free(lock_dir)
