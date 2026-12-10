@@ -38,6 +38,13 @@ VENV_PYTHON = str(HOME / ".agents" / "venv" / "bin" / "python")
 MAX_PER_SCAN = 2
 TEST_TIMEOUT_S = 25 * 60
 HISTORY_MAX = 20  # the times of a PR's last failed repairs, for the Health alarm (marvin#1683)
+TRANSIENT_MARK = "[transient]"  # default_tests puts this before a failure that isn't the PR's (marvin#1704)
+TRANSIENT_LIMIT = 3             # transient failures in a row on one commit before it's remembered like any other
+# Failures of the machine, not the PR: the test run timed out, the disk filled, git couldn't reach the remote. A real
+# test failure whose message happens to mention a timeout is NOT one: only default_tests' mark, a full disk, or a
+# "repair could not run" (git itself failed) with a network or timeout cause counts.
+_TRANSIENT_RUN = re.compile(r"timed out after|Could not resolve host|unable to access|Connection (reset|refused|timed out)"
+                            r"|Operation timed out|RPC failed|early EOF|No space left on device")
 
 
 def _git(cwd, *args, check=True, timeout=300):
@@ -111,16 +118,50 @@ def _other_pr(wt: str, base: str, path: str, hunk_start: int, hunk_end: int) -> 
         return None
 
 
+def transient(reason: str) -> bool:
+    """Whether a repair failed for a reason outside the PR, so it should be tried again rather than remembered."""
+    reason = str(reason or "")
+    if TRANSIENT_MARK in reason or "No space left on device" in reason:
+        return True
+    return reason.startswith("repair could not run:") and bool(_TRANSIENT_RUN.search(reason))
+
+
+def pytest_plan(cwd: str, changed: list[str]) -> tuple[list[str], dict, Path | None]:
+    """(pytest args, env, selection file or None) for the tests `changed` can affect: the same selection CI and the
+    merge gate use (affected_tests.select), read from the rebased tree. None = the whole suite (a change to how all
+    tests run). The caller removes the selection file."""
+    import affected_tests
+    env = {k: v for k, v in os.environ.items() if k != "MARVIN_SELECTED_TESTS"}
+    env["MARVIN_MERGE_GATE"] = "1"
+    args = [VENV_PYTHON, "-m", "pytest", "-q", "-p", "no:cacheprovider"]
+    try:
+        picked = affected_tests.select(Path(cwd), changed)
+    except (subprocess.SubprocessError, OSError):
+        picked = None                       # can't tell: never skip tests on a guess
+    if picked is None:
+        return args, env, None
+    fd, path = tempfile.mkstemp(prefix="marvin-repair-selected-", suffix=".txt")
+    with os.fdopen(fd, "w") as f:
+        f.write("\n".join(picked) + "\n")
+    return args, {**env, "MARVIN_SELECTED_TESTS": path}, Path(path)
+
+
 def default_tests(repo: str, cwd: str, changed: list[str]) -> tuple[bool, str]:
-    """The merge gate's tests: marvin = pytest (+ vitest when the PR touches dashboard/); others = their profile's verify."""
+    """The merge gate's tests: marvin = the affected pytest files (+ vitest when the PR touches dashboard/); others =
+    their profile's verify. A timeout is marked transient: the machine was slow, the PR didn't fail (marvin#1704)."""
     try:
         if repo.lower() == MARVIN.lower():
-            env = {**os.environ, "MARVIN_MERGE_GATE": "1"}
+            args, env, selected = pytest_plan(cwd, changed)
             import cleanup_sweep
-            with cleanup_sweep.disposable_basetemp() as basetemp_args:
-                p = subprocess.run([VENV_PYTHON, "-m", "pytest", "-q", "-p", "no:cacheprovider", *basetemp_args], cwd=cwd, env=env,
-                                   capture_output=True, text=True, timeout=TEST_TIMEOUT_S)
-            if p.returncode != 0:
+            try:
+                with cleanup_sweep.disposable_basetemp() as basetemp_args:
+                    p = subprocess.run([*args, *basetemp_args], cwd=cwd, env=env,
+                                       capture_output=True, text=True, timeout=TEST_TIMEOUT_S)
+            finally:
+                if selected:
+                    selected.unlink(missing_ok=True)
+            # 5 = nothing collected: every selected file was left out on this machine (affected_tests does the same)
+            if p.returncode != 0 and not (p.returncode == 5 and selected):
                 return False, p.stdout[-1500:]
             if any(f.startswith("dashboard/") for f in changed):
                 dash = Path(cwd) / "dashboard"
@@ -136,6 +177,8 @@ def default_tests(repo: str, cwd: str, changed: list[str]) -> tuple[bool, str]:
         p = subprocess.run([VENV_PYTHON, str(HOME / ".agents" / "lib" / "project_profile.py"), "verify", repo, cwd],
                            capture_output=True, text=True, timeout=TEST_TIMEOUT_S)
         return p.returncode == 0, (p.stdout + p.stderr)[-1500:]
+    except subprocess.TimeoutExpired as e:
+        return False, f"{TRANSIENT_MARK} the test run timed out after {float(e.timeout or 0):.0f} s"
     except (subprocess.SubprocessError, OSError) as e:
         return False, str(e)
 
@@ -313,10 +356,23 @@ def attempt(repo: str, pr: dict, budget: Budget, state_path: Path | None = None,
     budget.left -= 1
     res = do_repair(repo, head, clone, base, pr=pr)
     if res["outcome"] == "rebuild" and sha:
+        prev = state.get(key) if isinstance(state.get(key), dict) else {}
+        reason = res.get("reason", "")
+        if transient(reason):
+            # The machine failed, not the PR (marvin#1704): try again next scan, up to TRANSIENT_LIMIT on one commit.
+            # Kept beside the remembered failure, never in its history, so the Health alarm doesn't count it.
+            count = (int(prev.get("transient", 0)) if prev.get("transient_sha") == sha else 0) + 1
+            if count < TRANSIENT_LIMIT:
+                state[key] = {**prev, "transient_sha": sha, "transient": count, "transient_reason": reason[:500],
+                              "transient_at": _now().isoformat()}
+                _save(state, state_path)
+                return {**res, "outcome": "later", "transient": True}
+            reason = f"{TRANSIENT_LIMIT} transient failures in a row on this commit; the last: {reason}"
+            res = {**res, "reason": reason}
         at = _now().isoformat()
-        history = state.get(key, {}).get("history") if isinstance(state.get(key), dict) else None
+        history = prev.get("history")
         history = [h for h in history if isinstance(h, str)] if isinstance(history, list) else []
-        state[key] = {"failed_sha": sha, "files": res.get("files", []), "reason": res.get("reason", "")[:500],
+        state[key] = {"failed_sha": sha, "files": res.get("files", []), "reason": reason[:500],
                       "resolver": RESOLVER_VERSION, "at": at, "history": (history + [at])[-HISTORY_MAX:]}
         _save(state, state_path)
     return res
@@ -363,6 +419,8 @@ def read_failures(path: Path | None = None) -> tuple[list[dict], int]:
         if not isinstance(rec, dict):
             undated += 1
             continue
+        if "failed_sha" not in rec and "history" not in rec and "at" not in rec:
+            continue                        # only transient retries recorded: no failure yet (marvin#1704)
         history = rec.get("history") if isinstance(rec.get("history"), list) else [rec.get("at")]
         times = [t for t in (_when(h) for h in history) if t is not None]
         if not times:
