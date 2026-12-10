@@ -387,6 +387,22 @@ def _day(now: datetime) -> str:
     return now.astimezone().strftime("%Y-%m-%d")
 
 
+def _push_claude(run: Callable | None = None) -> None:
+    """Push ~/.claude sync state. Runs detached (Popen, no wait) in production. Swallows all exceptions including timeouts."""
+    venv_python = Path.home() / ".agents" / "venv" / "bin" / "python"
+    code_sync = Path.home() / ".agents" / "lib" / "code_sync.py"
+    try:
+        if run is None:
+            # Production: fire and forget with Popen
+            subprocess.Popen([str(venv_python), str(code_sync), "push", str(CLAUDE)],
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        else:
+            # Testing: synchronous for verification
+            run([str(venv_python), str(code_sync), "push", str(CLAUDE)], timeout=60, capture_output=True)
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def write(now: datetime | None = None, sources: dict[str, Callable] | None = None, builder_reason: str = "primary") -> Path:
     now = now or datetime.now(timezone.utc)
     BRIEFS.mkdir(parents=True, exist_ok=True)
@@ -407,7 +423,7 @@ def write(now: datetime | None = None, sources: dict[str, Callable] | None = Non
     return path
 
 
-def build(now: datetime | None = None, sources: dict[str, Callable] | None = None) -> Path:
+def build(now: datetime | None = None, sources: dict[str, Callable] | None = None, run: Callable | None = None) -> Path:
     """Build the morning brief for today. Checks fallback gate before building."""
     import brief_fallback
     now = now or datetime.now(timezone.utc)
@@ -417,15 +433,23 @@ def build(now: datetime | None = None, sources: dict[str, Callable] | None = Non
     if not decision.should_build:
         print(f"[morning-brief] {decision.reason} — skipping", file=sys.stderr)
         return brief_path
-    return write(now, sources, builder_reason=decision.reason)
+    created_brief = not brief_path.exists()
+    result = write(now, sources, builder_reason=decision.reason)
+    if created_brief:
+        _push_claude(run)
+    return result
 
 
-def show_today(now: datetime | None = None) -> str | None:
+def show_today(now: datetime | None = None, run: Callable | None = None) -> str | None:
     now = now or datetime.now(timezone.utc)
     path = BRIEFS / f"{_day(now)}.md"
     if not path.exists():
         return None
-    (BRIEFS / f"{_day(now)}.read").write_text(now.isoformat())
+    read_sidecar = BRIEFS / f"{_day(now)}.read"
+    created_sidecar = not read_sidecar.exists()
+    if created_sidecar:
+        read_sidecar.write_text(now.isoformat())
+        _push_claude(run)
     return path.read_text()
 
 

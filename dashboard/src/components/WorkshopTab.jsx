@@ -4,7 +4,7 @@ import { itemTarget, targetKey } from '../lib/workshop_item.js'
 import WorkshopItem from './WorkshopItem.jsx'
 import { NOW_TOPICS, SHOWN_ROWS, loadSaved, readEvents, patchSectionState, readSectionState, readSources, save, shownRows, writeSectionState } from '../lib/workshop_feed.js'
 import { helperFor, helperNames } from '../lib/mr_groups.js'
-import { verdictGlyph } from './MrReview.jsx'
+import { ApproveDenyActions, verdictGlyph } from './MrReview.jsx'
 
 // Workshop (ADR 0080, #862): the merge of Activity and MR Review. Only its Now view is built; Projects, Shipped and
 // Proposals point at today's screens until #864. Built to the approved mock-up (marvin-instance
@@ -212,13 +212,29 @@ function rightLabel(item, section, now) {
   return null
 }
 
-function Row({ item, section, onOpen, now, projects = [], helperTabs = [] }) {
+function Row({ item, section, onOpen, reload, now, projects = [], helperTabs = [] }) {
   const strip = section === 'marvin' ? stripFor(item, now) : []
   const helper = item.type === 'pr' && item.pr ? helperFor(item.pr, helperNames(projects.find((p) => p.id === item.project)), helperTabs) : null
   const verdict = item.type === 'pr' && item.pr ? verdictGlyph(item.pr) : null
+  const isPrRow = item.type === 'pr' && item.pr
+  const Wrapper = isPrRow ? 'div' : 'button'
+  const wrapperProps = isPrRow ? {
+    role: 'button',
+    tabIndex: 0,
+    onClick: () => onOpen(item),
+    onKeyDown: (e) => {
+      if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) {
+        e.preventDefault()
+        onOpen(item)
+      }
+    }
+  } : {
+    onClick: () => onOpen(item)
+  }
+
   return (
-    <button onClick={() => onOpen(item)} data-testid="now-row" data-section={section} data-key={item.key}
-      className="flex w-full min-w-0 flex-col gap-2 px-4 py-3 text-left hover:bg-white/[0.03] lg:flex-row lg:items-center lg:gap-0">
+    <Wrapper {...wrapperProps} data-testid="now-row" data-section={section} data-key={item.key}
+      className={`flex w-full min-w-0 flex-col gap-2 px-4 py-3 text-left hover:bg-white/[0.03] lg:flex-row lg:items-center lg:gap-0 ${isPrRow ? 'cursor-pointer' : ''}`}>
       <span className={`shrink-0 text-sm font-semibold lg:w-[164px] ${VERB_TONE[section]}`}>{leftLabel(item, section, now)}</span>
       <span className="flex w-full min-w-0 flex-1 items-center gap-4 lg:w-auto">
         <span className="min-w-0 flex-1">
@@ -232,10 +248,15 @@ function Row({ item, section, onOpen, now, projects = [], helperTabs = [] }) {
               {strip.map((s, i) => <span key={i} className={`h-[3px] w-[22px] rounded-sm ${BAR[s] || BAR.pending}`} />)}
             </span>
           )}
+          {isPrRow && section === 'yours' && (
+            <div onClick={(e) => e.stopPropagation()} onKeyDown={(e) => e.stopPropagation()} className="mt-3">
+              <ApproveDenyActions pr={item.pr} onApproved={reload} onDenied={reload} />
+            </div>
+          )}
         </span>
         <span className="shrink-0 text-xs text-neutral-400">{rightLabel(item, section, now)}</span>
       </span>
-    </button>
+    </Wrapper>
   )
 }
 
@@ -275,10 +296,10 @@ export function WorkshopNow({ feed, onOpen, now = Date.now(), store = storageOf(
       : <p className="mt-6 text-sm text-neutral-500">Loading…</p>
   }
   const { stuck, yours, marvin, next, waiting } = data.sections
-  const asOf = feed.at ? new Date(feed.at).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false }) : null
+  const asOf = feed.at ? new Date(feed.at).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false }) : null
   const projects = Array.isArray(feed.projects) ? feed.projects : []
   const helperTabs = Array.isArray(feed.helperTabs) ? feed.helperTabs : []
-  const rows = (list, section) => list.map((item) => <Row key={item.key} item={item} section={section} onOpen={onOpen} now={now} projects={projects} helperTabs={helperTabs} />)
+  const rows = (list, section) => list.map((item) => <Row key={item.key} item={item} section={section} onOpen={onOpen} reload={feed.reload} now={now} projects={projects} helperTabs={helperTabs} />)
   const long = (list, section) => (
     <>
       {rows(shownRows(list, !!sectionState[section]?.all), section)}
