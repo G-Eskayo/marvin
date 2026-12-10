@@ -21,7 +21,8 @@ export function ciState(rollup, { ignore = null } = {}) {
       else if (c.state === 'PENDING' || c.state === 'EXPECTED') pending.push(name)
     } else {
       const name = c.name || 'check'
-      if (c.status !== 'COMPLETED') pending.push(name)
+      const finished = c.status === 'COMPLETED' || (!!c.conclusion && !!c.completedAt)
+      if (!finished) pending.push(name)
       else if (FAILED.has(c.conclusion)) failing.push(name)
     }
   }
@@ -42,7 +43,8 @@ function checkRow(c) {
   }
   const st = String(c.status || '').toUpperCase()
   const concl = String(c.conclusion || '').toUpperCase()
-  const done = st === 'COMPLETED'
+  const finished = st === 'COMPLETED' || (!!c.conclusion && !!c.completedAt)
+  const done = finished
   const status = done ? (FAILED.has(concl) ? 'failed' : RUN_STATE[concl] || 'neutral') : st === 'IN_PROGRESS' ? 'running' : 'queued'
   return { key: `run|${c.workflowName || ''}|${c.name}`, name: c.name || 'check', status, done, startedAt: c.startedAt || null, completedAt: c.completedAt || null }
 }
@@ -98,6 +100,18 @@ export function gateCheckNames(dir = path.join(os.homedir(), '.agents')) {
   try {
     const checks = JSON.parse(readFileSync(path.join(dir, '.github', 'required-checks.json'), 'utf8')).checks
     return Array.isArray(checks) ? checks.filter((c) => c && (c.where || 'both') === 'both' && typeof c.name === 'string').map((c) => c.name) : []
+  } catch {
+    return []
+  }
+}
+
+// marvin#1094: every check name branch protection requires on main (.github/required-checks.json, CI-only ones
+// included: the secret scan). Main's own CI is judged on these alone, so an optional check can't make main red.
+// Unreadable or broken: [] (the caller then counts every check: never fewer than branch protection).
+export function requiredCheckNames(dir = path.join(os.homedir(), '.agents')) {
+  try {
+    const checks = JSON.parse(readFileSync(path.join(dir, '.github', 'required-checks.json'), 'utf8')).checks
+    return Array.isArray(checks) ? checks.filter((c) => c && typeof c.name === 'string').map((c) => c.name) : []
   } catch {
     return []
   }

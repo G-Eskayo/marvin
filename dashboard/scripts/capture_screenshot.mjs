@@ -3,7 +3,7 @@
 // attaches over CDP (src/lib/cdp_capture.js): Playwright's chromium.launch rejected Electron's app-dir argument
 // ("Arguments can not specify page to be opened"), so UI PRs had no screenshots and were refused.
 //
-// Usage: node capture_screenshot.mjs <output-path>
+// Usage: node capture_screenshot.mjs <output-path> [hover-selector]
 // Assumes `npm run build` has already produced ./out/ in this directory.
 import { chromium } from 'playwright-core'
 import { spawn } from 'node:child_process'
@@ -14,8 +14,9 @@ import { captureViaCdp } from '../src/lib/cdp_capture.js'
 
 const APP_DIR = path.resolve(import.meta.dirname, '..')
 const outputPath = process.argv[2]
+const hoverSelector = process.argv[3]
 if (!outputPath) {
-  console.error('usage: node capture_screenshot.mjs <output-path>')
+  console.error('usage: node capture_screenshot.mjs <output-path> [hover-selector]')
   process.exit(1)
 }
 const electronBin =
@@ -29,7 +30,7 @@ if (!fs.existsSync(path.join(APP_DIR, 'out', 'main', 'index.js'))) {
 fs.mkdirSync(path.dirname(outputPath), { recursive: true })
 const result = await captureViaCdp({
   electronBin, appDir: APP_DIR, env: captureLaunchEnv(process.env), outputPath, chromium, spawn,
-  viewport: { width: 1280, height: 900 }
+  viewport: { width: 1280, height: 900 }, hoverSelector
 })
 if (!result.ok) {
   console.error(`screenshot capture failed: ${result.error}`)

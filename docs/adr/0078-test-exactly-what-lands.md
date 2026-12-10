@@ -80,3 +80,10 @@ candidates), with no checkout and no push to the PR branches.
   test and the merge, and it puts minutes back on every Approve.
 - **Blue/green on the same TCP port.** Impossible on macOS with Node: `reusePort` returns `ENOTSUP`. Replaced by a
   durable queue where accepting is separate from executing, a drain, and a client retry across a gap of about 1 s.
+
+## Amendment (2026-12-02): GitHub CI is the one judge of main's health, not local test runs
+
+The "red main" condition mentioned in this ADR (decision 4: "a red main queues; it doesn't block") is now read from
+GitHub's check-run status directly. GitHub's CI is authoritative; `main_health.py` runs nightly or on-demand for display
+only and does not hold merges. The first candidate that passes on GitHub's checks lands, even on a red main where the PR
+fixes main. See ADR 0061 and ADR 0064.

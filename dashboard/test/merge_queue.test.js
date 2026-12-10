@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest'
 import { mkdtempSync, rmSync, readFileSync, writeFileSync } from 'fs'
 import { tmpdir } from 'os'
 import path from 'path'
-import { createMergeQueue, createQueueStore, outcomeFor } from '../webhook-server/merge_queue.js'
+import { createMergeQueue, createQueueStore, outcomeFor, HOLD_RETRY_MS } from '../webhook-server/merge_queue.js'
 import { enrichForOrder, mainStateFrom } from '../webhook-server/merge_order.js'
 import { unbuiltFrom, createUnbuiltCache } from '../webhook-server/merge_facts.js'
 
@@ -289,7 +289,7 @@ describe('outcomeFor', () => {
     expect(outcomeFor({ result: { reengaged: true, code: 'REBASE_CONFLICT' } }).kind).toBe('conflict')
     expect(outcomeFor({ body: { code: 'NOT_MERGEABLE', message: 'x' } }).kind).toBe('conflict')
     expect(outcomeFor({ result: { reengaged: true, code: 'CI_FAILED', reason: '**CI: failing checks**\n\ntests failed' } })).toMatchObject({ kind: 'failed', reason: 'CI_FAILED: tests failed' })
-    expect(outcomeFor({ body: { code: 'MEMORY_PRESSURE', message: 'memory' } })).toMatchObject({ kind: 'failed', reason: 'memory' })
+    expect(outcomeFor({ body: { code: 'MEMORY_PRESSURE', message: 'memory' } })).toMatchObject({ kind: 'hold', until: 'memory' })
     expect(outcomeFor(undefined)).toMatchObject({ kind: 'failed', reason: 'the merge failed' })
   })
 })
@@ -326,7 +326,7 @@ describe('temporary refusals hold, they never drop the PR', () => {
     expect(outcomeFor(refuse('MAIN_RED'))).toMatchObject({ kind: 'hold', until: 'main' })
     for (const c of ['NO_UI_EVIDENCE', 'IMAGES_STALE', 'IMAGES_UNPINNED']) expect(outcomeFor(refuse(c))).toMatchObject({ kind: 'hold', until: 'head' })
     expect(outcomeFor(refuse('GATE_INFRA'))).toMatchObject({ kind: 'hold', until: 'later' })
-    expect(outcomeFor(refuse('MEMORY_PRESSURE')).kind).toBe('failed')   // the memory queue resumes it (#940)
+    expect(outcomeFor(refuse('MEMORY_PRESSURE'))).toMatchObject({ kind: 'hold', until: 'memory' })   // the memory queue resumes it (#845/#940)
     for (const c of ['GATE_TESTS_FAILED', 'CI_FAILED', 'SENT_BACK', 'DECISIONS_PENDING', 'WRONG_BASE', 'PR_DRAFT']) expect(outcomeFor(refuse(c)).kind).toBe('failed')
     expect(outcomeFor({ result: { merged: false, code: 'GATE_TESTS_FAILED', reason: 'x' } }).kind).toBe('failed')
   })
@@ -605,5 +605,87 @@ describe('resume() restores interrupted merges to the front of the queue', () =>
     // Resume 302 to move it to the front
     store.resume(REPO, url(302))
     expect(store.forRepo(REPO).items.map((i) => i.number)).toEqual([302, 301])
+  })
+})
+
+// marvin#1094: CI silent on main's head holds every PR only until the silent-CI deadline. Nothing else may trigger the
+// queue then (no check finishes, main doesn't move), so the queue wakes itself once, at that moment.
+describe('merge queue: wakes itself at the silent-CI deadline', () => {
+  it('main pending with a deadline: one wake is set for then, and it re-runs the queue', async () => {
+    const w = world([{ number: 1 }])
+    let deadline = 5000
+    w.load = async () => {
+      const open = [...w.prs.values()].map((p) => ({ ...p }))
+      const pending = deadline !== null
+      return { openPrs: enrichForOrder(open, { repo: REPO, issues: [] }), mainState: { ...mainStateFrom({}), pending, mainCi: pending ? 'none' : 'passing', ciDeadlineAt: deadline } }
+    }
+    const wakes = []
+    const { queue } = make(w, { clock: () => 1000, wake: (ms, fn) => { wakes.push({ ms, fn }); return wakes.length } })
+    await queue.approve(REPO, url(1))
+    expect(w.merged).toEqual([])
+    expect(wakes.map((x) => x.ms)).toEqual([5000])
+    deadline = null   // the deadline passed: main no longer pending
+    await wakes[0].fn()
+    expect(w.merged).toEqual([1])
+  })
+
+  it('the same deadline seen again does not stack a second wake', async () => {
+    const w = world([{ number: 1 }])
+    w.load = async () => ({ openPrs: enrichForOrder([...w.prs.values()].map((p) => ({ ...p })), { repo: REPO, issues: [] }),
+      mainState: { ...mainStateFrom({}), pending: true, mainCi: 'none', ciDeadlineAt: 5000 } })
+    const wakes = []
+    const { queue } = make(w, { clock: () => 1000, wake: (ms, fn) => { wakes.push(ms); return wakes.length } })
+    await queue.approve(REPO, url(1))
+    await queue.kick(REPO)
+    expect(wakes).toEqual([5000])
+  })
+})
+
+// marvin#845/#940: memory pressure hold waits until the memory_guard queue re-approves
+describe('memory pressure hold', () => {
+  const refuse = (code, message = code) => ({ body: { code, message } })
+  const stored = () => createQueueStore(file).forRepo(REPO)
+
+  it('memory pressure refusal holds the PR, never drops it, and has no queue-owned timer', async () => {
+    const w = world([{ number: 8 }])
+    w.outcome = () => refuse('MEMORY_PRESSURE', 'memory pressure now')
+    const { queue, store } = make(w)
+    await queue.approve(REPO, url(8))
+    expect(w.merged).toEqual([])
+    expect(stored().items.map((i) => i.number)).toEqual([8])
+    expect(stored().failed[url(8)]).toBeUndefined()
+    const hold = stored().items[0].hold
+    expect(hold).toMatchObject({ code: 'MEMORY_PRESSURE', until: 'memory', notBefore: null })
+    expect(outcomeFor(refuse('MEMORY_PRESSURE'))).toMatchObject({ kind: 'hold', until: 'memory' })
+  })
+
+  it('the queue does not auto-retry a memory hold even if time passes', async () => {
+    const w = world([{ number: 8 }])
+    w.outcome = () => refuse('MEMORY_PRESSURE', 'memory pressure')
+    // Use a controllable clock to advance time past HOLD_RETRY_MS
+    let time = 0
+    const store = createQueueStore(file, { now: () => ++time })
+    const queue = createMergeQueue({ store, load: w.load, run: w.run, afterRun: w.afterRun, clock: () => time })
+    await queue.approve(REPO, url(8))
+    expect(w.runs.length).toBe(1)
+    // Advance the clock past HOLD_RETRY_MS to verify it still doesn't auto-retry (the fix: notBefore is null for memory holds)
+    time += HOLD_RETRY_MS + 1000
+    await queue.kick(REPO)
+    expect(w.runs.length).toBe(1)   // no retry; memory holds don't auto-retry even if time passes
+  })
+
+  it('a fresh approve clears the hold and tries to merge again', async () => {
+    const w = world([{ number: 8 }])
+    let attempts = 0
+    w.outcome = () => {
+      attempts++
+      return attempts === 1 ? refuse('MEMORY_PRESSURE') : { result: { merged: true } }
+    }
+    const { queue } = make(w)
+    await queue.approve(REPO, url(8))
+    expect(stored().items[0].hold?.code).toBe('MEMORY_PRESSURE')
+    await queue.approve(REPO, url(8))
+    expect(w.merged).toEqual([8])
+    expect(stored().items).toEqual([])
   })
 })

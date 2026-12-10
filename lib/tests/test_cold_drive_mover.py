@@ -515,7 +515,7 @@ def test_finished_backs_up_leftover_edits_before_removing(tmp_path, repo):
     (p / "feature.py").write_text("edited after the PR, never committed\n")
     backed = []
     d = _drive(tmp_path)
-    out, removed, _ = _sweep(repo, d, policy="finished", backup=lambda w: backed.append(Path(w["path"]).name) or "backup/x")
+    out, removed, _ = _sweep(repo, d, policy="finished", backup=lambda w: backed.append(Path(w["path"]).name) or ("backup/x", ""))
     assert backed == [p.name] and removed == [p.name]
 
 
@@ -523,9 +523,9 @@ def test_finished_keeps_the_worktree_untouched_when_the_backup_fails(tmp_path, r
     p = _make_wt(repo, 922, push=False)
     d = _drive(tmp_path)
     before = _tree(p)
-    out, removed, _ = _sweep(repo, d, policy="finished", backup=lambda w: None)
+    out, removed, _ = _sweep(repo, d, policy="finished", backup=lambda w: (None, "test backup failed"))
     assert out["moved"] == [] and removed == [] and _tree(p) == before
-    assert "backed up" in out["kept"][0]["reason"]
+    assert "couldn't be backed up" in out["kept"][0]["reason"]
 
 
 def test_finished_does_not_back_up_a_clean_pushed_worktree(tmp_path, repo):
@@ -538,7 +538,7 @@ def test_finished_does_not_back_up_a_clean_pushed_worktree(tmp_path, repo):
 @pytest.mark.parametrize("why", ["running", "in_use", "protected", "env"])
 def test_finished_still_never_touches_a_running_busy_protected_or_secret_worktree(tmp_path, repo, why):
     p = _make_wt(repo, 924)
-    kw = {"policy": "finished", "backup": lambda w: "backup/x"}
+    kw = {"policy": "finished", "backup": lambda w: ("backup/x", "")}
     if why == "running":
         kw["running"] = lambda: {("G-Eskayo/marvin", 924)}
     if why == "protected":
