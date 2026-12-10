@@ -386,7 +386,8 @@ def _fake_pytest(monkeypatch):
         wt = Path(wt)
         present = sorted(str(p.relative_to(wt)) for p in wt.rglob("test_*.py"))
         collected = present if selection is None else [p for p in selection if (wt / p).is_file()]
-        runs.append({"wt": wt, "cmd": list(cmd), "selection": selection, "collected": collected, "env": dict(env),
+        runs.append({"wt": wt, "cmd": list(cmd), "selection": selection, "collected": collected,
+                     "env": {k: env.get(k) for k in btm._SELECTION_ENV},
                      "head": subprocess.run(["git", "rev-parse", "HEAD"], cwd=wt, capture_output=True,
                                             text=True).stdout.strip()})
         if not collected:
@@ -444,7 +445,7 @@ def test_paired_a_change_to_how_tests_run_runs_everything_on_both_sides(marvin_l
     pm(marvin_like)
     base, after = _base_and_after(runs, marvin_like)
     assert base[0]["selection"] is None and after[0]["selection"] is None
-    assert "MARVIN_SELECTED_TESTS" not in base[0]["env"] and "MARVIN_SELECTED_TESTS" not in after[0]["env"]
+    assert base[0]["env"]["MARVIN_SELECTED_TESTS"] is None and after[0]["env"]["MARVIN_SELECTED_TESTS"] is None
     assert len(after[0]["collected"]) == 4
 
 
@@ -516,8 +517,8 @@ def test_paired_ignores_marvin_base_and_a_selection_already_in_the_environment(m
     (marvin_like / "conftest.py").write_text("# changed\n")      # everything: a stale selection must not narrow it
     pm(marvin_like)
     for r in runs:
-        assert "MARVIN_BASE" not in r["env"]
-        assert "MARVIN_SELECTED_TESTS" not in r["env"]
+        assert r["env"]["MARVIN_BASE"] is None
+        assert r["env"]["MARVIN_SELECTED_TESTS"] is None
         assert len(r["collected"]) == 4
 
 

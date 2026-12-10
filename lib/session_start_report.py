@@ -36,6 +36,7 @@ HOME = Path.home()
 CLAUDE_DIR = HOME / ".claude"
 SKILLS_DIR = HOME / ".agents" / "skills"
 HOOK_NAME = "session_start_report"
+_QUARANTINE_MARKER = "_Quarantined by safety-monitor"
 
 # Claude Code caps hook stdout at 10,000 characters. Over that it saves the output to a file and puts only the
 # path and the first 2,000 characters in context, and never asks Claude to read the file (hooks reference,
@@ -478,7 +479,15 @@ def _check_digest(label: str, dirpath: Path) -> str | None:
     f = dirpath / f"{today}.md"
     if not f.exists():
         return None
-    m = re.search(r"^\*(.+?)\*\s*$", f.read_text(), re.MULTILINE)
+    try:
+        text = f.read_text()
+    except (OSError, UnicodeDecodeError):
+        return None
+
+    if _QUARANTINE_MARKER in text:
+        return f"{label} held back (quarantined) — see ~/.claude/quarantine.md"
+
+    m = re.search(r"^\*(.+?)\*\s*$", text, re.MULTILINE)
     extra = f" — {m.group(1)}" if m else ""
     return f"{label} ready ({f.name}){extra}"
 

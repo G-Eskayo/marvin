@@ -47,6 +47,8 @@ VITEST = "Unhandled exception: vitest produced no test summary (crashed or never
     ("error connecting to api.github.com: Network is unreachable", "network-down"),
     ("Unhandled exception: connection timed out when reaching api.anthropic.com", "network-down"),
     ("ECONNREFUSED: cannot connect to GitHub", "network-down"),
+    ("OSError: [Errno 28] No space left on device", "disk-full"),
+    ("ENOSPC: out of space writing to /tmp/file", "disk-full"),
 ])
 def test_signature_collapses_known_failures(reason, expected):
     assert fb.signature(reason) == expected

@@ -118,19 +118,36 @@ def check_and_record(domain: str, network_id: str | None = None) -> bool:
     return reachable
 
 
-def ready(timeout_s: float = READY_TIMEOUT_S, hosts: tuple[str, ...] = READY_HOSTS, poll_s: float = READY_POLL_S) -> bool:
-    """Bounded poll for all hosts to become reachable. Defensive against exceptions: returns True only if all hosts pass their check."""
+def ready(timeout_s: float = READY_TIMEOUT_S, hosts: tuple[str, ...] = READY_HOSTS, poll_s: float = READY_POLL_S,
+          *, clock=None, sleep=None, check=None) -> bool:
+    """Bounded poll for every host to become reachable: True as soon as all pass, False once timeout_s is spent.
+
+    The deadline is on the monotonic clock (a sleep/wake wall-clock jump, the case this exists for, can't end the wait
+    early or stretch it). Each host's check gets at most the time left, and no check starts after the deadline, so
+    ready(5) returns within about 5 s, not 10. A sleep never goes negative, and nothing here raises (#964 review)."""
     import time
-    deadline = time.time() + timeout_s
-    while time.time() < deadline:
+    clock = clock or time.monotonic
+    sleep = sleep or time.sleep
+    check = check or check_domain
+    deadline = clock() + max(0.0, float(timeout_s))
+    while True:
         try:
-            if all(check_domain(host, timeout=min(5.0, timeout_s)) for host in hosts):
+            ok = True
+            for host in hosts:
+                left = deadline - clock()
+                if left <= 0:
+                    return False
+                if not check(host, timeout=min(5.0, left)):
+                    ok = False
+                    break
+            if ok:
                 return True
-        except Exception:
+        except Exception:  # noqa: BLE001 -- an unexpected error is "not reachable yet", never a crash
             pass
-        if time.time() < deadline:
-            time.sleep(min(poll_s, deadline - time.time()))
-    return False
+        left = deadline - clock()
+        if left <= 0:
+            return False
+        sleep(max(0.0, min(poll_s, left)))
 
 
 def unreachable_message(timeout_s: float = READY_TIMEOUT_S, hosts: tuple[str, ...] = READY_HOSTS) -> str:

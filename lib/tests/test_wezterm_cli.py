@@ -113,7 +113,8 @@ class Rec:
 
     def __call__(self, cmd, **k):
         self.calls.append(cmd)
-        self.envs.append(k.get("env") or {})
+        env = k.get("env") or {}
+        self.envs.append({"WEZTERM_UNIX_SOCKET": env.get("WEZTERM_UNIX_SOCKET")})
         sub = wz.subcommand(cmd)
         a = self.answers.get(sub, (0, "", ""))
         if isinstance(a, Exception):
@@ -140,7 +141,7 @@ def test_without_a_socket_the_inherited_one_is_dropped_so_nothing_is_aimed_by_ac
     monkeypatch.setenv("WEZTERM_UNIX_SOCKET", "/s/someone-elses")
     r = Rec({"list": (0, "[]", "")})
     wz.Wezterm(binary="/x/w", socket=None, run=r).list()
-    assert "WEZTERM_UNIX_SOCKET" not in r.envs[0]
+    assert r.envs[0]["WEZTERM_UNIX_SOCKET"] is None
 
 
 def test_list_returns_panes():

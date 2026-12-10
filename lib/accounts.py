@@ -79,6 +79,7 @@ class Ctx:
     pull_only: bool = False
     primary: bool = False
     platform: str = sys.platform
+    over_ssh: bool = False
     http: Callable = _http_get
     run: Callable = _run
     which: Callable = shutil.which
@@ -95,7 +96,8 @@ def _ctx_here() -> Ctx:
         primary = (machine_profile._load_registry().get(me) or {}).get("kind") == "desktop" and not pull_only
     except Exception:  # noqa: BLE001
         primary = False
-    return Ctx(pull_only=pull_only, primary=primary)
+    over_ssh = "SSH_CONNECTION" in os.environ or "SSH_CLIENT" in os.environ
+    return Ctx(pull_only=pull_only, primary=primary, over_ssh=over_ssh)
 
 
 # ── small pure helpers ──────────────────────────────────────────────────────────────────────────────────────────────
@@ -166,9 +168,10 @@ def _mtime(path: Path) -> datetime | None:
 
 
 # ── the inventory ───────────────────────────────────────────────────────────────────────────────────────────────────
-# Each check returns {state, detail, expires_at?, estimated?, note?}. `blocks` is what stops when it fails: what makes
+# Each check returns {state, detail, expires_at?, estimated?, note?, live?}. `blocks` is what stops when it fails: what makes
 # the alert worth reading. `renew` is the safest step the provider allows: a helper tab running bin/marvin-renew
 # (Gil types or approves the login himself; MARVIN never enters a credential), or the exact command and where.
+# `live` defaults to True (a live credential check); set False for config-only checks (ngrok).
 
 def check_claude_setup_token(ctx: Ctx) -> dict:
     path = ctx.home / ".claude" / ".oauth-token"
@@ -198,6 +201,8 @@ def check_claude_login(ctx: Ctx) -> dict:
         except Exception as e:  # noqa: BLE001
             return {"state": "unreachable", "detail": f"couldn't ask the keychain ({type(e).__name__})"}
         if r.returncode != 0:
+            if ctx.over_ssh:
+                return {"state": "unreachable", "detail": "can't verify over SSH — the login keychain may be locked in this session"}
             return {"state": "failed", "detail": "no Claude login in the keychain: open `claude` and type /login"}
         return {"state": "works", "detail": "signed in (keychain; Claude Code renews it while it's used)"}
     path = ctx.home / ".claude" / ".credentials.json"
@@ -267,6 +272,8 @@ def check_gh_login(ctx: Ctx) -> dict:
         return {"state": "unreachable", "detail": "GitHub didn't answer gh"}
     if "not logged" in out.lower():
         return {"state": "not_set_up", "detail": "gh has no login of its own (MARVIN's jobs use the shared token)"}
+    if ctx.over_ssh and ctx.platform == "darwin":
+        return {"state": "unreachable", "detail": "can't verify over SSH — the keychain may be locked in this session"}
     return {"state": "failed", "detail": "gh's own login is invalid (MARVIN's jobs use the shared token; gh typed at a terminal fails)"}
 
 
@@ -331,7 +338,7 @@ def check_ngrok(ctx: Ctx) -> dict:
         return {"state": "unreachable", "detail": f"couldn't run ngrok ({type(e).__name__})"}
     if r.returncode != 0:
         return {"state": "failed", "detail": "ngrok's config (with its authtoken) is invalid"}
-    return {"state": "works", "detail": "config valid (a config check, not a live login)"}
+    return {"state": "works", "detail": "config valid (a config check, not a live login)", "live": False}
 
 
 @dataclass(frozen=True)
@@ -393,7 +400,7 @@ def check_one(acc: Account, ctx: Ctx, machine: str) -> dict:
     row = {"id": acc.id, "machine": machine, "label": acc.label, "blocks": acc.blocks, "renew": acc.renew,
            "alert": acc.alert, "needed": acc.needed(ctx), "checked_at": _iso(ctx.now)}
     if not row["needed"]:
-        return {**row, "state": "not_needed", "detail": "not needed on this machine", "expires_at": None, "estimated": False}
+        return {**row, "state": "not_needed", "detail": "not needed on this machine", "expires_at": None, "estimated": False, "live": True}
     try:
         got = acc.check(ctx) or {}
     except Exception as e:  # noqa: BLE001 -- one broken check never hides the others
@@ -405,7 +412,7 @@ def check_one(acc: Account, ctx: Ctx, machine: str) -> dict:
     exp = exp if isinstance(exp, datetime) else parse_time(exp)
     state, detail = judge(state, str(got.get("detail") or ""), exp, bool(got.get("estimated")), ctx.now)
     return {**row, "state": state, "detail": detail, "expires_at": _iso(exp), "estimated": bool(got.get("estimated")),
-            "verified_at": _iso(ctx.now) if state in ("works", "expiring", "failed") else None}
+            "verified_at": _iso(ctx.now) if state in ("works", "expiring", "failed") else None, "live": bool(got.get("live", True))}
 
 
 def check_here(ctx: Ctx | None = None, machine: str | None = None, only: str | None = None) -> list[dict]:

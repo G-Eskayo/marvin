@@ -2004,7 +2004,8 @@ MARVIN-as-OS north star).
   credential handed in for that run, which then earns trust under ADR 0064's ramp. `main` is PR-only for everyone
   except the Macs' code sync. The box's only scheduled job is the **mirror** (pull-only code sync,
   every 10 minutes). Its health is checked from the Macs, which already reach every registered device; Mac-only checks
-  skip it. Everything else arrives as dispatched work.
+  skip it. Everything else arrives as dispatched work. Pull-only is tracked as an explicit `pull_only` registry property
+  (not derived from accepted work tags), so a future contributor can't recouple the two concepts.
 - **Bot PRs** (built 2026-10-16, ramp 2026-10-30, #952): PRs by MARVIN-bot-gil wait for Gil until the bot's own
   **author ramp** opens: 5 clean approvals in a row (`ramp_authors` in config/auto_merge.json, `trust_ramp.record_author`).
   A deny, revert or break resets it to 0; the project's ramp must also be open. Trust is by author only: the `from-box`

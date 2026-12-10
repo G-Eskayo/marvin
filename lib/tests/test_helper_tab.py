@@ -333,7 +333,13 @@ def test_run_helper_strips_claude_env_vars_by_default(monkeypatch, tmp_path):
     real_subprocess_run = subprocess.run
     def capture_env(*a, **k):
         if 'env' in k:
-            seen_env.append(k['env'].copy())
+            env = k['env']
+            seen_env.append({
+                "CLAUDE_CODE_FOO": env.get("CLAUDE_CODE_FOO"),
+                "CLAUDECODE": env.get("CLAUDECODE"),
+                "CLAUDE_EFFORT": env.get("CLAUDE_EFFORT"),
+                "NORMAL_VAR": env.get("NORMAL_VAR"),
+            })
         return subprocess.CompletedProcess(a, 0)
     monkeypatch.setattr(subprocess, "run", capture_env)
     monkeypatch.setenv("CLAUDE_CODE_FOO", "bar")
@@ -341,12 +347,14 @@ def test_run_helper_strips_claude_env_vars_by_default(monkeypatch, tmp_path):
     monkeypatch.setenv("CLAUDE_EFFORT", "max")
     monkeypatch.setenv("NORMAL_VAR", "keep")
     monkeypatch.setenv("HELPER_TAB_QUIET", "1")
+    monkeypatch.delenv("WEZTERM_PANE", raising=False)
+    monkeypatch.delenv("WEZTERM_UNIX_SOCKET", raising=False)
     ht.run_helper("G", "w", ["true"], keep_claude_env=False)
     assert len(seen_env) == 1
-    assert "CLAUDE_CODE_FOO" not in seen_env[0]
-    assert "CLAUDECODE" not in seen_env[0]
-    assert "CLAUDE_EFFORT" not in seen_env[0]
-    assert seen_env[0].get("NORMAL_VAR") == "keep"
+    assert seen_env[0]["CLAUDE_CODE_FOO"] is None
+    assert seen_env[0]["CLAUDECODE"] is None
+    assert seen_env[0]["CLAUDE_EFFORT"] is None
+    assert seen_env[0]["NORMAL_VAR"] == "keep"
 
 
 def test_run_helper_keeps_claude_env_vars_when_flag_set(monkeypatch, tmp_path):
@@ -357,7 +365,13 @@ def test_run_helper_keeps_claude_env_vars_when_flag_set(monkeypatch, tmp_path):
     seen_env = []
     def capture_env(*a, **k):
         if 'env' in k:
-            seen_env.append(k['env'].copy())
+            env = k['env']
+            seen_env.append({
+                "CLAUDE_CODE_FOO": env.get("CLAUDE_CODE_FOO"),
+                "CLAUDECODE": env.get("CLAUDECODE"),
+                "CLAUDE_EFFORT": env.get("CLAUDE_EFFORT"),
+                "NORMAL_VAR": env.get("NORMAL_VAR"),
+            })
         return subprocess.CompletedProcess(a, 0)
     monkeypatch.setattr(subprocess, "run", capture_env)
     monkeypatch.setenv("CLAUDE_CODE_FOO", "bar")
@@ -365,12 +379,14 @@ def test_run_helper_keeps_claude_env_vars_when_flag_set(monkeypatch, tmp_path):
     monkeypatch.setenv("CLAUDE_EFFORT", "max")
     monkeypatch.setenv("NORMAL_VAR", "keep")
     monkeypatch.setenv("HELPER_TAB_QUIET", "1")
+    monkeypatch.delenv("WEZTERM_PANE", raising=False)
+    monkeypatch.delenv("WEZTERM_UNIX_SOCKET", raising=False)
     ht.run_helper("G", "w", ["true"], keep_claude_env=True)
     assert len(seen_env) == 1
-    assert seen_env[0].get("CLAUDE_CODE_FOO") == "bar"
-    assert seen_env[0].get("CLAUDECODE") == "123"
-    assert seen_env[0].get("CLAUDE_EFFORT") == "max"
-    assert seen_env[0].get("NORMAL_VAR") == "keep"
+    assert seen_env[0]["CLAUDE_CODE_FOO"] == "bar"
+    assert seen_env[0]["CLAUDECODE"] == "123"
+    assert seen_env[0]["CLAUDE_EFFORT"] == "max"
+    assert seen_env[0]["NORMAL_VAR"] == "keep"
 
 
 @pytest.mark.requires_tool("zsh")

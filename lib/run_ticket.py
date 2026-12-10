@@ -31,6 +31,7 @@ import failure_breaker  # noqa: E402
 import ticket_stages as ts  # noqa: E402
 import redispatch_trigger  # noqa: E402
 import ticket_policy  # noqa: E402
+import disk_triggers  # noqa: E402
 from datetime import datetime, timedelta, timezone  # noqa: E402
 
 REPO = "G-Eskayo/marvin"
@@ -38,6 +39,7 @@ FAILURE_MARKER = "Automated implementation did not pass verification"
 TIMEOUT_MARKER = "Automated verification timed out"
 MODEL_MARKER = "The model service was unavailable"
 NETWORK_MARKER = "No network connectivity or unreachable services"
+DISK_MARKER = "Automated run failed due to insufficient disk space"
 MAX_CONSECUTIVE_FAILURES = 3
 MAX_CONSECUTIVE_RETRIES = 5   # failures and verify timeouts together: a timeout is no strike, but retries still end
 
@@ -413,7 +415,13 @@ def build(issue_number: int, repo: str = REPO) -> tuple[dict, list[str]]:
             return early, list(early.get("findings") or [])
 
     try:
-        if other and profile is None:
+        # Inside the try (#960 review): a preflight that raises (its reclaim shells out and touches the disk) is an
+        # outcome settle can release, never a crash that leaves the ticket claimed.
+        preflight = disk_triggers.preflight(f"ticket {ticket_ref}")
+        if not preflight.get("ok", True):
+            reason = preflight.get("message") or f"Not starting ticket {ticket_ref}: the disk is below the free-space floor"
+            outcome = {"raised": False, "pr_url": None, "reason": reason, "disk_full": True}
+        elif other and profile is None:
             outcome = {"raised": False, "pr_url": None, "reason": f"{repo} has no execution profile (config/projects/), so the pipeline cannot run its tickets"}
         else:
             # One path for a new build and a finishing round: the same measure, executor, evidence and raise_mr. Only
@@ -491,21 +499,17 @@ def build(issue_number: int, repo: str = REPO) -> tuple[dict, list[str]]:
         # raise_mr/_comment_failure/_release_claim/_trigger_redispatch,
         # leaving both permanently claimed with no way to retry.
         # Network failures are classified separately so they can be released with backoff (like model_unavailable).
-        reason = str(exc)
-        sig = failure_breaker.signature(reason)
-        if sig == "network-down":
-            # Only trust the signature if the actual network is also down. The pattern matches local
-            # failures too (test server refusing connections, subprocess timeouts). Code review 2026-12-07.
+        # Only trust the signature if the actual network is also down: the pattern matches local failures too (a test
+        # server refusing connections, subprocess timeouts). Code review 2026-12-07.
+        reason = f"Unhandled exception: {exc}"
+        outcome = {"raised": False, "pr_url": None, "reason": reason, "disk_full": failure_breaker.is_disk_full(reason)}
+        if failure_breaker.signature(str(exc)) == "network-down":
             try:
                 import network_reachability
                 if not network_reachability.ready(timeout_s=5.0):
-                    outcome = {"raised": False, "pr_url": None, "reason": reason, "network_down": True}
-                else:
-                    outcome = {"raised": False, "pr_url": None, "reason": f"Unhandled exception: {exc}"}
-            except Exception:
-                outcome = {"raised": False, "pr_url": None, "reason": f"Unhandled exception: {exc}"}
-        else:
-            outcome = {"raised": False, "pr_url": None, "reason": f"Unhandled exception: {exc}"}
+                    outcome = {"raised": False, "pr_url": None, "reason": str(exc), "network_down": True}
+            except Exception:  # noqa: BLE001 -- can't tell: keep it a plain failure
+                pass
 
     _drop_build_output(worktree_path, profile)
     _retire_worktree(worktree_path)
@@ -595,6 +599,25 @@ def settle(issue_number: int, outcome: dict, findings: list[str] | tuple = (), r
             ts.record_stage(issue_number, "done", "failed", outcome["reason"][:300], **kw)
             _trigger_redispatch()
             return outcome
+        if outcome.get("disk_full"):
+            tries = sum(_trailing_streaks(issue_number, **kw)) + 1
+            ts.record_stage(issue_number, "verifying", "failed", outcome["reason"][:300], **kw)
+            _feed_breaker(issue_number, outcome["reason"], repo)   # no strike for the ticket, but counted
+            if tries >= MAX_CONSECUTIVE_RETRIES:
+                _park_stuck_ticket(issue_number, tries, **kw, **lab, reason=outcome["reason"])
+                ts.record_stage(issue_number, "done", "failed", f"parked after {tries} consecutive failed or disk-full runs", **kw)
+                _trigger_redispatch()
+                return outcome
+            _release_claim(issue_number, **kw, **lab, run_id=run_id)
+            subprocess.run(
+                ["gh", "issue", "comment", str(issue_number), "--repo", repo, "--body",
+                 f"{DISK_MARKER}: {outcome['reason'][:300]}\n\nThis is a machine fault, not a problem with the ticket. "
+                 f"The claim is released and it goes back to the queue."],
+                check=False,
+            )
+            ts.record_stage(issue_number, "done", "failed", outcome["reason"][:300], **kw)
+            _trigger_redispatch()
+            return outcome
         prior_streak = _consecutive_failure_streak(issue_number, **kw)
         parking = prior_streak + 1 >= MAX_CONSECUTIVE_FAILURES
         _comment_failure(issue_number, outcome["reason"], **kw, **({} if parking else {"retry": _retry_line(prior_streak + 1)}))
@@ -627,7 +650,7 @@ BUILD_OUTCOME_PREFIX = "MARVIN_BUILD_OUTCOME "
 def build_only_line(outcome: dict, findings: list[str]) -> str:
     """The one line `--build-only` prints for box_build to read: the outcome's own keys, JSON-safe."""
     keep = {k: outcome.get(k) for k in ("raised", "pr_url", "reason", "env_missing", "timed_out", "model_unavailable",
-                                       "too_vague", "draft", "network_down") if k in outcome}
+                                       "too_vague", "disk_full", "draft", "network_down") if k in outcome}
     reason = None if keep.get("reason") is None else str(keep["reason"])
     # Head and tail: an exception's cause is at its end (a 900 s prompt in a command line hid it, marvin #951).
     keep["reason"] = reason if reason is None or len(reason) <= 2000 else f"{reason[:600]} [...] {reason[-1390:]}"
