@@ -12,32 +12,20 @@ function readSourceFile(name) {
 
 describe('docs owner guard: no hardcoded G-Eskayo', () => {
   const files = [
-    { name: 'docs.js', should: false }, // should use owner() instead
-    { name: 'docs_local.js', should: false }, // should use owner() instead
-    { name: 'docs_search.js', should: false }, // should use owner() instead
-    { name: 'docs_service.js', should: false } // should use owner() instead
+    { name: 'docs.js' },
+    { name: 'docs_local.js' },
+    { name: 'docs_search.js' },
+    { name: 'docs_service.js' }
   ]
 
-  it.each(files)('$name does not contain hardcoded G-Eskayo literals', ({ name, should }) => {
-    const content = readSourceFile(name)
-    // Allow G-Eskayo in comments, but not in code
-    const lines = content.split('\n')
-    const badLines = lines
+  // #1633 review: the hardcodes this PR removed were template strings (`G-Eskayo/${id}`), which a check for the quoted
+  // literal never saw. Scan for the bare substring on every line, comments included.
+  it.each(files)('$name does not mention G-Eskayo anywhere', ({ name }) => {
+    const badLines = readSourceFile(name)
+      .split('\n')
       .map((line, i) => ({ line, i: i + 1 }))
-      .filter(({ line }) => {
-        // Skip comment-only lines
-        const trimmed = line.trim()
-        if (trimmed.startsWith('//')) return false
-        if (trimmed.startsWith('*')) return false
-        // Look for the literal string in code (not in comments)
-        return line.includes("'G-Eskayo'") || line.includes('"G-Eskayo"')
-      })
-
-    if (should) {
-      expect(badLines.length).toBeGreaterThan(0)
-    } else {
-      expect(badLines, `${name} has hardcoded G-Eskayo on lines: ${badLines.map((x) => x.i).join(', ')}`).toHaveLength(0)
-    }
+      .filter(({ line }) => line.includes('G-Eskayo'))
+    expect(badLines, `${name} has G-Eskayo on lines: ${badLines.map((x) => x.i).join(', ')}`).toHaveLength(0)
   })
 
   it('docs.js, docs_local.js, docs_search.js, docs_service.js import owner from instance.js', () => {
