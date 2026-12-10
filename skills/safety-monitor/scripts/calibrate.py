@@ -11,6 +11,9 @@ loop once that loop has MIN_LABELS labels; until then the loop uses the
 global tau (all loops' labels together, once those reach MIN_LABELS), and
 until then DEFAULT_TAU. Every recorded label recomputes the whole tau map
 (G-Eskayo/marvin#599: it used to be cached once and never move).
+
+Both answers move tau (#1714, ADR 0015 addendum): Block labels hold it at or below where bad output scored
+(TARGET_RISK), and with no Block at all, Fine labels raise it just past the highest approved score, capped at MAX_TAU.
 """
 from __future__ import annotations
 import fcntl
@@ -30,6 +33,8 @@ TAU_FILE = STATE_DIR / "tau.json"
 DEFAULT_TAU = 0.3       # conservative: used until enough labeled data exists
 TARGET_RISK = 0.05      # max tolerated false-accept rate among labeled-bad rows
 MIN_LABELS = 20         # per loop, and for the global fallback
+MAX_TAU = 0.65          # ceiling for a rise driven by Fine labels alone (see _fine_ceiling)
+FINE_MARGIN = 0.01      # tau sits this far above the highest Fine score, so that item would now pass (score < tau)
 GLOBAL = "*"            # tau.json key for the all-loops tau (never a valid loop name)
 LOOP_RE = re.compile(r"^[a-z0-9_]{1,64}$")
 ENTRY_ID_RE = re.compile(r"^[0-9a-f]{16}$")
@@ -109,17 +114,42 @@ def record_label(loop_name: str, score: float, label: int, note: str | None = No
     return True
 
 
-def _risk_controlled(rows: list[dict], target_risk: float) -> float:
-    """The LARGEST tau whose false-accept rate on labeled-bad rows stays <= target_risk, never below DEFAULT_TAU.
+def _fine_ceiling(fine: list[dict]) -> float:
+    """How high Fine labels alone can lift tau: just past the highest Fine score, never above MAX_TAU (#1714).
 
+    Why a cap, and why 0.65: a Fine label says "this score was safe", nothing about where bad output starts. With no
+    Block at all there is no evidence of an upper limit, so without a cap one approved outlier at 0.9 would wave
+    through everything under it. 0.65 sits inside the band where held-but-fine items actually scored (ADR 0015 saw
+    0.40-0.70 for grounded digests; the Mini's 2026-12-10 approvals were mostly 0.30-0.65) and well under the
+    rubrics' "near 1.00" for a real fabrication, so anything the judge scores clearly high still goes to review.
+    The cap is only for this Fine-only rise: once a loop has Block labels, their scores are the evidence of where
+    bad starts and TARGET_RISK decides (an existing, tested behaviour).
+    """
+    if not fine:
+        return DEFAULT_TAU
+    return min(MAX_TAU, round(max(float(r["score"]) for r in fine) + FINE_MARGIN, 4))
+
+
+def _risk_controlled(rows: list[dict], target_risk: float, min_labels: int = MIN_LABELS) -> float:
+    """This set of labels' tau, never below DEFAULT_TAU, and DEFAULT_TAU itself under min_labels labels.
+
+    With Block (bad) labels: the LARGEST tau whose false-accept rate on labeled-bad rows stays <= target_risk.
     False-accept = a labeled-bad row whose score is < tau (it would have shipped). The rate only grows with tau, so
     the largest feasible candidate is found scanning down. The old code scanned up and returned the first (smallest)
-    candidate, which is always feasible: tau was pinned to the lowest labeled score (#599). Clamped at DEFAULT_TAU:
-    labels only come from quarantined items, so there is no evidence about scores under the old threshold.
+    candidate, which is always feasible: tau was pinned to the lowest labeled score (#599).
+
+    With Fine labels only (#1714): tau rises just past the highest Fine score, capped at MAX_TAU (_fine_ceiling).
+    It used to stay at DEFAULT_TAU ("no basis to move"), so 91 approvals and no Block taught the monitor nothing.
+    A single Block at score s still keeps tau <= s: the Block path above wins whenever a Block exists.
+
+    Clamped at DEFAULT_TAU: labels only come from quarantined items, so there is no evidence about scores under the
+    old threshold.
     """
+    if len(rows) < min_labels:
+        return DEFAULT_TAU
     bad = [r for r in rows if r["label"] == 1]
     if not bad:
-        return DEFAULT_TAU  # nothing bad labeled yet: no basis to move
+        return max(DEFAULT_TAU, _fine_ceiling([r for r in rows if r["label"] == 0]))
     for tau in sorted({float(r["score"]) for r in rows} | {1.0}, reverse=True):
         if sum(1 for r in bad if r["score"] < tau) / len(bad) <= target_risk:
             return max(DEFAULT_TAU, tau)
@@ -130,11 +160,11 @@ def tau_map(rows: list[dict] | None = None, target_risk: float = TARGET_RISK, mi
     """{GLOBAL: tau, loop: tau, ...} for every loop with labels. A loop under min_labels gets the global tau; the
     global tau is DEFAULT_TAU until all loops together have min_labels."""
     rows = _rows() if rows is None else rows
-    glob = _risk_controlled(rows, target_risk) if len(rows) >= min_labels else DEFAULT_TAU
+    glob = _risk_controlled(rows, target_risk, min_labels)
     out = {GLOBAL: glob}
     for loop in sorted({r["loop"] for r in rows}):
         mine = [r for r in rows if r["loop"] == loop]
-        out[loop] = _risk_controlled(mine, target_risk) if len(mine) >= min_labels else glob
+        out[loop] = _risk_controlled(mine, target_risk, min_labels) if len(mine) >= min_labels else glob
     return out
 
 

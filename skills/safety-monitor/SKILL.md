@@ -113,7 +113,10 @@ cat ~/.claude/quarantine.md
 - Labels from every Mac are recorded into one calibration on the primary
   host (`shared_labels.py`). A loop gets its own tau at 20 labels; until
   then it uses the global tau (all loops, also from 20 labels), and until
-  then 0.3. The session-start report already shows the pending count (FR6).
+  then 0.3. Fine answers raise tau as well as Block answers holding it
+  down: with no Block, tau rises just past the highest approved score,
+  capped at 0.65 (#1714). Approving an entry also delivers it to the
+  loop's normal output (on the primary host). The session-start report already shows the pending count (FR6).
   Expect
   over-flagging until then — confirmed in testing that
   even a well-constructed, genuinely generalizable retrospective-log entry
