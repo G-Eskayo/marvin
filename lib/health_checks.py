@@ -2097,6 +2097,11 @@ def _mirror_health():
     return mirror_health
 
 
+def _check_capture_fresh() -> dict:
+    import portfolio_parity      # imported here: it pulls in the portfolio modules, which the rest of the sweep never needs
+    return portfolio_parity.check_capture_fresh()
+
+
 def default_checks(reach: dict[str, str] | None = None, reach_results: list[dict] | None = None) -> list[tuple]:
     """Every check the sweep runs, in the order the Health tab shows them. `reach` maps machine:<id> -> severity from
     the reachability check, which runs first; `reach_results` are its rows, listed where they always appeared."""
@@ -2108,6 +2113,7 @@ def default_checks(reach: dict[str, str] | None = None, reach_results: list[dict
         ("dispatch:lock-age", "Local dispatch lock", check_dispatch_lock, CHECK_BUDGET_S),
         ("pipeline:breaker", "Ticket pipeline circuit breaker", lambda: check_pipeline_breaker(reach), CROSS_MACHINE_BUDGET_S),
         ("pipeline:stalled", "Ticket pipeline is starting work", check_pipeline_stalled, CHECK_BUDGET_S),
+        ("portfolio:capture-fresh", "Portfolio element captures match the dev site", _check_capture_fresh, CHECK_BUDGET_S),
         ("sync:stuck", "Code sync", lambda: check_sync_stuck(reach), CROSS_MACHINE_BUDGET_S),
         ("sync:union-review", "Code sync: merged lines to check", check_union_merge_review, CHECK_BUDGET_S),
         ("dispatch:parallel", "Parallel dispatch keeping up", check_parallel_dispatch, CHECK_BUDGET_S),
