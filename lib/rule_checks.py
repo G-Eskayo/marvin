@@ -33,6 +33,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import decisions_check  # noqa: E402
+import timing_check  # noqa: E402
 
 MARK = "# marvin-rule-checks (marvin#826)"
 PRIVATE = Path.home() / ".claude" / "private-push-patterns.txt"
@@ -47,7 +48,7 @@ RULE_TESTS = [
 ]
 # CI's Rules check runs these files whole: the rules and the checkers' own tests.
 RULE_FILES = ["lib/tests/test_instance.py", "lib/tests/test_instance_move.py", "lib/tests/test_decisions_check.py",
-              "lib/tests/test_rule_checks.py"]
+              "lib/tests/test_rule_checks.py", "lib/tests/test_timing_check.py", "lib/tests/test_wait_until.py"]
 
 
 def _git(repo: Path, *args: str) -> str:
@@ -69,10 +70,18 @@ def _patterns(path: Path) -> list[re.Pattern]:
     return out
 
 
-def _added_lines(repo: Path) -> list[tuple[str, int, str]]:
-    """(path, line number, text) for each line the staged changes add."""
+def _added_lines(repo: Path, base: str | None = None) -> list[tuple[str, int, str]]:
+    """(path, line number, text) for each line the staged changes add.
+
+    If base is None, use --cached (pre-commit). Otherwise use base..HEAD range (CI).
+    """
     out, path, n = [], None, 0
-    for line in _git(repo, "diff", "--cached", "-U0", "--no-color", "--no-ext-diff", "--diff-filter=ACMR").splitlines():
+    if base:
+        args = ["diff", "-U0", "--no-color", "--no-ext-diff", "--diff-filter=ACMR", base, "HEAD"]
+    else:
+        args = ["diff", "--cached", "-U0", "--no-color", "--no-ext-diff", "--diff-filter=ACMR"]
+
+    for line in _git(repo, *args).splitlines():
         if line.startswith("+++ "):
             path = line[6:] if line.startswith("+++ b/") else None
         elif line.startswith("@@"):
@@ -98,6 +107,67 @@ def secret_hits(repo: Path, private: Path = PRIVATE) -> list[str]:
             hits.append(f"{path}:{n} matches a secret pattern (config/push-guard/patterns.txt)")
         elif any(r.search(text) for r in mine):
             hits.append(f"{path}:{n} matches one of your private patterns")  # never echo the string itself
+    return hits
+
+
+def timing_hits(repo: Path, added_lines: list[tuple[str, int, str]] | None = None,
+                read_file=None) -> list[str]:
+    """Find timing anti-patterns in added lines (via lib/timing_check.py)."""
+    if read_file is None:
+        read_file = lambda p: (Path(repo) / p).read_text(errors="replace") if (Path(repo) / p).exists() else None
+
+    hits = []
+    seen_files = set()
+
+    # added_lines can be provided or computed from added lines
+    if added_lines is None:
+        added_lines = []
+
+    # Group by file to check each file once with all its added lines
+    files_to_check = {}
+    for path, lineno, text in added_lines:
+        if path not in files_to_check:
+            files_to_check[path] = []
+        files_to_check[path].append((lineno, text))
+
+    # Check each file
+    for path in files_to_check:
+        if path.endswith(".py"):
+            try:
+                code = read_file(path)
+                if code:
+                    file_hits = timing_check.check_python_code(code, path, read_file=read_file)
+                    # Filter to only added lines (line number in added_lines)
+                    added_line_numbers = {lineno for lineno, _ in files_to_check[path]}
+                    for hit in file_hits:
+                        # Extract line number from hit message (format: "123: message")
+                        try:
+                            hit_lineno = int(hit.split(":")[0])
+                            if hit_lineno in added_line_numbers:
+                                hits.append(hit)
+                        except (ValueError, IndexError):
+                            # Can't parse line number, include anyway (safeguard)
+                            hits.append(hit)
+            except (OSError, SyntaxError):
+                pass  # Skip files that can't be read or parsed
+
+        elif path.endswith((".test.js", ".test.jsx")):
+            try:
+                code = read_file(path)
+                if code:
+                    file_hits = timing_check.check_javascript_code(code, path)
+                    # Filter to only added lines
+                    added_line_numbers = {lineno for lineno, _ in files_to_check[path]}
+                    for hit in file_hits:
+                        try:
+                            hit_lineno = int(hit.split(":")[0])
+                            if hit_lineno in added_line_numbers:
+                                hits.append(hit)
+                        except (ValueError, IndexError):
+                            hits.append(hit)
+            except OSError:
+                pass
+
     return hits
 
 
@@ -137,6 +207,7 @@ def pre_commit(repo: Path, env=os.environ, private: Path = PRIVATE, run_tests=ru
         return True, "nothing staged"
     problems = [f"secret: {h}" for h in secret_hits(repo, private)]
     if env.get("MARVIN_COMMIT_KIND") != "auto-sync":
+        problems += [f"timing: {t}" for t in timing_hits(repo, _added_lines(repo))]
         problems += [f"decisions: {d}" for d in decisions_problems(repo, staged)]
         if env.get("MARVIN_RULES_SKIP_TESTS") != "1":
             ok, out = run_tests(repo)
@@ -150,9 +221,15 @@ def ci(repo: Path, base: str | None, run_tests=lambda r: run_rule_tests(r, full=
     repo = Path(repo)
     if base:
         paths = _git(repo, "diff", "--name-only", "--diff-filter=ACMR", base, "HEAD").splitlines()
+        added = _added_lines(repo, base)
     else:
         paths = _git(repo, "ls-files").splitlines()
+        # Whole-file scan fallback: check all test files for timing issues
+        added = [(p, 0, "") for p in paths if (Path(repo) / p).exists()]
+
     problems = list(check_docs(repo, [p for p in paths if p.endswith(".md")]))
+    problems += [f"timing: {t}" for t in timing_hits(repo, added)]
+
     ok, out = run_tests(repo)
     if not ok:
         problems.append(f"rule tests failed:\n{out}")

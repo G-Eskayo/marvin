@@ -205,3 +205,119 @@ def test_the_rules_check_is_on_the_required_list():
     import required_checks
     rules = next(c for c in required_checks.load(ROOT) if c["id"] == "rules")
     assert rules["command"] == ["python", "lib/rule_checks.py", "ci"] and rules["where"] == "both"
+
+
+# ── timing_hits ────────────────────────────────────────────────────────────
+
+def test_a_pr_touching_only_unrelated_lines_passes(repo):
+    """PR that changes unrelated line, old bare sleep untouched → passes."""
+    _stage(repo, "lib/test_x.py", "import time\ntime.sleep(2)\n\ndef test_ok():\n    pass\n")
+    _git(repo, "commit", "-q", "--no-verify", "-m", "old")
+    _stage(repo, "lib/test_x.py", "import time\ntime.sleep(2)\n\ndef test_ok():\n    pass  # comment\n")
+    hits = rc.timing_hits(repo, rc._added_lines(repo))
+    assert len(hits) == 0  # only the comment line changed, not the sleep
+
+
+def test_ci_with_base_flags_only_lines_added_since_base(repo):
+    """ci() with $MARVIN_BASE set flags only new lines."""
+    _stage(repo, "lib/test_new.py", "import time\ndef test():\n    time.sleep(2)\n")
+    _git(repo, "commit", "-q", "-m", "feature")
+    base = _git(repo, "rev-parse", "HEAD~1").stdout.strip()
+    # Trigger the timing_hits via ci()
+    code, out = rc.ci(repo, base, run_tests=lambda r: (True, ""))
+    # Should flag the new sleep
+    assert "sleep" in out.lower() or "timing" in out.lower() or code == 1
+
+
+def test_ci_without_base_whole_file_scan_still_exempts_polling_loops(repo):
+    """ci() with no base scans whole files but doesn't flag polling loops."""
+    # Add a file with a loop-shaped sleep
+    code = """import time
+def wait_for_something():
+    end = time.time() + 5
+    while time.time() < end:
+        if check():
+            return
+        time.sleep(0.05)
+"""
+    _stage(repo, "lib/test_poller.py", code)
+    _git(repo, "commit", "-q", "--no-verify", "-m", "add poller")
+    # ci() without base still checks the file
+    code_rc, out = rc.ci(repo, None, run_tests=lambda r: (True, ""))
+    # The sleep in the loop should not be flagged
+    assert "test_poller" not in out or code_rc == 0
+
+
+def test_pre_commit_with_auto_sync_skips_timing_check(repo, tmp_path):
+    """MARVIN_COMMIT_KIND=auto-sync skips timing check (like decisions)."""
+    _stage(repo, "lib/test_bad.py", "import time\ndef test():\n    time.sleep(2)\n")
+    env = {"MARVIN_COMMIT_KIND": "auto-sync"}
+    ok, report = rc.pre_commit(repo, env=env, private=tmp_path / "none.txt", run_tests=lambda r: (True, ""))
+    # auto-sync should skip timing check; should pass (no timing: prefix in report)
+    assert ok and "timing:" not in report
+
+
+def test_timing_hits_called_twice_on_same_state_is_idempotent(repo):
+    """Calling timing_hits twice with same added_lines gives same result."""
+    _stage(repo, "lib/test_x.py", "import time\ndef test():\n    time.sleep(1)\n")
+    added = rc._added_lines(repo)
+    hits1 = rc.timing_hits(repo, added)
+    hits2 = rc.timing_hits(repo, added)
+    assert hits1 == hits2
+
+
+def test_concurrent_pre_commit_calls_do_not_cross_contaminate(tmp_path):
+    """Two pre_commit() calls on independent temp repos don't interfere."""
+    import threading
+    results = {}
+
+    def make_repo_and_check(key):
+        r = tmp_path / key
+        r.mkdir()
+        subprocess.run(["git", "init", "-q"], cwd=r)
+        subprocess.run(["git", "config", "user.email", "t@test"], cwd=r)
+        subprocess.run(["git", "config", "user.name", "t"], cwd=r)
+        (r / "config" / "push-guard").mkdir(parents=True)
+        (r / "config" / "push-guard" / "patterns.txt").write_text("")
+        (r / "README.md").write_text("hi\n")
+        subprocess.run(["git", "add", "-A"], cwd=r)
+        subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=r)
+        ok, report = rc.pre_commit(r, env={})
+        results[key] = (ok, report)
+
+    t1 = threading.Thread(target=make_repo_and_check, args=("repo1",))
+    t2 = threading.Thread(target=make_repo_and_check, args=("repo2",))
+    t1.start()
+    t2.start()
+    t1.join()
+    t2.join()
+
+    # Both should pass independently
+    assert results["repo1"][0] and results["repo2"][0]
+
+
+def test_unreadable_file_is_skipped_not_crashed_on(repo):
+    """File with bad permissions is skipped, not crashed on."""
+    import os
+    _stage(repo, "lib/test_unread.py", "import time\ndef test():\n    time.sleep(1)\n")
+    added = rc._added_lines(repo)
+
+    # Make file unreadable after staging
+    path = repo / "lib" / "test_unread.py"
+    path.chmod(0o000)
+
+    try:
+        # timing_hits should skip it gracefully
+        hits = rc.timing_hits(repo, added)
+        assert isinstance(hits, list)  # Didn't crash
+    finally:
+        path.chmod(0o644)  # Restore permissions for cleanup
+
+
+def test_the_timing_check_test_files_are_in_rule_files():
+    """test_timing_check.py and test_wait_until.py added to RULE_FILES."""
+    assert "lib/tests/test_timing_check.py" in rc.RULE_FILES
+    assert "lib/tests/test_wait_until.py" in rc.RULE_FILES
+    # Verify they exist in the repo
+    assert (ROOT / "lib" / "tests" / "test_timing_check.py").exists()
+    assert (ROOT / "lib" / "tests" / "test_wait_until.py").exists()

@@ -25,6 +25,7 @@ import os
 import re
 import subprocess
 import sys
+import math
 import time
 from pathlib import Path
 
@@ -397,7 +398,18 @@ def main(argv: list[str]) -> int:
     prio = priority_of(os.environ)
     caller = _caller()
     cmd = " ".join(a for a in argv[:2] if not a.startswith("-"))
-    now = time.time()
+    now_str = os.environ.get("MARVIN_GH_NOW")
+    if now_str:
+        try:
+            now = float(now_str)
+            if not math.isfinite(now) or now <= 0:
+                now = time.time()
+            elif not os.environ.get("PYTEST_CURRENT_TEST"):
+                _log({"t": now, "caller": caller, "warning": "MARVIN_GH_NOW set outside test process"})
+        except (ValueError, TypeError):
+            now = time.time()
+    else:
+        now = time.time()
     with _State() as st:
         state = dict(st)
     verdict, secs = decide(prio, state, _budget(real, now) if prio == "background" else None, now)

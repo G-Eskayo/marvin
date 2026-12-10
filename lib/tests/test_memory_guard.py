@@ -19,6 +19,7 @@ LIB = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(LIB))
 
 import memory_guard as mg  # noqa: E402
+import wait_until as wu  # noqa: E402
 
 
 @pytest.fixture(autouse=True)
@@ -160,7 +161,7 @@ def test_drain_starts_the_oldest_queued_work_when_pressure_is_normal(tmp_path, n
     mg.guard("#2", ["sh", "-c", f"echo two >> {out}"], str(tmp_path), level_reader=_level("warn"), start_watcher=_no_watcher)
     started = mg.drain(level_reader=_level("normal"))
     assert started["what"] == "#1"
-    _wait_for(lambda: out.exists())
+    assert wu.wait_until(lambda: out.exists())
     assert out.read_text() == "one\n"
     assert [e["what"] for e in mg.queued()] == ["#2"], "one start per trigger, so the next one sees the new pressure"
 
@@ -189,7 +190,7 @@ def test_the_watch_drains_on_the_normal_notification_and_ends_with_the_queue(tmp
     r = mg.watch(events=events(), level_reader=lambda: levels["now"])
     assert r["started"] == ["#1", "#2"] and mg.queued() == []
     assert next(notifications, None) is None, "it read the notifications it needed and no more"
-    _wait_for(lambda: out.exists() and len(out.read_text().split()) == 2)
+    assert wu.wait_until(lambda: out.exists() and len(out.read_text().split()) == 2)
 
 
 def test_the_watch_drains_at_once_when_pressure_already_dropped_before_it_armed():
@@ -261,7 +262,7 @@ def test_full_cycle_under_pressure_kills_nothing(tmp_path, never_kill):
     mg.guard("#9", ["sh", "-c", f"echo ok > {out}"], str(tmp_path), level_reader=_level("critical"),
              start_watcher=_no_watcher)
     mg.watch(events=iter(["critical", "normal"]), level_reader=_level("normal"))
-    _wait_for(lambda: out.exists())
+    assert wu.wait_until(lambda: out.exists())
     assert sleeper.poll() is None, "the running helper is untouched"
     assert sleeper.wait(timeout=10) == 0, "it ended on its own, with no signal"
 
@@ -288,15 +289,6 @@ def test_status_reports_level_swap_and_what_waits():
     mg.guard("#3", ["true"], "/tmp", level_reader=_level("warn"), start_watcher=_no_watcher)
     s = mg.status(level_reader=_level("warn"), swap_reader=lambda: 2**30)
     assert s["level"] == "warn" and s["swap_used"] == 2**30 and s["waiting"] == ["#3"]
-
-
-def _wait_for(cond, timeout=10.0):
-    end = time.monotonic() + timeout
-    while time.monotonic() < end:     # test-side wait for a real child process, not part of the guard
-        if cond():
-            return
-        time.sleep(0.05)
-    raise AssertionError("condition not met in time")
 
 
 @pytest.mark.macos_only("libdispatch sources are macOS only")
