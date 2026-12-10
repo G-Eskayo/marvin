@@ -58,10 +58,24 @@ def test_classify_mac_unreachable_requires_context():
     assert cc.classify("inbox") is None
 
 
-def test_classify_mac_unreachable_avoids_github_hosts():
-    # GitHub push failure should not match MAC_UNREACHABLE
-    # (network unreachable from github.com is a transient network error, not a Mac being unreachable)
-    assert cc.classify("ssh: connect to host github.com port 22: Network is unreachable") != "MAC_UNREACHABLE"
+@pytest.mark.parametrize("detail", [
+    "ssh: connect to host github.com port 22: Network is unreachable",
+    "ssh github.com: unreachable",                                  # short gap: inside the old 40-char window
+    "git@github.com ssh: host unreachable",
+    "ssh: connect to host ssh.github.com port 443: Network is unreachable",
+])
+def test_a_github_network_failure_is_transient_network_never_mac_unreachable(detail):
+    assert cc.classify(detail) == "TRANSIENT_NETWORK"
+
+
+@pytest.mark.parametrize("detail", ["sshd unreachable", "devices offline", "machinery unreachable", "boxes offline"])
+def test_mac_words_need_word_boundaries(detail):
+    assert cc.classify(detail) != "MAC_UNREACHABLE"
+
+
+def test_a_real_mac_failure_is_still_mac_unreachable():
+    assert cc.classify("ssh mac-mini-2012.local: host unreachable") == "MAC_UNREACHABLE"
+    assert cc.classify("dispatch box offline") == "MAC_UNREACHABLE"
 
 
 def test_classify_gh_auth_invalid():
@@ -96,24 +110,20 @@ def test_classify_budget_hard_line():
     assert cc.classify("credit-exhausted") == "BUDGET_HARD_LINE"
 
 
-def test_classify_budget_before_github_rate_limit():
-    # BUDGET_HARD_LINE uses _USAGE_LIMIT from marvin_launcher, which has rate.?limit pattern
-    # This matches both "rate-limit" and "rate limit", making it higher priority than RATE_LIMITED
-    assert cc.classify("Claude rate-limit: usage exhausted") == "BUDGET_HARD_LINE"
-    # "rate limit" (with space) also matches BUDGET_HARD_LINE now (from _USAGE_LIMIT)
-    assert cc.classify("hit rate limit error") == "BUDGET_HARD_LINE"
-    # Bare "secondary rate" without the full "rate limit" pattern falls to RATE_LIMITED
-    assert cc.classify("GitHub secondary rate limit hit") == "BUDGET_HARD_LINE"  # Still matches rate.?limit
-    # "abuse detection" is specific to GitHub and matches RATE_LIMITED
+def test_github_rate_limits_are_rate_limited_not_budget():
+    # #1584 review: BUDGET_HARD_LINE sat before RATE_LIMITED and _USAGE_LIMIT has rate.?limit and 429, so every GitHub
+    # rate limit read as "API budget exhausted". The design doc puts BUDGET_HARD_LINE last for exactly this.
+    assert cc.classify("API rate limit exceeded for user ID 1") == "RATE_LIMITED"
+    assert cc.classify("You have exceeded a secondary rate limit") == "RATE_LIMITED"
     assert cc.classify("GitHub abuse detection triggered") == "RATE_LIMITED"
+    assert cc.classify("rate limit exceeded") == "RATE_LIMITED"
 
 
-def test_classify_rate_limited():
-    # Note: "rate limit" matches BUDGET_HARD_LINE (from _USAGE_LIMIT), not RATE_LIMITED
-    # RATE_LIMITED is now for GitHub-specific patterns that don't match BUDGET_HARD_LINE
-    assert cc.classify("rate limit exceeded") == "BUDGET_HARD_LINE"  # Matches _USAGE_LIMIT pattern
-    assert cc.classify("abuse detection") == "RATE_LIMITED"  # GitHub-specific
-    assert cc.classify("secondary rate limit") == "BUDGET_HARD_LINE"  # Matches rate.?limit from _USAGE_LIMIT
+def test_claude_usage_limits_are_still_budget():
+    assert cc.classify("Claude AI usage limit reached|1760590800") == "BUDGET_HARD_LINE"
+    assert cc.classify("You've hit your 5-hour limit · resets 4pm") == "BUDGET_HARD_LINE"
+    assert cc.classify("credit-exhausted") == "BUDGET_HARD_LINE"
+    assert cc.classify("Claude rate-limit: usage exhausted") == "BUDGET_HARD_LINE"
 
 
 def test_classify_github_outage():

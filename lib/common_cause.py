@@ -27,20 +27,19 @@ from marvin_launcher import _USAGE_LIMIT  # noqa: E402
 
 # Pattern order: earlier patterns take precedence. MAIN_RED is checked first so a
 # build that fails with "main is red" is not misclassified as something else.
-# BUDGET_HARD_LINE comes before RATE_LIMITED so Claude usage limits are not shadowed
-# by GitHub rate limit patterns. GATE_INFRA comes before TRANSIENT_NETWORK so gate
+# BUDGET_HARD_LINE comes last, so GitHub rate limits stay RATE_LIMITED. GATE_INFRA comes before TRANSIENT_NETWORK so gate
 # timeouts don't shadow infrastructure failures.
 _PATTERNS = [
     ("MAIN_RED", re.compile(r"MAIN_RED:", re.IGNORECASE | re.MULTILINE)),
     ("MEMORY_PRESSURE", re.compile(r"cannot allocate memory|unable to allocate memory", re.IGNORECASE)),
-    # MAC_UNREACHABLE: machine names + unreachable/offline keywords within ~40 chars,
-    # or bare exit 255. Word boundaries prevent false matches on sandbox, inbox, exit 2550.
-    # Bounded lookahead prevents GitHub host matches (network unreachable from GitHub push).
+    # MAC_UNREACHABLE: a machine word (whole word) then unreachable/offline within ~40 chars on the same line, or exit
+    # 255. A line that mentions GitHub is never a Mac being down: `ssh: connect to host github.com … unreachable` is a
+    # network blip, classified TRANSIENT_NETWORK below (#1584 review: the old guard held only by distance).
     ("MAC_UNREACHABLE", re.compile(
         r"\bexit 255\b|"
-        r"(?:ssh|dispatch|(?:^|\s)box(?:\s|$)|device|machine|mac-mini|macbook)(.{0,40}?)(?:offline|unreachable|is offline)|"
+        r"^(?![^\n]*github)[^\n]*?\b(?:ssh|dispatch|box|device|machine|mac-mini|macbook)\b[^\n]{0,40}?\b(?:offline|unreachable)\b|"
         r"(?:failed to|could not)\s+reach\s+(?:mac-mini|macbook)",
-        re.IGNORECASE
+        re.IGNORECASE | re.MULTILINE
     )),
     ("GH_AUTH_INVALID", re.compile(
         r"bad credentials|http 401|authentication failed|could not read username|"
@@ -49,11 +48,10 @@ _PATTERNS = [
     )),
     ("NOT_MERGEABLE", re.compile(r"not mergeable|merge conflict|conflicts? must be resolved|cannot be merged", re.IGNORECASE)),
     ("BRANCH_PROTECTION", re.compile(r"protected branch|required status check|required review|branch protection|gh006|gh013", re.IGNORECASE)),
-    # BUDGET_HARD_LINE: Claude API limits, imported from marvin_launcher._USAGE_LIMIT plus overloaded/quota/credit-exhausted
-    ("BUDGET_HARD_LINE", re.compile(
-        f"({_USAGE_LIMIT.pattern})|overloaded|quota|credit-exhausted",
-        re.IGNORECASE | (re.MULTILINE if _USAGE_LIMIT.flags & re.MULTILINE else 0)
-    )),
+    # Wording only Claude uses ("hit your 5-hour limit", "usage limit", "resets 4pm"): budget even when the line also
+    # says "rate limit". Generic rate-limit wording and 429 stay for RATE_LIMITED, with the full usage pattern last.
+    ("BUDGET_HARD_LINE", re.compile(r"hit your [\w-]+ limit|session limit|usage limit|weekly limit|resets \d|credit-exhausted",
+                                    re.IGNORECASE)),
     ("RATE_LIMITED", re.compile(r"rate limit|secondary rate|abuse detection", re.IGNORECASE)),
     ("GITHUB_OUTAGE", re.compile(r"internal server error|http 500|returned error: 50[0-4]", re.IGNORECASE)),
     ("GATE_INFRA", re.compile(
@@ -64,8 +62,15 @@ _PATTERNS = [
     )),
     ("TRANSIENT_NETWORK", re.compile(
         r"econnreset|etimedout|enotfound|econnrefused|eai_again|socket hang up|"
-        r"network|timed out|http 50[234]|bad gateway|service unavailable|gateway time-?out",
+        r"network|timed out|http 50[234]|bad gateway|service unavailable|gateway time-?out|"
+        r"github[^\n]*unreachable|unreachable[^\n]*github",
         re.IGNORECASE
+    )),
+    # BUDGET_HARD_LINE last (design doc; #1584 review): _USAGE_LIMIT has rate.?limit and 429, so ahead of RATE_LIMITED
+    # it took every GitHub rate limit. Claude API limits, imported from marvin_launcher._USAGE_LIMIT plus overloaded/quota/credit-exhausted
+    ("BUDGET_HARD_LINE", re.compile(
+        f"({_USAGE_LIMIT.pattern})|overloaded|quota|credit-exhausted",
+        re.IGNORECASE | (re.MULTILINE if _USAGE_LIMIT.flags & re.MULTILINE else 0)
     )),
 ]
 
