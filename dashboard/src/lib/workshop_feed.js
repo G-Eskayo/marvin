@@ -3,6 +3,7 @@
 // view never turns an outage into an empty "nothing waiting". Pure apart from the injected api and storage.
 import { buildNow } from './next_step.js'
 import { readSaved, writeSaved } from './saved_state.js'
+import { plainCause } from './pr_fetch_status.js'
 
 export const SAVED_KEY = 'workshop.now'
 // Trigger topics that change what the Now view shows (electron/main/index.js triggerHub, refresh server pings).
@@ -12,30 +13,56 @@ const MAX_TIMELINES = 40
 
 const EMPTY = { prs: [], tickets: [], projects: [], running: [], queue: [], proposals: [], machines: {} }
 
-// One read of every source. Returns { value, failed: [names] }; value keeps `prev` for each failed source.
+// marvin#1466: a list read across repos answers what it could and names the repos it couldn't ([{ repo, message }]).
+// Those repos keep their last good rows (unless this read still carried some for them, from the main process's memory).
+function keepFailedRepos(rows, prevRows, errors) {
+  const bad = new Set(errors.map((e) => e?.repo).filter(Boolean))
+  if (!bad.size) return rows
+  const carried = new Set(rows.filter((r) => bad.has(r?.repo)).map((r) => r.repo))
+  return [...rows, ...(Array.isArray(prevRows) ? prevRows : []).filter((r) => bad.has(r?.repo) && !carried.has(r.repo))]
+}
+
+// One read of every source. Returns { value, failed: [names], causes: [plain causes] }; value keeps `prev` for each
+// failed source, and for each repo a source couldn't read.
 export async function readSources(api, prev = EMPTY) {
   const value = { ...EMPTY, ...prev }
   const failed = []
+  const errorsSeen = []
   const [prs, open, queue, proposals] = await Promise.allSettled([
     api.mr.list(),
     api.activity.openTickets(),
     api.queue.list(),
     api.proposals?.list ? api.proposals.list() : Promise.resolve({ ok: true, proposals: [] })
   ])
-  if (prs.status === 'fulfilled' && Array.isArray(prs.value)) value.prs = prs.value
-  else failed.push('pull requests')
+  if (prs.status === 'fulfilled' && Array.isArray(prs.value)) {
+    // mr.list() never rejects for a repo GitHub turned away: it says so in mr.listStatus() (marvin#422).
+    let status = null
+    try { status = api.mr.listStatus ? await api.mr.listStatus() : null } catch { status = null }
+    const errors = Array.isArray(status?.errors) ? status.errors : []
+    value.prs = keepFailedRepos(prs.value, prev?.prs, errors)
+    if (errors.length) { failed.push('pull requests'); errorsSeen.push(...errors) }
+  } else {
+    failed.push('pull requests')
+    errorsSeen.push({ message: prs.reason?.message || prs.reason })
+  }
   if (open.status === 'fulfilled' && Array.isArray(open.value?.tickets)) {
-    value.tickets = open.value.tickets
+    const errors = Array.isArray(open.value.failed) ? open.value.failed : []
+    value.tickets = keepFailedRepos(open.value.tickets, prev?.tickets, errors)
+    if (errors.length) { failed.push('tickets'); errorsSeen.push(...errors) }
     value.projects = Array.isArray(open.value.projects) ? open.value.projects : value.projects
     value.machines = open.value.machines && typeof open.value.machines === 'object' && !Array.isArray(open.value.machines) ? open.value.machines : value.machines
-  } else failed.push('tickets')
+  } else {
+    failed.push('tickets')
+    errorsSeen.push({ message: open.reason?.message || open.reason })
+  }
   if (queue.status === 'fulfilled' && queue.value && !queue.value.error) {
     value.running = queue.value.running || []
     value.queue = queue.value.queue || []
   } else failed.push('the ticket queue')
   if (proposals.status === 'fulfilled' && proposals.value?.ok !== false && Array.isArray(proposals.value?.proposals)) value.proposals = proposals.value.proposals
   else failed.push('proposals')
-  return { value, failed }
+  const causes = [...new Set(errorsSeen.filter((e) => e?.message).map((e) => plainCause(String(e.message))))]
+  return { value, failed, causes }
 }
 
 // The stage events of every item MARVIN has in hand (in motion or stuck), keyed "repo#number".

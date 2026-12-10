@@ -108,163 +108,80 @@ def test_memory_dir_falls_back_to_claude_codes_own_default_when_the_setting_is_m
     assert host_os.memory_dir() == claude / "projects" / home.replace("/", "-") / "memory"
 
 
-# ── low-priority task wrapping (tests 1-26 for #1479) ────────────────────────────────────────────────────────────
+# ── low-priority task wrapping (#1479) ────────────────────────────────────────────────────────────────────────────
 
-def test_low_priority_cmd_on_macos_uses_nice(monkeypatch):
-    # macOS: nice -n 10 is the wrapper
-    monkeypatch.setattr(host_os, "os_name", lambda: "macos")
-    monkeypatch.setattr(host_os.os, "access", lambda p, mode: p == "/usr/bin/nice")
-    result = host_os.low_priority_cmd(["python", "script.py"])
-    assert result == ["/usr/bin/nice", "-n", "10", "python", "script.py"]
-
-
-def test_low_priority_cmd_on_linux_uses_taskpolicy(monkeypatch):
-    # Linux: taskpolicy -b is the wrapper
-    monkeypatch.setattr(host_os, "os_name", lambda: "linux")
-    monkeypatch.setattr(host_os.os, "access", lambda p, mode: p == "/usr/bin/taskpolicy")
-    result = host_os.low_priority_cmd(["python", "script.py"])
-    assert result == ["/usr/bin/taskpolicy", "-b", "python", "script.py"]
-
-
-def test_low_priority_cmd_prefers_taskpolicy_on_linux(monkeypatch):
-    # On Linux, taskpolicy -b is tried first (even if nice also exists)
-    monkeypatch.setattr(host_os, "os_name", lambda: "linux")
-    def access_check(p, mode):
-        return p in ["/usr/bin/taskpolicy", "/usr/bin/nice"]
-    monkeypatch.setattr(host_os.os, "access", access_check)
-    result = host_os.low_priority_cmd(["python", "script.py"])
-    assert result[:2] == ["/usr/bin/taskpolicy", "-b"]
-
-
-def test_low_priority_cmd_falls_back_to_nice_on_linux_when_taskpolicy_missing(monkeypatch):
-    # Linux but no taskpolicy: use nice
-    monkeypatch.setattr(host_os, "os_name", lambda: "linux")
-    monkeypatch.setattr(host_os.os, "access", lambda p, mode: p == "/usr/bin/nice")
-    result = host_os.low_priority_cmd(["python", "script.py"])
-    assert result == ["/usr/bin/nice", "-n", "10", "python", "script.py"]
-
-
-def test_low_priority_cmd_falls_back_to_shutil_which(monkeypatch):
-    # Neither /usr/bin path exists, but shutil.which finds it elsewhere
-    monkeypatch.setattr(host_os, "os_name", lambda: "macos")
-    monkeypatch.setattr(host_os.os, "access", lambda p, mode: False)
-    monkeypatch.setattr(host_os.shutil, "which", lambda name: "/opt/homebrew/bin/nice" if name == "nice" else None)
-    result = host_os.low_priority_cmd(["python", "script.py"])
-    assert result == ["/opt/homebrew/bin/nice", "-n", "10", "python", "script.py"]
-
-
-def test_low_priority_cmd_returns_unmodified_when_no_wrapper_found(monkeypatch, caplog):
-    # Neither nice nor taskpolicy found: return cmd unchanged, log a warning
-    monkeypatch.setattr(host_os, "os_name", lambda: "macos")
-    monkeypatch.setattr(host_os.os, "access", lambda p, mode: False)
+def _tools(monkeypatch, osname, present):
+    monkeypatch.setattr(host_os, "os_name", lambda: osname)
+    monkeypatch.setattr(host_os.os, "access", lambda p, mode: p in present)
     monkeypatch.setattr(host_os.shutil, "which", lambda name: None)
-    result = host_os.low_priority_cmd(["python", "script.py"])
-    assert result == ["python", "script.py"]
-    assert "neither taskpolicy nor nice found" in caplog.text
 
 
-def test_low_priority_cmd_handles_complex_command(monkeypatch):
-    # Handles commands with multiple arguments, pipes, etc.
-    monkeypatch.setattr(host_os, "os_name", lambda: "macos")
-    monkeypatch.setattr(host_os.os, "access", lambda p, mode: p == "/usr/bin/nice")
-    cmd = ["sh", "-c", "echo hello && sleep 1"]
-    result = host_os.low_priority_cmd(cmd)
-    assert result == ["/usr/bin/nice", "-n", "10", "sh", "-c", "echo hello && sleep 1"]
+def test_macos_uses_taskpolicy_background_the_decided_qos(monkeypatch):
+    _tools(monkeypatch, "macos", {"/usr/sbin/taskpolicy", "/usr/bin/nice"})
+    assert host_os.low_priority_cmd(["pytest", "-q"]) == ["/usr/sbin/taskpolicy", "-b", "pytest", "-q"]
 
 
-def test_low_priority_shell_wrapper_on_macos_uses_nice(monkeypatch):
-    # macOS: nice -n 10 is the wrapper (shell form)
-    monkeypatch.setattr(host_os, "os_name", lambda: "macos")
-    monkeypatch.setattr(host_os.os, "access", lambda p, mode: p == "/usr/bin/nice")
-    result = host_os.low_priority_shell_wrapper("python script.py")
-    assert result == "/usr/bin/nice -n 10 python script.py"
+def test_macos_without_taskpolicy_falls_back_to_nice(monkeypatch):
+    _tools(monkeypatch, "macos", {"/usr/bin/nice"})
+    assert host_os.low_priority_cmd(["pytest"]) == ["/usr/bin/nice", "-n", "10", "pytest"]
 
 
-def test_low_priority_shell_wrapper_on_linux_uses_taskpolicy(monkeypatch):
-    # Linux: taskpolicy -b is the wrapper (shell form)
-    monkeypatch.setattr(host_os, "os_name", lambda: "linux")
-    monkeypatch.setattr(host_os.os, "access", lambda p, mode: p == "/usr/bin/taskpolicy")
-    result = host_os.low_priority_shell_wrapper("python script.py")
-    assert result == "/usr/bin/taskpolicy -b python script.py"
+def test_linux_never_uses_taskpolicy_even_if_a_file_by_that_name_exists(monkeypatch):
+    _tools(monkeypatch, "linux", {"/usr/sbin/taskpolicy", "/bin/nice"})
+    assert host_os.low_priority_cmd(["pytest"]) == ["/bin/nice", "-n", "10", "pytest"]
 
 
-def test_low_priority_shell_wrapper_returns_unmodified_when_no_wrapper_found(monkeypatch, caplog):
-    # Neither nice nor taskpolicy found: return cmd unchanged, log a warning (shell form)
-    monkeypatch.setattr(host_os, "os_name", lambda: "macos")
-    monkeypatch.setattr(host_os.os, "access", lambda p, mode: False)
-    monkeypatch.setattr(host_os.shutil, "which", lambda name: None)
-    result = host_os.low_priority_shell_wrapper("python script.py")
-    assert result == "python script.py"
-    assert "neither taskpolicy nor nice found" in caplog.text
+def test_nice_found_only_on_path(monkeypatch):
+    _tools(monkeypatch, "linux", set())
+    monkeypatch.setattr(host_os.shutil, "which", lambda name: "/opt/bin/nice" if name == "nice" else None)
+    assert host_os.low_priority_cmd(["x"]) == ["/opt/bin/nice", "-n", "10", "x"]
 
 
-def test_nice_bin_prefers_usr_bin(monkeypatch):
-    # _nice_bin() prefers /usr/bin over /bin
-    def access_check(p, mode):
-        return p == "/usr/bin/nice"
-    monkeypatch.setattr(host_os.os, "access", access_check)
-    monkeypatch.setattr(host_os.shutil, "which", lambda name: None)
-    assert host_os._nice_bin() == "/usr/bin/nice"
+def test_no_tool_runs_the_command_unchanged_and_says_so(monkeypatch, capsys):
+    _tools(monkeypatch, "linux", set())
+    assert host_os.low_priority_cmd(["x", "y"]) == ["x", "y"]
+    assert "normal priority" in capsys.readouterr().err
 
 
-def test_nice_bin_falls_back_to_bin(monkeypatch):
-    # _nice_bin() tries /bin if /usr/bin missing
-    def access_check(p, mode):
-        return p == "/bin/nice"
-    monkeypatch.setattr(host_os.os, "access", access_check)
-    monkeypatch.setattr(host_os.shutil, "which", lambda name: None)
-    assert host_os._nice_bin() == "/bin/nice"
+def test_the_taskpolicy_constant_is_used_not_a_second_inline_copy(monkeypatch):
+    _tools(monkeypatch, "macos", {"/opt/tp"})
+    monkeypatch.setattr(host_os, "TASKPOLICY_BIN", "/opt/tp")
+    assert host_os.low_priority_cmd(["x"])[:2] == ["/opt/tp", "-b"]
 
 
-def test_nice_bin_uses_shutil_which_as_fallback(monkeypatch):
-    # _nice_bin() uses shutil.which if neither standard path works
-    monkeypatch.setattr(host_os.os, "access", lambda p, mode: False)
-    monkeypatch.setattr(host_os.shutil, "which", lambda name: "/opt/homebrew/bin/nice" if name == "nice" else None)
-    assert host_os._nice_bin() == "/opt/homebrew/bin/nice"
+def _sh(script: str, path_dir: str) -> str:
+    import subprocess
+    return subprocess.run(["/bin/sh", "-c", script], capture_output=True, text=True, timeout=20,
+                          env={"PATH": f"{path_dir}:/usr/bin:/bin"}).stdout
 
 
-def test_nice_bin_returns_none_when_not_found(monkeypatch):
-    # _nice_bin() returns None when nothing found
-    monkeypatch.setattr(host_os.os, "access", lambda p, mode: False)
-    monkeypatch.setattr(host_os.shutil, "which", lambda name: None)
-    assert host_os._nice_bin() is None
+@pytest.mark.parametrize("cmd,want", [
+    ("X=hello; echo $X", "hello"),                       # an assignment then a command
+    ("MARVIN_RUN_ID=abc sh -c 'echo $MARVIN_RUN_ID'", "abc"),   # an env assignment prefixing a program
+    ("cd /tmp && pwd", "/tmp"),                          # a builtin and a compound list
+    ("echo 'it'\\''s $HOME'", "it's $HOME"),             # single quotes inside survive shlex quoting
+])
+def test_the_shell_wrapper_really_runs_assignments_builtins_and_lists(tmp_path, cmd, want):
+    assert _sh(host_os.low_priority_shell_wrapper(cmd), str(tmp_path)).strip() == want
 
 
-def test_taskpolicy_bin_constant_on_linux(monkeypatch):
-    # On Linux, TASKPOLICY_BIN is set to /usr/bin/taskpolicy
-    monkeypatch.setattr(host_os, "os_name", lambda: "linux")
-    # Need to reload to pick up the new os_name
-    import importlib
-    importlib.reload(host_os)
-    # Actually, the constant is set at module load time, so we need to check it differently
-    # Let's just verify the logic in low_priority_cmd instead
+def test_the_shell_wrapper_lowers_the_whole_command_at_run_time(tmp_path):
+    # A fake `nice` on PATH records that it ran, and with what: the tool is chosen by the target's shell, not here
+    fake = tmp_path / "nice"
+    fake.write_text('#!/bin/sh\necho "NICE:$1:$2" >&2\nshift 2\nexec "$@"\n')
+    fake.chmod(0o755)
+    import subprocess
+    script = host_os.low_priority_shell_wrapper("cd /tmp && echo done > " + str(tmp_path / "out.txt"))
+    if __import__("os").access(host_os.TASKPOLICY_BIN, __import__("os").X_OK):
+        script = script.replace(host_os.TASKPOLICY_BIN, str(tmp_path / "no-taskpolicy"))
+    r = subprocess.run(["/bin/sh", "-c", script], capture_output=True, text=True, timeout=20,
+                       env={"PATH": f"{tmp_path}:/usr/bin:/bin"})
+    assert "NICE:-n:10" in r.stderr
+    assert (tmp_path / "out.txt").read_text().strip() == "done"     # the redirect is inside the lowered command
 
 
-def test_taskpolicy_bin_constant_on_macos(monkeypatch):
-    # On macOS, TASKPOLICY_BIN should be None (or not set)
-    # This is set at module load time, so hard to test after import
-    # Verify via low_priority_cmd behavior instead
-    monkeypatch.setattr(host_os, "os_name", lambda: "macos")
-    monkeypatch.setattr(host_os.os, "access", lambda p, mode: p == "/usr/bin/nice")
-    result = host_os.low_priority_cmd(["true"])
-    # Should use nice, not taskpolicy
-    assert "/usr/bin/nice" in result
-    assert "/usr/bin/taskpolicy" not in result
-
-
-def test_low_priority_cmd_preserves_command_order(monkeypatch):
-    # Arguments and options are preserved in order
-    monkeypatch.setattr(host_os, "os_name", lambda: "macos")
-    monkeypatch.setattr(host_os.os, "access", lambda p, mode: p == "/usr/bin/nice")
-    cmd = ["pytest", "-q", "-n", "auto", "lib/tests"]
-    result = host_os.low_priority_cmd(cmd)
-    assert result == ["/usr/bin/nice", "-n", "10", "pytest", "-q", "-n", "auto", "lib/tests"]
-
-
-def test_low_priority_shell_wrapper_preserves_command(monkeypatch):
-    # Shell command is preserved exactly
-    monkeypatch.setattr(host_os, "os_name", lambda: "macos")
-    monkeypatch.setattr(host_os.os, "access", lambda p, mode: p == "/usr/bin/nice")
-    cmd = "cd /tmp && python -m pytest -q"
-    result = host_os.low_priority_shell_wrapper(cmd)
-    assert result == "/usr/bin/nice -n 10 cd /tmp && python -m pytest -q"
+def test_the_real_taskpolicy_path_exists_on_this_mac():
+    import sys as _sys
+    if _sys.platform != "darwin":
+        pytest.skip("macOS only")
+    assert __import__("os").access(host_os.TASKPOLICY_BIN, __import__("os").X_OK)

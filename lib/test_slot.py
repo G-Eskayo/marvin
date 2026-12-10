@@ -6,7 +6,7 @@ full suite started once per merge (they piled up after a burst), helpers' runs, 
 The merge machinery starved its own merges. This is the single queue they all go through:
 
   the merge gate     its pytest and vitest run through `test_slot.py run --merge` (merge.js)
-  main-health        the after-merge full suite takes the slot before it starts (main_health.py)
+  main-health        the nightly and on-demand full suite takes the slot when it runs (main_health.py)
   helpers            a whole-suite or parallel pytest takes it in the repo conftest, a whole vitest run in
                      vitest.config.js; one test file is small and never waits
 
@@ -25,7 +25,7 @@ free now, leaving a reserve, at least 1 and at most the core count.
     test_slot.py run [--merge] [--what W] -- command args...   # run it in the slot; exit code is the command's
     test_slot.py hold [--merge] [--what W]   # hold the slot until stdin closes (prints "held" once taken)
     test_slot.py hold-merge     # mark a merge until stdin closes (prints "held" once marked)
-    test_slot.py workers        # how many test workers fit in free memory now
+    test_slot.py workers [--runner vitest]   # how many test workers fit in free memory now
     test_slot.py status         # one JSON line: who holds the slot, whether a merge is marked
 """
 from __future__ import annotations
@@ -46,6 +46,7 @@ from typing import Iterator
 DIR_ENV = "MARVIN_TEST_SLOT_DIR"
 HELD_ENV = "MARVIN_TEST_SLOT"
 WORKER_MB_ENV = "MARVIN_TEST_WORKER_MB"
+VITEST_WORKER_MB_ENV = "MARVIN_VITEST_WORKER_MB"
 # Outside ~/.claude (tests never write there) and from the account's real home: the conftest moves HOME to a temp
 # copy before the suite starts, and every run on the machine must find the same lock.
 DEFAULT_DIR = Path(pwd.getpwuid(os.getuid()).pw_dir) / ".cache" / "marvin" / "test-slot"
@@ -54,6 +55,11 @@ GB = 2**30
 # git, node and python processes tests start; 512 MB leaves room for those (override with MARVIN_TEST_WORKER_MB). The
 # reserve is what a run leaves free for everything else on the machine.
 PER_WORKER = 512 * 2**20
+# A vitest worker is far bigger: on 2026-12-07 the Mini's JetsamEvent showed the dashboard suite's workers at 1.5-4.4
+# GB each (about 2.2 GB on average, 22 of them holding ~49 GB) just before a kernel panic (marvin#1628). Sized at 512 MB
+# they got one worker per core. 3 GB covers the average with room to spare; the reserve absorbs a peak. Override with
+# MARVIN_VITEST_WORKER_MB.
+VITEST_PER_WORKER = 3 * 2**30
 RESERVE = GB
 UNKNOWN_WORKERS = 2
 # A run that waits says so twice, on stderr, as "test-slot: ...": when it starts waiting and when it takes the slot.
@@ -187,30 +193,41 @@ def free_memory() -> int | None:
         return None
 
 
+_RUNNERS = {"pytest": (WORKER_MB_ENV, PER_WORKER), "vitest": (VITEST_WORKER_MB_ENV, VITEST_PER_WORKER)}
+
+
 def workers(free_bytes: int | None = -1, cores: int | None = None, per_worker: int | None = None,
-            reserve: int = RESERVE, background: bool = False, efficiency_cores: int | None = None,
-            busy: int | None = None) -> int:
-    """How many test workers fit. When background (main_health), efficiency cores / busy. When non-background,
-    (cores - CORE_RESERVE) / busy. For memory-based sizing (traditional), (free - reserve) / per_worker.
-    At least MIN_WORKERS, at most the total cores."""
+            reserve: int = RESERVE, runner: str = "pytest", background: bool = False,
+            efficiency_cores: int | None = None, busy: int | None = None) -> int:
+    """How many `runner` workers fit: (free - reserve) / per worker, at least 1, at most a core cap. Each runner has
+    its own per-worker size and override (vitest's workers are ~6x pytest's). Unknown free memory gives a small safe
+    number.
+
+    busy (#1479): how many runs share this Mac. It lowers the core cap: background runs (main_health) get efficiency
+    cores / busy, others (cores - CORE_RESERVE) / busy, never below MIN_WORKERS. The memory fit still applies on top, so
+    a low-memory Mac always wins over the core count (the design's rule), down to 1 worker."""
+    if runner not in _RUNNERS:
+        raise ValueError(f"unknown test runner {runner!r}: one of {sorted(_RUNNERS)}")
     all_cores = cores or os.cpu_count() or 1
+    cap = all_cores
     if busy is not None and busy > 0:
         if background:
-            if efficiency_cores is None:
-                efficiency_cores = max(1, all_cores // 2)
-            worker_count = max(MIN_WORKERS, efficiency_cores // busy)
+            e = efficiency_cores if efficiency_cores else max(1, all_cores // 2)
+            cap = min(all_cores, max(MIN_WORKERS, e // busy))
         else:
-            worker_count = max(MIN_WORKERS, (all_cores - CORE_RESERVE) // busy)
-        return min(all_cores, worker_count)
+            cap = min(all_cores, max(MIN_WORKERS, (all_cores - CORE_RESERVE) // busy))
     if per_worker is None:
+        env_name, default = _RUNNERS[runner]
         try:
-            per_worker = int(os.environ.get(WORKER_MB_ENV, "")) * 2**20
+            per_worker = int(os.environ.get(env_name, "")) * 2**20
         except ValueError:
-            per_worker = PER_WORKER
+            per_worker = default
+        if per_worker <= 0:
+            per_worker = default
     free_bytes = free_memory() if free_bytes == -1 else free_bytes
     if free_bytes is None:
-        return min(UNKNOWN_WORKERS, all_cores)
-    return max(1, min(all_cores, int((free_bytes - reserve) // per_worker)))
+        return min(UNKNOWN_WORKERS, cap)
+    return max(1, min(cap, int((free_bytes - reserve) // per_worker)))
 
 
 # ── which runs take the slot ─────────────────────────────────────────────────────────────────────────────────────
@@ -237,10 +254,11 @@ def main(argv: list[str] | None = None) -> int:
     h = sub.add_parser("hold")
     h.add_argument("--merge", action="store_true")
     h.add_argument("--what", default="a test run")
-    w = sub.add_parser("workers")
-    w.add_argument("--background", action="store_true", help="main-health (after-merge) mode: scale by efficiency cores")
     for name in ("hold-merge", "status"):
         sub.add_parser(name)
+    w = sub.add_parser("workers")
+    w.add_argument("--runner", choices=sorted(_RUNNERS), default="pytest")
+    w.add_argument("--background", action="store_true", help="main-health (after-merge) mode: scale by efficiency cores")
     a = ap.parse_args(argv)
     if a.cmd == "run":
         command = a.command[1:] if a.command[:1] == ["--"] else a.command
@@ -262,16 +280,16 @@ def main(argv: list[str] | None = None) -> int:
             sys.stdin.read()   # until the webhook closes the pipe or dies
         return 0
     if a.cmd == "workers":
-        busy = 1
-        if a.background:
+        busy = None
+        if a.background:      # only background runs are sized by how busy the Mac is; others keep the memory fit alone
             try:
                 sys.path.insert(0, str(Path(__file__).resolve().parent))
                 from dispatch_concurrency import slots_in_use
                 busy = max(1, len(slots_in_use()))
-            except Exception as e:
-                import logging
-                logging.warning(f"[test_slot] couldn't read dispatch concurrency: {e}; using busy=1")
-        print(workers(background=a.background, busy=busy))
+            except Exception as e:  # noqa: BLE001
+                print(f"[test_slot] couldn't read dispatch concurrency: {e}; sizing as one run", file=sys.stderr)
+                busy = 1
+        print(workers(runner=a.runner, background=a.background, busy=busy))
         return 0
     print(json.dumps({"holder": holder(), "merge_pending": merge_pending()}))
     return 0

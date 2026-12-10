@@ -71,11 +71,12 @@ def memory_dir(home: Path | None = None) -> Path:
     return claude / rel
 
 
-# Low-priority task wrapping: main_health (after-merge full suite), test runs under the merge gate, and ticket builds
-# should not starve the merge gate or the owner's work. macOS: `nice -n 10`; Linux: taskset (the box only). Decisions
-# row "min-n": never below min priority, Decisions "reserve": E-cores reserved for other work. #1479.
-TASKPOLICY_BIN = "/usr/bin/taskpolicy" if os_name() == "linux" else None
-NICE_CANDIDATES = ["/usr/bin/nice", "/bin/nice"]
+# Low-priority task wrapping (#1479): main_health (the after-merge full suite), gated test runs and ticket builds must
+# not starve the merge gate or the owner's own work. macOS: `taskpolicy -b` (background QoS: CPU, I/O and the efficiency
+# cores), the decided policy; else `nice -n 10`. Linux has no taskpolicy, so it always uses nice. One set of constants.
+TASKPOLICY_BIN = "/usr/sbin/taskpolicy"   # where macOS ships it (both Macs, 2026-12-10); /usr/bin has none
+NICE_CANDIDATES = ("/usr/bin/nice", "/bin/nice")
+NICE_LEVEL = "10"
 
 
 def _nice_bin() -> str | None:
@@ -86,28 +87,31 @@ def _nice_bin() -> str | None:
     return shutil.which("nice")
 
 
-def low_priority_cmd(cmd: list[str]) -> list[str]:
-    """Prepend a low-priority wrapper to cmd (list form for in-process `subprocess` callers).
-    On macOS: `nice -n 10`; on Linux: `taskpolicy -b` (best-effort I/O + CPU). One log line when neither binary exists."""
-    taskpolicy = "/usr/bin/taskpolicy" if os_name() == "linux" else None
-    if taskpolicy and os.access(taskpolicy, os.X_OK):
-        return [taskpolicy, "-b", *cmd]
+def low_priority_prefix() -> list[str]:
+    """The argv prefix that lowers a command's priority on THIS machine, or [] when neither tool exists."""
+    if os_name() == "macos" and os.access(TASKPOLICY_BIN, os.X_OK):
+        return [TASKPOLICY_BIN, "-b"]
     nice = _nice_bin()
     if nice:
-        return [nice, "-n", "10", *cmd]
-    import logging
-    logging.warning(f"[host_os] low_priority_cmd: neither taskpolicy nor nice found; running at normal priority")
-    return cmd
+        return [nice, "-n", NICE_LEVEL]
+    print("[host_os] neither taskpolicy nor nice found; running at normal priority", file=sys.stderr)
+    return []
+
+
+def low_priority_cmd(cmd: list[str]) -> list[str]:
+    """cmd (list form, for in-process `subprocess` callers) run at low priority on this machine."""
+    return [*low_priority_prefix(), *cmd]
+
+
+# Resolved on the machine that RUNS the command (a dispatched ticket may run on another Mac or the Linux box), not on
+# the dispatcher: the design's run-time `[ -x ]` check.
+_SHELL_PREFIX = ('_mlp=; if [ -x {tp} ]; then _mlp="{tp} -b"; '
+                 'elif command -v nice >/dev/null 2>&1; then _mlp="nice -n {n}"; fi; ').format(tp=TASKPOLICY_BIN, n=NICE_LEVEL)
 
 
 def low_priority_shell_wrapper(cmd: str) -> str:
-    """Wrap a shell command string with the low-priority prefix. Same logic as low_priority_cmd but for shell strings."""
-    taskpolicy = "/usr/bin/taskpolicy" if os_name() == "linux" else None
-    if taskpolicy and os.access(taskpolicy, os.X_OK):
-        return f"{taskpolicy} -b {cmd}"
-    nice = _nice_bin()
-    if nice:
-        return f"{nice} -n 10 {cmd}"
-    import logging
-    logging.warning(f"[host_os] low_priority_shell_wrapper: neither taskpolicy nor nice found; running at normal priority")
-    return cmd
+    """A shell command string run at low priority. The whole string runs in its own `/bin/sh -c`, so env assignments
+    (`X=1 prog`), builtins (`cd`), compound lists (`a && b`) and redirections are lowered as one, never broken or only
+    partly niced (nice can't exec `X=1` or `cd`). The tool is chosen at run time on the target machine."""
+    import shlex
+    return f"{_SHELL_PREFIX}$_mlp /bin/sh -c {shlex.quote(cmd)}"

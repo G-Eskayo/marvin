@@ -365,3 +365,60 @@ def test_dispatch_hands_ignore_busy_to_the_machine_check(monkeypatch):
     assert not td.dispatch("true", target="macbook-pro-1", mode="async", ignore_busy=True).ok
     assert not td.dispatch("true", target="macbook-pro-1", mode="async").ok
     assert seen == [True, False]
+
+
+# ── #1479 review: _ssh retries only calls that are safe to run twice ──
+
+import subprocess as _sp
+from types import SimpleNamespace as _NS
+
+
+def _fake_ssh(monkeypatch, results):
+    calls = []
+    def run(cmd, **k):
+        calls.append(cmd)
+        r = results[min(len(calls), len(results)) - 1]
+        if isinstance(r, Exception):
+            raise r
+        return r
+    monkeypatch.setattr(td.subprocess, "run", run)
+    return calls
+
+
+TIMED_OUT = _NS(returncode=255, stdout="", stderr="ssh: connect to host x port 22: Operation timed out")
+OK = _NS(returncode=0, stdout="fine", stderr="")
+
+
+def test_a_safe_call_retries_once_with_a_longer_connect_timeout(monkeypatch):
+    calls = _fake_ssh(monkeypatch, [TIMED_OUT, OK])
+    assert td._ssh("h", "cat x", retry=True).stdout == "fine"
+    assert len(calls) == 2 and "ConnectTimeout=20" in calls[1] and "ConnectTimeout=5" in calls[0]
+
+
+def test_a_safe_call_whose_first_attempt_hangs_is_retried(monkeypatch):
+    calls = _fake_ssh(monkeypatch, [_sp.TimeoutExpired("ssh", 10), OK])
+    assert td._ssh("h", "cat x", retry=True).returncode == 0 and len(calls) == 2
+
+
+def test_running_the_script_is_never_retried_even_on_a_timeout(monkeypatch):
+    calls = _fake_ssh(monkeypatch, [TIMED_OUT, OK])
+    assert td._ssh("h", "/tmp/dispatch-1.sh").returncode == 255 and len(calls) == 1
+    calls2 = _fake_ssh(monkeypatch, [_sp.TimeoutExpired("ssh", 10)])
+    import pytest as _pt
+    with _pt.raises(_sp.TimeoutExpired):
+        td._ssh("h", "/tmp/dispatch-1.sh")
+    assert len(calls2) == 1
+
+
+def test_ssh_uses_the_shared_options(monkeypatch):
+    calls = _fake_ssh(monkeypatch, [OK])
+    td._ssh("h", "true")
+    assert calls[0][1:1 + len(td.SSH_OPTS)] == td.SSH_OPTS
+
+
+def test_run_remote_retries_writing_the_script_but_never_running_it(monkeypatch):
+    seen = []
+    monkeypatch.setattr(td, "_ssh", lambda host, cmd, **k: seen.append((cmd.split()[0], k.get("retry", False))) or OK)
+    td._run_remote("h", "echo hi", "sync", 30, "mac-mini-1")
+    assert seen[0] == ("cat", True)
+    assert all(not r for c, r in seen[1:])
