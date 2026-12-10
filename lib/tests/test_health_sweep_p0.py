@@ -63,9 +63,12 @@ def test_a_check_returning_garbage_is_reported_not_trusted():
 
 def test_good_results_pass_through_untouched_and_none_means_nothing_to_report():
     one = hc._result("a", "A", "green", "fine")
-    assert hc.guarded("a", "A", lambda: one, budget_s=5) == [one]
-    two = [hc._result("b1", "B", "red", "x"), hc._result("b2", "B", "yellow", "y")]
-    assert hc.guarded("b", "B", lambda: two, budget_s=5) == two
+    before = dict(one)
+    assert hc.guarded("a", "A", lambda: one, budget_s=5) == [hc._normalize_result(one)]
+    assert one == before                   # the check's own dict is not rewritten
+    two = [hc._result("b1", "B", "red", "x", fix="restart it"), hc._result("b2", "B", "yellow", "y")]
+    out = hc.guarded("b", "B", lambda: two, budget_s=5)
+    assert [(r["id"], r["severity"], r["detail"]) for r in out] == [("b1", "red", "x"), ("b2", "yellow", "y")]
     assert hc.guarded("seal:beta-ingest", "Seal", lambda: None, budget_s=5) == []
 
 
@@ -364,12 +367,38 @@ def test_job_healthy_wiring_matches_seal_beta_ingest_exact():
     assert n["severity"] == "yellow", f"Expected severity yellow but got: {n['severity']}"
 
 
-def test_no_normalization_crash_on_missing_job_catalog_entry():
-    """If a check ID maps to a job that doesn't exist in catalog, normalize doesn't crash."""
-    r = hc._result("cron:nonexistent-job", "Nonexistent", "green", "ok", fix="none")
+def test_no_normalization_crash_on_missing_job_catalog_entry(monkeypatch):
+    """A check id that maps to a job the catalog doesn't have: normalize doesn't crash and adds no prefix."""
+    monkeypatch.setitem(hc.CHECK_ID_PREFIX_TO_JOB, "cron:ghost", "no-such-job-in-the-catalog")
+    assert "no-such-job-in-the-catalog" not in hc._job_catalog.JOBS
+    r = hc._result("cron:ghost", "Ghost", "green", "ok", reason="all good", fix="none")
     n = hc._normalize_result(r)
-    assert n["severity"] == "green"
+    assert n["severity"] == "green" and n["reason"] == "all good"
     assert all(k in n for k in ["id", "reason", "fix", "confidence", "tolerance_s", "machine"])
+
+
+def test_a_catalog_that_raises_on_lookup_never_crashes_normalize(monkeypatch):
+    class Broken:
+        def get(self, *_):
+            raise TypeError("catalog data is broken")
+    monkeypatch.setattr(hc._job_catalog, "JOBS", Broken())
+    n = hc._normalize_result(hc._result("seal:beta-ingest", "Seal", "green", "ok", reason="r", fix="none"))
+    assert n["severity"] == "green" and n["reason"] == "r"
+
+
+def test_normalizing_twice_never_stacks_the_healthy_prefix():
+    r = hc._result("seal:beta-ingest", "Seal", "yellow", "late", reason="a reason", fix="run it")
+    once = hc._normalize_result(r)
+    twice = hc._normalize_result(once)
+    assert twice["reason"].count("healthy means:") == 1
+    assert twice == once
+
+
+def test_normalize_leaves_the_callers_dict_alone():
+    r = hc._result("seal:beta-ingest", "Seal", "red", "failed", reason="a reason", fix="none")
+    before = dict(r)
+    hc._normalize_result(r)
+    assert r == before                      # a cached or module-level row is never rewritten in place
 
 
 def test_guarded_normalizes_all_results_even_on_error():
