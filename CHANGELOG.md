@@ -1,5 +1,7 @@
 # Changelog
 
+- Triage has been propose-only since 10-21: 562 proposals pile up unapplied, so untriaged tickets (e.g. portfolio #17) hide in Waiting ([#1707](https://github.com/G-Eskayo/marvin/pull/1707))
+
 - A failed pipeline run keeps its claim: the dashboard says 'running' for hours and the ticket is never retried ([#1705](https://github.com/G-Eskayo/marvin/pull/1705))
 
 - Shipped tickets come back: a hand-finished pipeline draft merges with "Part of", so its ticket reopens to the queue and is rebuilt ([#1703](https://github.com/G-Eskayo/marvin/pull/1703))
