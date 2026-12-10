@@ -1,0 +1,7 @@
+1. Add `_best_window(windows: dict[int, int], chats: list[dict], focused: set[int]) -> int | None` to `lib/marvin_session.py`, next to `_saved_window`: live-chat `window_id` with max `seen_at` → else a `focused` pane's window → else any window in `windows.values()` → else `None`.
+2. In `open_in_wezterm`, compute `windows = _windows(wez)` once and reuse it for both `_saved_window(...)` and the new fallback; add a `chats: Callable[[], list[dict]] | None = None` parameter; when `_saved_window` returns `None` and `gui is not None`, set `window = _best_window(windows, (chats or _live_chats)(), wez.focused_panes())` before the existing `_try_spawn`/new-window logic.
+3. Extend `FakeWezTerm` in `lib/tests/test_marvin_session.py` to answer `list-clients` (a `focused` constructor arg, default `[]`) so `focused_panes()` works without raising.
+4. Write the new `_best_window` unit tests (items 1–7 above).
+5. Rewrite the four existing tests called out above to match the corrected behavior, each passing an explicit `chats=lambda: [...]` to stay hermetic (never hitting the real `session_work` store).
+6. Write the new integration tests (items 8–10, 14 above); re-run items 11–13 unchanged to prove no regression.
+7. Run `lib/tests/test_marvin_session.py`, `lib/tests/test_wezterm_cli.py`, `lib/tests/test_session_work_chats.py`, and `lib/tests/test_helper_tab.py` together to confirm the helper-tab path and session-store joins are unaffected.
