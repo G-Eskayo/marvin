@@ -834,6 +834,35 @@ export async function assertNotSentBack(prUrl, exec) {
   }
 }
 
+// A review-held pipeline draft says "Part of #N" so its ticket stays open while it's unfinished (mr_raiser). The
+// automated finishing round rewrites that to "Closes", but a draft finished by hand keeps "Part of", merges, and its
+// ticket goes back to the queue (marvin#1702: six tickets on 2026-12-10). The ticket's own pipeline branch builds the
+// whole ticket, so on that branch the line naming the ticket becomes "Closes". A hand-made branch is left alone: "Part
+// of" there is partial work. Returns the new body, or null when nothing changes.
+export function partOfToCloses(headRefName, body, repo) {
+  if (typeof headRefName !== 'string' || typeof body !== 'string' || typeof repo !== 'string') return null
+  const m = headRefName.match(/^pipeline\/([\w.-]+\/[\w.-]+)#(\d+)$/)
+  if (!m || m[1] !== repo.toLowerCase()) return null
+  const n = m[2]
+  const ref = `(?:${repo.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')})?#${n}(?!\\d)`
+  if (new RegExp(`\\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\\s+${ref}`, 'i').test(body)) return null
+  const partOf = new RegExp(`Part of(\\s+${ref})`, 'i')
+  return partOf.test(body) ? body.replace(partOf, 'Closes$1') : null
+}
+
+// Rewrites the PR's body before the merge when partOfToCloses says so. One `gh pr edit`, only when needed; a refused
+// edit never blocks the merge, because the ticket scan closes shipped tickets anyway (ticket_pipeline._close_shipped).
+export async function closeTicketOnMerge(prUrl, headRefName, body, exec) {
+  const next = partOfToCloses(headRefName, body, repoFromPrUrl(prUrl))
+  if (next === null) return false
+  try {
+    await exec('gh', ['pr', 'edit', prUrl, '--body', next])
+    return true
+  } catch {
+    return false
+  }
+}
+
 // Only a human's Approve reaches mergePr (dashboard and phone), so that click is the "ready" decision for a draft.
 // Before this, a draft ran the whole rebase-and-retest gate and then failed at merge with "Pull Request is still
 // a draft", reported as UNKNOWN (clarity-captions #77/#78, 2026-10-09). Mark it ready first, say so on the PR, and
@@ -1084,6 +1113,7 @@ async function mergePrUnqueued(
 
   stage('merging', 'started', '')
   progress('merging', 'running')
+  await closeTicketOnMerge(prUrl, headRefName, body, exec)   // marvin#1702: a hand-finished pipeline draft closes its ticket
   let mergeError = null
   // "Not mergeable" straight after our own rebase push is usually GitHub still recomputing the PR, not a conflict
   // (finance-os, clarity #66: a good PR was denied and its ticket wrongly sent back). So when merging says that, ask
