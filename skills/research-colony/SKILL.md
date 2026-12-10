@@ -19,9 +19,10 @@ Autonomous research agent that monitors arXiv, GitHub, and HN daily, cross-refer
 | Script | Purpose |
 |--------|---------|
 | `source_monitor.py` | Fetch arXiv/GitHub/HN → ChromaDB `research-feed` + raw cache |
+| `model_watch.py` | Monitor HuggingFace for new model releases → `~/.agents/var/model-watch/` |
 | `correlate.py` | Cross-reference `research-feed` against `qa-knowledge` + roadmap keywords |
 | `research_digest.py` | Call claude to synthesise correlated items → `~/.claude/research-digest/` |
-| `run_colony.py` | Orchestrate all three in sequence |
+| `run_colony.py` | Orchestrate all scripts in sequence |
 
 ## Output files
 
@@ -46,6 +47,8 @@ Autonomous research agent that monitors arXiv, GitHub, and HN daily, cross-refer
 
 # Individual steps
 ~/.agents/venv/bin/python ~/.agents/skills/research-colony/scripts/source_monitor.py
+~/.agents/venv/bin/python ~/.agents/skills/research-colony/scripts/model_watch.py run
+~/.agents/venv/bin/python ~/.agents/skills/research-colony/scripts/model_watch.py show
 ~/.agents/venv/bin/python ~/.agents/skills/research-colony/scripts/correlate.py
 ~/.agents/venv/bin/python ~/.agents/skills/research-colony/scripts/research_digest.py
 ```
