@@ -1,5 +1,7 @@
 # Changelog
 
+- Tests overwrite the real session-start report (~/.agents/var/session-start-report.md) on every suite run ([#1693](https://github.com/G-Eskayo/marvin/pull/1693))
+
 - Health turns red when conflict repair keeps failing ([#1691](https://github.com/G-Eskayo/marvin/pull/1691))
 
 - Voice endpoint: words in, a spoken reply out, in the Thread; actions confirmed on the phone (ADR 0075) ([#1401](https://github.com/G-Eskayo/marvin/pull/1401))
