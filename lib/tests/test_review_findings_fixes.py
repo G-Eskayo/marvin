@@ -32,6 +32,9 @@ def _hermetic(tmp_path, monkeypatch):
     monkeypatch.setattr(mr_raiser.machine_profile, "registry_id", lambda: "test-machine")
     monkeypatch.setattr(mr_raiser, "_ticket_title", lambda ref: None)
     monkeypatch.setattr(mr, "METRICS_DIR", tmp_path / "metrics")
+    # Mock network_reachability.ready() to return True by default for all tests
+    import network_reachability as nr
+    monkeypatch.setattr(nr, "ready", lambda **k: True)
 
 
 def _git(cwd, *args):

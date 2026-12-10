@@ -30,6 +30,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 STORE_PATH = Path.home() / ".claude" / "network-reachability.json"
+READY_HOSTS = ("github.com", "api.anthropic.com")
+READY_TIMEOUT_S = 60.0
+READY_POLL_S = 2.0
 
 
 def _default_gateway() -> str | None:
@@ -113,6 +116,46 @@ def check_and_record(domain: str, network_id: str | None = None) -> bool:
     reachable = check_domain(domain)
     record(domain, reachable, network_id)
     return reachable
+
+
+def ready(timeout_s: float = READY_TIMEOUT_S, hosts: tuple[str, ...] = READY_HOSTS, poll_s: float = READY_POLL_S,
+          *, clock=None, sleep=None, check=None) -> bool:
+    """Bounded poll for every host to become reachable: True as soon as all pass, False once timeout_s is spent.
+
+    The deadline is on the monotonic clock (a sleep/wake wall-clock jump, the case this exists for, can't end the wait
+    early or stretch it). Each host's check gets at most the time left, and no check starts after the deadline, so
+    ready(5) returns within about 5 s, not 10. A sleep never goes negative, and nothing here raises (#964 review)."""
+    import time
+    clock = clock or time.monotonic
+    sleep = sleep or time.sleep
+    check = check or check_domain
+    deadline = clock() + max(0.0, float(timeout_s))
+    while True:
+        try:
+            ok = True
+            for host in hosts:
+                left = deadline - clock()
+                if left <= 0:
+                    return False
+                if not check(host, timeout=min(5.0, left)):
+                    ok = False
+                    break
+            if ok:
+                return True
+        except Exception:  # noqa: BLE001 -- an unexpected error is "not reachable yet", never a crash
+            pass
+        left = deadline - clock()
+        if left <= 0:
+            return False
+        sleep(max(0.0, min(poll_s, left)))
+
+
+def unreachable_message(timeout_s: float = READY_TIMEOUT_S, hosts: tuple[str, ...] = READY_HOSTS) -> str:
+    """Human-readable message explaining which hosts are unreachable."""
+    unreachable = [h for h in hosts if not check_domain(h, timeout=5.0)]
+    if not unreachable:
+        return f"network check timed out after {timeout_s}s"
+    return f"unreachable: {', '.join(unreachable)}"
 
 
 def main() -> None:

@@ -1451,6 +1451,180 @@ def test_build_only_line_carries_the_draft_flag():
     assert '"draft": true' in line
 
 
+# ── network-down detection (preflight check and settle handling) ────────────
+
+@pytest.fixture(autouse=True)
+def _network_ready_fixture(monkeypatch):
+    # Mock network_reachability.ready() to return True by default for all tests,
+    # so network checks don't block other test scenarios. Specific tests can override.
+    import network_reachability as nr
+    monkeypatch.setattr(nr, "ready", lambda **k: True)
+
+
+def test_build_checks_network_preflight_and_returns_network_down_if_unavailable(monkeypatch):
+    import network_reachability as nr
+    import error_log
+    import re
+    monkeypatch.setattr(nr, "ready", lambda **k: False)
+    monkeypatch.setattr(nr, "unreachable_message", lambda **k: "unreachable: api.anthropic.com")
+    # Mock check_domain to return False for api.anthropic.com so the reason contains it
+    def fake_check_domain(domain, port=443, timeout=5.0):
+        return domain != "api.anthropic.com"
+    monkeypatch.setattr(nr, "check_domain", fake_check_domain)
+
+    outcome, findings = rt.build(20)
+
+    assert outcome["network_down"] is True
+    assert "api.anthropic.com" in outcome["reason"]
+    assert re.search(error_log.NETWORK_ERROR_PATTERN, outcome["reason"], re.I), f"Reason does not match NETWORK_ERROR_PATTERN: {outcome['reason']}"
+    assert findings == []
+
+
+def test_run_handles_network_down_with_backoff_like_model_unavailable(monkeypatch):
+    import network_reachability as nr
+    monkeypatch.setattr(nr, "ready", lambda **k: False)
+    monkeypatch.setattr(nr, "unreachable_message", lambda **k: "unreachable: github.com")
+    # Mock check_domain to return False for github.com so the reason contains it
+    def fake_check_domain(domain, port=443, timeout=5.0):
+        return domain != "github.com"
+    monkeypatch.setattr(nr, "check_domain", fake_check_domain)
+    monkeypatch.setattr(rt, "_trigger_redispatch", lambda: None)
+
+    comments = []
+    monkeypatch.setattr(rt.subprocess, "run", lambda cmd, **kw: comments.append(cmd) if cmd[1:3] == ["issue", "comment"] else None)
+
+    outcome = rt.run(20)
+
+    assert outcome["network_down"] is True
+    assert any(rt.NETWORK_MARKER in str(c) for c in comments)
+
+
+def test_settle_releases_network_down_with_backoff_and_comment(monkeypatch):
+    monkeypatch.setattr(rt, "_release_claim", lambda *a, **k: None)
+    comments = []
+    monkeypatch.setattr(rt.subprocess, "run", lambda cmd, **kw: comments.append(cmd))
+    monkeypatch.setattr(rt, "_feed_breaker", lambda *a, **k: None)
+    monkeypatch.setattr(rt, "_trigger_redispatch", lambda: None)
+
+    outcome = rt.settle(20, {"raised": False, "network_down": True, "reason": "unreachable: github.com"})
+
+    assert outcome["network_down"] is True
+    comment_cmd = [c for c in comments if c[:3] == ["gh", "issue", "comment"]][0]
+    assert rt.NETWORK_MARKER in comment_cmd[-1]
+    assert "unreachable: github.com" in comment_cmd[-1]
+
+
+def test_trailing_network_failures_counts_network_marker_comments(monkeypatch):
+    comments = [
+        {"body": "some human comment"},
+        {"body": f"{rt.NETWORK_MARKER}: unreachable"},
+        {"body": f"{rt.NETWORK_MARKER}: unreachable"},
+    ]
+
+    class FakeResult:
+        returncode = 0
+        stdout = __import__("json").dumps({"comments": comments})
+
+    monkeypatch.setattr(rt.subprocess, "run", lambda *a, **kw: FakeResult())
+
+    assert rt._trailing_network_failures(20) == 2
+
+
+def test_trailing_streaks_skips_network_marker_like_model_marker(monkeypatch):
+    # Network and model failures should not count toward the failure streak
+    # (they are environment problems, not ticket problems)
+    comments = [
+        {"body": f"{rt.FAILURE_MARKER}: unchanged"},
+        {"body": f"{rt.NETWORK_MARKER}: unreachable"},  # skipped
+        {"body": f"{rt.NETWORK_MARKER}: unreachable"},  # skipped
+        {"body": f"{rt.MODEL_MARKER}: rate limit"},      # skipped
+        {"body": f"{rt.FAILURE_MARKER}: unchanged"},
+    ]
+
+    class FakeResult:
+        returncode = 0
+        stdout = __import__("json").dumps({"comments": comments})
+
+    monkeypatch.setattr(rt.subprocess, "run", lambda *a, **kw: FakeResult())
+
+    failures, timeouts = rt._trailing_streaks(20)
+    assert failures == 2  # only the two non-skipped FAILURE_MARKERs
+    assert timeouts == 0
+
+
+def test_build_only_line_carries_network_down_flag():
+    line = rt.build_only_line({"raised": False, "pr_url": None, "reason": "unreachable", "network_down": True}, [])
+    assert '"network_down": true' in line
+
+
+def test_mid_build_exception_matching_network_pattern_is_not_network_down_when_network_is_up(monkeypatch):
+    # Code review 2026-12-07: an exception matching NETWORK_ERROR_PATTERN could be a local failure
+    # (test server refusing connections, subprocess timeout), not actual network-down. Only classify
+    # as network_down if the preflight ready() also returns False.
+    import network_reachability as nr
+
+    def boom(*a, **k):
+        # Exception that matches NETWORK_ERROR_PATTERN but is actually a local failure
+        raise RuntimeError("ECONNREFUSED: test server on localhost refused connection")
+
+    monkeypatch.setattr(rt, "execute_ticket", boom)
+    # Network is actually UP (ready() returns True)
+    monkeypatch.setattr(nr, "ready", lambda **k: True)
+    monkeypatch.setattr(rt, "_consecutive_failure_streak", lambda n, **k: 0)
+    monkeypatch.setattr(rt, "_comment_failure", lambda *a, **k: None)
+    monkeypatch.setattr(rt.failure_breaker, "record_failure", lambda *a, **k: None)
+    monkeypatch.setattr(rt, "_release_claim", lambda *a, **k: None)
+    monkeypatch.setattr(rt, "_trigger_redispatch", lambda: None)
+
+    outcome = rt.run(20)
+
+    # Should NOT be marked as network_down since ready() returned True
+    assert outcome["raised"] is False
+    assert not outcome.get("network_down", False)
+    assert "ECONNREFUSED" in outcome["reason"]
+
+
+def test_mid_build_exception_matching_network_pattern_is_network_down_when_network_is_down(monkeypatch):
+    # The network is up at the preflight and drops mid-build: the build really starts, its exception matches the
+    # network pattern, and the re-check (ready(timeout_s=5)) says down. (#964 review: the old test never got past the
+    # preflight, and reached the real network through check_domain.)
+    import network_reachability as nr
+    started = []
+
+    def boom(*a, **k):
+        started.append(1)
+        raise RuntimeError("connection timed out when reaching api.anthropic.com")
+
+    monkeypatch.setattr(rt, "execute_ticket", boom)
+    answers = iter([True, False])           # preflight: up; mid-build re-check: down
+    monkeypatch.setattr(nr, "ready", lambda **k: next(answers))
+    monkeypatch.setattr(nr, "check_domain", lambda *a, **k: (_ for _ in ()).throw(AssertionError("live network")))
+    monkeypatch.setattr(rt, "_trigger_redispatch", lambda: None)
+    comments = []
+    monkeypatch.setattr(rt.subprocess, "run", lambda cmd, **kw: comments.append(cmd) if cmd[1:3] == ["issue", "comment"] else None)
+
+    outcome = rt.run(20)
+
+    assert started == [1], "the build itself must run: this is the mid-build path"
+    assert outcome["raised"] is False and outcome.get("network_down") is True
+    assert outcome["reason"] == "connection timed out when reaching api.anthropic.com"
+
+
+def test_mid_build_network_pattern_with_the_network_up_is_a_plain_failure(monkeypatch):
+    import network_reachability as nr
+
+    def boom(*a, **k):
+        raise RuntimeError("connection refused by the local test server")
+
+    monkeypatch.setattr(rt, "execute_ticket", boom)
+    monkeypatch.setattr(nr, "ready", lambda **k: True)
+    monkeypatch.setattr(nr, "check_domain", lambda *a, **k: (_ for _ in ()).throw(AssertionError("live network")))
+    monkeypatch.setattr(rt, "_trigger_redispatch", lambda: None)
+    monkeypatch.setattr(rt.subprocess, "run", lambda cmd, **kw: None)
+    outcome = rt.run(20)
+    assert not outcome.get("network_down") and outcome["reason"].startswith("Unhandled exception:")
+
+
 # ── code review (#960): the preflight itself can never crash build() before settle ─────────────────────────────
 
 def test_a_preflight_that_raises_is_an_outcome_not_a_crash(monkeypatch):

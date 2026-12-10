@@ -24,6 +24,16 @@ def _normal_memory_pressure(monkeypatch):
     monkeypatch.setenv("MARVIN_MEMORY_PRESSURE_LEVEL", "normal")
 
 
+# Mock the notify module so tests don't post real macOS notifications.
+@pytest.fixture(autouse=True)
+def _mock_notify(monkeypatch):
+    def fake_notify(title: str, message: str = "") -> None:
+        pass
+
+    sys.path.insert(0, str(LIB))
+    monkeypatch.setattr("notify.notify", fake_notify)
+
+
 def pane(window, tab, pane_id, tab_title="", title="zsh"):
     return {"window_id": window, "tab_id": tab, "pane_id": pane_id, "tab_title": tab_title, "title": title}
 
@@ -446,3 +456,85 @@ def test_main_defaults_keep_claude_env_to_false(monkeypatch):
     monkeypatch.delenv("HELPER_TAB_SKIP_DISK_CHECK", raising=False)
     ht.main(["--group", "G", "--title", "w", "--", "true"])
     assert seen == [False]
+
+
+# ── network_ok guard (network connectivity preflight) ─────────────────────
+
+@pytest.fixture(autouse=True)
+def _network_ready_fixture(monkeypatch):
+    # Mock network_reachability.ready() to return True by default for all tests,
+    # so network checks don't block other test scenarios. Specific tests can override.
+    import network_reachability as nr
+    monkeypatch.setattr(nr, "ready", lambda **k: True)
+
+
+def test_network_ok_returns_true_when_network_is_ready(monkeypatch):
+    import network_reachability as nr
+    monkeypatch.setattr(nr, "ready", lambda **k: True)
+    assert ht.network_ok("Test", "task") is True
+
+
+def test_network_ok_returns_false_when_network_is_not_ready(monkeypatch):
+    import network_reachability as nr
+    monkeypatch.setattr(nr, "ready", lambda **k: False)
+    monkeypatch.setattr(nr, "unreachable_message", lambda **k: "unreachable: github.com")
+    stderr_lines = []
+    import sys
+    original_stderr = sys.stderr
+    class FakeStderr:
+        def write(self, text):
+            stderr_lines.append(text)
+        def flush(self):
+            pass
+    monkeypatch.setattr(sys, "stderr", FakeStderr())
+    result = ht.network_ok("Test", "task")
+    assert result is False
+    assert "network not ready" in "".join(stderr_lines).lower()
+
+
+def test_network_ok_skips_check_when_env_var_set(monkeypatch):
+    monkeypatch.setenv("HELPER_TAB_SKIP_NETWORK_CHECK", "1")
+    import network_reachability as nr
+    monkeypatch.setattr(nr, "ready", lambda **k: False)  # This should not be called
+    assert ht.network_ok("Test", "task") is True
+
+
+def test_launch_refuses_helper_when_network_not_ready(monkeypatch):
+    import network_reachability as nr
+    monkeypatch.setattr(nr, "ready", lambda **k: False)
+    monkeypatch.setattr(nr, "unreachable_message", lambda **k: "unreachable: api.anthropic.com")
+    import disk_triggers
+    import memory_guard
+    monkeypatch.setattr(disk_triggers, "preflight", lambda what, **k: {"ok": True, "message": ""})
+    monkeypatch.setattr(memory_guard, "guard", lambda *a, **k: {"ok": True, "queued": False, "message": ""})
+
+    result = ht.launch("Test", "task", ["echo", "hi"], "/tmp")
+
+    assert result == ht.NETWORK_REFUSED_RC
+
+
+def test_launch_calls_checks_in_order_disk_memory_then_network(monkeypatch):
+    # Checks are ordered: disk (cheapest) -> memory -> network. Disk check runs first
+    # so a full disk blocks both memory and network checks (which is fine: disk full is
+    # the most likely block and needs immediate attention, not a network bounce).
+    import disk_triggers
+    import memory_guard
+    import network_reachability as nr
+
+    calls = []
+    monkeypatch.setattr(disk_triggers, "preflight", lambda what, **k: (calls.append("disk"), {"ok": True, "message": ""})[1])
+    monkeypatch.setattr(memory_guard, "guard", lambda *a, **k: (calls.append("memory"), {"ok": True, "queued": False, "message": ""})[1])
+    monkeypatch.setattr(nr, "ready", lambda **k: (calls.append("network"), True)[1])
+
+    # Launch will fail when trying to open WezTerm, but the checks should run in order
+    monkeypatch.setattr(ht, "_list_panes", lambda: None)
+    def raise_error(*a, **k):
+        raise RuntimeError("expected WezTerm failure")
+    monkeypatch.setattr(ht.subprocess, "run", raise_error)
+
+    try:
+        ht.launch("Test", "task", ["echo", "hi"], "/tmp")
+    except RuntimeError:
+        pass
+
+    assert calls == ["disk", "memory", "network"]
