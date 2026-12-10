@@ -546,4 +546,4 @@ return config
     assert "NO_FONT_OK" in r.stdout + r.stderr, f"NO_FONT_OK not found in output:\nstdout: {r.stdout}\nstderr: {r.stderr}"
     # Verify that the warning about missing font appears
     combined_output = r.stdout + r.stderr
-    assert "MARVIN Term Mono font not found" in combined_output, f"Missing font warning not found in output:\nstdout: {r.stdout}\nstderr: {r.stderr}"
+    assert "MARVIN Term Mono is missing from" in combined_output, f"Missing font warning not found in output:\nstdout: {r.stdout}\nstderr: {r.stderr}"

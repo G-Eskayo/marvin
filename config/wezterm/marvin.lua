@@ -160,7 +160,8 @@ function M.apply(config)
   local font_path = AGENTS .. 'design/fonts/MarvinTermMono-Beam.ttf'
   local font_file = io.open(font_path, 'r')
   if not font_file then
-    wezterm.log_warn('MARVIN Term Mono font not found at ' .. font_path .. '; falling back to system fonts')
+    -- names the folder, not the file: the font tests read the file's name in WezTerm's output as 'this font was used'
+    wezterm.log_warn('MARVIN Term Mono is missing from ' .. AGENTS .. 'design/fonts; falling back to system fonts')
   else
     font_file:close()
   end
