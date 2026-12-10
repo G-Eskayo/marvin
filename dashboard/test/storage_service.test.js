@@ -1,84 +1,76 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest'
-import { fileURLToPath, pathToFileURL } from 'url'
-import { dirname, join, resolve } from 'path'
+import { describe, it, expect } from 'vitest'
+import path from 'node:path'
+import { homedir } from 'node:os'
+import { makeStorageService, defaultRepoRoot, lastJsonLine } from '../electron/main/storage_service.js'
 
-const __filename = fileURLToPath(import.meta.url)
-const __dirname = dirname(__filename)
+// #1611 review: the old tests checked that the module existed and mocked a global the module never used, which is how
+// the wrong repo root (dashboard/, not the repo) went unnoticed. These drive the service through an injected runner.
+function fakeRun(stdout = '{}', fail = null) {
+  const calls = []
+  const run = async (cmd, args, opts) => {
+    calls.push({ cmd, args, opts })
+    if (fail) { const e = new Error('boom'); e.stderr = fail; throw e }
+    return { stdout }
+  }
+  return { run, calls }
+}
 
-describe('storage_service', () => {
-  let storageService
-  let mockExecFileAsync
-
-  beforeEach(async () => {
-    mockExecFileAsync = vi.fn()
-
-    const module = await import('../electron/main/storage_service.js')
-    storageService = module
-
-    global.execFileAsync = mockExecFileAsync
+describe('repo root', () => {
+  it('is the MARVIN repo (~/.agents), never the dashboard folder', () => {
+    delete process.env.REPO_ROOT
+    expect(defaultRepoRoot()).toBe(path.join(homedir(), '.agents'))
   })
-
-  it('getRepoRoot uses __dirname-based calculation', async () => {
-    const module = await import(pathToFileURL(join(__dirname, '../electron/main/storage_service.js')).href)
-
-    expect(module).toBeDefined()
+  it('honours REPO_ROOT', () => {
+    process.env.REPO_ROOT = '/x/repo'
+    try { expect(defaultRepoRoot()).toBe('/x/repo') } finally { delete process.env.REPO_ROOT }
   })
+})
 
-  it('getStorageStatus calls AGENTS_PYTHON with -m lib.storage_view', async () => {
-    mockExecFileAsync.mockResolvedValue({ stdout: '{"machine":"test"}' })
-
-    const module = await import(pathToFileURL(join(__dirname, '../electron/main/storage_service.js')).href)
+describe('getStorageStatus', () => {
+  it('runs lib.storage_view with the venv python from the repo root', async () => {
+    const { run, calls } = fakeRun('{"machine":"m"}')
+    const svc = makeStorageService({ run, repoRoot: '/repo', python: '/py' })
+    expect(await svc.getStorageStatus()).toEqual({ machine: 'm' })
+    expect(calls[0].cmd).toBe('/py')
+    expect(calls[0].args).toEqual(['-m', 'lib.storage_view'])
+    expect(calls[0].opts.cwd).toBe('/repo')
   })
-
-  it('handles available_gb as null safely', async () => {
-    const statusOutput = {
-      dispatch_guard: {
-        min_disk_gb: 15,
-        available_gb: null,
-        has_slots: false,
-      }
-    }
-
-    expect(statusOutput.dispatch_guard.available_gb).toBeNull()
-    expect(() => {
-      if (statusOutput.dispatch_guard.available_gb != null) {
-        (+statusOutput.dispatch_guard.available_gb).toFixed(1)
-      }
-    }).not.toThrow()
+  it('turns a failure into an error result, never a throw', async () => {
+    const { run } = fakeRun('', 'no module named lib.storage_view')
+    const out = await makeStorageService({ run, repoRoot: '/repo', python: '/py' }).getStorageStatus()
+    expect(out.error).toBeTruthy()
   })
+})
 
-  it('handles available_gb as undefined safely', async () => {
-    const statusOutput = {
-      dispatch_guard: {
-        min_disk_gb: 15,
-        available_gb: undefined,
-        has_slots: false,
-      }
-    }
-
-    expect(statusOutput.dispatch_guard.available_gb).toBeUndefined()
-    expect(() => {
-      if (statusOutput.dispatch_guard.available_gb != null) {
-        (+statusOutput.dispatch_guard.available_gb).toFixed(1)
-      }
-    }).not.toThrow()
+describe('restore and pin read only the last line', () => {
+  it('pin: progress lines before the JSON never turn a success into an error', async () => {
+    const { run, calls } = fakeRun('hashing /x\ncopying 1.00 GB to mac-mini\n{"id":"a","pinned":1}\n')
+    const out = await makeStorageService({ run, repoRoot: '/repo', python: '/py' }).pinItem('a', true)
+    expect(out).toEqual({ id: 'a', pinned: 1 })
+    expect(calls[0].args).toEqual(['lib/cold_store.py', 'drive', 'pin', 'a'])
+    expect(calls[0].opts.cwd).toBe('/repo')
   })
-
-  it('handles valid available_gb number', async () => {
-    const statusOutput = {
-      dispatch_guard: {
-        min_disk_gb: 15,
-        available_gb: 25.6789,
-        has_slots: true,
-      }
-    }
-
-    expect(statusOutput.dispatch_guard.available_gb).toBeDefined()
-    expect(() => {
-      if (statusOutput.dispatch_guard.available_gb != null) {
-        const formatted = (+statusOutput.dispatch_guard.available_gb).toFixed(1)
-        expect(formatted).toBe('25.7')
-      }
-    }).not.toThrow()
+  it('unpin uses the unpin command', async () => {
+    const { run, calls } = fakeRun('{"id":"a","pinned":0}')
+    await makeStorageService({ run, repoRoot: '/repo', python: '/py' }).pinItem('a', false)
+    expect(calls[0].args[2]).toBe('unpin')
+  })
+  it('restore: the path is the last line, not the progress before it', async () => {
+    const { run } = fakeRun('hashing what is back in /Users/x/p\n/Users/x/p\n')
+    const out = await makeStorageService({ run, repoRoot: '/repo', python: '/py' }).restoreItem('a')
+    expect(out).toEqual({ success: true, path: '/Users/x/p' })
+  })
+  it('a failed pin reports stderr', async () => {
+    const { run } = fakeRun('', "the cold drive isn't connected")
+    const out = await makeStorageService({ run, repoRoot: '/repo', python: '/py' }).pinItem('a', true)
+    expect(out.error).toContain("isn't connected")
+  })
+  it('status: the snapshot prints indented, multi-line JSON, and that still parses', async () => {
+    const { run } = fakeRun(JSON.stringify({ machine: 'm', catalog: { total_count: 0 } }, null, 2) + '\n')
+    expect(await makeStorageService({ run, repoRoot: '/repo', python: '/py' }).getStorageStatus()).toEqual({ machine: 'm', catalog: { total_count: 0 } })
+  })
+  it('lastJsonLine ignores trailing blanks and refuses output with no JSON line', () => {
+    expect(lastJsonLine('x\n{"a":1}\n\n')).toEqual({ a: 1 })
+    expect(() => lastJsonLine('no json here')).toThrow()
   })
 })

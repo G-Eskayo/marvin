@@ -310,3 +310,27 @@ def test_dispatch_guard_no_slots_when_machine_not_configured(monkeypatch, tmp_pa
 
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])
+
+
+# ── #1611 review findings ──
+
+@pytest.mark.parametrize("bad", ["12 GB", None, "", [], {"x": 1}, True])
+def test_a_malformed_size_counts_as_zero_and_never_blanks_the_summary(bad):
+    good = {"id": "a", "kind": "build", "project": "marvin", "size_raw": 1_000, "size_stored": 500}
+    broken = {"id": "b", "kind": "build", "project": "marvin", "size_raw": bad, "size_stored": bad}
+    out = locations.grouped_summary([good, broken])
+    assert out["build"]["marvin"]["size_raw"] == 1_000 and out["build"]["marvin"]["size_stored"] == 500
+
+
+def test_a_numeric_string_size_is_read_as_a_number():
+    rec = {"id": "a", "kind": "build", "project": "marvin", "size_raw": "2000", "size_stored": "1000.0"}
+    out = locations.grouped_summary([rec])
+    assert out["build"]["marvin"]["size_raw"] == 2000 and out["build"]["marvin"]["size_stored"] == 1000
+
+
+def test_the_drive_doc_lists_only_what_is_on_the_drive(tmp_path):
+    on_drive = {"id": "x:1", "kind": "build", "project": "on-the-drive", "tier": "hdd", "size_raw": 1, "size_stored": 1}
+    restored = {"id": "x:2", "kind": "build", "project": "back-on-the-ssd", "tier": "ssd", "size_raw": 1, "size_stored": 1}
+    storage_view.write_where_things_are(tmp_path, [on_drive, restored])
+    doc = (tmp_path / "_WHERE-THINGS-ARE.md").read_text()
+    assert "on-the-drive" in doc and "back-on-the-ssd" not in doc

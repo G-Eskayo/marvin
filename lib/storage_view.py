@@ -111,7 +111,9 @@ def write_where_things_are(drive_root: Path, catalog_records: list[dict]) -> Non
     import locations
     drive_root = Path(drive_root)
 
-    grouped = locations.grouped_summary(catalog_records)
+    # Only what is on the drive: an item restored to the SSD stays in the catalog with tier "ssd" (#1611 review)
+    on_drive = [r for r in catalog_records if isinstance(r, dict) and (r.get("tier") or "hdd") == "hdd"]
+    grouped = locations.grouped_summary(on_drive)
     lines = ["# Where Things Are\n"]
     lines.append(f"This cold storage drive holds items grouped by kind and project.\n")
     lines.append(f"Last updated: {_timestamp()}\n\n")

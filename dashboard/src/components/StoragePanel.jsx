@@ -4,7 +4,6 @@ export default function StoragePanel() {
   const [status, setStatus] = useState(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState(null)
-  const [groupBy, setGroupBy] = useState('kind')
 
   useEffect(() => {
     const loadStatus = async () => {
@@ -22,6 +21,13 @@ export default function StoragePanel() {
     }
     loadStatus()
   }, [])
+
+  return <StoragePanelView status={status} loading={loading} error={error} />
+}
+
+// What the panel shows for a given status (#1611 review: split out so every state can be rendered in a test).
+export function StoragePanelView({ status = null, loading = false, error = null }) {
+  const [groupBy, setGroupBy] = useState('kind')
 
   if (loading) {
     return <div className="p-4 text-neutral-400">Loading storage status...</div>

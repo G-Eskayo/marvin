@@ -193,3 +193,17 @@ def test_compare_catalogs_differ(tmp_path):
 
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])
+
+
+def test_pinning_a_drive_item_with_the_drive_unplugged_says_unplugged_not_missing(tmp_path):
+    """#1611 review: set_pinned skipped _connected(), so an unplugged drive read as VERIFY_FAILED "archive is missing"."""
+    catalog_path = tmp_path / "catalog.sqlite"
+    catalog = locations.Catalog(catalog_path)
+    catalog.put({"id": "test:1", "kind": "build", "project": "marvin", "tier": "hdd", "size_raw": 1, "size_stored": 1,
+                 "stored_at": "2026-01-01T00:00:00Z", "verified_at": "2026-01-02T00:00:00Z", "checksum": "sha256:abc",
+                 "origin": json.dumps({"path": str(tmp_path / "orig")}), "location": "build/test/x.tar.zst", "pinned": 0})
+    drive = cold_store.Drive(root=tmp_path / "unplugged", machine="test-machine", catalog_path=catalog_path)
+    with pytest.raises(cold_store.ColdError) as e:
+        drive.set_pinned("test:1", True)
+    assert e.value.code == cold_store.UNREACHABLE
+    assert catalog.get("test:1")["pinned"] == 0          # nothing changed

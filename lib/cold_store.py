@@ -1171,6 +1171,7 @@ class Drive:
             if not rec:
                 raise ColdError(NOT_PARKED, f"{item_id} isn't in the location catalog")
             if rec.get("tier") == "hdd" and pinned:
+                self._connected()        # unplugged is UNREACHABLE, never "archive is missing" (#1611 review)
                 self._restore_impl(item_id, rec)
                 rec = self._record(item_id)
                 if not rec:
