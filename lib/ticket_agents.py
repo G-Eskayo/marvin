@@ -122,13 +122,17 @@ def plan_triage(repo, issues, owned_needs_info=frozenset()):
         v = pol.triage_verdict(t)
         if not v:
             continue
+
         if "needs-triage" in pol.label_names(t):
             out.append(_act("triage", repo, t, "remove_label", "needs-triage", v["why"]))
         out.append(_act("triage", repo, t, "add_label", v["state"], v["why"]))
         if v["category"]:
             out.append(_act("triage", repo, t, "add_label", v["category"], "inferred from the title"))
         if v["state"] == "needs-info":
-            ask = "\n".join(f"- {m}" for m in v["missing"])
+            body = t.get("body") or ""
+            ask_questions = pol.ask_quality(body)
+            questions = ask_questions if ask_questions else v.get("missing", [])
+            ask = "\n".join(f"- {m}" for m in questions)
             out.append(_act("triage", repo, t, "comment",
                             f"{TRIAGE_DISCLAIMER}\n\nThis ticket is missing:\n\n{ask}\n\nAdd those and it can be picked up.", v["why"]))
     return out

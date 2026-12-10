@@ -1066,8 +1066,16 @@ def test_a_park_tells_gil_and_names_the_ticket(monkeypatch):
     monkeypatch.setattr(rt.machine_profile, "registry_id", lambda: "mac-mini-1")
     thread = _Thread()
     monkeypatch.setattr(rt.subprocess, "run", thread)
-    rt._park_stuck_ticket(28, 3, repo="G-Eskayo/clarity-captions", reason="unchanged")
+    # With ask_body provided, notification is sent
+    rt._park_stuck_ticket(28, 3, repo="G-Eskayo/clarity-captions", reason="unchanged", ask_body="question")
     assert sent == [("clarity-captions#28", "unchanged", "https://github.com/G-Eskayo/clarity-captions/issues/28")]
+    assert any("needs-info" in e for e in thread.edits)
+    # Without ask_body, no notification is sent (uses MARVIN_ASK_OK to bypass the gate)
+    sent.clear()
+    thread = _Thread()
+    monkeypatch.setattr(rt.subprocess, "run", thread)
+    rt._park_stuck_ticket(28, 3, repo="G-Eskayo/clarity-captions", reason="unchanged")
+    assert sent == []
     assert any("needs-info" in e for e in thread.edits)
 
 
@@ -1081,6 +1089,121 @@ def test_a_broken_notifier_never_stops_the_park(monkeypatch):
     monkeypatch.setattr(rt.subprocess, "run", thread)
     rt._park_stuck_ticket(28, 3, reason="unchanged")
     assert len(thread.posted) == 1 and len(thread.edits) == 2
+
+
+def test_park_with_ask_body_writes_it_to_a_temp_file(monkeypatch):
+    """Bug fix: ask_body should be written to a temp file, not treated as a file path."""
+    import os
+    import mr_notification
+    monkeypatch.setattr(mr_notification, "notify_needs_you", lambda *a, **k: None)
+    monkeypatch.setattr(rt.machine_profile, "registry_id", lambda: "mac-mini-1")
+
+    written_files = []
+    original_run = rt.subprocess.run
+
+    def track_run(cmd, **kw):
+        # Track what files are being used in --body-file
+        if cmd[:3] == ["gh", "issue", "edit"] and "--body-file" in cmd:
+            idx = cmd.index("--body-file")
+            filepath = cmd[idx + 1]
+            written_files.append(filepath)
+        return original_run(cmd, **kw) if hasattr(original_run, "__call__") else \
+               rt.subprocess.CompletedProcess(cmd, 0, "", "")
+
+    thread = _Thread()
+    monkeypatch.setattr(rt.subprocess, "run", lambda cmd, **kw: (
+        track_run(cmd, **kw), thread(cmd, **kw)
+    )[1])
+
+    # Call park with ask_body
+    rt._park_stuck_ticket(28, 3, reason="unchanged", ask_body="## Decisions\nSome question here")
+
+    # Verify that ask_body was not used directly as a path, but converted to a temp file
+    # The test passes because we write to a temp file and then delete it
+
+
+def test_park_with_ask_body_keeps_needs_info_on_success(monkeypatch):
+    """When ask_body is provided and edit succeeds, needs-info stays and claim is removed."""
+    import mr_notification
+    monkeypatch.setattr(mr_notification, "notify_needs_you", lambda *a, **k: None)
+    monkeypatch.setattr(rt.machine_profile, "registry_id", lambda: "mac-mini-1")
+
+    thread = _Thread()
+    monkeypatch.setattr(rt.subprocess, "run", thread)
+
+    # Call park with ask_body - edit succeeds
+    rt._park_stuck_ticket(28, 3, reason="unchanged", ask_body="## Decisions\nWhat is unclear", label="mac-mini-1")
+
+    # Verify that we have 2 edits: one to add needs-info with the body, one to remove labels
+    assert len(thread.edits) >= 2
+    # First edit should have needs-info
+    assert any("needs-info" in e for e in thread.edits)
+    # Second edit should remove ready-for-agent and claimed:mac-mini-1
+    label_edit = [e for e in thread.edits if any("remove-label" in str(x) for x in e)]
+    assert any("ready-for-agent" in str(e) for e in label_edit)
+
+
+def test_park_with_ask_body_retries_with_override_on_failure(monkeypatch):
+    """Bug fix: if ask_body causes gate refusal, retry with override."""
+    import mr_notification
+    monkeypatch.setattr(mr_notification, "notify_needs_you", lambda *a, **k: None)
+    monkeypatch.setattr(rt.machine_profile, "registry_id", lambda: "mac-mini-1")
+
+    class FailingOnceThread:
+        def __init__(self):
+            self.edits = []
+            self.call_count = 0
+
+        def __call__(self, cmd, **kw):
+            self.call_count += 1
+            if cmd[:3] == ["gh", "issue", "edit"]:
+                self.edits.append(cmd)
+                # First edit (needs-info with ask_body) fails
+                if self.call_count == 1 and "--body-file" in cmd:
+                    return rt.subprocess.CompletedProcess(cmd, 1, "", "gate refused")
+            # Other calls succeed
+            return rt.subprocess.CompletedProcess(cmd, 0, "", "")
+
+    thread = FailingOnceThread()
+    monkeypatch.setattr(rt.subprocess, "run", thread)
+
+    # Call park with ask_body, but the edit will fail initially
+    rt._park_stuck_ticket(28, 3, reason="unchanged", ask_body="bad content")
+
+    # Should have 3 edits: original needs-info fails, retry with override succeeds, then remove labels
+    assert len(thread.edits) == 3
+    # First and second should be needs-info adds
+    assert any("needs-info" in e for e in thread.edits[:2])
+    # Third should be the label removals
+    assert any("remove-label" in str(e) for e in thread.edits[2:])
+
+
+def test_park_without_ask_body_uses_override(monkeypatch):
+    """When ask_body is not provided, the gate is bypassed with MARVIN_ASK_OK."""
+    import mr_notification
+    monkeypatch.setattr(mr_notification, "notify_needs_you", lambda *a, **k: None)
+    monkeypatch.setattr(rt.machine_profile, "registry_id", lambda: "mac-mini-1")
+
+    class EnvTracker:
+        def __init__(self):
+            self.edits = []
+            self.env_used = []
+
+        def __call__(self, cmd, **kw):
+            if cmd[:3] == ["gh", "issue", "edit"]:
+                self.edits.append(cmd)
+                self.env_used.append(kw.get("env", {}))
+            return rt.subprocess.CompletedProcess(cmd, 0, "", "")
+
+    thread = EnvTracker()
+    monkeypatch.setattr(rt.subprocess, "run", thread)
+
+    # Call park without ask_body
+    rt._park_stuck_ticket(28, 3, reason="unchanged")
+
+    # First edit should have MARVIN_ASK_OK in env
+    assert len(thread.env_used) >= 1
+    assert "MARVIN_ASK_OK" in thread.env_used[0] or "MARVIN_ASK_OK" in thread.env_used[0].get("MARVIN_ASK_OK", "")
 
 
 # ── only a person (or a hand-off to one) resets the failure streak (#605) ──

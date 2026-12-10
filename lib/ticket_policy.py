@@ -269,6 +269,50 @@ def human_task_gaps(body: str) -> list[str]:
     return gaps
 
 
+_ASK_SECTION = re.compile(r"^##\s*(?:what we(?:\s+still)?\s+need|unclear|open questions?|blockers?)\b.*$", re.I | re.M)
+_GENERIC_FILLER = re.compile(r"^\s*(?:-\s*)?(?:tbd|todo|n/?a|none|-+)\s*\.?$", re.I)
+
+
+def ask_quality(body: str, comment: str = "") -> list[str]:
+    """What is still being asked of the owner: unanswered Decisions, missing task fields, unaddressed questions.
+
+    Forms 1–3 (combined into one list of strings, one per thing still needed):
+    1. Decisions: required questions still open (pending)
+    2. Task form: missing fields from 'Your task' section (if it exists)
+    3. Question section: items in a "What we still need..." section marked with generic fillers
+    """
+    questions = []
+
+    try:
+        import decisions_check
+        parsed = decisions_check.parse(body)
+        if parsed and parsed.get("present"):
+            pending = parsed.get("pending", [])
+            for qid in pending:
+                q = next((q for q in parsed.get("questions", []) if q["id"] == qid), None)
+                if q:
+                    questions.append(f"pending decision: {q['question']}")
+    except (ImportError, Exception):
+        pass
+
+    gaps = human_task_gaps(body)
+    if gaps and re.search(r"^##\s*Your task\b", body or "", re.I | re.M):
+        for gap in gaps:
+            questions.append(f"Your task needs: {gap}")
+
+    section_match = _ASK_SECTION.search(body or "")
+    if section_match:
+        rest = body[section_match.end():]
+        nxt = re.search(r"^##\s", rest, re.M)
+        section = rest[: nxt.start()] if nxt else rest
+        for line in section.splitlines():
+            stripped = line.strip()
+            if stripped and not _GENERIC_FILLER.match(stripped):
+                questions.append(f"needs answering: {stripped[:100]}")
+
+    return questions
+
+
 _BREAK_HEAD = re.compile(r"^##\s*(how we(?:'|\u2019|\s+wi)ll\s+(?:try\s+to\s+)?break\s+it|misuse cases)\b.*$", re.I | re.M)
 _FILLER = re.compile(r"^(?:-\s*\[[ x]\]\s*)?(tbd|todo|n/?a|none|-+)\.?$", re.I)
 
