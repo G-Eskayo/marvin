@@ -13,6 +13,7 @@ import time
 import pytest
 
 import task_dispatch as td
+from wait_until import wait_until
 
 MINI = {"tailscale_hostname": "gils-mac-mini", "kind": "desktop", "os": "macos", "accepts": ["general", "macos"]}
 MBP = {"tailscale_hostname": "mbp", "kind": "laptop", "os": "macos", "accepts": ["general", "macos"]}
@@ -417,15 +418,6 @@ def _run_wrapper(tmp_path, command, name="w", stdin=None):
     return p, home, home / ".claude" / "dispatch" / "tasks" / "abc12345.json"
 
 
-def _wait_for(path, seconds=5.0):
-    end = time.monotonic() + seconds
-    while time.monotonic() < end:
-        if path.exists() and path.read_text().strip():
-            return True
-        time.sleep(0.01)
-    return False
-
-
 def _gone(pid, seconds=3.0):
     end = time.monotonic() + seconds
     while time.monotonic() < end:
@@ -446,7 +438,7 @@ def test_a_signal_to_the_wrapper_alone_ends_it_and_its_job_at_once(tmp_path, sig
     pidfile = tmp_path / "job.pid"
     p, home, record = _run_wrapper(tmp_path, f"sh -c 'echo $$ > {pidfile}; exec sleep 30'")
     try:
-        assert _wait_for(pidfile)
+        assert wait_until(lambda: pidfile.exists() and pidfile.read_text().strip(), timeout=5.0, interval=0.01)
         job = int(pidfile.read_text())
         t = time.monotonic()
         os.kill(p.pid, sig)                       # the wrapper only, not its group: the job never got the signal
@@ -480,7 +472,7 @@ def test_a_job_that_ignores_sigterm_still_lets_the_wrapper_end_and_clean_up(tmp_
     p, _, record = _run_wrapper(tmp_path, f"sh -c 'trap \"\" TERM; echo $$ > {pidfile}; while :; do sleep 1; done'")
     job = None
     try:
-        assert _wait_for(pidfile)
+        assert wait_until(lambda: pidfile.exists() and pidfile.read_text().strip(), timeout=5.0, interval=0.01)
         job = int(pidfile.read_text())
         os.killpg(p.pid, 15)
         assert p.wait(timeout=3) in (143, -15)

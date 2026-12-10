@@ -336,9 +336,11 @@ def test_on_a_pull_only_node_the_real_gh_is_never_run(tmp_path):
 def test_caller_bursting_past_share_emits_one_warning_in_the_log_per_minute(tmp_path):
     """End-to-end: a caller over its share in a minute gets one budget_warning in gh-calls.jsonl, not one per call."""
     realbin = _fake_gh(tmp_path, stdout="ok")
-    # Make 4 calls rapidly with the same caller (share is 2 by default)
+    # Make 4 calls with the same caller (share is 2 by default), all in the same minute bucket
+    # Using a fixed fake time ensures deterministic minute bucketing
+    fake_now = "1234567890.5"  # Fixed timestamp; all calls in this bucket
     for i in range(4):
-        p = _run(tmp_path, realbin, "api", "users/octocat", env_extra={"XPC_SERVICE_NAME": "com.marvin.test-caller"})
+        p = _run(tmp_path, realbin, "api", "users/octocat", env_extra={"XPC_SERVICE_NAME": "com.marvin.test-caller", "MARVIN_FAKE_NOW": fake_now})
         assert p.returncode == 0
     log = [json.loads(l) for l in (tmp_path / ".claude" / "logs" / "gh-calls.jsonl").read_text().splitlines()]
     # All 4 calls should be from the same caller
@@ -383,3 +385,39 @@ def test_a_gate_with_no_gh_budget_module_still_runs_calls_normally(tmp_path):
     finally:
         if gb_backup.exists() and not gb_path.exists():
             shutil.move(gb_backup, gb_path)
+
+
+# ── MARVIN_FAKE_NOW env var support ────────────────────────────────────────────
+
+def test_now_reads_fake_now_env_when_set():
+    """The _now() function uses MARVIN_FAKE_NOW if set, falling back to real time."""
+    fake_time = 1234567890.5
+    env = {"MARVIN_FAKE_NOW": str(fake_time)}
+    assert gg._now(env) == fake_time
+
+
+def test_now_falls_back_to_real_time_on_invalid_fake_now():
+    """When MARVIN_FAKE_NOW is invalid, _now() falls back to real time."""
+    env = {"MARVIN_FAKE_NOW": "not_a_number"}
+    real = gg._now(os.environ)  # actual time
+    fake = gg._now(env)  # falls back to actual time
+    assert abs(real - fake) < 1.0, "should be close to real time"
+
+
+def test_bursting_across_minute_boundaries_with_fake_time(tmp_path):
+    """Verify that budget warnings respect minute boundaries with fake time."""
+    realbin = _fake_gh(tmp_path, stdout="ok")
+    # Make 2 calls at time T in minute M
+    t1 = "1234567890.5"  # Minute 20576131
+    for i in range(2):
+        p = _run(tmp_path, realbin, "api", "users/octocat", env_extra={"XPC_SERVICE_NAME": "com.marvin.test-caller", "MARVIN_FAKE_NOW": t1})
+        assert p.returncode == 0
+    # Make 2 more calls at time T+70 (next minute bucket)
+    t2 = str(1234567890.5 + 70)  # Minute 20576132 (70s later)
+    for i in range(2):
+        p = _run(tmp_path, realbin, "api", "users/octocat", env_extra={"XPC_SERVICE_NAME": "com.marvin.test-caller", "MARVIN_FAKE_NOW": t2})
+        assert p.returncode == 0
+    log = [json.loads(l) for l in (tmp_path / ".claude" / "logs" / "gh-calls.jsonl").read_text().splitlines()]
+    # Should be 4 calls, 0 warnings (each minute has share=2, and we do exactly 2 per minute)
+    warned = [e for e in log if e.get("budget_warning")]
+    assert len(warned) == 0, f"expected 0 warnings (share=2 per minute, 2 per minute), got {len(warned)}"

@@ -13,6 +13,7 @@ import pytest
 
 import job_hooks as jh
 import task_dispatch as td
+from wait_until import wait_until
 
 
 @pytest.fixture
@@ -38,7 +39,7 @@ def box(monkeypatch, tmp_path):
         def show(self):
             p = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)", pattern])
             procs.append(p)
-            wait_for(lambda: jh.display_pids())
+            wait_until(lambda: jh.display_pids())
             return p
 
         def job(self, name):
@@ -63,15 +64,6 @@ def box(monkeypatch, tmp_path):
         os.kill(pid, 9)
 
 
-def wait_for(cond, secs=5.0):
-    end = time.monotonic() + secs
-    while time.monotonic() < end:
-        if cond():
-            return True
-        time.sleep(0.05)
-    return False
-
-
 def test_the_first_job_stops_the_display_and_the_last_one_brings_it_back_with_its_session(box):
     shown = box.show()
     a = box.job("a")
@@ -80,7 +72,7 @@ def test_the_first_job_stops_the_display_and_the_last_one_brings_it_back_with_it
     assert json.loads(jh.PAUSE_FILE.read_text())["env"]["DISPLAY"] == ":0"
     box.end("a", a)
     assert jh.on_stop() == "started"
-    assert wait_for(lambda: jh.display_pids()) and wait_for(lambda: box.starts() == [":0"])
+    assert wait_until(lambda: jh.display_pids()) and wait_until(lambda: box.starts() == [":0"])
     assert not jh.PAUSE_FILE.exists()
 
 
@@ -95,7 +87,7 @@ def test_overlapping_jobs_keep_it_off_until_both_end_and_it_comes_back_exactly_o
     box.end("b", b)
     assert jh.on_stop() == "started"
     assert jh.on_stop() == "not-paused"                # a second stop (a late trap) starts nothing more
-    wait_for(lambda: box.starts())
+    wait_until(lambda: box.starts())
     time.sleep(0.3)
     assert box.starts() == [":0"]
 

@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { waitUntil } from './support/wait_until.js'
 
 // The gate's other side effects (stage timeline, failure log, version bump...) are tested elsewhere; never real files.
 vi.mock('../webhook-server/ticket_stages.js', () => ({ recordStage: vi.fn() }))
@@ -376,7 +377,6 @@ describe('nothing is written outside the temp HOME', () => {
 // load-aware extension could never apply. Inside the gate there is now one clock: the gate's.
 describe('one clock inside the gate', () => {
   const alive = (pid) => { try { process.kill(pid, 0); return true } catch { return false } }
-  const waitFor = async (cond, ms = 3000) => { const end = Date.now() + ms; while (!cond() && Date.now() < end) await new Promise((r) => setTimeout(r, 20)); return cond() }
 
   it('no per-command limit (Infinity) means none: it does not fire at once (setTimeout overflow) or at all', async () => {
     const r = await execWithGroupTimeout('/bin/sh', ['-c', 'sleep 0.3; echo done'], {}, Infinity)
@@ -388,12 +388,12 @@ describe('one clock inside the gate', () => {
     const ac = new AbortController()
     let out = ''
     const run = execWithGroupTimeout('/bin/sh', ['-c', 'sleep 30 & echo $!; wait'], { signal: ac.signal, onOutput: (c) => { out += c } }, Infinity)
-    expect(await waitFor(() => /\d+/.test(out))).toBe(true)
+    expect(await waitUntil(() => /\d+/.test(out))).toBe(true)
     const grandchild = Number(out.trim())
     expect(alive(grandchild)).toBe(true)
     ac.abort()
     await expect(run).rejects.toThrow(/Cut off: the merge gate's time limit ran out/)
-    expect(await waitFor(() => !alive(grandchild))).toBe(true)
+    expect(await waitUntil(() => !alive(grandchild))).toBe(true)
   })
 
   it('an already aborted signal never starts the command', async () => {
@@ -452,7 +452,7 @@ describe('one clock inside the gate', () => {
     await expect(mergePr(PR, realExec, noop, noop, gate(true), retest, vi.fn(), vi.fn(), { gateTimeoutMs: 300, loadNow: () => ({ busy: false, load: 0.5, cores: 10 }) }))
       .rejects.toMatchObject({ payload: { code: 'GATE_INFRA' } })
     expect(pid).toBeGreaterThan(0)
-    expect(await waitFor(() => !alive(pid))).toBe(true)
+    expect(await waitUntil(() => !alive(pid))).toBe(true)
   })
 
   it('a test run longer than the old 20-minute per-command kill is bounded only by the gate (the kill is no longer passed)', async () => {

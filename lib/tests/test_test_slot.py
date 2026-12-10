@@ -17,6 +17,7 @@ LIB = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(LIB))
 
 import test_slot as ts  # noqa: E402
+from wait_until import wait_until  # noqa: E402
 
 SCRIPT = LIB / "test_slot.py"
 
@@ -41,15 +42,6 @@ def _run(slot_dir, log, name, secs, merge=False):
                              "--", "/bin/sh", "-c", body], env=_env(slot_dir))
 
 
-def _wait_for(pred, timeout=10.0):
-    end = time.monotonic() + timeout
-    while time.monotonic() < end:   # test-side wait for a real process to reach a state, bounded
-        if pred():
-            return True
-        time.sleep(0.02)
-    return False
-
-
 def _lines(log):
     return log.read_text().split("\n")[:-1] if log.exists() else []
 
@@ -57,7 +49,7 @@ def _lines(log):
 def test_two_runs_at_once_never_overlap(slot_dir, tmp_path):
     log = tmp_path / "order.log"
     a = _run(slot_dir, log, "a", 0.6)
-    assert _wait_for(lambda: "a start" in _lines(log))
+    assert wait_until(lambda: "a start" in _lines(log), timeout=10.0)
     b = _run(slot_dir, log, "b", 0.1)
     assert a.wait(10) == 0 and b.wait(10) == 0
     assert _lines(log) == ["a start", "a end", "b start", "b end"]
@@ -70,13 +62,13 @@ def test_a_waiting_merge_goes_before_a_helper_that_was_waiting_first(slot_dir, t
     body = f"echo 'suite start' >> {log}; while [ ! -f {go} ]; do sleep 0.05; done; echo 'suite end' >> {log}"
     first = subprocess.Popen([sys.executable, str(SCRIPT), "run", "--what", "suite", "--", "/bin/sh", "-c", body],
                              env=_env(slot_dir))
-    assert _wait_for(lambda: "suite start" in _lines(log))
+    assert wait_until(lambda: "suite start" in _lines(log), timeout=10.0)
     helper = subprocess.Popen([sys.executable, str(SCRIPT), "run", "--what", "helper", "--", "/bin/sh", "-c",
                                f"echo 'helper start' >> {log}; echo 'helper end' >> {log}"],
                               env=_env(slot_dir), stderr=subprocess.PIPE, text=True)
     assert "waiting for" in helper.stderr.readline()   # the helper is queued first
     merge = _run(slot_dir, log, "merge", 0.1, merge=True)
-    assert _wait_for(lambda: ts.merge_pending(slot_dir))
+    assert wait_until(lambda: ts.merge_pending(slot_dir), timeout=10.0)
     time.sleep(0.3)   # the merge reaches its wait for the slot (it marks itself first, then asks)
     go.write_text("")
     for p in (first, helper, merge):
@@ -118,7 +110,7 @@ def test_the_exit_code_is_the_commands(slot_dir):
 def test_a_holder_that_dies_frees_the_slot(slot_dir, tmp_path):
     log = tmp_path / "order.log"
     a = _run(slot_dir, log, "a", 3)
-    assert _wait_for(lambda: "a start" in _lines(log))
+    assert wait_until(lambda: "a start" in _lines(log), timeout=10.0)
     a.kill()   # our own test process, nobody else's
     a.wait(5)
     b = _run(slot_dir, log, "b", 0.1)

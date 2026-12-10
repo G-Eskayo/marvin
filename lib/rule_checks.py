@@ -33,6 +33,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import decisions_check  # noqa: E402
+import timing_check  # noqa: E402
 
 MARK = "# marvin-rule-checks (marvin#826)"
 PRIVATE = Path.home() / ".claude" / "private-push-patterns.txt"
@@ -47,7 +48,7 @@ RULE_TESTS = [
 ]
 # CI's Rules check runs these files whole: the rules and the checkers' own tests.
 RULE_FILES = ["lib/tests/test_instance.py", "lib/tests/test_instance_move.py", "lib/tests/test_decisions_check.py",
-              "lib/tests/test_rule_checks.py"]
+              "lib/tests/test_rule_checks.py", "lib/tests/test_timing_check.py"]
 
 
 def _git(repo: Path, *args: str) -> str:
@@ -69,10 +70,12 @@ def _patterns(path: Path) -> list[re.Pattern]:
     return out
 
 
-def _added_lines(repo: Path) -> list[tuple[str, int, str]]:
+def _added_lines(repo: Path, *diff_args: str) -> list[tuple[str, int, str]]:
     """(path, line number, text) for each line the staged changes add."""
+    if not diff_args:
+        diff_args = ("--cached",)
     out, path, n = [], None, 0
-    for line in _git(repo, "diff", "--cached", "-U0", "--no-color", "--no-ext-diff", "--diff-filter=ACMR").splitlines():
+    for line in _git(repo, "diff", *diff_args, "-U0", "--no-color", "--no-ext-diff", "--diff-filter=ACMR").splitlines():
         if line.startswith("+++ "):
             path = line[6:] if line.startswith("+++ b/") else None
         elif line.startswith("@@"):
@@ -136,13 +139,21 @@ def pre_commit(repo: Path, env=os.environ, private: Path = PRIVATE, run_tests=ru
     if not staged:
         return True, "nothing staged"
     problems = [f"secret: {h}" for h in secret_hits(repo, private)]
+    notes = []
     if env.get("MARVIN_COMMIT_KIND") != "auto-sync":
         problems += [f"decisions: {d}" for d in decisions_problems(repo, staged)]
+        added = _added_lines(repo)
+        blocking, timing_notes = timing_check.scan(added)
+        problems += [f"timing: {b}" for b in blocking]
+        notes.extend(timing_notes)
         if env.get("MARVIN_RULES_SKIP_TESTS") != "1":
             ok, out = run_tests(repo)
             if not ok:
                 problems.append(f"rule tests failed:\n{out}")
-    return not problems, "\n".join(problems) or "rules pass"
+    report = "\n".join(problems) or "rules pass"
+    if notes:
+        report += "\n" + "\n".join(notes)
+    return not problems, report
 
 
 def ci(repo: Path, base: str | None, run_tests=lambda r: run_rule_tests(r, full=True),
@@ -153,10 +164,19 @@ def ci(repo: Path, base: str | None, run_tests=lambda r: run_rule_tests(r, full=
     else:
         paths = _git(repo, "ls-files").splitlines()
     problems = list(check_docs(repo, [p for p in paths if p.endswith(".md")]))
+    notes = []
+    if base:
+        added = _added_lines(repo, f"{base}..HEAD")
+        blocking, timing_notes = timing_check.scan(added)
+        problems += [f"timing: {b}" for b in blocking]
+        notes.extend(timing_notes)
     ok, out = run_tests(repo)
     if not ok:
         problems.append(f"rule tests failed:\n{out}")
-    return (1 if problems else 0), "\n".join(problems) or "rules pass"
+    report = "\n".join(problems) or "rules pass"
+    if notes:
+        report += "\n" + "\n".join(notes)
+    return (1 if problems else 0), report
 
 
 def _hook_text() -> str:

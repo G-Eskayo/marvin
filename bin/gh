@@ -64,6 +64,17 @@ def priority_of(env) -> str:
     return "interactive"
 
 
+def _now(env=os.environ) -> float:
+    """Return current time, or a fake time if MARVIN_FAKE_NOW is set (for testing)."""
+    fake = env.get(FAKE_NOW_ENV)
+    if fake:
+        try:
+            return float(fake)
+        except (ValueError, TypeError):
+            pass
+    return time.time()
+
+
 def decide(priority: str, state: dict, budget: dict | None, now: float) -> tuple[str, float]:
     """("go", 0) | ("wait", seconds) | ("defer", seconds) | ("refuse", seconds)."""
     left = (state.get("cooldown_until") or 0) - now
@@ -98,6 +109,8 @@ GATE_MARKER = "gh \u2014 the GitHub gate".encode("utf-8")
 # Set on the real gh's environment: a gate started from inside a gate (a gh extension calling gh, a copy that missed
 # the marker check) passes the call straight through, unlogged, instead of counting and gating it twice.
 INSIDE_ENV = "MARVIN_GH_GATE_INSIDE"
+# Environment variable for injecting a fake current time (for tests that need deterministic timing)
+FAKE_NOW_ENV = "MARVIN_FAKE_NOW"
 
 
 def _is_gate(path: str) -> bool:
@@ -397,7 +410,7 @@ def main(argv: list[str]) -> int:
     prio = priority_of(os.environ)
     caller = _caller()
     cmd = " ".join(a for a in argv[:2] if not a.startswith("-"))
-    now = time.time()
+    now = _now(os.environ)
     with _State() as st:
         state = dict(st)
     verdict, secs = decide(prio, state, _budget(real, now) if prio == "background" else None, now)
