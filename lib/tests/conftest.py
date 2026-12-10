@@ -433,3 +433,13 @@ def _no_real_tmutil(monkeypatch):
     # the stand-in answers every call with "no destinations", so the thin always skips. Tests inject run= instead.
     import cleanup_sweep
     monkeypatch.setattr(cleanup_sweep, "_tmutil", lambda *a: (1, "tests: no Time Machine destination\n"))
+
+
+@pytest.fixture(autouse=True)
+def _isolate_conflict_measure(tmp_path_factory, monkeypatch):
+    # marvin#1678: the morning brief records today's open-PRs-conflicting count. No test may write the real
+    # ~/.claude/logs/open-prs-conflicting.jsonl or count the real github-feed cache.
+    import purpose_metrics
+    d = tmp_path_factory.mktemp("conflict-measure")
+    monkeypatch.setattr(purpose_metrics, "CONFLICT_LOG", d / "open-prs-conflicting.jsonl")
+    monkeypatch.setattr(purpose_metrics, "FEED_PATH", d / "github-feed.json")
