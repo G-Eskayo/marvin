@@ -1,7 +1,7 @@
 import { readFileSync, writeFileSync, renameSync, mkdirSync, unlinkSync } from 'fs'
 import { dirname } from 'path'
 import { FEED_PATH } from '../electron/main/github_feed.js'
-import { prListArgs, pendingCheckHeads } from '../electron/main/mr_repos.js'
+import { prListArgs, mergedPrListArgs, pendingCheckHeads } from '../electron/main/mr_repos.js'
 import { fetchBoardData } from '../electron/main/boards.js'
 
 // marvin#954: the Mini's half of the box's GitHub view (electron/main/github_feed.js has the shape and the box half).
@@ -51,8 +51,9 @@ export function createGithubFeedWriter({
 
   async function readRepo(repo, prsOnly) {
     const prs = JSON.parse(await gh(prListArgs(repo, { light: false })))
+    const merged = JSON.parse(await gh(mergedPrListArgs(repo)))
     const at = now()
-    const entry = { ...(feed.repos[repo] || {}), prs: { at, value: prs } }
+    const entry = { ...(feed.repos[repo] || {}), prs: { at, value: prs }, merged: { at, value: merged } }
     if (!prsOnly) {
       // The board's own PR list is the list just read, cut to its fields (it asks for --state open --limit 100).
       const boardGh = async (args) => {

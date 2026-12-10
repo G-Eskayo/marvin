@@ -8,12 +8,14 @@ import { createChangeDetector, startChangeWatch } from '../webhook-server/gh_wat
 
 const REPO = 'G-Eskayo/marvin'
 const pr = (n, extra = {}) => ({ number: n, title: `PR ${n}`, url: `https://github.com/${REPO}/pull/${n}`, isDraft: false, body: 'b', files: [], baseRefName: 'main', headRefName: `h${n}`, headRefOid: `sha${n}`, mergeable: 'MERGEABLE', statusCheckRollup: [], ...extra })
+const mergedPr = (n, extra = {}) => ({ number: n, body: `merged ${n}`, headRefName: `h${n}`, ...extra })
 
-function fakeGh({ prs = [pr(1)], issues = [{ number: 9, labels: [] }], fail = null } = {}) {
+function fakeGh({ prs = [pr(1)], merged = [], issues = [{ number: 9, labels: [] }], fail = null } = {}) {
   const calls = []
   const gh = async (args) => {
     calls.push(args.join(' '))
     if (fail && fail(args)) throw new Error('gh: HTTP 502 from GitHub')
+    if (args[0] === 'pr' && args[1] === 'list' && args.includes('--state') && args.includes('merged')) return JSON.stringify(merged)
     if (args[0] === 'pr' && args[1] === 'list') return JSON.stringify(prs)
     if (args[0] === 'issue' && args[1] === 'list') return JSON.stringify(args.includes('closed') ? [] : issues)
     throw new Error(`unexpected gh ${args.join(' ')}`)
@@ -39,8 +41,8 @@ describe('github feed writer (the Mini side of marvin#954)', () => {
     expect(src.openPrs(REPO)).toEqual([pr(1)])
     expect(src.board(REPO).issues).toEqual([{ number: 9, labels: [] }])
     expect(src.board(REPO).prs).toEqual([{ number: 1, title: 'PR 1', url: `https://github.com/${REPO}/pull/1`, isDraft: false, body: 'b', files: [], state: 'OPEN' }])
-    // the board's PR list came from the full list: one pr list call, not two
-    expect(s.g.calls.filter((c) => c.startsWith('pr list'))).toHaveLength(1)
+    // the board's PR list came from the full list: two pr list calls (open and merged)
+    expect(s.g.calls.filter((c) => c.startsWith('pr list'))).toHaveLength(2)
   })
 
   it('the file is private (600) and holds only gh output: no token, even one in the environment', async () => {
@@ -70,7 +72,8 @@ describe('github feed writer (the Mini side of marvin#954)', () => {
   it('a burst of change pings costs one running read plus one queued, not one each', async () => {
     const s = setup()
     await Promise.all([s.w.refresh(REPO), s.w.refresh(REPO), s.w.refresh(REPO), s.w.refresh(REPO)])
-    expect(s.g.calls.filter((c) => c.startsWith('pr list'))).toHaveLength(2)
+    // each refresh now makes 2 pr list calls (open and merged), one running + one queued = 2 sets of calls = 4 total
+    expect(s.g.calls.filter((c) => c.startsWith('pr list'))).toHaveLength(4)
   })
 
   it('a check change re-reads only the PR list; a queued full read still reads the board', async () => {
@@ -127,6 +130,52 @@ describe('github feed writer (the Mini side of marvin#954)', () => {
     const dir = mkdtempSync(join(tmpdir(), 'gh-feed-w-'))
     atomicWrite(join(dir, 'a.json'), '{}')
     expect(readdirSync(dir)).toEqual(['a.json'])
+  })
+
+  it('7: merged PRs are written to the feed with their minimal fields', async () => {
+    const s = setup({ merged: [mergedPr(10), mergedPr(11)] })
+    await s.w.refresh(REPO)
+    const feed = JSON.parse(readFileSync(s.path, 'utf-8'))
+    expect(feed.repos[REPO].merged.value).toEqual([mergedPr(10), mergedPr(11)])
+    expect(feed.repos[REPO].merged.at).toBe(s.now())
+  })
+
+  it('8: merged PRs are fetched alongside open PRs on every refresh', async () => {
+    const s = setup({ prs: [pr(1)], merged: [mergedPr(10)] })
+    await s.w.refresh(REPO)
+    const prListCalls = s.g.calls.filter((c) => c.startsWith('pr list'))
+    expect(prListCalls).toHaveLength(2)
+    expect(prListCalls.some((c) => c.includes('--state open'))).toBe(true)
+    expect(prListCalls.some((c) => c.includes('--state merged'))).toBe(true)
+  })
+
+  it('9: merged PRs are fetched even when prsOnly is true', async () => {
+    const s = setup({ prs: [pr(1)], merged: [mergedPr(10)] })
+    await s.w.refresh(REPO, { prsOnly: true })
+    const mergedListCalls = s.g.calls.filter((c) => c.includes('--state merged'))
+    expect(mergedListCalls).toHaveLength(1)
+  })
+
+  it('10: merged PRs field survives when empty', async () => {
+    const s = setup({ prs: [pr(1)], merged: [] })
+    await s.w.refresh(REPO)
+    const feed = JSON.parse(readFileSync(s.path, 'utf-8'))
+    expect(feed.repos[REPO].merged.value).toEqual([])
+    expect(feed.repos[REPO].merged).toHaveProperty('at')
+  })
+
+  it('11: merged PRs timestamp updates independently from open PRs', async () => {
+    const s = setup({ prs: [pr(1)], merged: [mergedPr(10)] })
+    await s.w.refresh(REPO)
+    const feed1 = JSON.parse(readFileSync(s.path, 'utf-8'))
+    const prsAt1 = feed1.repos[REPO].prs.at
+    const mergedAt1 = feed1.repos[REPO].merged.at
+    expect(prsAt1).toBe(mergedAt1)
+    s.tick(1000)
+    await s.w.refresh(REPO)
+    const feed2 = JSON.parse(readFileSync(s.path, 'utf-8'))
+    expect(feed2.repos[REPO].prs.at).toBeGreaterThan(prsAt1)
+    expect(feed2.repos[REPO].merged.at).toBeGreaterThan(mergedAt1)
   })
 })
 

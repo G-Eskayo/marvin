@@ -70,4 +70,73 @@ describe('GET /copy/<name>', () => {
     expect(call({ url: '/approve' }).handled).toBe(false)
     expect(call({ url: '/copycat' }).handled).toBe(false)
   })
+
+  it('13: accepts a file at exactly MAX_BYTES', () => {
+    const json = { host: 'mac-mini-1', data: 'x'.repeat(5 * 1024 * 1024 - 100) }
+    writeFileSync(paths['health-status'], JSON.stringify(json))
+    const r = call({ url: '/copy/health-status' })
+    expect(r.status).toBe(200)
+  })
+
+  it('14: rejects a file just over MAX_BYTES (5 MiB)', () => {
+    const json = { host: 'mac-mini-1', data: 'x'.repeat(5 * 1024 * 1024 + 100) }
+    writeFileSync(paths['health-status'], JSON.stringify(json))
+    const r = call({ url: '/copy/health-status' })
+    expect(r.status).toBe(413)
+  })
+
+  it('15: the 5 MiB limit applies consistently across all named copies', () => {
+    const oversized = { data: 'x'.repeat(5 * 1024 * 1024 + 1) }
+    for (const name of COPY_NAMES) {
+      writeFileSync(paths[name], JSON.stringify(oversized))
+      expect(call({ url: `/copy/${name}` }).status).toBe(413)
+    }
+  })
+
+  it('16: accepts files under 5 MiB and rejects exactly at boundary + 1', () => {
+    const atLimit = { data: 'x'.repeat(5 * 1024 * 1024 - 50) }
+    const overLimit = { data: 'x'.repeat(5 * 1024 * 1024 + 1) }
+    writeFileSync(paths['health-status'], JSON.stringify(atLimit))
+    expect(call({ url: '/copy/health-status' }).status).toBe(200)
+    writeFileSync(paths['health-status'], JSON.stringify(overLimit))
+    expect(call({ url: '/copy/health-status' }).status).toBe(413)
+  })
+
+  it('18: github-feed with merged PRs stays within 5 MiB limit', () => {
+    const feedWithMerged = {
+      version: 1,
+      host: 'mac-mini-1',
+      alive_at: 1702233600000,
+      repos: {
+        'G-Eskayo/marvin': {
+          prs: { at: 1702233600000, value: Array(1000).fill({ number: 1, body: 'x'.repeat(100), headRefName: 'feature' }) },
+          merged: { at: 1702233600000, value: Array(1000).fill({ number: 500, body: 'x'.repeat(100), headRefName: 'main' }) },
+          board: { at: 1702233600000, value: { issues: [], prs: [] } }
+        }
+      }
+    }
+    const size = JSON.stringify(feedWithMerged).length
+    expect(size).toBeLessThan(5 * 1024 * 1024)
+    writeFileSync(paths['github-feed'], JSON.stringify(feedWithMerged))
+    const r = call({ url: '/copy/github-feed' })
+    expect(r.status).toBe(200)
+  })
+
+  it('19: refuses github-feed when merged PRs cause total size to exceed 5 MiB', () => {
+    const feedWithMerged = {
+      version: 1,
+      host: 'mac-mini-1',
+      alive_at: 1702233600000,
+      repos: {
+        'G-Eskayo/marvin': {
+          prs: { at: 1702233600000, value: Array(5000).fill({ number: 1, body: 'x'.repeat(500), headRefName: 'feature' }) },
+          merged: { at: 1702233600000, value: Array(5000).fill({ number: 500, body: 'x'.repeat(500), headRefName: 'main' }) },
+          board: { at: 1702233600000, value: { issues: [], prs: [] } }
+        }
+      }
+    }
+    writeFileSync(paths['github-feed'], JSON.stringify(feedWithMerged))
+    const r = call({ url: '/copy/github-feed' })
+    expect(r.status).toBe(413)
+  })
 })

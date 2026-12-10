@@ -2114,13 +2114,20 @@ runs no merge or test of its own and its memory is normal).
   N min ago" (Gil's decision); a stale copy is never shown as current. The board registry is derived on read: a repo
   whose profile is `archived` is left out by `list_boards()`, so a Mac that doesn't scan agrees with the one that does.
 - **GitHub feed copy** (marvin#1466): `github-feed.json` is also served over `GET /copy/github-feed` (copy_route.js).
-  A full Mac that isn't the producer (the laptop) reads its open PRs and boards from it (`createRemoteFeedSource`,
+  A full Mac that isn't the producer (the laptop) reads its open PRs, merged PRs and boards from it (`createRemoteFeedSource`,
   `github_reads.js`): no PR or board list call of its own while the feed is fresh (5 min), one direct `gh` read per repo
   when it is stale or the Mini unreachable, said as such on screen. Memory and the feed are compared by time, newer
   wins, so a `fresh` read after a merge or a local write is never undone by an older feed copy. Writes are unchanged.
   The primary host's own Electron dashboard also reads `github-feed.json` locally (the same file its webhook-server
   writes, marvin#1463) before falling back to a direct `gh` read (5 min stale threshold). The pull-only box still reads
-  its local copy (10 min stale threshold).
+  its local copy (10 min stale threshold). The copy-route size cap is 5 MiB (copy_route.js, peer_copy.js), comfortably
+  accommodating merged PRs alongside open PRs and boards.
+- **Shared GitHub state, Python readers** (marvin#1499): `lib/shared_github_state.py` lets ticket_queue and rework_status
+  read open issues, open PRs, and merged PRs from the shared feed once per window, not GitHub. Each fact is now in the
+  feed: open issues and PRs from the board (the webhook-server writes them), merged PRs separately (also written by the
+  webhook-server on every refresh). Merged PRs have a longer freshness window (10 min vs 3 min for open) since they only
+  change when a PR merges and that PR's ticket closes anyway. A reader falls back to a direct `gh` call only when the
+  feed is stale or the producer is offline.
 
 ## Loops (ADR 0083, marvin#1123, 2026-11-04)
 

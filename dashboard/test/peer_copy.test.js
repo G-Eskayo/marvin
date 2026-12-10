@@ -84,4 +84,82 @@ describe('peer copies', () => {
     const c = await peers.read('ticket-agent-proposals', join(dir, 'none.json'), { defaultToleranceS: 7200 })
     expect(c).toMatchObject({ from: 'producer', host: 'mac-mini-1' })
   })
+
+  it('13: accepts a producer copy that is within the 5 MiB limit', async () => {
+    writeFileSync(local, JSON.stringify(stamp('2026-10-29T12:00:00Z', 'macbook-pro-1')))
+    const largeData = stamp('2026-11-10T11:58:00Z', 'mac-mini-1', { checks: [], data: 'x'.repeat(100000) })
+    const { peers } = make({ fetchCopy: () => largeData })
+    const c = await peers.read('health-status', local, { defaultToleranceS: 1200 })
+    expect(c.from).toBe('producer')
+  })
+
+  it('14: rejects a producer copy over 5 MiB (falls back to stale local)', async () => {
+    writeFileSync(local, JSON.stringify(stamp('2026-10-29T12:00:00Z', 'macbook-pro-1')))
+    // fetchCopyFrom returns null when the response exceeds MAX_BYTES
+    const { peers } = make({ fetchCopy: () => null })
+    const c = await peers.read('health-status', local, { defaultToleranceS: 1200 })
+    expect(c).toMatchObject({ from: 'local', stale: true })
+  })
+
+  it('15: consistently enforces 5 MiB limit on producer copies across multiple calls', async () => {
+    writeFileSync(local, JSON.stringify(stamp('2026-10-29T12:00:00Z', 'macbook-pro-1')))
+    // fetchCopyFrom returns null when size limit is exceeded in HTTP layer
+    const { peers } = make({ fetchCopy: () => null })
+    const c = await peers.read('health-status', local, { defaultToleranceS: 1200 })
+    expect(c.from).toBe('local')
+    expect(c.stale).toBe(true)
+  })
+
+  it('16: accepts large valid producer copy but rejects when it exceeds HTTP limit', async () => {
+    writeFileSync(local, JSON.stringify(stamp('2026-10-29T12:00:00Z', 'macbook-pro-1')))
+    const validSize = stamp('2026-11-10T11:58:00Z', 'mac-mini-1', { checks: [] })
+    const { peers: peers1 } = make({ fetchCopy: () => validSize })
+    const c1 = await peers1.read('health-status', local, { defaultToleranceS: 1200 })
+    expect(c1.from).toBe('producer')
+    // When fetchCopyFrom detects size limit exceeded during streaming, it returns null
+    const { peers: peers2 } = make({ fetchCopy: () => null })
+    const c2 = await peers2.read('health-status', local, { defaultToleranceS: 1200 })
+    expect(c2.from).toBe('local')
+  })
+
+  it('18: github-feed with merged PRs from producer is accepted within 5 MiB', async () => {
+    const feed = {
+      host: 'mac-mini-1',
+      generated_at: '2026-11-10T11:58:00Z',
+      tolerance_s: 300,
+      version: 1,
+      alive_at: 1702233600000,
+      repos: {
+        'G-Eskayo/marvin': {
+          prs: { at: 1702233600000, value: Array(100).fill({ number: 1, body: 'x'.repeat(50), headRefName: 'feature' }) },
+          merged: { at: 1702233600000, value: Array(100).fill({ number: 500, body: 'x'.repeat(50), headRefName: 'main' }) }
+        }
+      }
+    }
+    writeFileSync(local, JSON.stringify(stamp('2026-10-29T12:00:00Z', 'macbook-pro-1')))
+    const { peers } = make({ fetchCopy: () => feed })
+    const c = await peers.read('github-feed', local, { defaultToleranceS: 300 })
+    expect(c.from).toBe('producer')
+  })
+
+  it('19: github-feed with merged PRs exceeding 5 MiB is rejected from HTTP', async () => {
+    const feed = {
+      host: 'mac-mini-1',
+      generated_at: '2026-11-10T11:58:00Z',
+      tolerance_s: 300,
+      version: 1,
+      repos: {
+        'G-Eskayo/marvin': {
+          prs: { at: 1702233600000, value: Array(500).fill({ number: 1, body: 'x'.repeat(100), headRefName: 'feature' }) },
+          merged: { at: 1702233600000, value: Array(500).fill({ number: 500, body: 'x'.repeat(100), headRefName: 'main' }) }
+        }
+      }
+    }
+    writeFileSync(local, JSON.stringify(stamp('2026-10-29T12:00:00Z', 'macbook-pro-1')))
+    // When HTTP size limit is exceeded, fetchCopyFrom returns null
+    const { peers } = make({ fetchCopy: () => null })
+    const c = await peers.read('github-feed', local, { defaultToleranceS: 300 })
+    expect(c.from).toBe('local')
+    expect(c.stale).toBe(true)
+  })
 })

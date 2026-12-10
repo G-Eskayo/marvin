@@ -21,7 +21,7 @@ export const COPY_PATHS = {
   'boards-registry': join(HOME, '.claude', 'boards', 'registry.json'),
   'github-feed': FEED_PATH
 }
-const MAX_BYTES = 2 * 1024 * 1024
+const MAX_BYTES = 5 * 1024 * 1024
 
 const send = (res, status, body) => res.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }).end(body)
 

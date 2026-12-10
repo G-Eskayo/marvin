@@ -60,6 +60,12 @@ export function prListArgs(repo, { light = false } = {}) {
   return ['pr', 'list', '--repo', repo, '--state', 'open', '--limit', '200', '--json', fields]
 }
 
+// Fetch merged PRs with minimal fields: number, body, and head branch name for identifying the change.
+export function mergedPrListArgs(repo) {
+  const fields = 'number,body,headRefName'
+  return ['pr', 'list', '--repo', repo, '--state', 'merged', '--limit', '200', '--json', fields]
+}
+
 // The commits whose checks are still running, from a repo's cached PR list: what the check watch (gh_watch.js,
 // marvin#555) asks GitHub about every ~20 s with an ETag. One entry per commit, carrying what the list showed, so only a
 // real difference re-reads the list. A light list (no rollup, no head commit) has nothing to watch.
