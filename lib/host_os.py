@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -69,3 +70,30 @@ def memory_dir(home: Path | None = None) -> Path:
     if rel.is_absolute() or ".." in rel.parts:
         return default
     return claude / rel
+
+
+def graphical_session_env(pattern: str = "xfce4-session") -> dict:
+    """Linux-only: session environment variables from the running graphical desktop. Uses pgrep to find a process
+    matching pattern (5s timeout, same style as job_hooks.display_pids), then reads /proc/<pid>/environ to extract
+    the display variables. Returns {} on non-Linux, no match, or unreadable."""
+    if os_name() != "linux":
+        return {}
+    try:
+        out = subprocess.run(["pgrep", "-f", pattern], capture_output=True, text=True, timeout=5).stdout
+    except Exception:
+        return {}
+    pids = [int(p) for p in out.split() if p.isdigit()]
+    if not pids:
+        return {}
+    for pid in pids:
+        try:
+            raw = Path(f"/proc/{pid}/environ").read_bytes()
+        except OSError:
+            continue
+        env = dict(kv.split("=", 1) for kv in raw.decode(errors="replace").split("\0") if "=" in kv)
+        if env.get("DISPLAY"):
+            return {k: v for k, v in env.items() if k in (
+                "DISPLAY", "XAUTHORITY", "DBUS_SESSION_BUS_ADDRESS", "XDG_RUNTIME_DIR",
+                "XDG_SESSION_TYPE", "XDG_CURRENT_DESKTOP", "HOME", "PATH", "LANG", "USER"
+            )}
+    return {}

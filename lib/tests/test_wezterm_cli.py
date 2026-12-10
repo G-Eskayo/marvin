@@ -4,6 +4,7 @@ import re
 import subprocess
 import sys
 from pathlib import Path
+from unittest import mock
 
 import pytest
 
@@ -250,6 +251,27 @@ def test_start_runs_detached_and_opens_wezterm_itself():
     assert started == [["/x/w", "start", "--cwd", "/w", "--", "zsh"]]
 
 
+def test_start_passes_env_to_detached_when_no_start_injection_is_given(monkeypatch):
+    captured = {}
+    def capture_popen(*args, **kwargs):
+        captured.update(kwargs)
+        return mock.MagicMock()
+    monkeypatch.setattr(wz.subprocess, "Popen", capture_popen)
+    env_vars = {"DISPLAY": ":0", "HOME": "/home/u"}
+    wz.Wezterm(binary="/x/w", socket=None).start(Path("/w"), ["zsh"], env=env_vars)
+    assert captured.get("env") == env_vars
+
+
+def test_guis_matches_wezterm_gui_by_basename_not_full_path(tmp_path):
+    # Test that guis() checks basename instead of endswith
+    ps_output = (" 7097 Tue Nov  3 11:40:02 2026     /home/user/.local/bin/wezterm-gui\n"
+                 "13044 Mon Nov  2 09:15:44 2026     wezterm-gui\n"
+                 "12966 Mon Nov  2 09:15:40 2026     /usr/bin/wezterm\n")
+    d = _socks(tmp_path, 7097, 13044)
+    guis = wz.guis(run=_ps(out=ps_output), sock_dir=d)
+    assert [g.pid for g in guis] == [13044, 7097]
+
+
 def test_subcommand_skips_global_options():
     assert wz.subcommand(["/x/w", "cli", "--no-auto-start", "spawn", "--cwd", "/w"]) == "spawn"
     assert wz.subcommand(["/x/w", "cli", "list"]) == "list"
@@ -287,3 +309,48 @@ def test_a_wrapper_can_be_made_where_wezterm_isnt_installed_and_a_call_then_fail
         w.list()
     with pytest.raises(wz.WeztermError):
         wz.find_binary()
+
+
+# ── Linux puts the GUI socket under $XDG_RUNTIME_DIR/wezterm (review finding on the 1661 draft) ──
+
+def _ps_one_gui(pid=4242):
+    class R:
+        returncode = 0
+        stdout = f"{pid} Wed Dec  9 16:00:53 2026 /usr/bin/wezterm-gui\n"
+    return lambda *a, **k: R()
+
+
+def test_on_linux_the_socket_is_found_under_xdg_runtime_dir(tmp_path):
+    run = tmp_path / "run" / "user" / "1000"
+    (run / "wezterm").mkdir(parents=True)
+    (run / "wezterm" / "gui-sock-4242").write_text("")
+    dirs = wz.sock_dirs(env={"XDG_RUNTIME_DIR": str(run)}, os_name="linux", home=tmp_path / "home", uid=1000)
+    got = wz.guis(_ps_one_gui(), sock_dirs=dirs)
+    assert got[0].socket == str(run / "wezterm" / "gui-sock-4242")
+
+
+def test_on_linux_without_xdg_set_the_users_run_dir_is_tried(tmp_path):
+    root = tmp_path / "run" / "user"
+    (root / "1000" / "wezterm").mkdir(parents=True)
+    (root / "1000" / "wezterm" / "gui-sock-4242").write_text("")
+    dirs = wz.sock_dirs(env={}, os_name="linux", home=tmp_path / "home", uid=1000, run_root=root)
+    assert wz.guis(_ps_one_gui(), sock_dirs=dirs)[0].socket == str(root / "1000" / "wezterm" / "gui-sock-4242")
+
+
+def test_on_linux_the_old_location_still_works_as_a_last_resort(tmp_path):
+    home = tmp_path / "home"
+    (home / ".local/share/wezterm").mkdir(parents=True)
+    (home / ".local/share/wezterm" / "gui-sock-4242").write_text("")
+    dirs = wz.sock_dirs(env={"XDG_RUNTIME_DIR": str(tmp_path / "empty")}, os_name="linux", home=home, uid=1000,
+                        run_root=tmp_path / "none")
+    assert wz.guis(_ps_one_gui(), sock_dirs=dirs)[0].socket == str(home / ".local/share/wezterm" / "gui-sock-4242")
+
+
+def test_on_macos_only_the_usual_folder_is_used(tmp_path):
+    dirs = wz.sock_dirs(env={"XDG_RUNTIME_DIR": "/should/not/be/used"}, os_name="macos", home=tmp_path, uid=501)
+    assert dirs == [tmp_path / ".local/share/wezterm"]
+
+
+def test_no_socket_anywhere_is_none_not_an_error(tmp_path):
+    dirs = wz.sock_dirs(env={}, os_name="linux", home=tmp_path, uid=1000, run_root=tmp_path / "none")
+    assert wz.guis(_ps_one_gui(), sock_dirs=dirs)[0].socket is None

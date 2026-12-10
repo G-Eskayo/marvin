@@ -446,3 +446,66 @@ def test_main_defaults_keep_claude_env_to_false(monkeypatch):
     monkeypatch.delenv("HELPER_TAB_SKIP_DISK_CHECK", raising=False)
     ht.main(["--group", "G", "--title", "w", "--", "true"])
     assert seen == [False]
+
+
+def test_launch_uses_open_a_wezterm_on_macos_when_no_window(monkeypatch, tmp_path):
+    """When no window is open on macOS, use the existing 'open -a WezTerm' approach."""
+    import disk_triggers
+    import memory_guard
+    monkeypatch.setattr(disk_triggers, "preflight", lambda what, **k: {"ok": True, "message": ""})
+    monkeypatch.setattr(memory_guard, "guard", lambda *a, **k: {"ok": True, "queued": False, "message": ""})
+    monkeypatch.setattr(ht.host_os, "os_name", lambda: "macos")
+    opened = []
+    monkeypatch.setattr(ht.subprocess, "run", lambda cmd, **k: opened.append(cmd) or subprocess.CompletedProcess(cmd, 0))
+    monkeypatch.setattr(ht, "_list_panes", lambda: None)
+    monkeypatch.setattr(ht, "_wezterm", lambda: mock.MagicMock(spec=ht.wezterm_cli.Wezterm, set_tab_title=mock.MagicMock()))
+    ht.launch("G", "w", ["echo", "hi"], "/tmp")
+    assert any("open" in str(c) and "-a" in str(c) and "WezTerm" in str(c) for c in opened)
+
+
+def test_launch_fails_on_linux_when_no_graphical_session(monkeypatch, tmp_path, capsys):
+    """When no window is open on Linux and no graphical session is available, fail with a clear error."""
+    import disk_triggers
+    import memory_guard
+    monkeypatch.setattr(disk_triggers, "preflight", lambda what, **k: {"ok": True, "message": ""})
+    monkeypatch.setattr(memory_guard, "guard", lambda *a, **k: {"ok": True, "queued": False, "message": ""})
+    monkeypatch.setattr(ht.host_os, "os_name", lambda: "linux")
+    monkeypatch.setattr(ht.host_os, "graphical_session_env", lambda pattern="xfce4-session": {})
+    monkeypatch.setattr(ht, "_list_panes", lambda: None)
+    result = ht.launch("G", "w", ["echo", "hi"], "/tmp")
+    assert result == ht.NO_GRAPHICAL_SESSION_RC
+    captured = capsys.readouterr()
+    assert "no graphical session" in captured.err
+
+
+def test_launch_on_linux_uses_wezterm_start_with_graphical_session_env(monkeypatch):
+    """When no window is open on Linux and a graphical session exists, use _wezterm().start() with env."""
+    import disk_triggers
+    import memory_guard
+    monkeypatch.setattr(disk_triggers, "preflight", lambda what, **k: {"ok": True, "message": ""})
+    monkeypatch.setattr(memory_guard, "guard", lambda *a, **k: {"ok": True, "queued": False, "message": ""})
+    monkeypatch.setattr(ht.host_os, "os_name", lambda: "linux")
+    session_env = {"DISPLAY": ":0", "HOME": "/home/u", "PATH": "/usr/bin"}
+    monkeypatch.setattr(ht.host_os, "graphical_session_env", lambda pattern="xfce4-session": session_env)
+    started_with_env = []
+    mock_wezterm = mock.MagicMock()
+    mock_wezterm.start = lambda cwd, argv, env=None: started_with_env.append(env)
+    monkeypatch.setattr(ht, "_wezterm", lambda: mock_wezterm)
+    monkeypatch.setattr(ht, "_list_panes", lambda: None)
+    # Mock set_tab_title to avoid issues
+    mock_wezterm.set_tab_title = mock.MagicMock()
+    monkeypatch.setattr(ht, "_list_panes", lambda: [])  # Empty list to trigger wait loop
+    # Mock the pane polling loop
+    monkeypatch.setattr(ht.time, "sleep", lambda s: None)
+    # Need to mock the second _list_panes call to return new pane
+    pane_calls = [[], [pane(1, 1, 1)]]
+    pane_index = [0]
+    def side_effect(*a, **k):
+        result = pane_calls[pane_index[0]]
+        pane_index[0] = min(pane_index[0] + 1, len(pane_calls) - 1)
+        return result
+    monkeypatch.setattr(ht, "_list_panes", side_effect)
+    result = ht.launch("G", "w", ["echo", "hi"], "/tmp")
+    assert result == 0
+    assert started_with_env[0] is not None
+    assert started_with_env[0].get("DISPLAY") == ":0"
