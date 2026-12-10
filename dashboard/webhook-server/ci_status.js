@@ -146,7 +146,12 @@ export async function postGateStatus(prUrl, exec, names = []) {
 // Throws MergeFailure with codes: CI_FAILED (action reengage), CI_TIMEOUT (action escalate), or HEAD_MOVED (action escalate).
 export async function waitForRequiredChecks(prUrl, exec, names, { sha, preSha, sleep = null, timeoutMs = CI_CHECKS_TIMEOUT_MS, pollMs = 10_000, now = Date.now } = {}) {
   if (!Array.isArray(names) || !names.length) return
-  if (!sha) return
+  if (!sha) {
+    // Required checks but no pushed commit to wait on: never merge unverified (#1580; the gap #1094 closes).
+    throw new MergeFailure(refusal('CI_UNVERIFIED', 'escalate',
+      "the gate couldn't tell which commit it pushed, so GitHub's required checks can't be confirmed on it",
+      'Nothing is wrong with the PR as far as anyone knows. Approve again; if it repeats, the merge server needs a look.'))
+  }
   if (!/^[0-9a-f]{40}$/.test(sha)) throw new Error('invalid sha')
 
   const sleepFn = sleep || ((ms) => new Promise((r) => setTimeout(r, ms)))
@@ -170,9 +175,10 @@ export async function waitForRequiredChecks(prUrl, exec, names, { sha, preSha, s
 
     // Verify the pushed commit is registered on GitHub (headRefOid must match what we pushed)
     if (headRefOid !== sha) {
-      // First poll: GitHub may not have registered the push yet, keep waiting
-      // Later poll: someone force-pushed the PR head (HEAD_MOVED)
-      if (shaConfirmed) {
+      // The old head (preSha) still showing: GitHub hasn't registered the push yet, keep waiting.
+      // Any other head, or the old one after ours was seen: someone else pushed (HEAD_MOVED), at once, not after 70 min.
+      const someoneElse = preSha ? headRefOid !== preSha : false
+      if (shaConfirmed || someoneElse) {
         throw new MergeFailure(refusal('HEAD_MOVED', 'escalate',
           'the PR head was force-pushed by someone else while waiting for checks to pass',
           'This is a timing issue, not a problem with the PR. Approve again when ready.'))

@@ -207,11 +207,16 @@ describe('mergePr: a flaky pass merges, and the owner is told which test', () =>
     const exec = vi.fn(async (cmd, args) => {
       calls.push([cmd, ...args])
       if (commentFails && cmd === 'gh' && args[0] === 'pr' && args[1] === 'comment') throw new Error('GitHub down')
+      // The gate's CI wait (#1094): GitHub reports the pushed commit with the required check green.
+      if (cmd === 'gh' && args.includes('statusCheckRollup,headRefOid')) {
+        return { stdout: JSON.stringify({ headRefOid: PUSHED, statusCheckRollup: [{ __typename: 'CheckRun', name: 'Rules', status: 'COMPLETED', conclusion: 'SUCCESS', completedAt: '2026-12-10T00:00:00Z' }] }), stderr: '' }
+      }
       return { stdout: JSON.stringify({ baseRefName: 'main', statusCheckRollup: [] }), stderr: '' }
     })
-    const rebase = vi.fn().mockResolvedValue({ ok: true, flaky: ['test/fits_window.test.jsx'] })
+    const PUSHED = 'd'.repeat(40)
+    const rebase = vi.fn().mockResolvedValue({ ok: true, sha: PUSHED, flaky: ['test/fits_window.test.jsx'] })
     const reengage = vi.fn()
-    const run = () => mergePr(PR, exec, noop, noop, gate(), rebase, reengage, recordStage, { rebaseOpen: async () => {} })
+    const run = () => mergePr(PR, exec, noop, noop, gate(), rebase, reengage, recordStage, { rebaseOpen: async () => {}, requiredChecks: () => ['Rules'] })
     return { run, calls, reengage }
   }
 

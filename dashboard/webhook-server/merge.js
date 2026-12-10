@@ -613,10 +613,11 @@ export async function rebaseAndRetest(headRef, exec = execFileAsync, repoPath = 
     await exec('git', ['fetch', 'origin', base, headRef], { cwd: repoPath })
     await exec('git', ['worktree', 'add', '--detach', scratchDir, `origin/${headRef}`], { cwd: repoPath })
 
-    // Capture the origin base SHA right after the worktree is created, before rebase/merge (preSha: for HEAD-moved detection)
+    // The PR head before the rebase (preSha): while the CI wait runs, a head that is neither this nor what we push
+    // means someone else pushed (HEAD_MOVED). It is the head ref, not the base: main's tip never equals the PR head.
     let preSha = null
     try {
-      const { stdout } = await exec('git', ['rev-parse', `origin/${base}`], { cwd: repoPath })
+      const { stdout } = await exec('git', ['rev-parse', `origin/${headRef}`], { cwd: repoPath })
       preSha = String(stdout).trim()
     } catch {
       // If we can't get preSha, HEAD-moved detection is skipped; don't fail the merge over it
@@ -970,7 +971,7 @@ async function mergePrUnqueued(
   deps = {}
 ) {
   const { sleep, recordFailureFn = recordFailure, gateContext = defaultGateContext, baselineFails = null, gateTimeoutMs = GATE_TIMEOUT_MS, rebaseOpen = checkOpenPrs, uiEvidence = assertUiEvidence, decisions = assertDecisions, ownerDecisionsBuilt = assertOwnerDecisionsBuilt,
-    progress: report = noProgress, loadNow = () => machineLoad(), now = Date.now, diskFirstAid = null, memoryCheck = null } = deps
+    progress: report = noProgress, loadNow = () => machineLoad(), now = Date.now, diskFirstAid = null, memoryCheck = null, requiredChecks = requiredCheckNames } = deps
   if (typeof prUrl !== 'string' || !prUrl.startsWith('https://github.com/')) {
     throw new MergeFailure(classifyFailure({ stage: 'request', error: new Error(`Not a GitHub PR URL: ${prUrl}`) }))
   }
@@ -1126,7 +1127,7 @@ async function mergePrUnqueued(
 
     // Wait for all required checks to pass on the pushed commit (marvin#1094)
     try {
-      await waitForRequiredChecks(prUrl, exec, requiredCheckNames(ctx ? ctx.clone : REPO_PATH), {
+      await waitForRequiredChecks(prUrl, exec, requiredChecks(ctx ? ctx.clone : REPO_PATH), {
         sha: result.sha,
         preSha: result.preSha,
         sleep: sleep ?? null
@@ -1141,7 +1142,10 @@ async function mergePrUnqueued(
           await reengage({ prUrl, ticketNumber, reasons: ['Regression/quality'], comment }, exec)
           return { merged: false, reengaged: true, code: 'CI_FAILED', stage: 'gate', action: 'reengage', reason: comment }
         }
-        // CI_TIMEOUT and HEAD_MOVED: rethrow (escalate, don't reengage)
+        // Everything else (CI_TIMEOUT, HEAD_MOVED, CI_UNVERIFIED, or CI_FAILED with no ticket to send back): the gate
+        // already said "passed", so record that it failed after all, then refuse (escalate, don't reengage) (#1580).
+        stage('gate', 'failed', `${code || 'CI wait'}: ${e.payload?.message || ''}`.slice(0, 300))
+        recordFailureFn({ ticket: ticketNumber ?? prNumberOf(prUrl), code: code || 'CI_WAIT_FAILED', message: e.payload?.message || String(e.message || e), project: repo, prUrl, stage: 'gate' })
         throw e
       }
       throw e

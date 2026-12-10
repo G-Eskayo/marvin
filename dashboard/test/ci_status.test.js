@@ -263,6 +263,31 @@ describe('waitForRequiredChecks (marvin#1094): post-gate CI wait on GitHub', asy
       .rejects.toMatchObject({ payload: { code: 'HEAD_MOVED', action: 'escalate' } })
   })
 
+  it('a head that is neither our sha nor preSha is HEAD_MOVED at once, even before GitHub ever showed our sha (#1580)', async () => {
+    const exec = vi.fn(async () => ({ stdout: JSON.stringify({ statusCheckRollup: [], headRefOid: 'c'.repeat(40) }) }))
+    let time = 0
+    const sleep = vi.fn(async () => { time += 10 })
+    await expect(waitForRequiredChecks(PR, exec, ['check'], { sha: SHA, preSha: PRE_SHA, timeoutMs: 1000, pollMs: 10, sleep, now: () => time }))
+      .rejects.toMatchObject({ payload: { code: 'HEAD_MOVED' } })
+    expect(exec).toHaveBeenCalledTimes(1)
+  })
+
+  it('the old head (preSha) still showing means GitHub has not registered the push yet: keep waiting', async () => {
+    let call = 0
+    const exec = vi.fn(async () => ({ stdout: JSON.stringify({ statusCheckRollup: [run('check', 'COMPLETED', 'SUCCESS')], headRefOid: call++ === 0 ? PRE_SHA : SHA }) }))
+    let time = 0
+    const sleep = vi.fn(async () => { time += 10 })
+    await expect(waitForRequiredChecks(PR, exec, ['check'], { sha: SHA, preSha: PRE_SHA, timeoutMs: 1000, pollMs: 10, sleep, now: () => time }))
+      .resolves.toBeUndefined()
+  })
+
+  it.each([undefined, null, ''])('required checks but no pushed sha (%s) refuses instead of merging unverified (#1580)', async (sha) => {
+    const exec = vi.fn().mockRejectedValue(new Error('should not be called'))
+    await expect(waitForRequiredChecks(PR, exec, ['check'], { sha, preSha: PRE_SHA }))
+      .rejects.toMatchObject({ payload: { code: 'CI_UNVERIFIED', action: 'escalate' } })
+    expect(exec).not.toHaveBeenCalled()
+  })
+
   it('waits without force-push detection if preSha is not provided', async () => {
     let call = 0
     const exec = vi.fn(async () => {
@@ -297,7 +322,7 @@ describe('waitForRequiredChecks (marvin#1094): post-gate CI wait on GitHub', asy
     const exec = vi.fn(async () => {
       // First poll: GitHub hasn't registered the push yet
       // Second poll: GitHub has registered it
-      const headRefOid = call === 0 ? 'old'.padEnd(40, '0') : SHA
+      const headRefOid = call === 0 ? PRE_SHA : SHA   // the old head until GitHub registers the push
       call++
       return { stdout: JSON.stringify({ statusCheckRollup: [run('check', 'COMPLETED', 'SUCCESS')], headRefOid }) }
     })
