@@ -311,9 +311,10 @@ describe('handleIssue', () => {
     }
     const exec = fakeExec(issueWithRecordComment)
     const r = await handleIssue({ repo: REPO, issue: baseIssue, ownerLogin: OWNER }, { exec })
-    // Should recognize the existing record comment and not post another
-    expect(r.acted).toBe(false)
-    expect(r.reason).toContain('record comment already posted')
+    // Recognizes the existing record (read from the nodes array) and posts no other; still needs-info, so the move is
+    // retried (#1536 review finding 2)
+    expect(exec.mock.calls.some((c) => c[1][0] === 'api' && String(c[1][1]).includes('comments'))).toBe(false)
+    expect(r.reason).toMatch(/record already posted/)
   })
 
   it('handles labels in GraphQL connection shape (nodes array)', async () => {
@@ -472,9 +473,75 @@ describe('handleIssue', () => {
       throw new Error(`unexpected exec: ${cmd} ${args.join(' ')}`)
     })
     const r = await handleIssue({ repo: REPO, issue: baseIssue, ownerLogin: OWNER }, { exec })
-    // Should succeed because comment was posted (record exists)
+    // The record posted but the ticket did not move: a failure the next scan retries (#1536 review finding 2).
+    expect(r.acted).toBe(false)
+    expect(r.failed).toBe(true)
+    expect(r.reason).toMatch(/label|ready-for-agent/)
+  })
+
+  // ── #1536 review findings 1 and 2: a record that exists is matched by its answers, not by "any record" ──
+  const record = (answers) => ({ author: { login: OWNER }, body: '### Decisions from the owner\n\n```marvin-decisions\n' + JSON.stringify({ answers }) + '\n```' })
+  const answered = (body, comments, labels = ['needs-info']) => ({ ...fakeIssue, body, comments: { nodes: comments }, labels: { nodes: labels.map((name) => ({ name })) } })
+  const ROUND2 = `## Decisions
+<!-- marvin:decisions -->
+### q2: Second round?
+- [x] Yes
+- [ ] No
+`
+  const ROUND1_A = `## Decisions
+<!-- marvin:decisions -->
+### q1: Pick?
+- [x] A
+- [ ] B
+`
+
+  it('finding 1: a second round of decisions (new ids, the first record still there) is recorded and moves the ticket', async () => {
+    const exec = fakeExec(answered(ROUND2, [record({ q1: { choices: ['A'] } })]))
+    const r = await handleIssue({ repo: REPO, issue: baseIssue, ownerLogin: OWNER }, { exec })
     expect(r.acted).toBe(true)
-    expect(r.reason).toContain('posted record comment')
+    expect(exec.mock.calls.some((c) => c[1][0] === 'api' && String(c[1][1]).includes('comments'))).toBe(true)
+    expect(exec.mock.calls.some((c) => c[1][0] === 'issue' && c[1][1] === 'edit')).toBe(true)
+  })
+
+  it("finding 1: posting the second round never deletes the first round's record (only true duplicates go)", async () => {
+    const first = { ...record({ q1: { choices: ['A'] } }), id: 'C1' }
+    const issue = answered(ROUND2, [first])
+    const exec = vi.fn(async (cmd, args) => {
+      const full = args.join(' ')
+      if (args[1] === 'graphql' && full.includes('mutation')) return { stdout: '{}' }
+      if (args[1] === 'graphql') {
+        // after posting, the re-read shows both records
+        const posted = exec.mock.calls.some((c) => c[1][0] === 'api' && String(c[1][1]).includes('comments'))
+        const nodes = posted ? [first, { ...record({ q2: { choices: ['Yes'] } }), id: 'C2' }] : [first]
+        return { stdout: JSON.stringify({ data: { repository: { issue: { ...issue, comments: { nodes } } } } }) }
+      }
+      if (args[0] === 'api') return { stdout: 'https://github.com/o/r/issues/99#issuecomment-2' }
+      return { stdout: '' }
+    })
+    await handleIssue({ repo: REPO, issue: baseIssue, ownerLogin: OWNER }, { exec })
+    expect(exec.mock.calls.filter((c) => c[1].join(' ').includes('deleteIssueComment'))).toEqual([])
+  })
+
+  it('finding 2: the record for these exact answers exists but the ticket is still needs-info: retry the move, no second comment', async () => {
+    const exec = fakeExec(answered(ROUND1_A, [record({ q1: { choices: ['A'] } })]))
+    const r = await handleIssue({ repo: REPO, issue: baseIssue, ownerLogin: OWNER }, { exec })
+    expect(r.acted).toBe(true)
+    expect(r.reason).toMatch(/moved/)
+    expect(exec.mock.calls.some((c) => c[1][0] === 'api' && String(c[1][1]).includes('comments'))).toBe(false)
+    expect(exec.mock.calls).toContainEqual(['gh', ['issue', 'edit', '99', '--repo', REPO, '--remove-label', 'needs-info', '--add-label', 'ready-for-agent']])
+  })
+
+  it('finding 2: that retry failing again is reported as a failure, for the next scan', async () => {
+    const base = fakeExec(answered(ROUND1_A, [record({ q1: { choices: ['A'] } })]))
+    const exec = vi.fn(async (cmd, args) => { if (args[0] === 'issue' && args[1] === 'edit') throw new Error('HTTP 502'); return base(cmd, args) })
+    const r = await handleIssue({ repo: REPO, issue: baseIssue, ownerLogin: OWNER }, { exec })
+    expect(r).toMatchObject({ acted: false, failed: true })
+    expect(r.reason).toContain('502')
+  })
+
+  it('a failed re-read is marked failed, so the watcher retries it', async () => {
+    const exec = vi.fn(async () => { throw new Error('GraphQL failed') })
+    expect(await handleIssue({ repo: REPO, issue: baseIssue, ownerLogin: OWNER }, { exec })).toMatchObject({ acted: false, failed: true })
   })
 })
 
@@ -596,45 +663,67 @@ describe('createOwnerDecisionsWatch', () => {
     expect(handledIssues).not.toContain(2)
   })
 
-  it('catches and logs errors from handleIssue', async () => {
-    let callCount = 0
-    const logs = []
-    const originalLog = console.log
-    console.log = (...args) => logs.push(args.join(' '))
+  // ── #1536 review findings 3, 4 and 5: per-issue watermark, advanced only on success; the catch branch really runs ──
+  const searchExec = (pages) => {
+    let n = 0
+    return vi.fn(async (cmd, args) => {
+      if (args[1] === 'graphql' && args.join(' ').includes('search')) return { stdout: JSON.stringify({ data: { search: { nodes: pages[Math.min(n++, pages.length - 1)] } } }) }
+      throw new Error('unexpected ' + args.join(' '))
+    })
+  }
+  const at = (ms) => new Date(ms).toISOString()
 
+  it('finding 5: a handler that throws is caught, logged with the issue, and does not stop the scan', async () => {
+    const warns = []
+    const warn = vi.spyOn(console, 'warn').mockImplementation((...a) => warns.push(a.join(' ')))
     try {
-      const exec = vi.fn(async (cmd, args) => {
-        if (cmd === 'gh' && args[0] === 'api' && args[1] === 'graphql') {
-          callCount++
-          // First graphql call: search query returns an issue
-          if (callCount === 1) {
-            return {
-              stdout: JSON.stringify({
-                data: {
-                  search: {
-                    nodes: [
-                      { number: 1, updatedAt: new Date().toISOString(), body: 'test', labels: { nodes: [] }, comments: { nodes: [] }, author: { login: OWNER }, userContentEdits: { nodes: [] } }
-                    ]
-                  }
-                }
-              })
-            }
-          } else {
-            // Second graphql call: handleIssue's re-read fails
-            throw new Error('GraphQL failed')
-          }
-        }
-        throw new Error('unexpected')
-      })
-      const watch = createOwnerDecisionsWatch({ exec })
-      // Should not throw even though handleIssue failed
-      const promise = watch.onRepoChange('o/r')
-      await expect(promise).resolves.toBeUndefined()
-      // Should have logged the error from handleIssue
-      expect(logs.some((l) => l.includes('[decisions-watch] o/r#1') && l.includes('failed'))).toBe(true)
-    } finally {
-      console.log = originalLog
-    }
+      const handled = []
+      const handle = vi.fn(async ({ issue }) => { handled.push(issue.number); if (issue.number === 1) throw new Error('boom'); return { acted: false, reason: 'ok' } })
+      const watch = createOwnerDecisionsWatch({ exec: searchExec([[{ number: 1, updatedAt: at(1000) }, { number: 2, updatedAt: at(1000) }]]), handle })
+      await expect(watch.onRepoChange('o/r')).resolves.toBeUndefined()
+      expect(handled).toEqual([1, 2])
+      expect(warns.some((w) => w.includes('o/r#1') && w.includes('boom'))).toBe(true)
+    } finally { warn.mockRestore() }
+  })
+
+  it('finding 3: an issue whose handling failed (or threw) is tried again on the next scan, unchanged', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const handled = []
+    let round = 0
+    const handle = vi.fn(async ({ issue }) => {
+      handled.push(`${round}:${issue.number}`)
+      if (round === 0 && issue.number === 1) return { acted: false, failed: true, reason: 'recordAnswers failed' }
+      if (round === 0 && issue.number === 3) throw new Error('boom')
+      return { acted: false, reason: 'no action needed' }
+    })
+    const page = [{ number: 1, updatedAt: at(1000) }, { number: 2, updatedAt: at(1000) }, { number: 3, updatedAt: at(1000) }]
+    const watch = createOwnerDecisionsWatch({ exec: searchExec([page, page]), handle })
+    await watch.onRepoChange('o/r')
+    round = 1
+    await watch.onRepoChange('o/r')
+    expect(handled.filter((h) => h.startsWith('1:'))).toEqual(['1:1', '1:3'])   // 2 succeeded and is unchanged: skipped
+    vi.restoreAllMocks()
+  })
+
+  it('finding 4: an edit indexed late (updatedAt below another issue\'s) is still handled: the watermark is per issue', async () => {
+    const handled = []
+    const handle = vi.fn(async ({ issue }) => { handled.push(issue.number); return { acted: false, reason: 'ok' } })
+    const watch = createOwnerDecisionsWatch({
+      exec: searchExec([[{ number: 1, updatedAt: at(5000) }], [{ number: 1, updatedAt: at(5000) }, { number: 2, updatedAt: at(3000) }]]),
+      handle
+    })
+    await watch.onRepoChange('o/r')
+    await watch.onRepoChange('o/r')
+    expect(handled).toEqual([1, 2])
+  })
+
+  it('an issue edited again after it was handled is handled again', async () => {
+    const handled = []
+    const handle = vi.fn(async ({ issue }) => { handled.push(issue.number); return { acted: false, reason: 'ok' } })
+    const watch = createOwnerDecisionsWatch({ exec: searchExec([[{ number: 1, updatedAt: at(1000) }], [{ number: 1, updatedAt: at(2000) }]]), handle })
+    await watch.onRepoChange('o/r')
+    await watch.onRepoChange('o/r')
+    expect(handled).toEqual([1, 1])
   })
 
   it('extracts owner from repo string without fetching', async () => {

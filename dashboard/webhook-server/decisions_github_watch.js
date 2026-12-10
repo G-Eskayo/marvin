@@ -26,6 +26,23 @@ export function latestRecordComment(comments, ownerLogin) {
   return { present: false }
 }
 
+// Two answer sets are the same decisions: same ids, same choices (order-free), same free text.
+export function sameAnswers(a, b) {
+  const norm = (x) => {
+    const out = {}
+    for (const [id, v] of Object.entries(x && typeof x === 'object' ? x : {})) {
+      const choices = Array.isArray(v?.choices) ? [...v.choices].map(String).sort() : []
+      const text = typeof v?.text === 'string' ? v.text.trim() : ''
+      if (choices.length || text) out[id] = { choices, text }
+    }
+    return JSON.stringify(Object.keys(out).sort().map((k) => [k, out[k]]))
+  }
+  return norm(a) === norm(b)
+}
+
+const MOVE_ARGS = (repo, n) => ['issue', 'edit', String(n), '--repo', repo, '--remove-label', 'needs-info', '--add-label', 'ready-for-agent']
+const firstLine = (e) => String(e?.stderr || e?.message || e).split('\n')[0]
+
 // Check if a comment with the exact text already exists from the owner (exact-text idempotency).
 function findExactComment(comments, ownerLogin, text) {
   if (!Array.isArray(comments) || typeof text !== 'string') return false
@@ -79,10 +96,10 @@ export async function handleIssue({ repo, issue, ownerLogin }, { exec }) {
     }`
     const { stdout } = await exec('gh', ['api', 'graphql', '-f', `query=${query}`])
     const result = JSON.parse(stdout)
-    if (result.errors) return { acted: false, reason: 'GraphQL error: ' + result.errors[0]?.message }
+    if (result.errors) return { acted: false, failed: true, reason: 'GraphQL error: ' + result.errors[0]?.message }
     fresh = result.data?.repository?.issue
   } catch (err) {
-    return { acted: false, reason: 'could not re-read issue: ' + String(err?.message || err) }
+    return { acted: false, failed: true, reason: 'could not re-read issue: ' + String(err?.message || err) }
   }
 
   if (!fresh) return { acted: false, reason: 'issue not found on GitHub' }
@@ -159,9 +176,17 @@ export async function handleIssue({ repo, issue, ownerLogin }, { exec }) {
     }
   }
 
-  // Check that the latest record comment isn't already posted (exact-text idempotency and post-act dedupe).
-  if (latest.present) {
-    return { acted: false, reason: 'record comment already posted' }
+  // A record for exactly these answers is already posted (#1536 review): never a second comment. If the ticket still
+  // says needs-info, the label move failed after the comment posted: retry just the move. A record for OTHER answers
+  // (a second round of decisions, new ids) doesn't count: those answers are recorded below like the first ones.
+  if (latest.present && sameAnswers(latest.answers, currentAnswers)) {
+    if (currentPending.length) return { acted: false, reason: 'record comment already posted' }
+    try {
+      await exec('gh', MOVE_ARGS(repo, issue.number))
+      return { acted: true, reason: 'record already posted; moved the ticket to ready-for-agent' }
+    } catch (err) {
+      return { acted: false, failed: true, reason: `record posted, but moving the ticket to ready-for-agent failed again: ${firstLine(err)}` }
+    }
   }
 
   // All required decisions are answered: call recordAnswers to post the record.
@@ -175,12 +200,12 @@ export async function handleIssue({ repo, issue, ownerLogin }, { exec }) {
       pending: currentPending
     }, exec)
 
-    // Check if recordAnswers actually posted the comment and moved the label.
     if (!recordResult.commentUrl) {
-      return { acted: false, reason: 'recordAnswers failed: ' + (recordResult.commentError || recordResult.labelError || 'unknown error') }
+      return { acted: false, failed: true, reason: 'recordAnswers failed: ' + (recordResult.commentError || recordResult.labelError || 'unknown error') }
     }
 
-    // Post-act dedupe: re-read comments and delete any duplicates from earlier scans.
+    // Post-act dedupe: an earlier scan may have posted the same record. Only true duplicates (a record comment with
+    // these same answers) go, keeping the newest; a record of other answers (an earlier round) is history and stays.
     try {
       const checkQuery = `query {
         repository(owner: "${repo.split('/')[0]}", name: "${repo.split('/')[1]}") {
@@ -190,31 +215,18 @@ export async function handleIssue({ repo, issue, ownerLogin }, { exec }) {
         }
       }`
       const { stdout: checkStdout } = await exec('gh', ['api', 'graphql', '-f', `query=${checkQuery}`])
-      const checkResult = JSON.parse(checkStdout)
-      const freshComments = checkResult.data?.repository?.issue?.comments?.nodes || []
-      const recordComments = freshComments.filter((c) => c?.author?.login === ownerLogin && c?.body?.includes('### Decisions from the owner'))
-
-      // If more than one record comment exists, delete the older ones (keep only the most recent).
-      if (recordComments.length > 1) {
-        const sorted = recordComments.sort((a, b) => {
-          // Parse the creation timestamps if available, or use reverse order (earlier ones first).
-          return 0 // GraphQL doesn't give us createdAt, so keep them as returned (last 100).
-        })
-        for (let i = 0; i < sorted.length - 1; i++) {
-          const oldId = sorted[i].id
-          if (oldId) {
-            try {
-              await exec('gh', ['api', 'graphql', '-f', `mutation=mutation{deleteIssueComment(input:{id:"${oldId}"}){clientMutationId}}`])
-            } catch {
-              // Ignore deletion errors; the main record comment was posted successfully.
-            }
-          }
-        }
+      const freshComments = JSON.parse(checkStdout).data?.repository?.issue?.comments?.nodes || []
+      const duplicates = freshComments.filter((c) => c?.author?.login === ownerLogin && c?.body?.includes('### Decisions from the owner') &&
+        sameAnswers(latestRecordComment([c], ownerLogin).answers, currentAnswers))
+      for (const c of duplicates.slice(0, -1)) {   // comments(last:) is oldest first: keep the last
+        if (!c.id) continue
+        try {
+          await exec('gh', ['api', 'graphql', '-f', `mutation=mutation{deleteIssueComment(input:{id:"${c.id}"}){clientMutationId}}`])
+        } catch { /* the record is posted; a leftover duplicate is harmless */ }
       }
-    } catch {
-      // If dedupe fails, that's not a critical error; the record comment was posted successfully.
-    }
+    } catch { /* dedupe failing is not a failure: the record comment was posted */ }
 
+    if (recordResult.labelError) return { acted: false, failed: true, reason: `record posted, but ${recordResult.labelError}` }
     return { acted: true, reason: 'posted record comment' }
   }
 
@@ -222,9 +234,12 @@ export async function handleIssue({ repo, issue, ownerLogin }, { exec }) {
 }
 
 // Create the owner decisions watcher: { onRepoChange(repo) }.
-export function createOwnerDecisionsWatch({ exec, skip = () => false }) {
+export function createOwnerDecisionsWatch({ exec, skip = () => false, handle = handleIssue }) {
   const inFlight = new Map() // repo -> Promise
-  const lastSeen = new Map() // repo -> updatedAt timestamp
+  // `${repo}#${number}` -> the updatedAt last handled without failing (#1536 review): per issue, because search is
+  // eventually consistent (a late-indexed edit can carry an older updatedAt than another issue's), and only after a
+  // success, so a failed or thrown handling is tried again on the next scan.
+  const lastSeen = new Map()
 
   async function onRepoChange(repo) {
     // Skip if cooldown is active.
@@ -266,32 +281,18 @@ export function createOwnerDecisionsWatch({ exec, skip = () => false }) {
         }
 
         const issues = result.data?.search?.nodes || []
-        const lastSeenTime = lastSeen.get(repo)
-        let maxUpdatedAt = lastSeenTime || 0
-        let anySucceeded = false
-
         for (const rawIssue of issues) {
           if (!rawIssue || !rawIssue.number) continue
-
+          const key = `${repo}#${rawIssue.number}`
           const updatedAt = new Date(rawIssue.updatedAt).getTime()
-          if (lastSeenTime && updatedAt <= lastSeenTime) continue
-
+          if (lastSeen.has(key) && updatedAt <= lastSeen.get(key)) continue
           try {
-            const result = await handleIssue({ repo, issue: { number: rawIssue.number }, ownerLogin }, { exec })
-            console.log(`[decisions-watch] ${repo}#${rawIssue.number}: ${result.reason}`)
-            if (result.acted) anySucceeded = true
+            const result = await handle({ repo, issue: { number: rawIssue.number }, ownerLogin }, { exec })
+            console.log(`[decisions-watch] ${repo}#${rawIssue.number}: ${result?.reason}`)
+            if (!result?.failed && Number.isFinite(updatedAt)) lastSeen.set(key, updatedAt)
           } catch (err) {
             console.warn(`[decisions-watch] ${repo}#${rawIssue.number} failed:`, err?.message || err)
           }
-
-          // Track the max updatedAt, but only advance lastSeen after we've tried all issues.
-          maxUpdatedAt = Math.max(maxUpdatedAt, updatedAt)
-        }
-
-        // Update lastSeen only after all issues have been processed without critical errors.
-        // If there were no issues to process, still advance lastSeen to avoid retrying.
-        if (maxUpdatedAt > (lastSeenTime || 0)) {
-          lastSeen.set(repo, maxUpdatedAt)
         }
       } catch (err) {
         console.warn(`[decisions-watch] fetch failed on ${repo}:`, err?.message || err)
