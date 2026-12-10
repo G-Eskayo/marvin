@@ -62,7 +62,8 @@ class Run:
     """Normalized run record: device, source, kind, origin, quality, latency, and stable id."""
 
     def __init__(self, device: str, source: str, kind: str, origin: str, raw_line: str = "",
-                 quality: float | None = None, latency_s: float | None = None):
+                 quality: float | None = None, latency_s: float | None = None, at: datetime | None = None):
+        self.at = at  # when the run happened (aware); daily() files the run under this date
         self.device = device
         self.source = source
         self.kind = kind
@@ -89,18 +90,15 @@ def collect_coding_runs(path: Path | None = None, since: datetime | None = None)
             continue
         try:
             data = json.loads(line)
-            if since:
-                try:
-                    ts_str = data.get("at", "")
-                    if not ts_str:
-                        continue  # Skip runs with missing timestamp
-                    ts = datetime.fromisoformat(ts_str.replace("Z", "+00:00"))
-                    if ts.tzinfo is None:
-                        continue  # Skip naive timestamps (can't compare with aware since)
-                    if ts < since:
-                        continue
-                except (ValueError, AttributeError, TypeError):
-                    continue  # Skip runs with unparseable timestamp
+            ts = None
+            try:
+                ts = datetime.fromisoformat(str(data.get("at") or "").replace("Z", "+00:00"))
+                if ts.tzinfo is None:
+                    ts = None
+            except (ValueError, AttributeError, TypeError):
+                ts = None
+            if since and (ts is None or ts < since):
+                continue  # missing, naive or unparseable timestamps never land in every window
             run = Run(
                 device=socket.gethostname(),
                 source="builder-billing",
@@ -108,7 +106,8 @@ def collect_coding_runs(path: Path | None = None, since: datetime | None = None)
                 origin="paid",
                 raw_line=line,
                 quality=None,
-                latency_s=None
+                latency_s=None,
+                at=ts,
             )
             runs.append(run)
         except (json.JSONDecodeError, ValueError):
@@ -266,7 +265,20 @@ def report(kind: str, days: int = 30, devices: list[str] | None = None,
     baseline_quality_p50 = _percentile(baseline_qualities, 50) if baseline_qualities else None
     baseline_latency_p50 = _percentile(baseline_latencies, 50) if baseline_latencies else None
 
-    local_total = sum(r.get("local_runs", 0) for r in rows)
+    # Each local run counts once across Macs and days (#1649 review): a row's new runs are its ids not yet seen; a row
+    # with no ids (older format) counts its local_runs as before. The share and the trend now agree.
+    seen_local: set = set()
+
+    def _new_local(row: dict) -> int:
+        ids = row.get("local_run_ids") or []
+        if not ids:
+            return row.get("local_runs", 0) or 0
+        fresh = set(ids) - seen_local
+        seen_local.update(fresh)
+        return len(fresh)
+
+    new_local = [_new_local(r) for r in rows]
+    local_total = sum(new_local)
     local_qualities = [r["local_quality"] for r in rows if "local_quality" in r]
     local_latencies = [r["local_latency_s"] for r in rows if "local_latency_s" in r]
 
@@ -276,11 +288,11 @@ def report(kind: str, days: int = 30, devices: list[str] | None = None,
         share = "no_runs"
     else:
         bar_pass_count = 0
-        for r in rows:
+        for r, fresh in zip(rows, new_local):
             local_q = r.get("local_quality")
             local_lat = r.get("local_latency_s")
             if meets_bar(local_q, local_lat, baseline_quality_p50, baseline_latency_p50):
-                bar_pass_count += r.get("local_runs", 0)
+                bar_pass_count += fresh
         share = round(100 * bar_pass_count / local_total) if local_total > 0 else 0
 
     local_quality_p50 = _percentile(local_qualities, 50) if local_qualities else None
@@ -390,17 +402,20 @@ def daily(device: str | None = None, kind: str = "coding", since: datetime | Non
     collector = collector or collect_coding_runs
     runs = collector(since=since)
 
-    # Extract unique run ids for dedup
-    paid_runs_list = [r for r in runs if r.origin == "paid"]
-    local_runs_list = [r for r in runs if r.origin == "local"]
-
-    paid_run_ids = [r.id for r in paid_runs_list] if paid_runs_list else None
-    local_run_ids = [r.id for r in local_runs_list] if local_runs_list else None
-
-    record_day(device, today, kind, paid_runs=len(paid_runs_list), local_runs=len(local_runs_list),
-               paid_quality=None, paid_latency_s=None,
-               paid_run_ids=paid_run_ids, local_run_ids=local_run_ids, path=path)
-
+    # File each run under the date it happened (#1649 review): the window still starts at yesterday 00:00 so a run just
+    # before midnight isn't missed, but it lands on yesterday's row, which is rewritten with yesterday's complete set
+    # (record_day replaces a device's row for a date). A run with no time falls on today.
+    by_date: dict[str, list] = {}
+    for r in runs:
+        at = getattr(r, "at", None)
+        by_date.setdefault(at.astimezone(timezone.utc).date().isoformat() if at else today, []).append(r)
+    by_date.setdefault(today, [])
+    for date, day_runs in sorted(by_date.items()):
+        paid = [r for r in day_runs if r.origin == "paid"]
+        local = [r for r in day_runs if r.origin == "local"]
+        record_day(device, date, kind, paid_runs=len(paid), local_runs=len(local),
+                   paid_quality=None, paid_latency_s=None,
+                   paid_run_ids=[r.id for r in paid] or None, local_run_ids=[r.id for r in local] or None, path=path)
 
 if __name__ == "__main__":
     import argparse

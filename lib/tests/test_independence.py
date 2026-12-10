@@ -372,29 +372,46 @@ def test_bar_constants_defined():
 
 # ---- Defect fix: Daily CLI handles UTC timestamp properly ----
 
-def test_daily_uses_previous_day_window_for_since(ledger_path, builder_billing_path):
-    """The daily() function should use previous day's start as since to avoid missing runs after midnight."""
+def test_daily_keys_each_run_to_its_own_date(ledger_path, builder_billing_path):
+    """#1649 review: daily() looked back to yesterday's start and wrote every run to today's row, so yesterday's runs
+    were counted again today (about 2x). Each run now lands on the date of its own `at`; yesterday's row is rewritten
+    with its complete set, which is idempotent."""
     builder_billing_path.parent.mkdir(parents=True, exist_ok=True)
     builder_billing_path.write_text(
-        '{"at": "2026-11-03T23:59:00Z", "task": "t1"}\n'  # Yesterday at 23:59 UTC
-        '{"at": "2026-11-04T00:00:00Z", "task": "t2"}\n'  # Today at 00:00 UTC
-        '{"at": "2026-11-04T12:00:00Z", "task": "t3"}\n'  # Today at noon UTC
+        '{"at": "2026-11-03T23:59:00Z", "task": "t1"}\n'  # yesterday, after the last daily run
+        '{"at": "2026-11-04T00:00:00Z", "task": "t2"}\n'
+        '{"at": "2026-11-04T12:00:00Z", "task": "t3"}\n'
     )
+    collector = lambda since: ind.collect_coding_runs(path=builder_billing_path, since=since)
+    ind.daily(device="mac-a", kind="coding", path=ledger_path, collector=collector,
+              now=datetime(2026, 11, 4, 12, 0, 0, tzinfo=timezone.utc))
+    rows = {r["date"]: r for r in (json.loads(l) for l in ledger_path.read_text().splitlines() if l.strip())}
+    assert rows["2026-11-04"]["paid_runs"] == 2 and rows["2026-11-03"]["paid_runs"] == 1
 
-    now = datetime(2026, 11, 4, 12, 0, 0, tzinfo=timezone.utc)
 
-    def mock_collector(since):
-        return ind.collect_coding_runs(path=builder_billing_path, since=since)
+def test_two_days_of_daily_runs_never_count_a_run_twice(ledger_path, builder_billing_path):
+    builder_billing_path.parent.mkdir(parents=True, exist_ok=True)
+    builder_billing_path.write_text('{"at": "2026-11-03T10:00:00Z", "task": "a"}\n{"at": "2026-11-04T10:00:00Z", "task": "b"}\n')
+    collector = lambda since: ind.collect_coding_runs(path=builder_billing_path, since=since)
+    for day in (3, 4):
+        ind.daily(device="mac-a", kind="coding", path=ledger_path, collector=collector,
+                  now=datetime(2026, 11, day, 23, 0, 0, tzinfo=timezone.utc))
+    rows = [json.loads(l) for l in ledger_path.read_text().splitlines() if l.strip()]
+    assert sum(r["paid_runs"] for r in rows) == 2
 
-    ind.daily(device="mac-a", kind="coding", path=ledger_path, collector=mock_collector, now=now)
 
-    rows = [json.loads(line) for line in ledger_path.read_text().strip().split("\n") if line.strip()]
-    today_rows = [r for r in rows if r.get("date") == "2026-11-04" and r.get("kind") == "coding"]
-
-    assert len(today_rows) == 1
-    # Collects from yesterday's start to now, so includes t1 (Nov 3 23:59), t2, t3
-    # This ensures no runs fall through the cracks between daily jobs
-    assert today_rows[0]["paid_runs"] == 3
+def test_the_headline_share_dedups_a_run_reported_by_both_macs(ledger_path):
+    """#1649 review: report() summed local_runs per row, so one run reported by two Macs counted twice in the share
+    while the trend counted it once."""
+    base = dict(kind="coding", paid_runs=1, paid_quality=0.9, paid_latency_s=10.0, paid_run_ids=["p1"])
+    ind.record_day("mac-a", "2026-11-04", local_runs=2, local_quality=0.95, local_latency_s=5.0,
+                   local_run_ids=["l1", "l2"], path=ledger_path, prune_days=None, **base)
+    ind.record_day("mac-b", "2026-11-04", local_runs=1, local_quality=0.5, local_latency_s=50.0,
+                   local_run_ids=["l1"], path=ledger_path, prune_days=None, **base)
+    out = ind.report("coding", days=3650, path=ledger_path)
+    trend_local = sum(t["local_runs"] for t in out["trend"])
+    assert trend_local == 2
+    assert out["share"] == 100           # l1 and l2 counted once each, from the row that first reported them
 
 
 # ---- Defect fix: Timezone mismatch in timestamp parsing ----
