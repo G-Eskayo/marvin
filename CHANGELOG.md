@@ -1,5 +1,13 @@
 # Changelog
 
+- Health turns red when conflict repair keeps failing ([#1691](https://github.com/G-Eskayo/marvin/pull/1691))
+
+- Voice endpoint: words in, a spoken reply out, in the Thread; actions confirmed on the phone (ADR 0075) ([#1401](https://github.com/G-Eskayo/marvin/pull/1401))
+
+- Conflict repair can't edit: the model runs in dontAsk without Edit allowed, so every review-held draft stalls ([#1672](https://github.com/G-Eskayo/marvin/pull/1672))
+
+- New chat reuses an existing WezTerm window instead of opening a new one ([#1668](https://github.com/G-Eskayo/marvin/pull/1668))
+
 - Merge gate: a check with a result but a stale 'in progress' status holds the whole queue ([#1651](https://github.com/G-Eskayo/marvin/pull/1651))
 
 - Session start shows today's brief on whichever Mac Gil starts on ([#1648](https://github.com/G-Eskayo/marvin/pull/1648))
