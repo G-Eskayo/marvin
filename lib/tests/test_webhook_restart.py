@@ -19,7 +19,7 @@ NOW = 1_800_000_000
 
 def d(**kw):
     base = dict(server_start_ts=NOW - 10 * H, webhook_commit_ts=NOW - 6 * H,
-                last_attempt_ts=None, now=NOW)
+                last_attempt_ts=None, merge_inflight=False, now=NOW)
     base.update(kw)
     return wr.decide(**base)
 
@@ -66,6 +66,102 @@ def test_only_webhook_and_electron_main_changes_count():
     assert "dashboard/electron/preload" not in paths and "dashboard/src" not in paths
 
 
+def test_skips_when_a_merge_is_inflight():
+    """Do not restart the webhook server while a merge is in progress."""
+    # Normal conditions but merge_inflight=True
+    assert d(merge_inflight=True)[0] == "skip"
+    assert "merge is in flight" in d(merge_inflight=True)[1]
+
+
+def test_checks_merge_inflight_before_other_conditions():
+    """The merge_inflight check takes precedence over all other decision logic."""
+    # Even if the server is behind, skip if merge is inflight
+    assert d(server_start_ts=NOW - 20 * H, webhook_commit_ts=NOW - 1 * H, merge_inflight=True)[0] == "skip"
+
+
+def test_merge_inflight_false_allows_normal_decision():
+    """When merge_inflight=False, normal logic applies."""
+    assert d(merge_inflight=False, server_start_ts=NOW - 10 * H, webhook_commit_ts=NOW - 6 * H)[0] == "restart"
+
+
+def test_merge_inflight_does_not_affect_other_skip_conditions():
+    """Other skip conditions still work when merge_inflight=False."""
+    # Server is current
+    assert d(merge_inflight=False, server_start_ts=NOW - 1 * H, webhook_commit_ts=NOW - 3 * H)[0] == "skip"
+    # No webhook commit
+    assert d(merge_inflight=False, webhook_commit_ts=None)[0] == "skip"
+
+
+def test_merge_ending_skips_the_settle_window():
+    """When triggered by a merge ending, skip the settle window (code is known fresh)."""
+    # A fresh change normally waits for settle
+    assert d(server_start_ts=NOW - 10 * H, webhook_commit_ts=NOW - 30)[0] == "skip"
+    # But with merge_ending=True, restart immediately
+    base = dict(server_start_ts=NOW - 10 * H, webhook_commit_ts=NOW - 30,
+                last_attempt_ts=None, merge_inflight=False, now=NOW)
+    assert wr.decide(**base, merge_ending=True)[0] == "restart"
+
+
+def test_merge_ending_respects_other_skip_conditions():
+    """Even with merge_ending=True, other conditions (backoff, current, inflight) still apply."""
+    # Backoff still applies
+    base = dict(server_start_ts=NOW - 10 * H, webhook_commit_ts=NOW - 30,
+                last_attempt_ts=NOW - 1 * H, merge_inflight=False, now=NOW)
+    assert wr.decide(**base, merge_ending=True)[0] == "skip"
+    # merge_inflight still applies
+    base = dict(server_start_ts=NOW - 10 * H, webhook_commit_ts=NOW - 30,
+                last_attempt_ts=None, merge_inflight=True, now=NOW)
+    assert wr.decide(**base, merge_ending=True)[0] == "skip"
+    # Server is current still applies
+    base = dict(server_start_ts=NOW - 1 * H, webhook_commit_ts=NOW - 3 * H,
+                last_attempt_ts=None, merge_inflight=False, now=NOW)
+    assert wr.decide(**base, merge_ending=True)[0] == "skip"
+
+
+def test_merge_ending_false_respects_settle_window():
+    """With merge_ending=False (default), settle window still applies."""
+    base = dict(server_start_ts=NOW - 10 * H, webhook_commit_ts=NOW - 30,
+                last_attempt_ts=None, merge_inflight=False, now=NOW)
+    assert wr.decide(**base, merge_ending=False)[0] == "skip"
+
+
+# ── #998 review: a dead server restarts whatever the in-flight file says; a leftover entry can't block forever ──
+
+def test_a_dead_server_restarts_even_with_a_merge_listed_in_flight():
+    assert d(server_start_ts=None, merge_inflight=True)[0] == "restart"
+
+
+def test_merge_inflight_reads_fresh_entries_only(tmp_path, monkeypatch):
+    import json as _j
+    import time as _t
+    f = tmp_path / "merge-inflight.json"
+    monkeypatch.setattr(wr, "MERGE_INFLIGHT_FILE", f)
+    now_ms = int(_t.time() * 1000)
+    f.write_text(_j.dumps({"u1": {"stage": "gate", "startedAt": now_ms - 60_000}}))
+    assert wr._merge_inflight() is True
+    old = now_ms - (wr.MERGE_INFLIGHT_STALE_SECONDS + 60) * 1000
+    f.write_text(_j.dumps({"u1": {"stage": "gate", "startedAt": old}}))
+    assert wr._merge_inflight() is False   # a crash's leftover never blocks restarts forever
+    f.write_text(_j.dumps({"u1": {"stage": "gate", "startedAt": old}, "u2": {"startedAt": now_ms}}))
+    assert wr._merge_inflight() is True
+
+
+def test_an_entry_without_a_start_time_ages_by_the_file(tmp_path, monkeypatch):
+    import json as _j
+    import os as _os
+    import time as _t
+    f = tmp_path / "merge-inflight.json"
+    monkeypatch.setattr(wr, "MERGE_INFLIGHT_FILE", f)
+    f.write_text(_j.dumps({"u1": {"stage": "gate"}}))
+    assert wr._merge_inflight() is True
+    t = _t.time() - wr.MERGE_INFLIGHT_STALE_SECONDS - 60
+    _os.utime(f, (t, t))
+    assert wr._merge_inflight() is False
+
+
+def test_stale_bound_outlasts_the_longest_merge():
+    assert wr.MERGE_INFLIGHT_STALE_SECONDS >= 2 * 3600
+
 # ── ticket 1573: the restart loop on PR 1528 (545 restarts on 2026-12-03/04) ─────────────────────────────────
 # Chain: macOS ps has no `etimes`, so the server always looked "not running" → decide said restart; a test run (HOME =
 # temp copy with ~/.agents linked through) wrote the backoff file into the temp home, so nothing ever backed off; and
@@ -108,16 +204,25 @@ def act(monkeypatch, tmp_path):
     rec = _Recorder()
     monkeypatch.setattr(wr.subprocess, "run", rec)
     monkeypatch.setattr(wr, "_facts", lambda now: dict(server_start_ts=None, webhook_commit_ts=NOW, last_attempt_ts=None,
-                                                       now=now))
+                                                       merge_inflight=False, now=now))
     monkeypatch.setattr(wr, "ATTEMPT_FILE", tmp_path / "attempt")
     monkeypatch.setattr(wr, "LOG_FILE", tmp_path / "log")
+    monkeypatch.setattr(wr, "LOCK_FILE", tmp_path / "lock")
+    import code_sync
+    monkeypatch.setattr(code_sync, "pull", lambda *a, **k: None)   # never pull real code from a test
     return rec
 
 
 def test_unknown_flags_are_refused_and_nothing_restarts(act):
     with pytest.raises(SystemExit) as e:
-        wr.main(["--status-json"])
+        wr.main(["--no-such-flag"])
     assert e.value.code == 2 and act.kicks == []
+
+
+def test_status_json_reports_and_never_restarts(act, capsys):
+    # #998 made --status-json real (Health reads it); ticket 1573's loop was it being ignored and running the restart.
+    wr.main(["--status-json"])
+    assert act.kicks == [] and '"merge_inflight": false' in capsys.readouterr().out
 
 
 def test_never_restarts_from_inside_a_test_home(act, monkeypatch, tmp_path):

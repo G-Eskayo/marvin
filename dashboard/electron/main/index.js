@@ -135,7 +135,7 @@ import { createSavedDocs } from './docs_saved.js'
 import { readMergeableRepos, readUiPaths, listProfiles, setDispatch, setMergeFromDashboard, readGoals, PROFILES_DIR } from './profiles.js'
 import { searchFiles, isRevealable, isLinkable, linkAction } from './files_search.js'
 import { safeExternalUrl } from '../../src/lib/pdf_nav.js'
-import { openLink, windowOpenHandler } from './external_links.js'
+import { openLink, windowOpenHandler, navigationGuard } from './external_links.js'
 import { readOutboxFile, readOutboxImage, outboxRevealPath, outboxOpenPath, outboxRoot, listOutboxDir, summarizeOutbox, outboxPreview } from './outbox.js'
 import { createDeliverables } from './deliverables.js'
 import { createThumbs } from './thumbs.js'
@@ -177,7 +177,7 @@ import { resolveLocalClone } from './docs_local.js'
 import { resolveServiceDefaults, resolveDeviceId, peerHosts, primaryDeviceId, isPrimaryHost, primaryHostTailscaleName } from './device_identity.js'
 import { createHelpersReader } from './chat_helpers.js'
 import { createChatsReader, createChatSender } from './chat_tabs.js'
-import { isPullOnlyNode, createFeedSource, createRemoteFeedSource, feedOnlyGh, readNetworkRegistry, assertActsHere as assertPullOnlyActs, canMergeHere, withReadOnlyReason } from './github_feed.js'
+import { isPullOnlyNode, createFeedSource, createRemoteFeedSource, feedOnlyGh, readNetworkRegistry, assertActsHere as assertPullOnlyActs, canMergeHere, withReadOnlyReason, FALLBACK_STALE_MS } from './github_feed.js'
 import { createGithubReads, readOpenPrsList, createFollowUp } from './github_reads.js'
 import { createAccounts } from './accounts.js'
 import { createAlerts } from './alerts.js'
@@ -203,8 +203,10 @@ const loopsView = createLoops({ execFile: execFileAsync, renew: (account) => acc
 // relaunches the app.
 const pullOnly = isPullOnlyNode({ deviceId: resolveDeviceId(), registry: readNetworkRegistry() })
 const githubFeed = pullOnly ? createFeedSource() : null
+const localFeed = !pullOnly && isPrimaryHost() && process.env.MARVIN_PEER_FEED !== '0' ? createFeedSource({ staleMs: FALLBACK_STALE_MS, from: 'local' }) : null
 const peerFeedHost = !pullOnly && process.env.MARVIN_PEER_FEED !== '0' && !isPrimaryHost() ? primaryHostTailscaleName() : null
 const peerFeed = peerFeedHost ? createRemoteFeedSource({ host: peerFeedHost }) : null
+const activeFeed = localFeed || peerFeed
 // Every `gh` this process runs, as its stdout.
 const ghOut = pullOnly ? feedOnlyGh : async (args, opts) => (await execFileAsync('gh', args, opts)).stdout
 
@@ -234,7 +236,7 @@ const ghListOpenPrs = (light) => async (repo) => JSON.parse(await ghOut(prListAr
 // state of its repo until the change watch says that repo changed, the person's own action needs fresh data, or a
 // 30-minute safety refresh. Tab switches and timers never reach GitHub on their own.
 const githubState = createGithubState()
-const githubReads = createGithubReads({ githubState, feed: peerFeed, ghList: ghListOpenPrs, onBackgroundRefresh: () => mainWindow?.webContents.send('mr:refresh') })
+const githubReads = createGithubReads({ githubState, feed: activeFeed, ghList: ghListOpenPrs, onBackgroundRefresh: () => mainWindow?.webContents.send('mr:refresh') })
 // Health ▸ Safety reviews (approved 2026-10-26): runs the safety monitor's own script; read on open and on the
 // 'quarantine' file trigger below, never polled.
 const QUARANTINE_REVIEWS_SCRIPT = join(homedir(), '.agents', 'skills', 'safety-monitor', 'scripts', 'process_quarantine_reviews.py')
@@ -293,12 +295,12 @@ let prFetch = { errors: [], projects: 0, lastGoodAt: null }
 let lastPeerVia = null
 // marvin#1466: a change ping on the laptop arrives about when the Mini re-reads that repo, so the read the ping causes can
 // still get the Mini's older copy. One more look 30 s after a burst of pings picks up its new one (no timer otherwise).
-const peerFeedListeners = []
-const peerFeedFollowUp = createFollowUp({
+const feedListeners = []
+const feedFollowUp = createFollowUp({
   delayMs: 30_000,
   run: () => {
-    peerFeed?.refresh()
-    for (const l of peerFeedListeners) l()
+    activeFeed?.refresh()
+    for (const l of feedListeners) l()
     mainWindow?.webContents.send('mr:refresh')
   }
 })
@@ -420,6 +422,9 @@ function createWindow() {
   })
   // Links that would open a new window go to Chrome, where Gil is signed in (external_links.js).
   mainWindow.webContents.setWindowOpenHandler(windowOpenHandler((url) => openLink(url, { openExternal: shell.openExternal })))
+  // Frame navigation to external URLs: blocked and opened in the browser instead.
+  const guard = navigationGuard((url) => openLink(url, { openExternal: shell.openExternal }))
+  mainWindow.webContents.on('will-navigate', guard)
 
   const devUrl = process.env['ELECTRON_RENDERER_URL']
   if (devUrl) {
@@ -735,7 +740,7 @@ function registerDocsHandlers() {
   // local clones when there are any, else the GitHub index; the cache is dropped on the same triggers
   // that refresh the boards and docs.
   const ghForRelations = (args) => ghOut(args, { maxBuffer: 50 * 1024 * 1024 })
-  peerFeedListeners.push(() => relations.invalidate())
+  feedListeners.push(() => relations.invalidate())
   const relations = createRelationsService({
     getRepos: () => readRegistry().map((b) => b.repo),
     getBoardData: (repo) => getBoardData(repo, ghForRelations),
@@ -1396,6 +1401,14 @@ protocol.registerSchemesAsPrivileged([
   { scheme: MOCKUP_SCHEME, privileges: { standard: true, secure: true, stream: true, supportFetchAPI: true } }
 ])
 
+function onGithubChangeSignal(source) {
+  activeFeed?.refresh()
+  feedFollowUp()
+  githubChanged(source)
+  mainWindow?.webContents.send('mr:refresh')
+  checkMergedElsewhere(repoOfSource(source))
+}
+
 app.whenReady().then(() => {
   protocol.handle('prmedia', (request) => {
     const found = mediaFileFor(prMediaDir(), new URL(request.url).pathname.replace(/^\/+/, ''))
@@ -1460,14 +1473,13 @@ app.whenReady().then(() => {
   // External pings (webhook-server): bare = the legacy "MR list changed"; with topics = what changed.
   // Port already taken (another dashboard running) = one log line, not a crash (#384).
   startPrCheckWatch()
+  // 5-min backstop resend of mr:refresh for when the webhook-server's relay ping is lost, FALLBACK_STALE_MS (marvin#1463).
+  setInterval(() => mainWindow?.webContents.send('mr:refresh'), FALLBACK_STALE_MS)
   startRefreshServer((payload = {}) => {
     const topics = Array.isArray(payload.topics) ? payload.topics : ['mr']
     for (const topic of topics) {
       if (topic === 'mr') {
-        if (peerFeed) { peerFeed.refresh(); peerFeedFollowUp() }
-        githubChanged(payload.source)
-        mainWindow?.webContents.send('mr:refresh')
-        checkMergedElsewhere(repoOfSource(payload.source))
+        onGithubChangeSignal(payload.source)
       } else if (topic === 'merge-host') {
         // marvin#762: a merge machine's webhook just started (its own announcement, relayed by the webhook here).
         retryApprovals(`merge-host-up:${payload.machine || 'unknown'}`)

@@ -1,0 +1,6 @@
+1. Add `_plan_usage_row` test helper and write tests 1–8 above into `lib/tests/test_credit_on_plan_limit.py` (red).
+2. Add `_window_started_at(home, now)` to `lib/dispatch_concurrency.py` (just above `plan_limited`): lazily `import plan_usage`, read `(home or Path.home()) / ".claude" / "logs" / "plan-usage.jsonl"` via `plan_usage.load_rows`, call `plan_usage.summarize(rows, now=now.timestamp())["five_hour"]["current"]`, parse its `started_at` into a UTC `datetime`; return `None` on any missing/odd data, catching the same exception tuple style already used in `plan_limited` (`OSError, ValueError, KeyError, TypeError, AttributeError`) plus `ImportError`.
+3. In `plan_limited()`, after the existing age check, add: if `_window_started_at(...)` returns a value and the mark's `at` is before it, return `False`.
+4. Update `plan_limited`'s docstring to mention the window-based early expiry alongside the existing age-based one.
+5. Add one clause to the "Plan first" entry in `CONTEXT.md` (~line 508-511) noting that a mark also expires as soon as this Mac's own plan-usage log shows a newer 5-hour window has opened, not only after the hour.
+6. Run `~/.agents/venv/bin/python -m pytest lib/tests/test_credit_on_plan_limit.py lib/tests/test_plan_usage.py -v` to confirm green, then the full Python suite per the "full suites before a hand-merge" rule if this is hand-merged.
