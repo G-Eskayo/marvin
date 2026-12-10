@@ -1119,6 +1119,8 @@ def _select_for_profile(profile: dict, settings: dict | None = None, taken: dict
 
 
 def main() -> None:
+    import failure_detail
+    failure_detail.stamp_stderr()      # ticket-pipeline-error.log lines start with when (#240)
     dry_run = "--dry-run" in sys.argv
     if dry_run:  # a preview records nothing
         _scan(lambda *a, **k: None, dry_run=True)
