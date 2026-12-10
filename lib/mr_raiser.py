@@ -264,6 +264,53 @@ def _format_approved_look_feedback(rounds: int = 0) -> str:
     return f"<!-- marvin:approved-look rounds={int(rounds)} -->"
 
 
+_MOCKUP_MARKER = re.compile(r"<!--\s*marvin:mockup\s+[^\s>]+\s*-->", re.I)
+_APPROVED_LOOK_MARKER = re.compile(r"<!-- marvin:approved-look(?: rounds=\d+)? -->")
+
+
+def _decisions_section(body: str) -> str | None:
+    """The body's Decisions section (its heading, the marker and the questions with their ticks), or None. It runs to
+    the next # or ## heading, as docs/agents/decisions-format.md defines it."""
+    lines = (body or "").splitlines()
+    for i, line in enumerate(lines):
+        if "<!-- marvin:decisions -->" in line:
+            start = i - 1 if i > 0 and re.match(r"#{1,2}\s", lines[i - 1]) else i
+            end = next((j for j in range(i + 1, len(lines)) if re.match(r"#{1,2}\s", lines[j])), len(lines))
+            return "\n".join(lines[start:end]).rstrip()
+    return None
+
+
+def _carry_design_blocks(old_body: str, new_body: str) -> str:
+    """A re-raise replaces the PR body; the design draft's own blocks must survive it (#1666 review): its mock-up
+    markers (pr.mockups, the webhook's mock-up detection) and its Decisions section with the owner's ticks. Nothing
+    else of the old body is kept, and a block already in the new body is not added twice."""
+    carry = [m for m in dict.fromkeys(_MOCKUP_MARKER.findall(old_body or "")) if m not in (new_body or "")]
+    decisions = _decisions_section(old_body)
+    if decisions and "<!-- marvin:decisions -->" not in (new_body or ""):
+        carry.append(decisions)
+    return (new_body or "").rstrip() + ("\n\n" + "\n\n".join(carry) + "\n" if carry else "")
+
+
+def _current_body(url: str) -> str:
+    """The PR's body now, or "" when GitHub can't say (then nothing is carried, as before)."""
+    try:
+        r = subprocess.run(["gh", "pr", "view", url, "--json", "body"], capture_output=True, text=True, timeout=15, check=False)
+        return json.loads(r.stdout).get("body") or "" if getattr(r, "returncode", 1) == 0 else ""
+    except (subprocess.SubprocessError, ValueError, TypeError, AttributeError):
+        return ""
+
+
+def record_approved_look_round(pr_url: str, body: str, rounds: int) -> bool:
+    """Count a build round on an approved-look draft that raised nothing (#1666 review): the branch couldn't be used or
+    the run failed before any comparison. Without it the marker never advances and the round cap never fires. Rewrites
+    only the marker; True when GitHub took the edit."""
+    marker = _format_approved_look_feedback(rounds)
+    new = _APPROVED_LOOK_MARKER.sub(marker, body or "", count=1) if _APPROVED_LOOK_MARKER.search(body or "") \
+        else (body or "").rstrip() + "\n\n" + marker + "\n"
+    r = subprocess.run(["gh", "pr", "edit", pr_url, "--body", new], capture_output=True, text=True, check=False)
+    return getattr(r, "returncode", 1) == 0
+
+
 def _format_device() -> str:
     """Stamp the machine that raised this PR, identified by stable hardware UUID. Catches failures
     (e.g. ~/.claude permission issues in sandboxed/headless runs) and falls back, rather than
@@ -364,6 +411,7 @@ def _default_open_pr(
         subprocess.run(["gh", "pr", "edit", url, "--remove-label", APPROVED_LOOK_LABEL], capture_output=True, text=True, check=False)
         subprocess.run(["gh", "issue", "edit", issue_number, *repo_args, "--remove-label", APPROVED_LOOK_LABEL], capture_output=True, text=True, check=False)
 
+    body = _carry_design_blocks(_current_body(url), body)   # a design draft's mock-ups and Decisions survive (#1666)
     subprocess.run(["gh", "pr", "edit", url, "--title", _subject(ticket_ref), "--body", body], check=True, capture_output=True, text=True)
     subprocess.run(["gh", "pr", "comment", url, "--body",
                     "Reworked after being sent back: rebuilt on the current base branch and re-verified. The results above are the new ones."],
@@ -425,12 +473,23 @@ def _default_open_approved_look_draft_pr(ticket_ref: str, branch: str, compariso
             raise
         url = subprocess.run(["gh", "pr", "view", branch, *repo_args, "--json", "url", "-q", ".url"],
                              check=True, capture_output=True, text=True).stdout.strip()
+        body = _carry_design_blocks(_current_body(url), body)
         subprocess.run(["gh", "pr", "edit", url, "--title", _subject(ticket_ref), "--body", body],
                        check=True, capture_output=True, text=True)
         # An earlier ready PR on this branch now carries unfinished work: back to draft so it can't be merged.
         subprocess.run(["gh", "pr", "ready", url, "--undo"], capture_output=True, text=True)
     _add_label(["pr", "edit", url], APPROVED_LOOK_LABEL, repo)
     return url
+
+
+def _clear_approved_look(ticket_ref: str, pr_url: str) -> None:
+    """A finished approved-look build: the ticket and its PR drop the label, so the scan dispatches no further round.
+    Best effort, like the other label edits: the PR is raised either way."""
+    repo = _repo_of(ticket_ref)
+    repo_args = ["--repo", repo] if repo else []
+    n = ticket_ref.rsplit("#", 1)[-1]
+    subprocess.run(["gh", "issue", "edit", n, *repo_args, "--remove-label", APPROVED_LOOK_LABEL], capture_output=True, text=True, check=False)
+    subprocess.run(["gh", "pr", "edit", pr_url, "--remove-label", APPROVED_LOOK_LABEL], capture_output=True, text=True, check=False)
 
 
 def _add_label(target: list[str], label: str, repo: str | None) -> None:
@@ -505,7 +564,10 @@ def raise_mr(
     `git add -A` this function makes. Returns
     {"raised", "pr_url", "reason"}."""
     findings = review_blocked_findings(execution_result)
-    is_approved_look = "approved_look_round" in (execution_result.get("final_comparison") or {})
+    approved_look_build = "approved_look_round" in (execution_result.get("final_comparison") or {})
+    # An approved-look build that passed is finished: it goes through the ready-PR path below, never another draft
+    # round (#1666 review: every build, passing or not, used to open a draft, so none could ever become ready).
+    is_approved_look = approved_look_build and not execution_result.get("passing")
     if findings or is_approved_look:
         branch = _commit_and_push(execution_result["worktree_path"], ticket_ref)
         if is_approved_look:
@@ -537,6 +599,8 @@ def raise_mr(
     branch = _commit_and_push(worktree_path, ticket_ref)
 
     pr_url = open_pr(ticket_ref, branch, execution_result["final_comparison"], test_results, dev_evidence)
+    if approved_look_build:
+        _clear_approved_look(ticket_ref, pr_url)
     comment_on_ticket(ticket_ref, pr_url)
     (fit_check or _default_fit_check)(ticket_ref, worktree_path, pr_url)
     notify(ticket_ref, pr_url)

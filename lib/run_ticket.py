@@ -22,7 +22,7 @@ import machine_profile  # noqa: E402
 import project_profile as pp  # noqa: E402
 from build_type_measure import PairedMeasure, _suite_label, suite_timeout, test_command_for  # noqa: E402
 from evidence_capture import capture_dev_evidence, capture_test_results, ticket_touches_ui, TestTimedOut  # noqa: E402
-from mr_raiser import raise_mr, review_blocked_findings, parse_open_findings, review_rounds, approved_look_rounds, REVIEW_FINDINGS_LABEL, APPROVED_LOOK_LABEL  # noqa: E402
+from mr_raiser import raise_mr, review_blocked_findings, parse_open_findings, review_rounds, approved_look_rounds, record_approved_look_round, REVIEW_FINDINGS_LABEL, APPROVED_LOOK_LABEL  # noqa: E402
 from sandbox_orchestration import execute_review_findings_ticket, execute_approved_look_ticket, execute_ticket, _default_executor, TaskListTooVague, ModelRunFailed  # noqa: E402
 from cleanup_sweep import drop_build_output  # noqa: E402
 from ticket_pipeline import _label_for_device, _release  # noqa: E402
@@ -362,8 +362,8 @@ def _review_work(issue_number: int, repo: str, ticket_ref: str) -> tuple[tuple[l
     return (findings, done), None
 
 
-def _approved_look_work(issue_number: int, repo: str, ticket_ref: str) -> tuple[tuple[int] | None, dict | None]:
-    """For a ticket labelled approved-look: (round_num, None) to run a build on the draft's approved design, or (None,
+def _approved_look_work(issue_number: int, repo: str, ticket_ref: str) -> tuple[tuple[int, dict] | None, dict | None]:
+    """For a ticket labelled approved-look: ((round_num, the draft PR), None) to run a build on the draft's approved design, or (None,
     an outcome) when there's nothing to run. Stale label (no open draft): cleared, released, no strike. GitHub unreadable:
     released, try next scan, label kept. Round cap reached: parked to a person."""
     from sandbox_orchestration import _branch_for
@@ -384,7 +384,7 @@ def _approved_look_work(issue_number: int, repo: str, ticket_ref: str) -> tuple[
                                     f"parked for a person to decide next steps. The draft: {pr.get('url', branch)}")
         return None, {"raised": False, "pr_url": None, "parked": True,
                       "reason": f"approved-look round cap ({REVIEW_ROUND_CAP}) reached"}
-    return (done + 1,), None
+    return (done + 1, pr), None
 
 
 def build(issue_number: int, repo: str = REPO) -> tuple[dict, list[str]]:
@@ -503,6 +503,17 @@ def build(issue_number: int, repo: str = REPO) -> tuple[dict, list[str]]:
         # leaving both permanently claimed with no way to retry.
         reason = f"Unhandled exception: {exc}"
         outcome = {"raised": False, "pr_url": None, "reason": reason, "disk_full": failure_breaker.is_disk_full(reason)}
+
+    if approved_look is not None and not outcome.get("raised"):
+        # An approved-look round that raised nothing (branch unusable, a failure before any comparison) still counts,
+        # or the marker never advances and the round cap never fires (#1666 review). A raised round is counted by the
+        # draft's own body.
+        pr = approved_look[1] or {}
+        if pr.get("url"):
+            try:
+                record_approved_look_round(pr["url"], pr.get("body") or "", approved_look[0])
+            except Exception:  # noqa: BLE001 -- counting a round never turns the outcome into a crash
+                pass
 
     _drop_build_output(worktree_path, profile)
     _retire_worktree(worktree_path)

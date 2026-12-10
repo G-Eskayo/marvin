@@ -33,6 +33,7 @@ import { gateCooldownUntil } from '../electron/main/github_state.js'
 import { readRegistry } from '../electron/main/boards.js'
 import { execFile } from 'child_process'
 import { promisify } from 'util'
+import { draftMockupCheck, handleDraftMockupApproval } from './draft_mockup.js'
 import { createPortfolio } from '../electron/main/portfolio.js'
 import { handlePortfolioRequest } from '../electron/main/portfolio_remote.js'
 import { resolveServiceDefaults } from '../electron/main/device_identity.js'
@@ -67,66 +68,6 @@ function readBody(req, limit) {
   })
 }
 
-// Handle draft-mockup approval: apply approved-look label to ticket, post comment, trigger scan
-async function handleDraftMockupApproval(prUrl, approvedBy, reply, { execFile: exec = execFile } = {}) {
-  const promisified = promisify(exec)
-  try {
-    // Parse PR URL to get repo and PR number
-    const match = prUrl.match(/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/(\d+)/)
-    if (!match) {
-      reply.result(400, { merged: false, error: 'Could not parse PR URL' })
-      return
-    }
-    const [, repo, prNumber] = match
-
-    // Get PR details to find ticket number
-    const prResult = await promisified('gh', ['pr', 'view', prNumber, '--repo', repo, '--json', 'body,isDraft'])
-    const pr = JSON.parse(prResult.stdout)
-    if (!pr.isDraft) {
-      reply.result(400, { merged: false, error: 'PR is not a draft' })
-      return
-    }
-
-    // Extract ticket repo and number from PR body (looks for "Closes owner/repo#123" or similar)
-    const ticketMatch = pr.body.match(/(?:Closes|Part of)\s+((?:[\w.-]+\/[\w.-]+)?#(\d+))/)
-    if (!ticketMatch) {
-      reply.result(400, { merged: false, error: 'Could not find ticket number in PR' })
-      return
-    }
-    const ticketRef = ticketMatch[1]  // e.g., "owner/repo#123" or "#123"
-    const ticketNumber = ticketMatch[2]
-    // Extract repo from ticket reference if present, otherwise use PR's repo
-    const ticketRepoMatch = ticketRef.match(/^([\w.-]+\/[\w.-]+)#/)
-    const ticketRepo = ticketRepoMatch ? ticketRepoMatch[1] : repo
-
-    // Check if already approved (idempotency): read ticket labels
-    const ticketCheckResult = await promisified('gh', ['issue', 'view', ticketNumber, '--repo', ticketRepo, '--json', 'labels'])
-    const ticketData = JSON.parse(ticketCheckResult.stdout)
-    const hasApprovedLook = (ticketData.labels || []).some((l) => l.name === 'approved-look')
-
-    // Only label and comment if not already approved (idempotent)
-    if (!hasApprovedLook) {
-      // Add approved-look label to the ticket (in its repo, not necessarily the PR's repo)
-      await promisified('gh', ['issue', 'edit', ticketNumber, '--repo', ticketRepo, '--add-label', 'approved-look'], { stdio: 'pipe' })
-
-      // Post comment to PR
-      const comment = 'The look is approved! Starting the build…'
-      await promisified('gh', ['pr', 'comment', prNumber, '--repo', repo, '--body', comment], { stdio: 'pipe' })
-
-      // Trigger ticket pipeline scan
-      try {
-        await triggerTicketPipeline()
-      } catch (e) {
-        // Best effort: scan will run on its own schedule
-      }
-    }
-
-    reply.result(200, { buildStarted: true, ticket: ticketNumber, message: 'Approved design build started' })
-  } catch (error) {
-    console.error('[draft-mockup-approval] error:', error.message)
-    reply.result(500, { merged: false, error: `Failed to process approved-look: ${error.message}` })
-  }
-}
 // The Electron app's own tiny local server (electron/main/index.js),
 // separate from this process -- see refresh_relay.js for why the hop
 // exists at all.
@@ -345,32 +286,12 @@ const server = createServer(async (req, res) => {
       return
     }
 
-    // Check if this is a draft-mockup approval (draft PR with mockups, not a merge)
-    try {
-      const checkResult = await promisify(execFile)('gh', ['pr', 'view', prUrl, '--json', 'isDraft,body,files'])
-      const prData = JSON.parse(checkResult.stdout)
-      if (prData.isDraft && prData.body) {
-        // Use the same mock-up detection as mr_review.js: <!-- marvin:mockup path --> markers in body, or docs/design/**/index.html files
-        const MARKER = /<!--\s*marvin:mockup\s+([^\s>]+)\s*-->/gi
-        const DESIGN_PAGE = /^docs\/design\/(?:.+\/)?index\.html$/
-        const withoutCode = (body) => String(body || '')
-          .replace(/^\s*(```|~~~)[\s\S]*?^\s*\1[^\n]*$/gm, '')
-          .replace(/`[^`\n]*`/g, '')
-        const marked = []
-        for (const m of withoutCode(prData.body).matchAll(MARKER)) {
-          marked.push(m[1])
-        }
-        const hasMockups = marked.length > 0 || (Array.isArray(prData.files) && prData.files.some((f) => DESIGN_PAGE.test(f.path)))
-        if (hasMockups) {
-          // This is a draft-mockup approval: apply approved-look label instead of merging
-          await handleDraftMockupApproval(prUrl, payload?.by, reply, { execFile })
-          return
-        }
-      }
-    } catch (e) {
-      // Draft check failed (timeout, network, bad JSON, auth): refuse the merge to avoid silently merging a draft
-      reply.result(503, { merged: false, error: `Could not verify draft status: ${e.message}`, dependency_failure: true })
-      return
+    // marvin#729: Approve on a draft mock-up PR starts the build on it instead of merging (draft_mockup.js).
+    {
+      const ghExec = promisify(execFile)
+      const check = await draftMockupCheck(prUrl, ghExec)
+      if (check.refuse) { reply.result(check.refuse.status, check.refuse.body); return }
+      if (check.mockup) { await handleDraftMockupApproval(prUrl, payload?.by, reply, { exec: ghExec, trigger: triggerTicketPipeline }); return }
     }
     // marvin#766: a PR this process is already merging is not started again (a retry after a dropped stream).
     if (mergeQueue.isRunning(prUrl)) {
