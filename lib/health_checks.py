@@ -1875,6 +1875,7 @@ def _normalize_result(r: dict) -> dict:
     becomes an 'unknown' result, never crashes."""
     if not isinstance(r, dict):
         return {}
+    r = dict(r)      # never rewrite the caller's row: a cached or module-level dict would gain the prefix again
 
     try:
         # Backfill defaults for fields that weren't set
@@ -1922,8 +1923,9 @@ def _normalize_result(r: dict) -> dict:
             if check_id.startswith(prefix):
                 try:
                     healthy_text = _job_catalog.JOBS.get(job_name, {}).get("healthy", "")
-                    if healthy_text:
-                        r["reason"] = f"healthy means: {healthy_text}. {r['reason']}"
+                    prefix_text = f"healthy means: {healthy_text}. "
+                    if healthy_text and not str(r["reason"]).startswith(prefix_text):    # idempotent (tests-first #12)
+                        r["reason"] = f"{prefix_text}{r['reason']}"
                 except Exception:
                     pass  # job catalog issue; continue without it (NameError if import fails, KeyError/AttributeError/TypeError from catalog data)
                 break
