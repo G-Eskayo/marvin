@@ -477,7 +477,7 @@ export function ParitySummary(props) {
   if (parity.ok) {
     return (
       <div className={divClasses}>
-        <>Matches the boards: each of the {n} open PR{n === 1 ? '' : 's'} is paired with its ticket, and every ticket under In review has a PR here.</>
+        <>Matches the boards: each of the {n} open PR{n === 1 ? '' : 's'} is paired with its ticket, and every ticket under “In review” has a PR here.</>
       </div>
     )
   }

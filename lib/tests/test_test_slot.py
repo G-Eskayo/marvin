@@ -149,6 +149,48 @@ def test_workers_follow_free_memory(free, cores, want):
     assert ts.workers(free_bytes=free, cores=cores, per_worker=GB // 2, reserve=GB) == want
 
 
+# marvin#1628: on 2026-12-07 the Mini panicked with 22 vitest workers holding ~49 GB (1.5-4.4 GB each). Sized at
+# pytest's 512 MB, ~11 GB free still allowed one vitest worker per core.
+@pytest.mark.parametrize("free,want", [
+    (11 * GB, 3),      # what the Mini had free that night: 3 workers, not 10
+    (4 * GB, 1),       # tight: one
+    (2 * GB, 1),       # under one worker's size: still one, never zero
+    (64 * GB, 10),     # plenty: the cores are the limit
+    (None, 2),         # unknown: the small safe number
+])
+def test_vitest_workers_are_sized_to_vitest_s_real_footprint(free, want, monkeypatch):
+    monkeypatch.delenv(ts.VITEST_WORKER_MB_ENV, raising=False)
+    monkeypatch.delenv(ts.WORKER_MB_ENV, raising=False)
+    assert ts.workers(free_bytes=free, cores=10, runner="vitest") == want
+
+
+def test_pytest_sizing_is_unchanged_by_the_vitest_figure(monkeypatch):
+    monkeypatch.delenv(ts.WORKER_MB_ENV, raising=False)
+    assert ts.workers(free_bytes=11 * GB, cores=10) == 10
+    assert ts.workers(free_bytes=11 * GB, cores=10, runner="pytest") == 10
+
+
+def test_the_vitest_figure_has_its_own_override_and_ignores_pytest_s(monkeypatch):
+    monkeypatch.setenv(ts.WORKER_MB_ENV, "100")          # pytest's override must not shrink vitest's size
+    assert ts.workers(free_bytes=11 * GB, cores=10, runner="vitest") == 3
+    monkeypatch.setenv(ts.VITEST_WORKER_MB_ENV, "5120")
+    assert ts.workers(free_bytes=11 * GB, cores=10, runner="vitest") == 2
+    monkeypatch.setenv(ts.VITEST_WORKER_MB_ENV, "garbage")   # unreadable: the default, not a crash
+    assert ts.workers(free_bytes=11 * GB, cores=10, runner="vitest") == 3
+
+
+def test_an_unknown_runner_is_refused():
+    with pytest.raises(ValueError):
+        ts.workers(free_bytes=11 * GB, cores=10, runner="jest")
+
+
+def test_the_workers_command_sizes_for_vitest(slot_dir):
+    env = {**_env(slot_dir), ts.VITEST_WORKER_MB_ENV: str(10**9)}   # a size nothing fits: must print the floor, 1
+    out = subprocess.run([sys.executable, str(SCRIPT), "workers", "--runner", "vitest"], env=env, capture_output=True,
+                         text=True, timeout=20)
+    assert out.returncode == 0 and out.stdout.strip() == "1"
+
+
 def test_free_memory_from_vm_stat():
     out = ("Mach Virtual Memory Statistics: (page size of 16384 bytes)\n"
            "Pages free:                                5000.\nPages active:                             100000.\n"

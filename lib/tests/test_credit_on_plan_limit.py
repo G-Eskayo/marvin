@@ -39,6 +39,23 @@ def _at(minutes_ago):
     return (NOW - timedelta(minutes=minutes_ago)).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def _plan_usage_row(window_started_at, machine="mac-a", five_pct=18, seven_pct=71):
+    """A row for ~/.claude/logs/plan-usage.jsonl: a plan reading where the 5-hour window started at the given time."""
+    # For a 5-hour window that started at window_started_at, it resets at window_started_at + 5 hours
+    FIVE_HOURS = 5 * 3600
+    five_reset = int((window_started_at + timedelta(hours=5)).timestamp())
+    # Weekly window for context (can be arbitrary for most tests)
+    seven_reset = int((NOW - timedelta(days=3)).timestamp()) + 7 * 24 * 3600
+    return {
+        "ts": window_started_at.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "machine": machine,
+        "source": "statusline",
+        "five_hour": {"used_percentage": five_pct, "resets_at": five_reset} if five_pct is not None else None,
+        "seven_day": {"used_percentage": seven_pct, "resets_at": seven_reset} if seven_pct is not None else None,
+        "limit_hit": [],
+    }
+
+
 # --- the plan's state ------------------------------------------------------------------------------------------------
 
 def test_a_plan_never_marked_has_room(tmp_path):
@@ -68,6 +85,125 @@ def test_plan_limited_cli_prints_true_or_false(tmp_path, monkeypatch, capsys):
     assert dc._cli(["plan-limited"]) == 0 and capsys.readouterr().out.strip() == "false"
     dc.mark_plan_limited()
     assert dc._cli(["plan-limited"]) == 0 and capsys.readouterr().out.strip() == "true"
+
+
+# --- window-based early expiry: a mark expires when a new 5-hour window opens ----------------------------------
+
+def test_1_a_marked_plan_with_no_usage_log_stays_marked_until_the_hour_expires(tmp_path):
+    """No plan-usage.jsonl: the age-based expiry is the only check."""
+    h = _home(tmp_path)
+    dc.mark_plan_limited(h, now=NOW - timedelta(minutes=59))
+    assert dc.plan_limited(h, now=NOW) is True
+
+
+def test_2_a_marked_plan_expires_early_when_a_new_5hour_window_opens(tmp_path):
+    """When plan-usage.jsonl shows a 5-hour window that opened after the mark, the mark is stale."""
+    h = _home(tmp_path)
+    # Mark the plan limited 10 minutes ago
+    mark_time = NOW - timedelta(minutes=10)
+    dc.mark_plan_limited(h, now=mark_time)
+    # Create a plan-usage.jsonl with a window that opened just now (after the mark)
+    log = h / ".claude" / "logs" / "plan-usage.jsonl"
+    log.parent.mkdir(parents=True, exist_ok=True)
+    window_start = NOW  # window started just now, after the mark
+    row = _plan_usage_row(window_start)
+    log.write_text(json.dumps(row) + "\n")
+    # The mark should be expired because the window is newer
+    assert dc.plan_limited(h, now=NOW) is False
+
+
+def test_3_a_marked_plan_stays_limited_if_the_window_is_older_than_the_mark(tmp_path):
+    """If the current window opened before the mark, the mark is still fresh."""
+    h = _home(tmp_path)
+    mark_time = NOW
+    dc.mark_plan_limited(h, now=mark_time)
+    # Create a plan-usage.jsonl with a window that opened 10 minutes ago (before the mark)
+    log = h / ".claude" / "logs" / "plan-usage.jsonl"
+    log.parent.mkdir(parents=True, exist_ok=True)
+    window_start = NOW - timedelta(minutes=10)  # window opened before the mark
+    row = _plan_usage_row(window_start)
+    log.write_text(json.dumps(row) + "\n")
+    # The mark should still be active because the window is older
+    assert dc.plan_limited(h, now=NOW) is True
+
+
+def test_4_a_marked_plan_with_no_current_window_stays_limited_by_age(tmp_path):
+    """If plan-usage.jsonl exists but has no current open window, use age-based expiry only."""
+    h = _home(tmp_path)
+    mark_time = NOW - timedelta(minutes=30)
+    dc.mark_plan_limited(h, now=mark_time)
+    # Create a plan-usage.jsonl with a closed window (resets_at in the past)
+    log = h / ".claude" / "logs" / "plan-usage.jsonl"
+    log.parent.mkdir(parents=True, exist_ok=True)
+    past_time = NOW - timedelta(hours=10)
+    row = _plan_usage_row(past_time)
+    log.write_text(json.dumps(row) + "\n")
+    # Still limited because age is only 30 minutes (< 60 minutes)
+    assert dc.plan_limited(h, now=NOW) is True
+
+
+def test_5_a_marked_plan_expires_after_an_hour_even_with_a_window(tmp_path):
+    """Age-based expiry still applies: a 61-minute-old mark expires regardless of the window."""
+    h = _home(tmp_path)
+    mark_time = NOW - timedelta(minutes=61)
+    dc.mark_plan_limited(h, now=mark_time)
+    # Create a plan-usage.jsonl with a window that opened before the mark
+    log = h / ".claude" / "logs" / "plan-usage.jsonl"
+    log.parent.mkdir(parents=True, exist_ok=True)
+    window_start = NOW - timedelta(minutes=70)
+    row = _plan_usage_row(window_start)
+    log.write_text(json.dumps(row) + "\n")
+    # Expired because the age is 61 minutes (> 60 minutes)
+    assert dc.plan_limited(h, now=NOW) is False
+
+
+def test_6_no_window_in_summarize_means_no_early_expiry(tmp_path):
+    """If plan_usage.summarize finds no current window, early expiry doesn't apply."""
+    h = _home(tmp_path)
+    mark_time = NOW - timedelta(minutes=10)
+    dc.mark_plan_limited(h, now=mark_time)
+    # Create a plan-usage.jsonl that summarizes with no current window
+    log = h / ".claude" / "logs" / "plan-usage.jsonl"
+    log.parent.mkdir(parents=True, exist_ok=True)
+    # Add a row from far in the past so no window is "current"
+    past_time = NOW - timedelta(hours=100)
+    row = _plan_usage_row(past_time)
+    log.write_text(json.dumps(row) + "\n")
+    # Still limited by age (10 minutes)
+    assert dc.plan_limited(h, now=NOW) is True
+
+
+def test_7_malformed_plan_usage_log_does_not_break_plan_limited(tmp_path):
+    """If plan-usage.jsonl is unreadable or malformed, plan_limited falls back to age-based only."""
+    h = _home(tmp_path)
+    mark_time = NOW - timedelta(minutes=10)
+    dc.mark_plan_limited(h, now=mark_time)
+    # Create a malformed log
+    log = h / ".claude" / "logs" / "plan-usage.jsonl"
+    log.parent.mkdir(parents=True, exist_ok=True)
+    log.write_text("not valid json\n")
+    # Still limited by age
+    assert dc.plan_limited(h, now=NOW) is True
+
+
+def test_8_bad_started_at_parsing_does_not_break_plan_limited(tmp_path, monkeypatch):
+    """If the window's started_at cannot be parsed, plan_limited falls back to age-based only."""
+    h = _home(tmp_path)
+    mark_time = NOW - timedelta(minutes=10)
+    dc.mark_plan_limited(h, now=mark_time)
+    # Create a valid log
+    log = h / ".claude" / "logs" / "plan-usage.jsonl"
+    log.parent.mkdir(parents=True, exist_ok=True)
+    row = _plan_usage_row(NOW)  # window that opened just now (after the mark)
+    log.write_text(json.dumps(row) + "\n")
+    # Monkeypatch plan_usage.summarize to return a bad started_at
+    import plan_usage
+    def bad_summarize(rows, now=None):
+        return {"five_hour": {"current": {"started_at": "garbage"}}}
+    monkeypatch.setattr(plan_usage, "summarize", bad_summarize)
+    # Even though the window opened after the mark, parse failure makes window_start = None,
+    # so we fall back to age-based check; mark is still active (10 minutes old)
+    assert dc.plan_limited(h, now=NOW) is True
 
 
 def test_credit_env_needs_a_key_and_no_recent_credit_failure(tmp_path):
