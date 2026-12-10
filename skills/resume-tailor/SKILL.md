@@ -256,8 +256,9 @@ Then render:
 
 Gil works in a terminal-based Claude Code session — there is no GUI panel for SendUserFile to render into, and `~/.claude/resume/tailored/` is a hidden dot-folder he can't browse to in Finder. So every render in Phase 5/6 must also be mirrored somewhere visible and opened directly:
 
-1. Copy the rendered PDF(s) to `~/Documents/Career/Resumes/Applications/[Company Name] - [Job Title] - [YYYY-MM-DD].pdf` (and `... cover-letter.pdf` if generated) — `mkdir -p` the folder if needed.
-2. Run `open` on each copied PDF so it appears on screen without Gil having to navigate anywhere.
+1. Copy the whole package to one visible folder per application: `~/Documents/Career/Applications/[Company Name] - [Job Title]/` holding `resume.pdf`, the cover letter (PDF and its editable `.md`) and `application.md` (the form sheet). `mkdir -p` it. Overwrite on every re-render so the folder is always the current version.
+2. Run `open` on that folder so it appears in Finder without Gil having to navigate anywhere.
+3. In every reply, give Gil the `~/Documents/Career/Applications/...` path, never a `~/.claude/...` path: `~/.claude` is hidden in Finder and the tailored folder is the working copy only.
 
 Do this after every resume/cover-letter render, not just on request.
 
