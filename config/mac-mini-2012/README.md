@@ -103,3 +103,37 @@ entries `"os": "macos", "pull_only": false` (though the Mac defaults if omitted)
   cleanup sweep runs only its local, lossless steps. This is a pull-only node (`machine_profile.pull_only()`: its
   registry entry doesn't accept `general` work), so the sweep never releases claims, pushes backups or rewrites
   `~/.claude/suggestions.md`, and its log says so. With no GitHub token, anything it would need GitHub for is kept.
+
+## 11. WezTerm (marvin#1070)
+
+The box runs WezTerm to show helper tabs, launched by `helper-tab` over SSH from the Macs. The terminal runs in Xfce's
+X session and needs access to `DISPLAY` and related variables. What works:
+
+- **Install**: WezTerm AppImage (from `github.com/wez/wezterm/releases`), not the Kali apt package:
+  `~/.local/bin/wezterm` or `~/.local/opt/wezterm/wezterm` with a symlink from `~/.local/bin/wezterm` to the AppImage.
+  The AppImage is extracted in place (`--appimage-extract`) to avoid permission issues under home filesystems.
+- **Config**: `~/.config/wezterm/wezterm.lua` loads marvin's look from `~/.agents/config/wezterm/marvin.lua`. Use
+  `helper-tab --install-wezterm` to add the require line to an existing config, or start with:
+  ```lua
+  local wezterm = require 'wezterm'
+  local config = wezterm.config_builder()
+  package.path = package.path .. ';' .. os.getenv('HOME') .. '/.agents/config/wezterm/?.lua'
+  pcall(function() require('marvin').apply(config) end)
+  return config
+  ```
+- **PATH**: `~/.zshenv` or `~/.bashrc` must have `export PATH="$HOME/.local/bin:$PATH"` before any other additions, so
+  helpers find wezterm when run over SSH (launchd and systemd both run jobs with a bare PATH; the shell's additions
+  don't apply).
+- **Desktop entry**: app-menu launchers like `rofi` find WezTerm via `~/.local/share/applications/wezterm.desktop`.
+  Copy the one from the WezTerm AppImage, or create:
+  ```ini
+  [Desktop Entry]
+  Type=Application
+  Name=WezTerm
+  Exec=sh -c 'exec "$HOME/.local/bin/wezterm" start'
+  Icon=wezterm
+  Categories=Utility;TerminalEmulator
+  ```
+- **SSH helpers** (`helper-tab` over SSH): on Linux, the helper discovers `DISPLAY` and related variables by reading
+  `/proc/<pid>/environ` of the first running `xfce4-session` process. This env is passed to the new WezTerm GUI, so
+  it appears on the box's display. If no session process is found, the helper fails with a clear message and exit code 4.

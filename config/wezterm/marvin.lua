@@ -69,6 +69,11 @@ end
 -- grid; 11 pt smeared them (Gil, 2026-12-09: "the text in the tab is hard to read").
 M.TAB_FONT_SIZE = 12.5
 
+function M.is_macos()
+  local triple = wezterm.target_triple
+  return triple and triple:find('darwin') ~= nil or false
+end
+
 function M.frame_font()
   return wezterm.font_with_fallback({ 'MARVIN Term Mono', 'IBM 3270', 'Menlo' })
 end
@@ -148,9 +153,17 @@ function M.apply(config)
   config.font_dirs = dirs
   config.font = wezterm.font_with_fallback({ 'MARVIN Term Mono', 'IBM 3270', 'Menlo' })
   -- MARVIN Term is drawn on a pixel grid: 25 pt puts each font pixel on exactly two screen pixels on a Retina
-  -- display, the size it was reviewed at. Other crisp sizes come with the readability keys (#1073).
-  config.font_size = 25.0
+  -- display (macOS Retina), the size it was reviewed at. Linux uses a smaller size; other crisp sizes come with the
+  -- readability keys (#1073).
+  config.font_size = M.is_macos() and 25.0 or 13.0
   config.line_height = 1.0
+  local font_path = AGENTS .. 'design/fonts/MarvinTermMono-Beam.ttf'
+  local font_file = io.open(font_path, 'r')
+  if not font_file then
+    wezterm.log_warn('MARVIN Term Mono font not found at ' .. font_path .. '; falling back to system fonts')
+  else
+    font_file:close()
+  end
 
   config.scrollback_lines = math.max(config.scrollback_lines or 0, 10000)
 

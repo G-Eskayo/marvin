@@ -34,6 +34,11 @@ import subprocess
 import sys
 from pathlib import Path
 
+try:
+    import host_os
+except ImportError:
+    host_os = None
+
 
 def _applescript_quote(s: str) -> str:
     """AppleScript double-quoted string escaping — Python's repr() uses
@@ -62,8 +67,19 @@ def _notifier() -> str | None:
 
 
 def desktop(title: str, message: str, open_target: str | None = None) -> str:
-    """This Mac's banner, and the real result: "sent" only when the notifier exited 0. Raises on failure, so the
+    """This machine's banner, and the real result: "sent" only when the notifier exited 0. Raises on failure, so the
     alert path (mr_notification._fire) records what actually happened."""
+    if host_os and host_os.os_name() == "linux":
+        notify_send = shutil.which("notify-send")
+        if notify_send:
+            cmd = [notify_send, title, message]
+            out = subprocess.run(cmd, capture_output=True, timeout=5)
+            if getattr(out, "returncode", 0) != 0:
+                err = (getattr(out, "stderr", b"") or b"").decode(errors="replace").strip().splitlines()
+                raise RuntimeError(f"notify-send exited {out.returncode}" + (f": {err[-1][:120]}" if err else ""))
+            return "sent"
+        else:
+            return "skipped (notify-send not installed)"
     notifier = _notifier()
     if notifier:
         cmd = [notifier, "-title", title, "-message", message]

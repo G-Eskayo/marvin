@@ -22,7 +22,7 @@ from typing import Callable, Iterable
 
 HOME = Path.home()
 CANDIDATES = (HOME / ".local/bin/wezterm", Path("/Applications/WezTerm.app/Contents/MacOS/wezterm"),
-              Path("/opt/homebrew/bin/wezterm"))
+              Path("/opt/homebrew/bin/wezterm"), Path("/usr/bin/wezterm"))
 SOCK_DIR = HOME / ".local/share/wezterm"
 TIMEOUT_S = 15
 GLOBAL_OPTS = {"--no-auto-start", "--prefer-mux"}
@@ -76,7 +76,10 @@ def guis(run: Callable | None = None, sock_dir: Path = SOCK_DIR) -> list[Gui]:
     found = []
     for line in out.stdout.splitlines():
         fields = line.split()
-        if len(fields) < 7 or not fields[-1].endswith("/wezterm-gui") or not fields[0].isdigit():
+        if len(fields) < 7 or not fields[0].isdigit():
+            continue
+        comm = fields[-1]
+        if Path(comm).name != "wezterm-gui":
             continue
         pid = int(fields[0])
         sock = Path(sock_dir) / f"gui-sock-{pid}"
@@ -118,8 +121,8 @@ def _pane(pane) -> str:
     return str(pane)
 
 
-def _detached(cmd: list[str]) -> None:
-    subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+def _detached(cmd: list[str], env: dict | None = None) -> None:
+    subprocess.Popen(cmd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                      start_new_session=True)
 
 
@@ -210,9 +213,12 @@ class Wezterm:
     def focused_panes(self) -> set[int]:
         return {c["focused_pane_id"] for c in self.list_clients() if isinstance(c.get("focused_pane_id"), int)}
 
-    def start(self, cwd: Path, program: list[str]) -> None:
+    def start(self, cwd: Path, program: list[str], env: dict | None = None) -> None:
         """Start WezTerm itself (its own GUI) with this program, detached."""
         try:
-            (self._start_fn or _detached)([self.binary, "start", "--cwd", str(cwd), "--", *program])
+            if self._start_fn:
+                self._start_fn([self.binary, "start", "--cwd", str(cwd), "--", *program])
+            else:
+                _detached([self.binary, "start", "--cwd", str(cwd), "--", *program], env=env)
         except OSError as exc:
             raise WeztermError(f"WezTerm couldn't be started: {exc}") from exc

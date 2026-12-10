@@ -4,6 +4,7 @@ import re
 import subprocess
 import sys
 from pathlib import Path
+from unittest import mock
 
 import pytest
 
@@ -248,6 +249,27 @@ def test_start_runs_detached_and_opens_wezterm_itself():
     started = []
     wz.Wezterm(binary="/x/w", socket=None, run=Rec(), start=started.append).start(Path("/w"), ["zsh"])
     assert started == [["/x/w", "start", "--cwd", "/w", "--", "zsh"]]
+
+
+def test_start_passes_env_to_detached_when_no_start_injection_is_given(monkeypatch):
+    captured = {}
+    def capture_popen(*args, **kwargs):
+        captured.update(kwargs)
+        return mock.MagicMock()
+    monkeypatch.setattr(wz.subprocess, "Popen", capture_popen)
+    env_vars = {"DISPLAY": ":0", "HOME": "/home/u"}
+    wz.Wezterm(binary="/x/w", socket=None).start(Path("/w"), ["zsh"], env=env_vars)
+    assert captured.get("env") == env_vars
+
+
+def test_guis_matches_wezterm_gui_by_basename_not_full_path(tmp_path):
+    # Test that guis() checks basename instead of endswith
+    ps_output = (" 7097 Tue Nov  3 11:40:02 2026     /home/user/.local/bin/wezterm-gui\n"
+                 "13044 Mon Nov  2 09:15:44 2026     wezterm-gui\n"
+                 "12966 Mon Nov  2 09:15:40 2026     /usr/bin/wezterm\n")
+    d = _socks(tmp_path, 7097, 13044)
+    guis = wz.guis(run=_ps(out=ps_output), sock_dir=d)
+    assert [g.pid for g in guis] == [13044, 7097]
 
 
 def test_subcommand_skips_global_options():

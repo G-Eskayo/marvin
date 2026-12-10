@@ -31,6 +31,7 @@ def test_to_open_url_converts_local_path(tmp_path):
 
 def test_uses_terminal_notifier_with_open_flag_when_available(monkeypatch):
     calls = []
+    monkeypatch.setattr(nf, "host_os", None)  # Force macOS path
     monkeypatch.setattr(nf, "_notifier", lambda: "/opt/homebrew/bin/terminal-notifier")
     monkeypatch.setattr(nf.subprocess, "run", _ran(calls))
     assert nf.desktop("title", "message", open_target="https://example.com/pr/1") == "sent"
@@ -60,6 +61,7 @@ def test_a_non_executable_notifier_is_not_used(monkeypatch, tmp_path):
 
 def test_falls_back_to_osascript_and_says_the_click_action_is_missing(monkeypatch):
     calls = []
+    monkeypatch.setattr(nf, "host_os", None)  # Force macOS path
     monkeypatch.setattr(nf, "_notifier", lambda: None)
     monkeypatch.setattr(nf.subprocess, "run", _ran(calls))
     result = nf.desktop("title", "message", open_target="https://example.com/pr/1")
@@ -68,6 +70,7 @@ def test_falls_back_to_osascript_and_says_the_click_action_is_missing(monkeypatc
 
 
 def test_a_notifier_that_exits_non_zero_is_a_failure_not_sent(monkeypatch):
+    monkeypatch.setattr(nf, "host_os", None)  # Force macOS path
     monkeypatch.setattr(nf, "_notifier", lambda: "/opt/homebrew/bin/terminal-notifier")
     monkeypatch.setattr(nf.subprocess, "run", _ran([], rc=1, stderr=b"line\nNotification Center unavailable\n"))
     with pytest.raises(RuntimeError, match="exited 1: Notification Center unavailable"):
@@ -76,6 +79,7 @@ def test_a_notifier_that_exits_non_zero_is_a_failure_not_sent(monkeypatch):
 
 def test_quotes_and_backslashes_cannot_break_out_of_the_applescript_string(monkeypatch):
     calls = []
+    monkeypatch.setattr(nf, "host_os", None)  # Force macOS path
     monkeypatch.setattr(nf, "_notifier", lambda: None)
     monkeypatch.setattr(nf.subprocess, "run", _ran(calls))
     nf.desktop('a" & do shell script "rm -rf ~', 'b\\" & beep')
@@ -96,3 +100,40 @@ def test_notify_never_raises_even_when_the_alert_path_does(monkeypatch):
     monkeypatch.setattr(mn, "_fire", boom)
     out = nf.notify("title", "message")
     assert out["delivered"] == [] and "simulated" in out["error"]
+
+
+def test_uses_notify_send_on_linux_when_available(monkeypatch):
+    calls = []
+    monkeypatch.setattr(nf.host_os, "os_name", lambda: "linux")
+    monkeypatch.setattr(nf.shutil, "which", lambda name: "/usr/bin/notify-send" if name == "notify-send" else None)
+    monkeypatch.setattr(nf.subprocess, "run", _ran(calls))
+    assert nf.desktop("title", "message") == "sent"
+    cmd = calls[0]
+    assert cmd[0] == "/usr/bin/notify-send"
+    assert cmd[1] == "title"
+    assert cmd[2] == "message"
+
+
+def test_returns_skipped_when_notify_send_not_found_on_linux(monkeypatch):
+    monkeypatch.setattr(nf.host_os, "os_name", lambda: "linux")
+    monkeypatch.setattr(nf.shutil, "which", lambda name: None)
+    result = nf.desktop("title", "message")
+    assert result == "skipped (notify-send not installed)"
+
+
+def test_notify_send_failure_is_an_error_on_linux(monkeypatch):
+    monkeypatch.setattr(nf.host_os, "os_name", lambda: "linux")
+    monkeypatch.setattr(nf.shutil, "which", lambda name: "/usr/bin/notify-send" if name == "notify-send" else None)
+    monkeypatch.setattr(nf.subprocess, "run", _ran([], rc=1, stderr=b"error message\n"))
+    with pytest.raises(RuntimeError, match="notify-send exited 1"):
+        nf.desktop("title", "message")
+
+
+def test_macos_path_is_used_when_host_os_is_unavailable(monkeypatch):
+    # If host_os import fails, should still fall back to macOS behavior
+    monkeypatch.setattr(nf, "host_os", None)
+    calls = []
+    monkeypatch.setattr(nf, "_notifier", lambda: None)
+    monkeypatch.setattr(nf.subprocess, "run", _ran(calls))
+    nf.desktop("title", "message")
+    assert calls[0][0] == "osascript"
