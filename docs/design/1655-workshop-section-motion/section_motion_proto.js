@@ -127,6 +127,11 @@
         out.opacity = 0
         if (isActive(land)) out.opacity = prog(land)
         else if (isDone(land)) out.opacity = 1
+      } else if (kind === 'leave') {
+        // A leave fades out once and stays gone: no fade back in during land (review finding, PR #1673)
+        if (isActive(lift)) out.opacity = 1 - prog(lift)
+        else if (isDone(lift)) out.opacity = 0
+        else if (lift == null) out.opacity = isDone(land) ? 0 : 1 - prog(land)
       } else {
         if (isActive(lift)) out.opacity = 1 - prog(lift)
         else if (isDone(lift)) out.opacity = 0
@@ -139,6 +144,10 @@
         out.opacity = 0
         if (isActive(fadeIn)) out.opacity = prog(fadeIn)
         else if (isDone(fadeIn)) out.opacity = 1
+        if (isActive(trace)) out.trace = true
+      } else if (kind === 'leave') {
+        if (isActive(fadeOut)) out.opacity = 1 - prog(fadeOut)
+        else if (isDone(fadeOut)) out.opacity = 0
         if (isActive(trace)) out.trace = true
       } else {
         if (isActive(fadeOut)) out.opacity = 1 - prog(fadeOut)

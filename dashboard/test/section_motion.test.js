@@ -306,3 +306,32 @@ describe('timings', () => {
     expect(fadeReduced.total).toBe(S.REDUCED_MOVE)
   })
 })
+
+// Review finding on PR #1673: a leaving item shared the move branch, so it faded out in the first phase and faded
+// back to full in the second (a visible pop-back) before vanishing at the end. A leave stays gone once faded.
+describe('frame: a leaving item never comes back mid-animation', () => {
+  const ph = (kind, names) => names.map(([name, start, end]) => ({ kind, name, start, end }))
+  it.each([
+    ['liftAndLand', [['lift', 0, 100], ['land', 100, 200]]],
+    ['crossfadeTrace', [['fadeOut', 0, 100], ['trace', 100, 150], ['fadeIn', 150, 250]]]
+  ])('%s: opacity only falls, and is 0 from the end of the fade-out on', (style, names) => {
+    const phases = ph('leave', names)
+    const end = phases[phases.length - 1].end
+    let last = 1
+    for (let t = 0; t < end; t += 5) {
+      const o = S.frame(phases, t, style).opacity
+      expect(o, `t=${t}`).toBeLessThanOrEqual(last + 1e-9)
+      last = o
+    }
+    expect(S.frame(phases, 100, style).opacity).toBe(0)
+    expect(S.frame(phases, end - 1, style).opacity).toBe(0)
+  })
+  it.each([
+    ['liftAndLand', [['lift', 0, 100], ['land', 100, 200]], 200],
+    ['crossfadeTrace', [['fadeOut', 0, 100], ['trace', 100, 150], ['fadeIn', 150, 250]], 250]
+  ])('%s: a moving item still fades out and back in, ending fully visible', (style, names, end) => {
+    const phases = ph('move', names)
+    expect(S.frame(phases, 99, style).opacity).toBeLessThan(0.05)
+    expect(S.frame(phases, end, style).opacity).toBe(1)
+  })
+})
