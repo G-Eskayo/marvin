@@ -1,6 +1,8 @@
 """The morning brief (marvin#306): one short start-of-day brief, built from what MARVIN already knows, no model run."""
 import json
+import subprocess
 from datetime import datetime, timezone
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -14,6 +16,33 @@ def stub_remote_read(monkeypatch):
     """Stub brief_fallback.read_remote() to prevent tests from reaching real SSH calls."""
     import brief_fallback
     monkeypatch.setattr(brief_fallback, "read_remote", lambda path: None)
+
+
+@pytest.fixture(autouse=True)
+def stub_subprocess_run(monkeypatch):
+    """Stub subprocess.run and Popen to prevent code_sync calls, but allow other subprocesses."""
+    original_run = subprocess.run
+    original_popen = subprocess.Popen
+
+    def safe_run(cmd, *args, **kwargs):
+        # Block code_sync calls to prevent real sync state mutations
+        if isinstance(cmd, (list, tuple)) and len(cmd) > 1 and "code_sync" in str(cmd[1]):
+            # Return a fake CompletedProcess
+            return subprocess.CompletedProcess(cmd, returncode=0, stdout="", stderr="")
+        # Allow all other subprocess calls to run normally
+        return original_run(cmd, *args, **kwargs)
+
+    def safe_popen(*args, **kwargs):
+        # Block code_sync Popen calls
+        if isinstance(args[0], (list, tuple)) and len(args[0]) > 1 and "code_sync" in str(args[0][1]):
+            # Return a mock Popen that does nothing
+            return MagicMock()
+        # Allow all other Popen calls to run normally
+        return original_popen(*args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", safe_run)
+    monkeypatch.setattr(subprocess, "Popen", safe_popen)
+    return safe_run
 
 
 def _sources(**over):
@@ -409,3 +438,105 @@ def test_research_idea_returns_none_when_all_content_quarantined(tmp_path, monke
 
     result = mb._research_idea(NOW)
     assert result is None
+
+
+# Tests for _push_claude() and sync integration
+def test_push_claude_calls_code_sync_with_correct_args(monkeypatch):
+    """_push_claude() calls code_sync.py push with ~/.claude path."""
+    calls = []
+
+    def mock_run(cmd, **kwargs):
+        calls.append(cmd)
+
+    mb._push_claude(run=mock_run)
+    assert len(calls) == 1
+    assert "code_sync.py" in calls[0][1]
+    assert "push" == calls[0][2]
+    assert str(mb.CLAUDE) == calls[0][3]
+
+
+def test_push_claude_swallows_timeout_exception(monkeypatch):
+    """_push_claude() catches and swallows subprocess.TimeoutExpired exceptions."""
+    def mock_run_timeout(*args, **kwargs):
+        raise subprocess.TimeoutExpired(cmd=["python", "code_sync.py"], timeout=60)
+
+    # Should not raise
+    mb._push_claude(run=mock_run_timeout)
+
+
+def test_push_claude_swallows_all_exceptions(monkeypatch):
+    """_push_claude() catches and swallows all exceptions."""
+    def mock_run_error(*args, **kwargs):
+        raise ValueError("mock error")
+
+    # Should not raise
+    mb._push_claude(run=mock_run_error)
+
+
+def test_show_today_only_writes_read_sidecar_on_first_call(tmp_path, monkeypatch):
+    """show_today() only writes .read sidecar if it doesn't already exist."""
+    monkeypatch.setattr(mb, "BRIEFS", tmp_path)
+    mock_calls = []
+
+    def mock_run(cmd, **kwargs):
+        mock_calls.append(cmd)
+
+    # Create a brief
+    brief_path = tmp_path / "2026-10-09.md"
+    brief_path.write_text("# Morning brief\n")
+
+    # First call: should write .read and call _push_claude
+    result1 = mb.show_today(NOW, run=mock_run)
+    assert result1 is not None
+    assert (tmp_path / "2026-10-09.read").exists()
+    assert len(mock_calls) == 1
+
+    # Second call: .read already exists, should not write or push again
+    mock_calls.clear()
+    result2 = mb.show_today(NOW, run=mock_run)
+    assert result2 is not None
+    assert len(mock_calls) == 0  # _push_claude not called
+
+
+def test_show_today_read_sidecar_contains_iso_timestamp(tmp_path, monkeypatch):
+    """show_today() writes .read sidecar with ISO format timestamp."""
+    monkeypatch.setattr(mb, "BRIEFS", tmp_path)
+
+    # Create a brief
+    brief_path = tmp_path / "2026-10-09.md"
+    brief_path.write_text("# Morning brief\n")
+
+    # Call show_today with specific time
+    mb.show_today(NOW)
+
+    # Check sidecar content
+    read_sidecar = tmp_path / "2026-10-09.read"
+    assert read_sidecar.exists()
+    assert read_sidecar.read_text() == NOW.isoformat()
+
+
+def test_build_calls_push_claude_only_on_new_brief_creation(tmp_path, monkeypatch):
+    """build() calls _push_claude() only when creating a new brief."""
+    import brief_fallback
+
+    briefs_dir = tmp_path / "briefs"
+    monkeypatch.setattr(mb, "BRIEFS", briefs_dir)
+    mock_calls = []
+
+    def mock_run(cmd, **kwargs):
+        mock_calls.append(cmd)
+
+    def mock_should_run(*args, **kwargs):
+        return brief_fallback.Decision(True, "test: running")
+
+    monkeypatch.setattr("brief_fallback.should_run", mock_should_run)
+
+    # First build: creates brief, should call _push_claude
+    mb.build(NOW, _sources(), run=mock_run)
+    assert (briefs_dir / "2026-10-09.md").exists()
+    assert len(mock_calls) == 1
+
+    # Second build: brief already exists, should not call _push_claude
+    mock_calls.clear()
+    mb.build(NOW, _sources(), run=mock_run)
+    assert len(mock_calls) == 0
