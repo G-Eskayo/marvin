@@ -1,5 +1,7 @@
 # Changelog
 
+- New chat reuses an existing WezTerm window instead of opening a new one ([#1668](https://github.com/G-Eskayo/marvin/pull/1668))
+
 - Merge gate: a check with a result but a stale 'in progress' status holds the whole queue ([#1651](https://github.com/G-Eskayo/marvin/pull/1651))
 
 - Session start shows today's brief on whichever Mac Gil starts on ([#1648](https://github.com/G-Eskayo/marvin/pull/1648))
