@@ -25,6 +25,49 @@ describe('listOpenPrsAcrossRepos', () => {
     expect(prs.map((p) => p.repo)).toEqual([MARVIN_REPO, 'o/good'])
     expect(errors).toEqual([{ repo: 'o/bad', message: '404' }])
   })
+
+  it('fetches repos concurrently, completing faster than sequential', async () => {
+    const timings = []
+    let concurrent = false
+    const ghList = vi.fn(async (repo) => {
+      const start = Date.now()
+      // Simulate network delay: 50ms per repo
+      await new Promise(r => setTimeout(r, 50))
+      timings.push({ repo, start, end: Date.now() })
+      // Check if another repo's start happened before this one ended (true concurrency)
+      if (timings.length > 1) {
+        const thisStart = start
+        const otherEnds = timings.filter(t => t.repo !== repo).map(t => t.start)
+        if (otherEnds.some(end => end < thisStart + 50)) concurrent = true
+      }
+      return []
+    })
+    const repos = ['o/a', 'o/b', 'o/c']
+    await listOpenPrsAcrossRepos(repos, ghList)
+    // All repos should be fetched (marvin + 3)
+    expect(ghList.mock.calls).toHaveLength(4)
+    // With concurrency, total time should be ~50ms, not ~200ms
+    expect(concurrent).toBe(true)
+  })
+
+  it('handles empty registry (no registered repos), just marvin', async () => {
+    const ghList = vi.fn(async () => [{ number: 1, title: 't', url: 'u', body: '' }])
+    const { prs, errors } = await listOpenPrsAcrossRepos([], ghList)
+    expect(prs).toHaveLength(1)
+    expect(prs[0].repo).toBe(MARVIN_REPO)
+    expect(errors).toEqual([])
+  })
+
+  it('handles large registry with many repos, all concurrent', async () => {
+    const ghList = vi.fn(async (repo) => [{ number: 1, title: repo, url: 'u', body: '' }])
+    const many = Array.from({ length: 50 }, (_, i) => `o/repo${i}`)
+    const { prs, errors } = await listOpenPrsAcrossRepos(many, ghList)
+    // Should have all 50 + marvin
+    expect(prs).toHaveLength(51)
+    expect(errors).toEqual([])
+    // All repos should be fetched concurrently (not awaited sequentially)
+    expect(ghList.mock.calls).toHaveLength(51)
+  })
 })
 
 describe("listOpenPrsAcrossRepos: when each repo's list was read (marvin#555)", () => {

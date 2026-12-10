@@ -168,6 +168,8 @@
     "tab_inactive_fg": "#b6933f",
     "glass_focused": 0.6,
     "glass_unfocused": 0.3,
-    "blur": 24
+    "blur": 24,
+    "glass_fade_steps": 1,
+    "glass_fade_seconds": 0.18
   }
 }

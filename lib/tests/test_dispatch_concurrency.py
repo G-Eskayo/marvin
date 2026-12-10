@@ -249,6 +249,51 @@ def test_a_machine_nobody_listed_gets_one_slot():
     assert dc.effective_limit(ON, "node-3") == 1
 
 
+# --- machine_slots 0: paused machine ─ tests 1–6 ───────────────────────
+
+def test_validate_accepts_zero_for_machine_slots():
+    """machine_slots can be 0 to explicitly pause a machine."""
+    clean, problems = dc.validate({**ON, "machine_slots": {"mac-mini-1": 0}})
+    assert not problems
+    assert clean["machine_slots"]["mac-mini-1"] == 0
+
+
+def test_validate_rejects_negative_for_machine_slots():
+    clean, problems = dc.validate({**ON, "machine_slots": {"mac-mini-1": -1}})
+    assert "machine_slots.mac-mini-1" in problems[0]
+    assert clean["machine_slots"]["mac-mini-1"] == dc.DEFAULTS["machine_slots"]["mac-mini-1"]
+
+
+def test_effective_limit_returns_zero_for_explicitly_paused_machine_on():
+    """When parallel is on and a machine's slots are set to 0, effective_limit returns 0 (paused)."""
+    settings = {**ON, "machine_slots": {"mac-mini-1": 0, "macbook-pro-1": 1}}
+    assert dc.effective_limit(settings, "mac-mini-1") == 0
+    assert dc.effective_limit(settings, "macbook-pro-1") == 1
+
+
+def test_effective_limit_returns_zero_before_max_floor():
+    """Zero is returned as-is, not bumped to 1 by the max(1, ...) floor."""
+    settings = {**ON, "machine_slots": {"paused-node": 0}}
+    assert dc.effective_limit(settings, "paused-node") == 0
+
+
+def test_paused_machine_refuses_with_paused_reason():
+    """can_start_another refuses a paused machine with a specific 'paused' reason."""
+    settings = {**ON, "machine_slots": {"mac-mini-1": 0}}
+    ok, why = dc.can_start_another("mac-mini-1", settings, **ok_readers(slots_in_use=lambda m: 0))
+    assert not ok
+    assert why == "mac-mini-1 is paused (config/dispatch.json machine_slots)"
+
+
+def test_save_preserves_zero_in_machine_slots(tmp_path):
+    """Saving a config with machine_slots: {machine: 0} preserves the zero."""
+    p = tmp_path / "d.json"
+    dc.save({**ON, "machine_slots": {"mac-mini-1": 0, "macbook-pro-1": 2}}, p)
+    result = dc.load(p)
+    assert result["machine_slots"]["mac-mini-1"] == 0
+    assert result["machine_slots"]["macbook-pro-1"] == 2
+
+
 # --- guard rails ---
 
 def test_starts_when_a_slot_is_free_and_every_guard_passes():
