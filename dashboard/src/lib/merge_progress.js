@@ -15,6 +15,7 @@ export const MERGE_STAGES = [
   ['rebasing', 'Rebasing on main'],
   ['installing', 'Installing'],
   ['tests', 'Tests'],
+  ['stress', 'Stress-testing new tests'],
   ['merging', 'Merging on GitHub'],
   ['after', 'After-merge checks'],
   ['done', 'Done']

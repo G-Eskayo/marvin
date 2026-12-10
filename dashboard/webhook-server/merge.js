@@ -20,6 +20,7 @@ import { applyVersionBump } from './changelog.js'
 import { createCountParser, gateExtension, machineLoad } from './merge_progress.js'
 import { machineLabel } from '../src/lib/merge_progress.js'
 import { holdTestSlot, TEST_SLOT_SCRIPT } from './test_slot.js'
+import { changedTestFiles, stressChangedTests } from './stress_test.js'
 
 const execFileAsync = promisify(execFile)
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
@@ -563,7 +564,7 @@ export async function mergeInstead(exec, dir, headRef, base) {
   }
 }
 
-export async function rebaseAndRetest(headRef, exec = execFileAsync, repoPath = REPO_PATH, runTests = _defaultRunTests, base = 'main', resolveConflicts = null, sleep = null, progress = noProgress, freeBytes = freeDiskBytes, firstAid = null, rerun = null) {
+export async function rebaseAndRetest(headRef, exec = execFileAsync, repoPath = REPO_PATH, runTests = _defaultRunTests, base = 'main', resolveConflicts = null, sleep = null, progress = noProgress, freeBytes = freeDiskBytes, firstAid = null, rerun = null, stress = null, holdSlot = holdTestSlot) {
   await sweepBeforeNewClone(exec, repoPath)   // first, so the space it frees counts toward the disk check
   let free = await freeBytes(tmpdir()).catch(() => null) // unreadable: carry on, as before this check
   const gb = (n) => `${(n / 1024 ** 3).toFixed(1)} GB`
@@ -627,6 +628,39 @@ export async function rebaseAndRetest(headRef, exec = execFileAsync, repoPath = 
     }
     progress('tests', 'done')
 
+    // Stress test: for marvin PRs, run new tests under concurrent load to find races
+    let stressed = null
+    if (stress) {
+      let slot = null
+      try {
+        progress('stress', 'running', { detail: 'identifying new test files' })
+        const newTests = await stress.changedTestFiles(scratchDir, base, exec)
+        if (newTests.length) {
+          // Hold the test slot while stress testing to prevent machine-wide contention
+          progress('stress', 'running', { detail: `acquiring test slot for stress testing` })
+          slot = await holdSlot(['hold', '--merge', '--what', 'merge gate (stress)'])
+
+          progress('stress', 'running', { detail: `stress testing ${newTests.length} new test file(s) with ${stress.workers} concurrent workers` })
+          const result = await stress.stressChangedTests(scratchDir, newTests, exec)
+          if (!result.ok) {
+            if (slot?.release) await slot.release()
+            slot = null
+            return { ok: false, reason: result.reason, stressed: true, stressInfraError: result.infraError }
+          }
+          stressed = newTests
+          progress('stress', 'done', { detail: `${newTests.length} test file(s) passed under stress` })
+        } else {
+          progress('stress', 'done', { detail: 'no new test files to stress test' })
+        }
+      } catch (err) {
+        // Stress test infrastructure error (not a test failure): fail open
+        progress('stress', 'done', { detail: `stress test setup error: ${String(err?.message || err).slice(0, 100)}` })
+      } finally {
+        if (slot?.release) await slot.release()
+        slot = null
+      }
+    }
+
     // The retest above may have taken many minutes; a GitHub blip on the push must not discard it.
     // A merge keeps the branch's history, so a plain push: if the branch moved meanwhile, it is refused, not overwritten.
     const pushArgs = merged ? ['push', 'origin', `HEAD:${headRef}`] : ['push', '--force-with-lease', 'origin', `HEAD:${headRef}`]
@@ -634,7 +668,7 @@ export async function rebaseAndRetest(headRef, exec = execFileAsync, repoPath = 
       classify: (e) => classifyFailure({ stage: 'gate', error: e }),
       ...(sleep ? { sleep } : {})
     })
-    return { ok: true, ...(flaky ? { flaky } : {}), ...(merged ? { merged: true } : {}) }
+    return { ok: true, ...(flaky ? { flaky } : {}), ...(stressed ? { stressed } : {}), ...(merged ? { merged: true } : {}) }
   } finally {
     await dropGateClone(scratchDir, exec, repoPath)
   }
@@ -965,7 +999,7 @@ async function mergePrUnqueued(
   progress('fetching', 'done', { gated: !!gate })
   if (!gate) {
     const why = behind ? `${ctx ? ctx.base : 'main'} changed none of this PR's files` : `already up to date with ${ctx ? ctx.base : 'main'}`
-    for (const s of ['rebasing', 'installing', 'tests']) progress(s, 'skipped', { detail: `no retest needed: ${why}` })
+    for (const s of ['rebasing', 'installing', 'tests', 'stress']) progress(s, 'skipped', { detail: `no retest needed: ${why}` })
   }
   if (!gate && behind) {
     stage('gate', 'passed', `no retest needed: behind ${ctx ? ctx.base : 'main'}, but ${ctx ? ctx.base : 'main'} changed none of this PR's files, so it merges directly (main-health re-runs the suite after the merge)`)
@@ -991,10 +1025,11 @@ async function mergePrUnqueued(
     // with no per-command limit of their own and are killed through this signal when it finally runs out.
     const gateAbort = new AbortController()
     const run = gateExec(exec, gateAbort.signal)
+    const stressOpt = ctx ? null : { changedTestFiles, stressChangedTests, workers: 10, timeout: 300 }
     const result = await withGateTimeout(
       Promise.resolve(ctx
         ? rebaseAndRetestFn(headRefName, run, ctx.clone, ctx.runTests, ctx.base, ctx.resolveConflicts, sleep ?? null, progress, undefined, diskFirstAid)
-        : rebaseAndRetestFn(headRefName, run, REPO_PATH, marvinRunTests, 'main', generatedResolver(MARVIN_REPO, run), sleep ?? null, progress, undefined, diskFirstAid, rerunFailingTests)),
+        : rebaseAndRetestFn(headRefName, run, REPO_PATH, marvinRunTests, 'main', generatedResolver(MARVIN_REPO, run), sleep ?? null, progress, undefined, diskFirstAid, rerunFailingTests, stressOpt)),
       gateTimeoutMs,
       () => gateExtension({ baseMs: gateTimeoutMs, load: loadNow(), lastOutputAt, now: now() }),
       (reason) => progress('tests', 'running', { detail: reason, logDetail: true }),
@@ -1005,7 +1040,7 @@ async function mergePrUnqueued(
       // to decide how to fix its work, so it has to be parseable and to the point.
       let where = null
       try { where = loadNow()?.id ? machineLabel(loadNow().id) : null } catch { /* unknown machine: "This Mac" */ }
-      const summary = summarizeGateFailure(result.reason, { where })
+      const summary = summarizeGateFailure(result.reason, { where, stressed: result.stressed, stressInfraError: result.stressInfraError })
       if (summary.code === 'GATE_INFRA') {
         // The machine failed, not the PR: leave the ticket and PR alone so it can simply be approved again.
         const timedOut = /did not finish within \d+ min/.test(summary.comment)
@@ -1047,12 +1082,14 @@ async function mergePrUnqueued(
     if (Array.isArray(result.flaky) && result.flaky.length) {
       // Flaky, not the PR's fault: say which test, where the owner reads it, and keep it out of the breaker's log.
       const list = result.flaky.slice(0, FLAKY_RERUN_MAX).join(', ')
-      stage('gate', 'passed', `rebased and retested; flaky test(s) failed once, then passed on one rerun: ${list}`)
+      const stressDetail = result.stressed ? `; stress tested ${Array.isArray(result.stressed) ? `${result.stressed.length} new test file(s)` : 'new tests'}` : ''
+      stage('gate', 'passed', `rebased and retested; flaky test(s) failed once, then passed on one rerun: ${list}${stressDetail}`)
       recordFlaky({ tests: result.flaky, prUrl, project: repo })
       const note = `**Merge gate: flaky test**\n\nThis PR passed the gate, but ${result.flaky.length === 1 ? 'this test' : 'these tests'} failed once and passed when run again. The PR doesn't change ${result.flaky.length === 1 ? 'it' : 'them'}, so it was not sent back:\n\n${result.flaky.map((t) => `- \`${t}\``).join('\n')}\n\nA test that fails at random can send a good PR back; it needs fixing on its own.`
       await exec('gh', ['pr', 'comment', prUrl, '--body', note]).catch(() => {})   // a refused comment never blocks the merge
     } else {
-      stage('gate', 'passed', 'rebased and retested clean')
+      const stressDetail = result.stressed ? `; stress tested ${Array.isArray(result.stressed) ? `${result.stressed.length} new test file(s)` : 'new tests'}` : ''
+      stage('gate', 'passed', `rebased and retested clean${stressDetail}`)
     }
     await postGateStatus(prUrl, exec, gateCheckNames(ctx ? ctx.clone : REPO_PATH))   // marvin#1099: the gate is the check
   }

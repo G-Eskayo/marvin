@@ -9,8 +9,8 @@ const fold = (events, p = emptyProgress()) => events.reduce(applyMergeEvent, p)
 const states = (p) => Object.fromEntries(MERGE_STAGES.map(([k]) => [k, p.stages[k]?.state || 'waiting']))
 
 describe('applyMergeEvent', () => {
-  it('the stages are the ticket\'s eight, in order', () => {
-    expect(MERGE_STAGES.map(([, label]) => label)).toEqual(['Queued', 'Fetching PR', 'Rebasing on main', 'Installing', 'Tests', 'Merging on GitHub', 'After-merge checks', 'Done'])
+  it('the stages are the ticket\'s nine, in order', () => {
+    expect(MERGE_STAGES.map(([, label]) => label)).toEqual(['Queued', 'Fetching PR', 'Rebasing on main', 'Installing', 'Tests', 'Stress-testing new tests', 'Merging on GitHub', 'After-merge checks', 'Done'])
   })
 
   it('in-order events: each stage running then done, the earlier ones closed', () => {
@@ -40,8 +40,8 @@ describe('applyMergeEvent', () => {
   })
 
   it('skipped stages (no retest needed) read as skipped, not done', () => {
-    const p = fold([ev(1, 'fetching', 'running'), ev(2, 'rebasing', 'skipped', { detail: 'main changed none of its files' }), ev(3, 'installing', 'skipped'), ev(4, 'tests', 'skipped'), ev(5, 'merging', 'running')])
-    expect(states(p)).toMatchObject({ fetching: 'done', rebasing: 'skipped', installing: 'skipped', tests: 'skipped', merging: 'running' })
+    const p = fold([ev(1, 'fetching', 'running'), ev(2, 'rebasing', 'skipped', { detail: 'main changed none of its files' }), ev(3, 'installing', 'skipped'), ev(4, 'tests', 'skipped'), ev(5, 'stress', 'skipped'), ev(6, 'merging', 'running')])
+    expect(states(p)).toMatchObject({ fetching: 'done', rebasing: 'skipped', installing: 'skipped', tests: 'skipped', stress: 'skipped', merging: 'running' })
     expect(p.stages.rebasing.detail).toBe('main changed none of its files')
   })
 
@@ -87,11 +87,11 @@ describe('mergeRuns: the rows #557\'s CheckProgress draws', () => {
   it('one row per stage, with waiting/running/done/failed/skipped words and the check icons', () => {
     const p = fold([ev(1, 'queued', 'running'), ev(2, 'fetching', 'running'), ev(3, 'rebasing', 'skipped'), ev(5, 'tests', 'running', { count: { done: 120, total: 183, unit: 'files' }, detail: 'Dashboard' })])
     const runs = mergeRuns(p)
-    expect(runs.map((r) => r.name)).toEqual(['Queued', 'Fetching PR', 'Rebasing on main', 'Installing', 'Tests · Dashboard 120/183', 'Merging on GitHub', 'After-merge checks', 'Done'])
-    expect(runs.map((r) => r.label)).toEqual(['done', 'done', 'skipped', 'skipped', 'running', 'waiting', 'waiting', 'waiting'])
-    expect(runs.map((r) => r.status)).toEqual(['passed', 'passed', 'skipped', 'skipped', 'running', 'queued', 'queued', 'queued'])
+    expect(runs.map((r) => r.name)).toEqual(['Queued', 'Fetching PR', 'Rebasing on main', 'Installing', 'Tests · Dashboard 120/183', 'Stress-testing new tests', 'Merging on GitHub', 'After-merge checks', 'Done'])
+    expect(runs.map((r) => r.label)).toEqual(['done', 'done', 'skipped', 'skipped', 'running', 'waiting', 'waiting', 'waiting', 'waiting'])
+    expect(runs.map((r) => r.status)).toEqual(['passed', 'passed', 'skipped', 'skipped', 'running', 'queued', 'queued', 'queued', 'queued'])
     expect(runs[4]).toMatchObject({ done: false, waiting: false, startedAt: T0 + 5000 })
-    expect(runs[5]).toMatchObject({ done: false, waiting: true })
+    expect(runs[6]).toMatchObject({ done: false, waiting: true })
     expect(runs[0]).toMatchObject({ done: true, startedAt: T0 + 1000, completedAt: T0 + 2000 })
   })
 

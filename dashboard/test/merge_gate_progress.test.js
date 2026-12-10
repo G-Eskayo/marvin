@@ -63,10 +63,10 @@ describe('the gate reports each stage in order', () => {
     expect(stagesOf(events)).toEqual(['fetching:running', 'fetching:done', 'rebasing:running', 'rebasing:done', 'installing:running', 'installing:done', 'tests:running', 'tests:done', 'merging:running', 'merging:done', 'after:running', 'after:done'])
   })
 
-  it('no retest needed: rebasing, installing and tests are skipped with the reason', async () => {
+  it('no retest needed: rebasing, installing, tests and stress are skipped with the reason', async () => {
     const { events, progress } = collect()
     await mergePr(PR, gh(), noop, noop, gate(false), vi.fn(), vi.fn(), vi.fn(), { progress })
-    expect(stagesOf(events)).toEqual(['fetching:running', 'fetching:done', 'rebasing:skipped', 'installing:skipped', 'tests:skipped', 'merging:running', 'merging:done', 'after:running', 'after:done'])
+    expect(stagesOf(events)).toEqual(['fetching:running', 'fetching:done', 'rebasing:skipped', 'installing:skipped', 'tests:skipped', 'stress:skipped', 'merging:running', 'merging:done', 'after:running', 'after:done'])
     expect(events.find(([s]) => s === 'tests')[2]).toMatch(/no retest needed: main changed none of this PR's files/)
   })
 

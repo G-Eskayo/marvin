@@ -145,15 +145,12 @@ export function infraCause(reason, { where } = {}) {
   return { cause: oneLine(rule.cause(w)), next: rule.next }
 }
 
-export function summarizeGateFailure(reason, { where } = {}) {
+// Extract failing test names from gate output (used by both normal failures and stress-test reruns).
+export function failingTestNames(reason) {
   const text = String(reason ?? '')
-  const isRebase = /^rebase onto main failed/i.test(text)
-  const code = isRebase ? 'REBASE_CONFLICT' : GATE_INFRA.test(text) ? 'GATE_INFRA' : 'GATE_TESTS_FAILED'
-  const infra = code === 'GATE_INFRA' ? infraCause(text, { where }) : null
-  const body = text.replace(/^[^\n]*:\s*\n+/, '') // drop the "…failed:" header line
-  const lines = body.split('\n')
-
+  const lines = text.split('\n')
   const failingTests = []
+
   for (const line of lines) {
     const xc = line.match(XCTEST_FAILED)
     if (xc) {
@@ -168,16 +165,31 @@ export function summarizeGateFailure(reason, { where } = {}) {
       }
     }
   }
-  const unique = [...new Set(failingTests)].slice(0, 15)
+  return [...new Set(failingTests)].slice(0, 15)
+}
+
+export function summarizeGateFailure(reason, { where, stressed = false, stressInfraError = false } = {}) {
+  const text = String(reason ?? '')
+  const isRebase = /^rebase onto main failed/i.test(text)
+  // If stress test failed with an infra error, classify it as GATE_INFRA (machine's fault, not PR's)
+  const code = isRebase ? 'REBASE_CONFLICT' : (stressInfraError || GATE_INFRA.test(text)) ? 'GATE_INFRA' : stressed ? 'GATE_FLAKY_PR_TEST' : 'GATE_TESTS_FAILED'
+  const infra = code === 'GATE_INFRA' ? infraCause(text, { where }) : null
+  const body = text.replace(/^[^\n]*:\s*\n+/, '') // drop the "…failed:" header line
+  const lines = body.split('\n')
+
+  const failingTests = failingTestNames(reason)
   const tail = lines.slice(-25).join('\n')
 
-  const header = `**Merge gate: ${code}** (${isRebase ? 'rebasing onto main' : 'after rebasing onto main'})`
+  const header = stressed ? `**Merge gate: stress-testing found new tests that fail under load** (${isRebase ? 'rebasing onto main' : 'after rebasing onto main'})` : `**Merge gate: ${code}** (${isRebase ? 'rebasing onto main' : 'after rebasing onto main'})`
   const parts = [header]
-  if (unique.length) {
-    parts.push(`Failing tests (${unique.length}):\n${unique.map((t) => `- ${t}`).join('\n')}`)
+  if (failingTests.length) {
+    parts.push(`Failing tests (${failingTests.length}):\n${failingTests.map((t) => `- ${t}`).join('\n')}`)
+  }
+  if (stressed && !stressInfraError) {
+    parts.push(`> Tests failed under concurrent load (stress = new tests added in this PR)`)
   }
   parts.push(`Last output:\n\`\`\`\n${tail}\n\`\`\``)
-  return { code, failingTests: unique, comment: parts.join('\n\n'), cause: infra?.cause ?? null, next: infra?.next ?? null }
+  return { code, failingTests, comment: parts.join('\n\n'), cause: infra?.cause ?? null, next: infra?.next ?? null }
 }
 
 // A refusal the gate decides itself (not a gh/git error to be pattern-matched): same shape as a

@@ -22,10 +22,10 @@ const midTests = fold([
 ])
 
 describe('MergeProgress', () => {
-  it('collapsed: the bar, "N of 8 done", the running stage with its live count and time, the estimate and machine', () => {
+  it('collapsed: the bar, "N of 9 done", the running stage with its live count and time, the estimate and machine', () => {
     const h = renderToStaticMarkup(<MergeProgress progress={midTests} now={T0 + 116_000} />)
     expect(h).toContain('data-check-progress') // #557's component, not a copy
-    expect(text(h)).toContain('4 of 8 done') // queued, fetching, rebasing, installing
+    expect(text(h)).toContain('4 of 9 done') // queued, fetching, rebasing, installing
     expect(text(h)).toContain('Still running: Tests · Dashboard 120/183 · 1:12 ') // stages not reached are not "running"
     expect(text(h)).not.toContain('Merging on GitHub')
     expect(text(h)).toContain('Usually about 3 min · on Mac mini')
@@ -35,7 +35,7 @@ describe('MergeProgress', () => {
   it('expanded: one row per stage with waiting / running / done words and each stage\'s time', () => {
     const h = renderToStaticMarkup(<MergeProgress progress={midTests} now={T0 + 116_000} defaultOpen />)
     const rows = h.match(/data-check-row="[^"]*"/g)
-    expect(rows).toHaveLength(8)
+    expect(rows).toHaveLength(9)
     expect(text(h)).toMatch(/✓ Queued done 0:02/)
     expect(text(h)).toMatch(/✓ Installing done 0:30/)
     expect(text(h)).toMatch(/◌ Tests · Dashboard 120\/183 running 1:12/)
@@ -57,11 +57,11 @@ describe('MergeProgress', () => {
   })
 
   it('done: green and full', () => {
-    const done = fold([ev(1, 'queued', 'running', 0), ev(2, 'fetching', 'running', 1), ev(3, 'rebasing', 'skipped', 2), ev(4, 'installing', 'skipped', 2), ev(5, 'tests', 'skipped', 2), ev(6, 'merging', 'running', 2), ev(7, 'after', 'running', 9), ev(8, 'done', 'done', 10)])
+    const done = fold([ev(1, 'queued', 'running', 0), ev(2, 'fetching', 'running', 1), ev(3, 'rebasing', 'skipped', 2), ev(4, 'installing', 'skipped', 2), ev(5, 'tests', 'skipped', 2), ev(6, 'stress', 'skipped', 2), ev(7, 'merging', 'running', 2), ev(8, 'after', 'running', 9), ev(9, 'done', 'done', 10)])
     const h = renderToStaticMarkup(<MergeProgress progress={done} now={T0 + 11_000} />)
     expect(h).toContain('bg-emerald-400')
     expect(h).toMatch(/style="width:100%"/)
-    expect(text(h)).toContain('8 of 8 done')
+    expect(text(h)).toContain('9 of 9 done')
   })
 
   it('a machine name from outside is text, never markup', () => {
