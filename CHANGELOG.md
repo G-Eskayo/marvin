@@ -1,5 +1,7 @@
 # Changelog
 
+- Measure: open PRs that conflict with main, counted daily ([#1695](https://github.com/G-Eskayo/marvin/pull/1695))
+
 - Footprint: a ticket's expected files, a PR's actual files, and one overlap check ([#1696](https://github.com/G-Eskayo/marvin/pull/1696))
 
 - Tests overwrite the real session-start report (~/.agents/var/session-start-report.md) on every suite run ([#1693](https://github.com/G-Eskayo/marvin/pull/1693))
