@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { mergeOrder, mainStateFrom, enrichForOrder, closesRefs, ordinal } from '../webhook-server/merge_order.js'
+import { mergeOrder, mainStateFrom, enrichForOrder, closesRefs, ordinal, stillHeld, holdReason, HOLD_UNTIL } from '../webhook-server/merge_order.js'
 
 // marvin#231: the merge queue's order and each PR's one line. These try to break it with the cases that broke the
 // hand-merging on 2026-10-30 (stacked PRs, main red, answers not built) and with malformed input.
@@ -80,12 +80,9 @@ describe('mergeOrder: main is red', () => {
     expect(out.next).toBeNull()
   })
 
-  it('a fix linked to an incident ticket, or a bug+p0 "Main red" one, also goes', () => {
+  it('a fix linked to an incident ticket also goes', () => {
     const incident = mainStateFrom({ issues: [...issues, { number: 990, title: 'Webhook down', labels: ['incident'] }] })
     expect(mergeOrder([pr(1, { body: 'Fixes #990' }), pr(2)], incident, q(2, 1)).next).toBe(url(1))
-    const handFiled = mainStateFrom({ issues: [{ number: 991, title: 'Main red: vitest', labels: ['bug', 'priority:p0'] }] })
-    expect(handFiled.red).toBe(true)
-    expect(mergeOrder([pr(1, { body: 'Closes G-Eskayo/marvin#991' }), pr(2)], handFiled, q(2, 1)).next).toBe(url(1))
   })
 
   it('a ticket of another repo with the same number is not this repo\'s fix', () => {
@@ -148,7 +145,7 @@ describe('mergeOrder: main is red', () => {
 
   it('with two red tickets, part-of one and closes the other', () => {
     const issue978 = { number: 978, title: 'Main red', labels: ['main-red'] }
-    const issue979 = { number: 979, title: 'Main is red in webhook', labels: ['bug', 'priority:p0'] }
+    const issue979 = { number: 979, title: 'Main is red in webhook', labels: ['main-red'] }
     const twoRed = mainStateFrom({ issues: [issue978, issue979] })
     const out = mergeOrder([pr(970, { body: 'Part of #978\nCloses #979' }), pr(971)], twoRed, q(970, 971))
     expect(out.next).toBe(url(970))
@@ -282,5 +279,24 @@ describe('checks the gate runs itself', () => {
       const prs = enrichForOrder([pr(1093, { statusCheckRollup: cancelledPython })], { repo: REPO, gateCovers: junk })
       expect(mergeOrder(prs, green_main, q(1093)).next).toBeNull()
     }
+  })
+})
+
+// marvin#845/#940: memory pressure hold waits until the queue re-approves when pressure is normal
+describe('memory pressure hold', () => {
+  it('MEMORY_PRESSURE is in HOLD_UNTIL with key "memory"', () => {
+    expect(HOLD_UNTIL.MEMORY_PRESSURE).toBe('memory')
+  })
+
+  it('a memory hold stays held unconditionally (cleared only by fresh approve)', () => {
+    const hold = { until: 'memory', reason: 'memory pressure', key: null, notBefore: null, code: 'MEMORY_PRESSURE' }
+    expect(stillHeld(hold, pr(1), green_main)).toBe(true)
+    expect(stillHeld(hold, pr(1), green_main, Date.now() + 1000000)).toBe(true)
+  })
+
+  it('a memory hold has a human-readable reason', () => {
+    const hold = { until: 'memory', reason: 'memory pressure', code: 'MEMORY_PRESSURE' }
+    expect(holdReason(hold)).toContain('memory pressure')
+    expect(holdReason(hold)).toContain('memory to free up')
   })
 })

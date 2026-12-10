@@ -177,3 +177,18 @@ export function newSinceLastLooked(items, lastLooked) {
   const newer = items.filter((i) => i.since != null && i.since > lastLooked)
   return newer.sort((a, b) => (b.since ?? 0) - (a.since ?? 0))
 }
+
+// One visit's view of lastLooked (#1202): `seen` is the previous visit's time, read once when the view mounts;
+// markLooked(now) records this visit for the next one without changing `seen` (review finding, PR #1593).
+export function lastLookedSession(storage) {
+  const seen = readLastLooked(storage)
+  let marked = false
+  return {
+    seen,
+    markLooked(now = Date.now()) {
+      if (marked) return
+      marked = true
+      writeLastLooked(storage, now)
+    }
+  }
+}
