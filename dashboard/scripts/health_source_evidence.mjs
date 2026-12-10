@@ -76,6 +76,13 @@ try {
   for (let i = 0; i < 120 && !b; i++) { try { b = await chromium.connectOverCDP(`http://127.0.0.1:${port}`) } catch { await sleep(250) } }
   let page
   for (let i = 0; i < 40 && !page; i++) { page = b.contexts()[0]?.pages().find((p) => p.url() && !p.url().startsWith('devtools')); if (!page) await sleep(250) }
+  // Any key skips the boot sequence (BootSequence.jsx), once it is playing: keep pressing until it has gone. Without
+  // this every shot was the boot screen, not the Health tab.
+  await page.locator('main').waitFor({ timeout: 30000 })
+  for (let i = 0; i < 80; i++) {
+    if (!(await page.locator('.boot-root').count())) { if (i > 4) break } else await page.keyboard.press('Escape')
+    await sleep(300)
+  }
 
   for (const state of states) {
     if (state.health) {
@@ -87,10 +94,15 @@ try {
     for (const [w, name] of [[900, '900px'], [1440, '1440px']]) {
       await page.setViewportSize({ width: w, height: 800 })
       await sleep(600)
-      await page.evaluate(() => {
-        const btn = [...document.querySelectorAll('button')].find((e) => e.textContent.trim() === 'Health')
-        if (btn) btn.click()
-      })
+      // Leave the tab and come back: Health reads health-status.json when it mounts, so staying on it would show the
+      // first state in every shot.
+      for (const tab of ['Metrics', 'Health']) {
+        await page.evaluate((t) => {
+          const btn = [...document.querySelectorAll('nav button')].find((e) => e.textContent.trim().startsWith(t))
+          if (btn) btn.click()
+        }, tab)
+        await sleep(500)
+      }
       await sleep(1000)
       await page.screenshot({ path: `${OUT}/1260-health-${state.name}-${name}.png` })
       console.log('shot', `1260-health-${state.name}-${name}`)
