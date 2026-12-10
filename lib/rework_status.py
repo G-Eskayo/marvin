@@ -20,8 +20,39 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import gh_env  # noqa: E402  (mark_background under __main__, marvin#1463)
 import ticket_policy  # noqa: E402
 
+# Hold lookups cost two paginated gh calls per ticket. rework_status runs as a CLI, so the in-memory dict alone never
+# hit across runs (#1627 review): found results are also kept in a per-machine file, keyed by the ticket and the hold
+# labels it carries now, so a re-hold or label change refetches. Failed lookups stay in memory only, so the next run
+# retries them. The memory layer still saves repeat lookups within one process.
 _HOLD_INFO_CACHE: dict[tuple[str, int], tuple[dict | None, float]] = {}  # (result, timestamp)
-_HOLD_INFO_CACHE_TTL_SEC = 300  # 5-minute TTL for hold info cache
+_HOLD_INFO_CACHE_TTL_SEC = 300  # memory layer
+_HOLD_INFO_FILE_TTL_SEC = 3600  # file layer: a hold's label, date and actor don't change while its labels don't
+_HOLD_INFO_CACHE_PATH = Path(__file__).resolve().parent.parent / "var" / "rework-hold-info.json"  # gitignored, per machine
+
+
+def _hold_file_key(repo: str, number: int, labels) -> str:
+    return f"{repo}#{number}|{','.join(sorted(labels or ()))}"
+
+
+def _hold_file_read() -> dict:
+    try:
+        data = json.loads(_HOLD_INFO_CACHE_PATH.read_text())
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _hold_file_write(key: str, result: dict, now: float) -> None:
+    data = {k: v for k, v in _hold_file_read().items()
+            if isinstance(v, dict) and now - v.get("at", 0) < _HOLD_INFO_FILE_TTL_SEC}   # drop expired entries
+    data[key] = {"at": now, "result": result}
+    try:
+        _HOLD_INFO_CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
+        tmp = _HOLD_INFO_CACHE_PATH.with_suffix(".tmp")
+        tmp.write_text(json.dumps(data))
+        tmp.replace(_HOLD_INFO_CACHE_PATH)
+    except OSError:
+        pass  # a cache that can't be written only costs the next run a lookup
 
 
 def ordinal(n: int) -> str:
@@ -40,8 +71,10 @@ def _minutes(since: datetime | None, now: datetime) -> str:
     return f"{m} min" if m < 120 else f"{m // 60} h"
 
 
-def _hold_info(repo: str, number: int, gh=None) -> dict | None:
-    """Fetch hold label episode and nearest comment for a held ticket. Returns {label, date, actor, comment} or None."""
+def _hold_info(repo: str, number: int, gh=None, labels=None) -> dict | None:
+    """Fetch hold label episode and nearest comment for a held ticket. Returns {label, date, actor, comment} or None.
+
+    labels: the ticket's current hold labels, part of the file-cache key (see _HOLD_INFO_CACHE_PATH)."""
     cache_key = (repo, number)
     now = time.time()
     if cache_key in _HOLD_INFO_CACHE:
@@ -49,6 +82,11 @@ def _hold_info(repo: str, number: int, gh=None) -> dict | None:
         if now - timestamp < _HOLD_INFO_CACHE_TTL_SEC:
             return cached_result
         del _HOLD_INFO_CACHE[cache_key]
+    file_key = _hold_file_key(repo, number, labels)
+    entry = _hold_file_read().get(file_key)
+    if isinstance(entry, dict) and isinstance(entry.get("result"), dict) and now - entry.get("at", 0) < _HOLD_INFO_FILE_TTL_SEC:
+        _HOLD_INFO_CACHE[cache_key] = (entry["result"], now)
+        return entry["result"]
 
     try:
         import ticket_agents
@@ -98,6 +136,7 @@ def _hold_info(repo: str, number: int, gh=None) -> dict | None:
                             break
         result = {"label": label, "date": date, "actor": actor, "comment": nearest_comment}
         _HOLD_INFO_CACHE[cache_key] = (result, now)
+        _hold_file_write(file_key, result, now)
         return result
     except Exception:
         _HOLD_INFO_CACHE[cache_key] = (None, now)
@@ -219,8 +258,8 @@ def collect(repos: list[str] | None = None) -> dict:
                 queue=queue, key=f"{r}#{n}", attempts=tp._attempts(r, n), max_attempts=tp.MAX_REENGAGE_ATTEMPTS,
                 claim_started=started, paused=tripped.get(r), blockers=ticket_policy.open_blockers(t, open_numbers),
                 running=running, project=r.split("/")[-1], now=now)
-            if ticket_policy.is_held(_names(t)):
-                ctx["hold_info"] = _hold_info(r, n)
+            if ticket_policy.is_held(_names(t)):   # only sent-back held tickets reach here: the loop is on needs-reengagement
+                ctx["hold_info"] = _hold_info(r, n, labels=_names(t) & set(ticket_policy.HOLD_LABELS))
             out[f"{r}#{n}"] = status_for(t, ctx)
     return out
 

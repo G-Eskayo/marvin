@@ -1,3 +1,4 @@
+import json
 """rework_status: where a sent-back ticket stands, so a card never just says 'a new version is coming'."""
 import sys
 from datetime import datetime, timezone, timedelta
@@ -277,6 +278,7 @@ def test_hold_info_cache_expires_after_ttl(monkeypatch):
     cached_result, old_timestamp = rs_module._HOLD_INFO_CACHE[cache_key]
     new_timestamp = old_timestamp - rs_module._HOLD_INFO_CACHE_TTL_SEC - 1
     rs_module._HOLD_INFO_CACHE[cache_key] = (cached_result, new_timestamp)
+    rs_module._HOLD_INFO_CACHE_PATH.unlink()   # and the persisted copy has gone too (expired or another machine)
 
     # Second call after TTL expiration should make a new API call
     result2 = rs_module._hold_info("G-Eskayo/marvin", 789, gh=mock_gh)
@@ -286,3 +288,67 @@ def test_hold_info_cache_expires_after_ttl(monkeypatch):
     assert result2 is not None
     # Should have made an additional API call
     assert calls_after_second > calls_after_first
+
+
+
+# ---- #1627 review: the cache must survive between CLI runs, and only sent-back held tickets are looked up ----
+
+_HELD_EVENTS = '[{"event":"labeled","label":{"name":"held"},"created_at":"2026-10-05T12:00:00Z","actor":{"login":"user"}}]'
+
+
+def _counting_gh(calls, stdout=_HELD_EVENTS, rc=0):
+    def gh(*args, **kwargs):
+        calls.append(args)
+        return type("P", (), {"returncode": rc, "stdout": stdout})()
+    return gh
+
+
+def test_hold_info_is_reused_by_the_next_process(monkeypatch):
+    """rework_status runs as a CLI, so an in-memory cache never hit. A second run (fresh memory) reads the file."""
+    import rework_status as rs_module
+    calls = []
+    first = rs_module._hold_info("G-Eskayo/marvin", 901, gh=_counting_gh(calls), labels={"held"})
+    rs_module._HOLD_INFO_CACHE.clear()                       # a new process
+    second = rs_module._hold_info("G-Eskayo/marvin", 901, gh=_counting_gh(calls), labels={"held"})
+    assert first == second and first["label"] == "held"
+    assert len(calls) == 2                                   # events + comments, once
+
+
+def test_a_hold_label_change_refetches(monkeypatch):
+    import rework_status as rs_module
+    calls = []
+    rs_module._hold_info("G-Eskayo/marvin", 902, gh=_counting_gh(calls), labels={"held"})
+    rs_module._HOLD_INFO_CACHE.clear()
+    rs_module._hold_info("G-Eskayo/marvin", 902, gh=_counting_gh(calls), labels={"pinned"})
+    assert len(calls) == 4
+
+
+def test_a_failed_lookup_is_retried_on_the_next_run_not_cached_for_long(monkeypatch):
+    import rework_status as rs_module
+    calls = []
+    assert rs_module._hold_info("G-Eskayo/marvin", 903, gh=_counting_gh(calls, stdout="", rc=1), labels={"held"}) is None
+    rs_module._HOLD_INFO_CACHE.clear()
+    rs_module._hold_info("G-Eskayo/marvin", 903, gh=_counting_gh(calls), labels={"held"})
+    assert len(calls) == 3
+
+
+def test_a_corrupt_cache_file_is_ignored(monkeypatch):
+    import rework_status as rs_module
+    rs_module._HOLD_INFO_CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
+    rs_module._HOLD_INFO_CACHE_PATH.write_text("{not json")
+    calls = []
+    assert rs_module._hold_info("G-Eskayo/marvin", 904, gh=_counting_gh(calls), labels={"held"})["label"] == "held"
+
+
+def test_collect_looks_up_holds_only_for_sent_back_tickets(monkeypatch):
+    """#1627 review asked that held tickets without needs-reengagement cost no gh calls."""
+    import gh_etag_cache, rework_status as rs, ticket_pipeline as tp
+    looked = []
+    monkeypatch.setattr(rs, "_hold_info", lambda r, n, gh=None, labels=None: looked.append((n, sorted(labels))) or None)
+    mk = lambda n, *names: {"number": n, "title": "t", "body": "", "createdAt": "2026-10-01T00:00:00Z",
+                            "labels": [{"name": x} for x in names]}
+    issues = [mk(1, "held"), mk(2, "held", "needs-reengagement"), mk(3, "needs-reengagement")]
+    monkeypatch.setattr(gh_etag_cache, "cached_issue_list", lambda repo, *, state, limit: issues)
+    monkeypatch.setattr(tp, "_attempts", lambda repo, n: 0)
+    rs.collect(repos=["G-Eskayo/marvin"])
+    assert looked == [(2, ["held"])]

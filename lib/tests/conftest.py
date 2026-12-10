@@ -171,6 +171,13 @@ def _isolate_job_events(tmp_path_factory, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _isolate_hold_info_cache(tmp_path_factory, monkeypatch):
+    # rework_status persists hold lookups between runs; tests must never write the real var/ cache.
+    import rework_status
+    monkeypatch.setattr(rework_status, "_HOLD_INFO_CACHE_PATH", tmp_path_factory.mktemp("holdinfo") / "hold-info.json")
+
+
+@pytest.fixture(autouse=True)
 def _isolate_launch_log(tmp_path_factory, monkeypatch):
     # Every launched run is recorded for Metrics and Health; tests must never write the real launch log.
     import marvin_launcher
