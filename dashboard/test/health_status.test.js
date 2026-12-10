@@ -67,7 +67,7 @@ describe('readHealthStatus', () => {
     const dir = makeTempDir()
     const statusPath = path.join(dir, 'health-status.json')
     const healthData = {
-      host: 'mac-mini-1',
+      host: 'old-name-before-the-rename',       // only the hardware UUID can match the registry entry
       hardware_uuid: 'U-MINI',
       generated_at: new Date(NOW - 2 * 60 * 1000).toISOString(),
       tolerance_s: 1200,

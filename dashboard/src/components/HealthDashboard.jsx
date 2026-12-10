@@ -9,15 +9,7 @@ import ProjectReadinessPanel from './ProjectReadinessPanel.jsx'
 import SafetyReviews from './SafetyReviews.jsx'
 import { healthFocus } from '../lib/boot_view.js'
 import { verdictAge, sourceLineCopy, staleBannerCopy, noDataLineCopy } from '../lib/vitals_verdict.js'
-
-// How long a check is trusted at full color before it starts visually
-// greying out (ADR 0033's Staleness gradient term). All v1 checks run in
-// one sweep every 15 minutes (see com.marvin.health-check), so one shared
-// tolerance is honest about what this build actually does -- true
-// per-check tolerance (a daily check staying "fresh" far longer than a
-// storm-detection check) is a real extension for whenever checks start
-// running on genuinely different schedules, not simulated here.
-const STALE_AFTER_MS = 30 * 60 * 1000
+import { STALE_AFTER_MS, stalenessOpacity } from '../lib/staleness.js'
 
 const SEVERITY_COLOR = {
   red: { bg: 'bg-red-950', border: 'border-red-900', dot: 'bg-red-500', text: 'text-red-300' },
@@ -40,16 +32,6 @@ export function MoonIcon({ className = '' }) {
       <path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z" />
     </svg>
   )
-}
-
-function stalenessOpacity(checkedAt) {
-  if (!checkedAt) return 0.35 // never checked at all -- near-fully grey
-  const ageMs = Date.now() - new Date(checkedAt).getTime()
-  if (ageMs <= STALE_AFTER_MS) return 1
-  // Linear fade from full color at STALE_AFTER_MS to mostly-grey by 4x that.
-  const fadeRange = STALE_AFTER_MS * 3
-  const fraction = Math.min(1, (ageMs - STALE_AFTER_MS) / fadeRange)
-  return 1 - fraction * 0.65
 }
 
 function CheckCard({ check, onClick }) {
@@ -133,10 +115,11 @@ export function OverallBadge({ overall, generatedAt, refreshing, onRefresh, copy
   const noData = noDataLineCopy(copy)
   const sourceLine = sourceLineCopy(copy)
 
+  // Severity first (#1605 review): a real red/yellow verdict is never hidden behind "no data" because its copy lacks an age
   let badgeText = 'All checks healthy'
-  if (overall === 'grey' || noData) badgeText = 'No health data yet'
-  else if (overall === 'red') badgeText = 'Something is broken'
+  if (overall === 'red') badgeText = 'Something is broken'
   else if (overall === 'yellow') badgeText = 'Degraded'
+  else if (overall === 'grey' || noData) badgeText = 'No health data yet'
 
   return (
     <div className="mb-4 flex flex-col gap-2">
