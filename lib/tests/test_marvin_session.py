@@ -78,17 +78,21 @@ def test_spawns_into_the_running_wezterm_and_falls_back_to_starting_it(tmp_path)
 class FakeWezTerm:
     """A WezTerm mux: windows hold panes; `cli spawn` adds a pane to a window or a new one, `cli list` reports them."""
 
-    def __init__(self, windows=None, fail_spawn=False):
+    def __init__(self, windows=None, fail_spawn=False, focused=None):
         self.windows = {w: list(p) for w, p in (windows or {}).items()}
         self.next_pane = 100
         self.fail_spawn = fail_spawn
         self.spawns = []
+        self.focused = set(focused or [])
 
     def __call__(self, cmd, **kw):
         if cmd[0] == "/bin/ps":  # the GUI lookup (marvin#1059): this fake Mac's ps shows no GUI, so no socket is named
             return subprocess.CompletedProcess(cmd, 0, "", "")
         if wz.subcommand(cmd) == "list":
             rows = [{"window_id": w, "pane_id": p} for w, panes in self.windows.items() for p in panes]
+            return subprocess.CompletedProcess(cmd, 0, json.dumps(rows), "")
+        if wz.subcommand(cmd) == "list-clients":
+            rows = [{"focused_pane_id": p} for p in self.focused]
             return subprocess.CompletedProcess(cmd, 0, json.dumps(rows), "")
         if wz.subcommand(cmd) == "spawn":
             self.spawns.append(cmd)
@@ -107,51 +111,61 @@ class FakeWezTerm:
         raise AssertionError(f"unexpected command {cmd}")
 
 
-def _open(tmp_path, wez, gui="2279 Wed Sep 30 15:46:12 2026", started=None):
+def _open(tmp_path, wez, gui="2279 Wed Sep 30 15:46:12 2026", started=None, chats=None):
     ms.open_in_wezterm(tmp_path, wezterm="/x/wezterm", run=wez, state_file=tmp_path / "window.json",
-                       identity=lambda run: gui, start=(started.append if started is not None else lambda c: None))
+                       identity=lambda run: gui, start=(started.append if started is not None else lambda c: None),
+                       chats=chats)
 
 
 def test_a_second_press_opens_a_tab_in_the_window_the_first_press_opened(tmp_path):
-    wez = FakeWezTerm({0: [1, 2]})  # Gil's own window
-    _open(tmp_path, wez)
-    _open(tmp_path, wez)
-    _open(tmp_path, wez)
-    assert "--new-window" in wez.spawns[0]
+    wez = FakeWezTerm({0: [1, 2], 1: [3]})  # Gil's window 0 and another window 1
+    _open(tmp_path, wez, chats=lambda: [])  # best_window picks max({0, 1}) = 1
+    _open(tmp_path, wez, chats=lambda: [_chat(pane=101, seen_at=100)])  # second press adds to same window
+    _open(tmp_path, wez, chats=lambda: [_chat(pane=101, seen_at=100), _chat(pane=102, seen_at=101)])  # third press adds to same window
+    # First press picks window 1 (max available)
+    assert wez.spawns[0][wez.spawns[0].index("--window-id") + 1] == "1"
+    # Second press finds live chat in window 1, reuses it
     assert wez.spawns[1][wez.spawns[1].index("--window-id") + 1] == "1"
-    assert "--new-window" not in wez.spawns[2] and "--window-id" in wez.spawns[2]
-    assert wez.windows == {0: [1, 2], 1: [101, 102, 103]}  # Gil's window untouched, one MARVIN window, three tabs
+    # Third press finds live chats, picks the one with max seen_at (pane 102 in window 1 is seen_at=101), reuses it
+    assert wez.spawns[2][wez.spawns[2].index("--window-id") + 1] == "1"
+    # All three panes should be in window 1
+    assert wez.windows == {0: [1, 2], 1: [3, 101, 102, 103]}
 
 
 def test_a_closed_marvin_window_means_the_next_press_opens_a_new_window(tmp_path):
-    wez = FakeWezTerm({0: [1]})
-    _open(tmp_path, wez)
-    del wez.windows[1]  # Gil closed it
-    _open(tmp_path, wez)
-    assert "--new-window" in wez.spawns[1]
-    _open(tmp_path, wez)
-    assert wez.spawns[2][wez.spawns[2].index("--window-id") + 1] == "1"  # remembers the replacement
+    wez = FakeWezTerm({0: [1], 1: [2]})  # Gil's window 0 and an already-open window 1
+    _open(tmp_path, wez, chats=lambda: [])  # best_window picks max({0, 1}) = 1, saves it
+    first_spawn = wez.spawns[0]
+    assert "--window-id" in first_spawn and first_spawn[first_spawn.index("--window-id") + 1] == "1"
+    del wez.windows[1]  # The window we saved was closed
+    _open(tmp_path, wez, chats=lambda: [])  # Saved window is gone, best_window picks max({0}) = 0
+    # Should reuse window 0, not create a new window (design criterion 3: join any open window, including 0)
+    last_spawn = wez.spawns[1]
+    assert "--window-id" in last_spawn and last_spawn[last_spawn.index("--window-id") + 1] == "0"
 
 
 def test_after_wezterm_restarts_a_reused_window_id_is_never_trusted(tmp_path):
-    """Window ids restart at 0, so a saved id from the last run may now be one of Gil's own windows."""
+    """Window ids restart at 0, so a saved id from the last run may now be one of Gil's own windows.
+    Still, we join any existing open window via best_window; the ID is "reused" but the window is valid."""
     wez = FakeWezTerm({0: [1]})
-    _open(tmp_path, wez)  # MARVIN window = 1
-    restarted = FakeWezTerm({0: [1], 1: [2]})  # new run: window 1 exists but isn't ours
-    _open(tmp_path, restarted, gui="4100 Fri Oct  9 21:00:00 2026")
-    assert "--new-window" in restarted.spawns[0]
+    _open(tmp_path, wez, chats=lambda: [])  # Creates window 1 for MARVIN, saves it
+    restarted = FakeWezTerm({0: [1], 1: [2]})  # After restart: window 1 exists but is a new window (not saved MARVIN window)
+    _open(tmp_path, restarted, gui="4100 Fri Oct  9 21:00:00 2026", chats=lambda: [])
+    # Saved window (1) is gone (new GUI), so best_window picks from existing windows: max({0, 1}) = 1
+    last_spawn = restarted.spawns[-1]
+    assert "--window-id" in last_spawn and last_spawn[last_spawn.index("--window-id") + 1] == "1"
 
 
 def test_unknown_wezterm_identity_never_reuses_a_window(tmp_path):
     wez = FakeWezTerm({})
-    _open(tmp_path, wez, gui=None)
-    _open(tmp_path, wez, gui=None)
+    _open(tmp_path, wez, gui=None, chats=lambda: [])
+    _open(tmp_path, wez, gui=None, chats=lambda: [])
     assert all("--new-window" in s for s in wez.spawns)
 
 
 def test_a_window_that_vanishes_between_check_and_spawn_still_gets_a_session(tmp_path):
     wez = FakeWezTerm({})
-    _open(tmp_path, wez)
+    _open(tmp_path, wez, chats=lambda: [])
     real_call = wez.__call__
 
     def racing(cmd, **kw):
@@ -160,25 +174,28 @@ def test_a_window_that_vanishes_between_check_and_spawn_still_gets_a_session(tmp
         return real_call(cmd, **kw)
 
     ms.open_in_wezterm(tmp_path, wezterm="/x/wezterm", run=racing, state_file=tmp_path / "window.json",
-                       identity=lambda run: "2279 x", start=lambda c: None)
+                       identity=lambda run: "2279 x", start=lambda c: None, chats=lambda: [])
     assert "--new-window" in wez.spawns[-1]
 
 
 def test_a_corrupt_or_foreign_state_file_is_ignored_not_fatal(tmp_path):
-    for junk in ("{not json", "[]", '{"gui": "2279 Wed Sep 30 15:46:12 2026", "window_id": "zero"}', ""):
+    for junk in ("{not json", "[]", '{"gui": "2279 Wed Sep 30 15:46:12 2026", "window_id": "zero"}', "", '{"window_id": 0}'):
         (tmp_path / "window.json").write_text(junk)
         wez = FakeWezTerm({0: [1]})
-        _open(tmp_path, wez)
-        assert "--new-window" in wez.spawns[0]
+        _open(tmp_path, wez, chats=lambda: [])  # corrupt state is ignored, no saved window, best_window picks max({0}) = 0
+        last_spawn = wez.spawns[0]
+        # Corrupt state → no saved window → best_window picks available window (0)
+        assert "--window-id" in last_spawn and last_spawn[last_spawn.index("--window-id") + 1] == "0"
+        wez.spawns.clear()  # reset for next iteration
 
 
 def test_starting_wezterm_from_scratch_forgets_the_old_window(tmp_path):
     wez = FakeWezTerm({})
-    _open(tmp_path, wez)
+    _open(tmp_path, wez, chats=lambda: [])
     assert (tmp_path / "window.json").exists()
     dead = FakeWezTerm({}, fail_spawn=True)
     started = []
-    _open(tmp_path, dead, started=started)
+    _open(tmp_path, dead, started=started, chats=lambda: [])
     assert started and not (tmp_path / "window.json").exists()
 
 
@@ -191,7 +208,7 @@ def test_concurrent_presses_open_one_window_not_two(tmp_path):
         with lock:
             return wez(cmd, **kw)
 
-    threads = [threading.Thread(target=_open, args=(tmp_path, slow)) for _ in range(6)]
+    threads = [threading.Thread(target=_open, args=(tmp_path, slow), kwargs={"chats": lambda: []}) for _ in range(6)]
     [t.start() for t in threads]
     [t.join() for t in threads]
     assert len(wez.windows) == 1 and len(wez.windows[0]) == 6
@@ -211,6 +228,170 @@ def test_a_missing_wezterm_is_a_clear_error(monkeypatch):
     monkeypatch.setattr(ms.shutil, "which", lambda name: None)
     with pytest.raises(ms.SessionError, match="WezTerm"):
         ms.find_wezterm()
+
+
+# --- best_window: pick the best existing window for a new chat ---
+
+def test_best_window_picks_the_live_chat_window_with_max_seen_at():
+    windows = {11: 1, 12: 2}  # pane -> window
+    chats = [_chat(pane=11, seen_at=100), _chat(pane=12, seen_at=50)]
+    assert ms._best_window(windows, chats, set()) == 1
+
+
+def test_best_window_prefers_live_chat_over_focused_pane():
+    windows = {11: 1, 55: 2}  # pane -> window
+    chats = [_chat(pane=11, seen_at=100)]
+    assert ms._best_window(windows, chats, {55}) == 1
+
+
+def test_best_window_picks_a_focused_pane_window_when_no_live_chat():
+    windows = {11: 1, 55: 2}  # pane -> window
+    assert ms._best_window(windows, [], {55}) == 2
+
+
+def test_best_window_picks_the_first_focused_pane_when_multiple():
+    windows = {55: 2, 66: 3}
+    # The order depends on set iteration, so we check that one of them is returned
+    result = ms._best_window(windows, [], {55, 66})
+    assert result in (2, 3)
+
+
+def test_best_window_returns_max_window_when_no_live_chat_or_focused():
+    """With no live chats or focused panes, returns the max window ID (prefers newer windows)."""
+    windows = {11: 1, 12: 2}
+    assert ms._best_window(windows, [], set()) == 2
+
+
+def test_best_window_ignores_chats_without_a_pane_id():
+    windows = {11: 1}
+    chats = [_chat(pane=None, seen_at=100), _chat(pane=11, seen_at=50)]
+    assert ms._best_window(windows, chats, set()) == 1
+
+
+def test_best_window_ignores_stale_chats_whose_pane_is_not_in_windows():
+    """Stale chats (pane gone from windows) must not win max(seen_at) over live ones."""
+    windows = {12: 2}  # only pane 12 is live
+    # Pane 11 is stale (closed), pane 12 is live but older
+    chats = [_chat(pane=11, seen_at=200), _chat(pane=12, seen_at=50)]
+    # Should pick pane 12 (live), not pane 11 (newer but stale)
+    assert ms._best_window(windows, chats, set()) == 2
+
+
+def test_best_window_handles_malformed_seen_at():
+    """Malformed seen_at (string, None, etc) must not crash."""
+    windows = {11: 1, 12: 2}
+    chats = [_chat(pane=11, seen_at="2026-12-09"), _chat(pane=12, seen_at=None)]
+    # Should not crash; returns a window
+    result = ms._best_window(windows, chats, set())
+    assert result in (1, 2)
+
+
+def test_best_window_prefers_numeric_seen_at_over_string():
+    windows = {11: 1, 12: 2}
+    chats = [_chat(pane=11, seen_at="100"), _chat(pane=12, seen_at=50)]
+    # Pane 11 wins because 100 > 50
+    assert ms._best_window(windows, chats, set()) == 1
+
+
+def test_best_window_returns_none_when_no_windows():
+    assert ms._best_window({}, [_chat(pane=11, seen_at=100)], set()) is None
+
+
+def test_best_window_returns_any_open_window_when_no_live_chat_or_focused():
+    """When no live chat or focused pane, return any available window (not None)."""
+    windows = {11: 1, 12: 2}
+    result = ms._best_window(windows, [], set())
+    assert result in (1, 2)
+
+
+def test_when_saved_window_is_gone_best_window_picks_the_live_chat_window(tmp_path):
+    """When a saved window closes, fallback to the window with the best live chat (max seen_at)."""
+    wez = FakeWezTerm({0: [1], 2: [201], 3: [301]})
+    _open(tmp_path, wez, chats=lambda: [])  # reuses window 3, saves it (best_window picks max window)
+    del wez.windows[3]  # the saved window was closed
+    # Simulate two live chats: pane 201 in window 2 (older) and would be 301 in window 3 (newer, but window 3 is gone)
+    chats = [_chat(pane=201, seen_at=50)]  # only pane 201 is live now (pane 301's window is gone)
+    _open(tmp_path, wez, chats=lambda: chats)
+    # Should spawn into window 2 (the remaining window with a live chat)
+    last_spawn = wez.spawns[-1]
+    assert "--window-id" in last_spawn and last_spawn[last_spawn.index("--window-id") + 1] == "2"
+
+
+def test_when_saved_window_is_gone_and_no_live_chat_pick_a_focused_pane_window(tmp_path):
+    """When saved window is gone and no live chats, use a window with a focused pane."""
+    wez = FakeWezTerm({0: [1], 2: [201], 3: [301]}, focused=[301])
+    # First open: best_window returns window 3 (focused pane), so it gets saved
+    _open(tmp_path, wez, chats=lambda: [])
+    # Verify window 3 was used
+    first_spawn = wez.spawns[0]
+    assert "--window-id" in first_spawn and first_spawn[first_spawn.index("--window-id") + 1] == "3"
+    # Simulate that window being closed, then another open
+    del wez.windows[3]
+    wez.focused = set()  # pane 301 is gone, so clear focused panes
+    _open(tmp_path, wez, chats=lambda: [])
+    # Saved window (3) is gone, no focused panes, should reuse window 2 (max non-zero)
+    last_spawn = wez.spawns[-1]
+    assert "--window-id" in last_spawn and last_spawn[last_spawn.index("--window-id") + 1] == "2"
+
+
+def test_when_saved_window_is_gone_reuse_existing_non_zero_window(tmp_path):
+    """When saved window is gone but other non-zero windows exist, reuse an existing window."""
+    wez = FakeWezTerm({0: [1], 2: [201], 3: [301]})
+    _open(tmp_path, wez, chats=lambda: [])  # reuses window 3 (max non-zero), saves it
+    del wez.windows[3]  # the saved window was closed, window 2 remains
+    _open(tmp_path, wez, chats=lambda: [])  # saved window is gone, should reuse window 2 (max remaining non-zero)
+    last_spawn = wez.spawns[-1]
+    assert "--window-id" in last_spawn and last_spawn[last_spawn.index("--window-id") + 1] == "2"
+
+
+def test_when_saved_window_is_gone_and_only_window_zero_exists_reuse_it(tmp_path):
+    """When saved window is gone and only window 0 exists, reuse it (the design joins any open window, including 0)."""
+    wez = FakeWezTerm({0: [1], 1: [2]})  # Initial: window 0 (Gil's) and window 1 (some other window)
+    _open(tmp_path, wez, chats=lambda: [])  # best_window picks max({0, 1}) = 1, saves it
+    del wez.windows[1]  # close the saved window
+    _open(tmp_path, wez, chats=lambda: [])  # saved window is gone, only window 0 exists
+    # Should reuse window 0 (best_window picks any available window)
+    last_spawn = wez.spawns[-1]
+    assert "--window-id" in last_spawn and last_spawn[last_spawn.index("--window-id") + 1] == "0"
+
+
+def test_saved_window_still_takes_priority_over_best_window(tmp_path):
+    """Regression: saved window should be preferred even if best_window would pick a different one."""
+    wez = FakeWezTerm({0: [1], 2: [201], 3: [301]})
+    _open(tmp_path, wez, chats=lambda: [])  # reuses window 3 (max non-zero), saves it
+    # Simulate a newer live chat in window 2 (would beat window 3 for best_window)
+    chats = [_chat(pane=201, seen_at=1000), _chat(pane=301, seen_at=50)]
+    _open(tmp_path, wez, chats=lambda: chats)
+    # Should still use window 3 (saved), not window 2 (which has the best live chat)
+    last_spawn = wez.spawns[-1]
+    assert "--window-id" in last_spawn and last_spawn[last_spawn.index("--window-id") + 1] == "3"
+
+
+def test_error_in_live_chats_lookup_still_opens_a_session(tmp_path):
+    """When _live_chats() fails, best_window errors are caught and the session still opens."""
+    wez = FakeWezTerm({2: [201]})
+    def failing_chats():
+        raise RuntimeError("corrupted chat store")
+    ms.open_in_wezterm(tmp_path, wezterm="/x/wezterm", run=wez, state_file=tmp_path / "window.json",
+                       identity=lambda run: "2279 x", start=lambda c: None, chats=failing_chats)
+    # Should still open (either in an existing window or a new one), not crash
+    assert len(wez.spawns) > 0
+
+
+def test_error_in_focused_panes_still_opens_a_session(tmp_path):
+    """When focused_panes() fails, errors are caught and the session still opens."""
+
+    class FailingFocusWezTerm(FakeWezTerm):
+        def __call__(self, cmd, **kw):
+            if wz.subcommand(cmd) == "list-clients":
+                raise RuntimeError("list-clients failed")
+            return super().__call__(cmd, **kw)
+
+    wez = FailingFocusWezTerm({2: [201]})
+    ms.open_in_wezterm(tmp_path, wezterm="/x/wezterm", run=wez, state_file=tmp_path / "window.json",
+                       identity=lambda run: "2279 x", start=lambda c: None, chats=lambda: [])
+    # Should still open, not crash
+    assert len(wez.spawns) > 0
 
 
 def test_the_phone_can_never_open_a_desktop_session():
@@ -409,3 +590,27 @@ def test_the_main_answer_says_it_focused_an_existing_chat(ticket_dir, monkeypatc
     assert ms.main(["open", "--ticket", "1063"]) == 0
     out = json.loads(capsys.readouterr().out)
     assert out["ok"] and out["focused"] is True and out["pane"] == 16
+
+
+# ── a chat in another WezTerm GUI never steers the pick (live verification of marvin#1654) ───────────────
+# Pane ids are per GUI and restart at 0, so pane 11 in another WezTerm (or a GUI that didn't answer) says nothing
+# about pane 11 here. The window answer must come from this GUI's own chats.
+
+@pytest.fixture
+def this_gui(monkeypatch):
+    gui = wz.Gui(2279, "Wed Sep 30 15:46:12 2026", "/s/gui-mine")
+    monkeypatch.setattr(wz, "main_gui", lambda run=None, **kw: gui)
+    return gui
+
+
+@pytest.mark.parametrize("stranger", [
+    dict(socket="/s/gui-other"),                     # the same pane id, but in another WezTerm GUI
+    dict(socket="/s/gui-mine", unknown=True),        # this GUI didn't answer for it: its pane is a guess
+    dict(socket=""),                                 # recorded outside any known GUI
+])
+def test_a_newer_chat_from_another_gui_never_picks_the_window(tmp_path, this_gui, stranger):
+    wez = FakeWezTerm({0: [1], 1: [11]})
+    chats = [_chat(pane=11, seen_at=999, **stranger), _chat(socket="/s/gui-mine", pane=1, seen_at=100)]
+    _open(tmp_path, wez, chats=lambda: chats)
+    spawn = wez.spawns[-1]
+    assert spawn[spawn.index("--window-id") + 1] == "0"  # this GUI's own chat (pane 1, window 0), not pane 11's

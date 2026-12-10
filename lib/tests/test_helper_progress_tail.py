@@ -111,68 +111,11 @@ def test_follow_stops_on_result_event(tmp_path):
     assert "Test2" not in " ".join(lines)
 
 
-def test_follow_stops_when_status_not_running(tmp_path):
-    """follow stops when status_fn returns non-'running'."""
-    transcript = tmp_path / "transcript.jsonl"
-    transcript.write_text(
-        json.dumps({"event": "tool_use", "tool": "Test"}) + "\n"
-    )
-
-    status = {"value": "running"}
-
-    def status_fn():
-        return status["value"]
-
-    # Start follow in a thread
-    import threading
-
-    lines = []
-
-    def run_follow():
-        lines.extend(hpt.follow(transcript, status_fn, poll_interval=0.05, max_wait=1.0))
-
-    thread = threading.Thread(target=run_follow, daemon=True)
-    thread.start()
-
-    time.sleep(0.1)
-    status["value"] = "stopped"
-    thread.join(timeout=1)
-
-    assert len(lines) >= 1
-
-
 def test_follow_handles_missing_file_gracefully(tmp_path):
     """follow times out gracefully if file never appears."""
     transcript = tmp_path / "never_appears.jsonl"
     lines = list(hpt.follow(transcript, max_wait=0.1))
     assert len(lines) == 0
-
-
-def test_follow_handles_incomplete_last_line(tmp_path):
-    """follow handles a partially flushed last line (no trailing newline) and re-reads once complete."""
-    transcript = tmp_path / "transcript.jsonl"
-
-    # Initial write: incomplete last line
-    with open(transcript, "w") as f:
-        f.write(json.dumps({"event": "tool_use", "tool": "Test1"}) + "\n")
-        f.write(json.dumps({"event": "result"}))  # No newline
-
-    lines_found = []
-
-    def read_and_complete():
-        # Read initial state (incomplete line not yet rendered)
-        for line in hpt.follow(transcript, poll_interval=0.01, max_wait=0.5):
-            lines_found.append(line)
-            # After we see the first line, complete the incomplete line
-            if len(lines_found) == 1:
-                with open(transcript, "a") as f:
-                    f.write("\n")  # Complete the line
-
-    read_and_complete()
-
-    # Should have gotten both lines eventually
-    assert len(lines_found) >= 1
-    assert "Test1" in lines_found[0]
 
 
 def test_follow_skips_malformed_lines(tmp_path):
@@ -210,3 +153,68 @@ def test_follow_handles_file_io_errors(tmp_path):
     # Should have gotten the first line before the file was deleted
     assert len(lines) >= 1
     assert "Test" in lines[0]
+
+
+# ── review findings (marvin#1077 draft) ──
+
+def _follow_in_thread(path, status_fn, **kw):
+    import threading
+    lines = []
+    t = threading.Thread(target=lambda: lines.extend(hpt.follow(path, status_fn, **kw)), daemon=True)
+    t.start()
+    return t, lines
+
+
+def test_a_line_flushed_in_two_parts_comes_through_once_and_whole(tmp_path):
+    transcript = tmp_path / "t.jsonl"
+    first = json.dumps({"event": "tool_use", "tool": "Read"}) + "\n"
+    result = json.dumps({"event": "result"})
+    transcript.write_text(first + result[:7])                       # the result line is half written
+    t, lines = _follow_in_thread(transcript, lambda: "running", poll_interval=0.01, max_wait=1.0)
+    time.sleep(0.15)
+    with open(transcript, "a") as f:
+        f.write(result[7:] + "\n")                                 # ...and finished in a second flush
+    t.join(timeout=2)
+    assert not t.is_alive()
+    assert lines == ["💬 Read", "✅ done"]
+
+
+def test_a_long_silence_never_stops_a_running_helper(tmp_path):
+    transcript = tmp_path / "t.jsonl"
+    transcript.write_text(json.dumps({"event": "tool_use", "tool": "Bash"}) + "\n")
+    t, lines = _follow_in_thread(transcript, lambda: "running", poll_interval=0.001, max_wait=1.0)
+    time.sleep(0.6)                                                # hundreds of empty polls: the old code gave up at 100
+    assert t.is_alive(), "follow stopped during a quiet stretch while the helper was still running"
+    with open(transcript, "a") as f:
+        f.write(json.dumps({"event": "result"}) + "\n")
+    t.join(timeout=2)
+    assert lines[-1] == "✅ done"
+
+
+def test_follow_stops_when_the_run_ends_and_keeps_what_was_written_before(tmp_path):
+    transcript = tmp_path / "t.jsonl"
+    transcript.write_text(json.dumps({"event": "tool_use", "tool": "A"}) + "\n")
+    status = {"v": "running"}
+    t, lines = _follow_in_thread(transcript, lambda: status["v"], poll_interval=0.02, max_wait=1.0)
+    time.sleep(0.1)
+    with open(transcript, "a") as f:
+        f.write(json.dumps({"event": "tool_use", "tool": "B"}) + "\n")
+    status["v"] = "done"                                           # ended right after its last write
+    t.join(timeout=2)
+    assert not t.is_alive()
+    assert lines == ["💬 A", "💬 B"]
+
+
+def test_main_hands_the_pane_to_a_shell_after_the_run(tmp_path, capsys):
+    transcript = tmp_path / "t.jsonl"
+    transcript.write_text(json.dumps({"event": "result"}) + "\n")
+    shells = []
+    assert hpt.main([str(transcript)], shell=lambda: shells.append(1) or 0) == 0
+    assert shells == [1] and "✅" in capsys.readouterr().out
+
+
+def test_main_hands_off_even_when_the_transcript_never_appears(tmp_path, capsys):
+    shells = []
+    hpt.main([str(tmp_path / "never.jsonl")], shell=lambda: shells.append(1) or 0, max_wait=0.05)
+    assert shells == [1]
+    assert capsys.readouterr().out.strip(), "says why there's nothing to show"

@@ -82,27 +82,28 @@ def run_checks(pane: int, socket: str | None, repo: Path) -> int:
     return 0 if all_passed else 1
 
 
-def main() -> int:
+def _interactive_shell() -> int:
+    print("\nType 'exit' to close this pane.", flush=True)
+    return subprocess.run([os.environ.get("SHELL") or "zsh", "-l"]).returncode
+
+
+def main(shell=_interactive_shell) -> int:
+    """Run the repo's test checks, then hand the pane to a shell. Every path ends in the shell, so a message is never
+    lost to a pane that closes at once (design test 1)."""
     repo = find_repo_root()
     if not repo:
-        print("Not in a git repository")
-        return 1
-
-    checks = rc.load(repo)
-    test_checks = filter_test_checks(checks)
-
-    if not test_checks:
-        print("No test-shaped checks found")
-        return 0
-
-    # Run tests and hand off to interactive shell when done
-    result = run_checks(0, None, repo)
-
-    # Hand off to interactive shell so user can inspect logs and re-run if needed.
-    # Use subprocess.run instead of execlp so the pane closes when shell exits.
-    print("\nType 'exit' to close this pane.")
-    shell_result = subprocess.run(["zsh", "-l"])
-    return shell_result.returncode
+        print("Not in a git repository: nothing to test here.")
+    else:
+        try:
+            test_checks = filter_test_checks(rc.load(repo))
+        except Exception as exc:  # noqa: BLE001 -- say why, then still hand over the pane
+            test_checks = None
+            print(f"Couldn't read this repo's checks: {exc}")
+        if test_checks == []:
+            print("No test-shaped checks found in .github/required-checks.json.")
+        elif test_checks:
+            run_checks(0, None, repo)
+    return shell()
 
 
 if __name__ == "__main__":

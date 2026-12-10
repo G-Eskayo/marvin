@@ -84,83 +84,57 @@ def follow(
     poll_interval: float = 0.1,
     max_wait: float = 60.0,
 ) -> Generator[str, None, None]:
-    """Follow a transcript file, yielding rendered lines until result or status changes.
+    """Follow a transcript file, yielding rendered lines until a result line or the run ends.
 
-    Waits up to max_wait seconds for the file to appear. Yields rendered lines as the file grows.
-    Stops when a 'result' event renders or status_fn() returns something other than 'running'.
+    Waits up to max_wait seconds for the file to appear. A quiet stretch never stops it: a helper can be silent for
+    minutes inside a long tool call, so only status_fn (the run log) or a result line ends the follow. When the run
+    ends, whatever was written up to then is still read and shown.
 
-    Handles incomplete lines (no trailing newline) by tracking them and re-reading once complete.
-    """
+    Reads bytes from an offset and keeps an unfinished last line in a buffer, never re-reading it: a line flushed in
+    two parts comes through once and whole."""
     path = Path(path)
     deadline = time.time() + max_wait
-
-    while time.time() < deadline:
-        if path.exists():
-            break
+    while not path.exists():
+        if time.time() >= deadline:
+            return
         time.sleep(poll_interval)
-    else:
-        return
 
     offset = 0
-    no_data_cycles = 0
-    partial_line = ""
-
+    buf = b""
     while True:
-        if status_fn() != "running":
-            break
-
+        ended = status_fn() != "running"      # read once more after the end, so the last writes are shown
         try:
-            with open(path) as f:
+            with open(path, "rb") as f:
                 f.seek(offset)
-                lines = f.readlines()
-                new_offset = f.tell()
-        except OSError as e:
-            # Real file I/O errors (permissions, file deleted) should end the follow
+                chunk = f.read()
+        except OSError:
             return
-
-        if not lines:
-            # No new data: check for giving up after a long pause
-            no_data_cycles += 1
-            # Allow up to 10 seconds of silence (100 cycles * 0.1s) before giving up
-            if no_data_cycles > 100:
-                break
-            time.sleep(poll_interval)
-            continue
-
-        no_data_cycles = 0
-
-        # Process lines, tracking incomplete final line
-        for i, line in enumerate(lines):
-            is_last = (i == len(lines) - 1)
-
-            # If it's the last line and has no newline, it's incomplete: save it for next read
-            if is_last and line and not line.endswith("\n"):
-                partial_line = line
-                # Don't advance offset past this incomplete line
-                # Seek back to where this line started
-                offset = new_offset - len(line.encode("utf-8"))
-                break
-
-            # This line is complete (either not last, or ends with newline)
-            if partial_line:
-                # Prepend the saved partial line
-                line = partial_line + line
-                partial_line = ""
-
-            rendered = render_line(line.rstrip("\n"))
+        offset += len(chunk)
+        buf += chunk
+        *complete, buf = buf.split(b"\n")
+        for raw in complete:
+            line = raw.decode("utf-8", errors="replace")
+            rendered = render_line(line)
             if rendered:
                 yield rendered
-                # Stop only on explicit result event, not on any text containing "done"
-                if data := _parse_event(line.rstrip("\n")):
-                    if data.get("type") == "result" or data.get("event") == "result":
-                        return
+            data = _parse_event(line)
+            if data and (data.get("type") == "result" or data.get("event") == "result"):
+                return
+        if ended:
+            return
+        if not chunk:
+            time.sleep(poll_interval)
 
-            offset = new_offset
 
-        time.sleep(poll_interval)
+def _interactive_shell() -> int:
+    """Hand the pane to a login shell, so its last lines stay readable (same as helper_tab's wrapper)."""
+    import os
+    import subprocess
+    print("\nType 'exit' to close this pane.", flush=True)
+    return subprocess.run([os.environ.get("SHELL") or "zsh", "-l"]).returncode
 
 
-def main(argv: list[str]) -> int:
+def main(argv: list[str], shell: Callable[[], int] = _interactive_shell, max_wait: float = 60.0) -> int:
     """CLI entry point: follow a transcript until the helper completes.
 
     If a job_doc_path is provided, use it to check the helper's status and stop tailing
@@ -186,10 +160,13 @@ def main(argv: list[str]) -> int:
         except (OSError, ValueError):
             return "running"
 
-    for line in follow(transcript_path, status_fn=status_fn):
-        print(line)
-
-    # Pane closes cleanly when follow() completes
+    shown = 0
+    for line in follow(transcript_path, status_fn=status_fn, max_wait=max_wait):
+        print(line, flush=True)
+        shown += 1
+    if not shown:
+        print(f"Nothing to show yet: {transcript_path} {'has no progress lines' if transcript_path.exists() else 'never appeared'}.")
+    shell()   # the pane stays open with its last lines on screen until it's closed
     return 0
 
 
