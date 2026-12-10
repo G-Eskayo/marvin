@@ -1,0 +1,45 @@
+## North-star fit
+
+Reuses `config/wezterm/marvin.lua`'s `M.apply`/`M.colors` (marvin#1069, PR ec952edf) and the prototype's `window-focus-changed` handler (`.claude/outbox/marvin-2026-11-03-font-mockups/wezterm/preview.lua:37-54`) — the generation-guard (`fade_gen`) pattern for cancelling a stale fade on rapid focus changes, and the fact that `M.colors(t, alpha)` already couples `tab_bar.background` to the same `alpha` as `window_background_opacity`, so "the tab bar always matches the window" falls out of calling the existing function at every step rather than needing new code. The palette file `config/palette/wezterm.json` already carries `glass_focused`/`glass_unfocused` (0.6/0.3, locked by `test_the_glass_levels_are_the_ones_gil_chose`) — this ticket adds the *transition* between them and the full-window chrome, it doesn't reopen those values. No new file, no new store: everything is an addition to `marvin.lua` plus two numeric tuning fields in the existing palette JSON.
+
+Simplest sufficient approach: rather than building new screen-recording infrastructure to show Gil a video of a native, compositor-level opacity cross-fade (no precedent exists for capturing a real WezTerm window — `lib/wezterm_cli.py` has no screenshot verb, and the one Mac-app screenshot pattern in `config/onboarding/macos-screenshot/` only works for apps that draw their own view, not WezTerm), ship **both** candidates ("fewer larger steps" and "instant") behind one numeric config field Gil can flip and judge live in under a minute, with no rebuild. That is the "elegant sufficiency" form of "Gil judges on screen": it turns a recording-pipeline project into a config toggle.
+
+Spends: a few bytes per open WezTerm window for the generation counter (bounded by windows ever opened in the session; not worth adding cleanup machinery for). Saves: avoids building and maintaining a new capture/recording tool for a one-off visual call. Runs on both Macs identically, since `marvin.lua` is already the synced, guarded module both Macs load (#1069). Leaves Gil more capable: he settles the look in seconds himself instead of waiting on a round-trip of screenshots, and the resulting fade is locked into checkable tests so it can't silently regress.
+
+## Tests to write first
+
+All against the real WezTerm Lua runtime (the real collaborator), extending `lib/tests/test_wezterm_look.py`'s existing style: write a temp Lua script that `require('marvin')`, call its functions, `assert()`, and `wezterm.log_info('... OK')`; run it via `wezterm --config-file ... ls-fonts` (or a no-op subcommand) and check the marker in stdout; `pytest.skip()` via the existing `_wezterm()` helper when WezTerm isn't installed. Only the event-loop boundary (`wezterm.on`, `wezterm.time.call_after`) is faked, by overriding those table entries on the real `wezterm` global before requiring `marvin` — matching the PRD's own rule ("fake only the boundary a mock would hide the real collaborator's rules behind").
+
+**From "How we'll try to break it":**
+1. Rapid focus changes — trigger the registered `window-focus-changed` handler on the same fake window object three times in quick succession (focus→blur→focus) with a faked `call_after` that just records `(delay, cb)` pairs instead of scheduling; run every recorded callback afterward in delay order and assert the window's final `window_background_opacity` equals the *last* requested target, not an intermediate one (the `fade_gen` generation check must have no-op'd the stale callbacks).
+2. Several windows — two fake window objects with different `window_id()`, interleave focus events on both, assert each ends at its own correct target with no cross-contamination (shared global `fade_gen` table keyed correctly).
+3. The tab bar left behind — after replaying every step of one animation, assert for *every* recorded `set_config_overrides` call that `overrides.colors.tab_bar.background == glass(overrides.window_background_opacity)`, not just the final frame.
+
+**Misuse the section didn't list:**
+4. Malformed/missing tuning values: `glass_fade_steps` absent, `0`, negative, or a string in `config/palette/wezterm.json` → clamped to a safe minimum (≥1), no crash, no divide-by-zero in the easing step (`i/STEPS`).
+5. Corrupt palette file (existing `read_palette()` pcall-returns-nil path) → extend `test_a_broken_palette_file_keeps_the_font_and_skips_the_colours` to also assert the fade handler still registers/runs without error and the window decorations are still set (font/decorations are independent of palette success, same as today's font-independent-of-colour behaviour).
+6. First-ever focus event on a window with no prior `get_config_overrides()` (returns `nil`) → starts from `GLASS_ACTIVE`, doesn't error on indexing nil (same guard as the prototype: `(window:get_config_overrides() or {}).window_background_opacity or GLASS_ACTIVE`).
+7. A step's callback throws (simulated by a temporarily broken `M.colors` call) → wrapped in `pcall` so one bad step doesn't throw inside WezTerm's event loop or abandon the window in a half-applied state; later steps still run.
+8. Repeated identical focus state (WezTerm fires `window-focus-changed` again with the same `is_focused()` value) → no-op if the current override is already at the target (within floating-point epsilon), so it doesn't restart/needlessly re-render — covers "a person's mistakes" (alt-tabbing back to the same window) and north-star 1 (don't do needless redraw work).
+9. WezTerm missing on the machine running the test → existing `_wezterm()`/`pytest.skip()` guard reused, not re-invented.
+10. Full-window chrome: extend `test_the_palette_and_glass_really_apply_in_wezterm` to also assert `config.window_decorations` contains `INTEGRATED_BUTTONS` and `RESIZE`, and that this holds even when the palette file is broken (decorations aren't gated on palette success, same independence as the font).
+11. `glass_fade_steps = 1` ("instant") applies the target opacity/colors in one synchronous `set_config_overrides` call with no `call_after` scheduled at all (verifies "instant" isn't just "a very fast stepped fade" but a real zero-latency jump, which is the second candidate the ticket asks to try).
+
+## Decisions
+<!-- marvin:decisions -->
+### fade: Which glass fade did you pick after trying both on screen?
+- [ ] Instant jump (`glass_fade_steps = 1` — opacity and the tab bar snap the moment focus changes)
+- [ ] Stepped fade (`glass_fade_steps = 6`, ~0.18s, eased — fewer, larger steps than the prototype's 30-step/0.35s version)
+> **Note:** flip `glass_fade_steps` in `config/palette/wezterm.json` and save — WezTerm reloads it live, no restart needed — to compare the two on your own window before answering.
+
+### fade-tuning: If you pick the stepped fade, any changes to step count or duration? (text) (optional)
+
+## Task List
+
+1. Add `glass_fade_steps` and `glass_fade_seconds` to `config/palette/wezterm.json`'s `terminal` block (defaults: `1` and unused-when-1, `6` / `0.18` as the stepped candidate to compare), as plain tuning numbers (no new `pairs` entries — these aren't colours, `contrast.py` doesn't need to see them).
+2. In `config/wezterm/marvin.lua`, add `M.fade_steps(from, to, n)`: a pure function returning an eased (smoothstep) list of `n` alpha values ending exactly at `to`; `n <= 1` returns `{to}`.
+3. In `M.apply`, after the existing static `window_background_opacity`/`colors`/`blur` assignment, register the `window-focus-changed` handler (reusing the prototype's `fade_gen`-per-`window:window_id()` generation guard) that: picks the target from `t.glass_focused`/`t.glass_unfocused` based on `window:is_focused()`, no-ops if already at target, and either applies once synchronously (`glass_fade_steps <= 1`) or schedules `wezterm.time.call_after` for each `M.fade_steps(...)` value, each call wrapped in `pcall` and guarded by the generation check, setting both `window_background_opacity` and `colors = M.colors(t, alpha)` together every step.
+4. In `M.apply`, add the full-window glass chrome unconditionally (not gated on palette success): `config.window_decorations = 'INTEGRATED_BUTTONS|RESIZE'` and a `window_frame` using MARVIN Term Mono, mirroring the prototype's lines 56-61.
+5. Write the 11 tests above in `lib/tests/test_wezterm_look.py`, extending its existing real-WezTerm-subprocess pattern (new pure-function tests for `fade_steps` can run without spawning WezTerm; the handler/generation-guard and decoration tests spawn the real binary like `test_the_palette_and_glass_really_apply_in_wezterm` does).
+6. Open the PR with the Decisions block above; since acceptance criterion "Gil approves the fade on screen" can't be satisfied by an agent, the PR stays pending that answer — note this plainly in the PR body rather than claiming it's answered.
+7. Follow-up once Gil answers: hardcode `glass_fade_steps`/`glass_fade_seconds` to the winning values (remove the now-dead branch for the losing candidate or keep both if his text note asks for different tuning), update the corresponding test's expected values, and tick the "Gil approves the fade on screen" acceptance box.

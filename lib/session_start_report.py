@@ -18,6 +18,7 @@ Run standalone to preview what a session would see:
 """
 from __future__ import annotations
 
+import os
 import re
 import subprocess
 import sys
@@ -36,6 +37,7 @@ HOME = Path.home()
 CLAUDE_DIR = HOME / ".claude"
 SKILLS_DIR = HOME / ".agents" / "skills"
 HOOK_NAME = "session_start_report"
+_QUARANTINE_MARKER = "_Quarantined by safety-monitor"
 
 # Claude Code caps hook stdout at 10,000 characters. Over that it saves the output to a file and puts only the
 # path and the first 2,000 characters in context, and never asks Claude to read the file (hooks reference,
@@ -46,7 +48,8 @@ INLINE_LIMIT = 10_000
 BUDGET = 8_000
 LEXICON_MAX = 2_500  # full definitions every session (PR #1124); the live lexicon is ~1.2 KB without the MCP glossary
 BRIEF_MAX = 3_500  # the morning brief is shown first (marvin#306); this keeps room for the checklist below it
-FULL_REPORT = HOME / ".agents" / "var" / "session-start-report.md"  # everything, for whatever had to be cut
+# everything, for whatever had to be cut; MARVIN_SESSION_REPORT moves it (tests: lib/tests/conftest.py, marvin#1675)
+FULL_REPORT = Path(os.environ.get("MARVIN_SESSION_REPORT") or HOME / ".agents" / "var" / "session-start-report.md")
 
 
 def _now() -> datetime:
@@ -478,7 +481,15 @@ def _check_digest(label: str, dirpath: Path) -> str | None:
     f = dirpath / f"{today}.md"
     if not f.exists():
         return None
-    m = re.search(r"^\*(.+?)\*\s*$", f.read_text(), re.MULTILINE)
+    try:
+        text = f.read_text()
+    except (OSError, UnicodeDecodeError):
+        return None
+
+    if _QUARANTINE_MARKER in text:
+        return f"{label} held back (quarantined) — see ~/.claude/quarantine.md"
+
+    m = re.search(r"^\*(.+?)\*\s*$", text, re.MULTILINE)
     extra = f" — {m.group(1)}" if m else ""
     return f"{label} ready ({f.name}){extra}"
 
