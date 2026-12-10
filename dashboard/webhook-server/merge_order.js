@@ -21,7 +21,6 @@ import { prTicketRefs } from '../electron/main/ticket_refs.js'
 // said before what it waits for, since they need doing whatever merges first. Cost: O(P + Q log Q) for P open PRs and
 // Q queued ones.
 
-export const FIX_TITLE = /\bmain\s+(?:is\s+)?red\b/i
 const CLOSES_RE = /\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s+(?:([\w.-]+\/[\w.-]+))?#(\d+)/gi
 
 const labelNames = (item) => (item?.labels || []).map((l) => (typeof l === 'string' ? l : l?.name)).filter(Boolean)
@@ -37,10 +36,10 @@ export function closesRefs(body, repo = null) {
   return out
 }
 
-// A ticket saying main is red: CI's own (label main-red, lib/main_red.py), or a hand-filed bug+p0 titled "Main red".
+// A ticket saying main is red: CI's own (label main-red, lib/main_red.py), or a person's hand-filed ticket — also marked by the main-red label, never by wording.
 export function isRedTicket(issue) {
   const l = new Set(labelNames(issue))
-  return l.has('main-red') || (l.has('bug') && l.has('priority:p0') && FIX_TITLE.test(issue?.title || ''))
+  return l.has('main-red')
 }
 // A PR closing one of these may go while main is red: a main-red ticket, or an incident.
 export function isFixTicket(issue) {
@@ -131,10 +130,11 @@ export const HOLD_UNTIL = {
   CI_PENDING: 'checks', MAIN_RED: 'main', MAIN_CI_PENDING: 'main-ci', MAIN_CI_UNREACHABLE: 'main-ci', NO_UI_EVIDENCE: 'head', IMAGES_STALE: 'head', IMAGES_UNPINNED: 'head',
   GATE_INFRA: 'later', UI_EVIDENCE_UNCHECKED: 'later', DECISIONS_UNCHECKED: 'later', OWNER_DECISIONS_UNCHECKED: 'later', OWNER_DECISIONS_UNBUILT: 'later',
   // marvin#1184: GitHub or the network failing for a while (failure.js's retryable codes): try again later, bounded
-  RATE_LIMITED: 'later', GITHUB_OUTAGE: 'later', TRANSIENT_NETWORK: 'later', BASE_MOVED: 'later'
-}   // MEMORY_PRESSURE has its own resume: the memory queue re-approves when pressure is normal (#940)
+  RATE_LIMITED: 'later', GITHUB_OUTAGE: 'later', TRANSIENT_NETWORK: 'later', BASE_MOVED: 'later',
+  MEMORY_PRESSURE: 'memory'
+}
 const HOLD_TEXT = { checks: 'waits for its checks to change', head: 'waits for a new commit', main: 'waits for main to change',
-  'main-ci': "waits for main's CI", later: 'tries again shortly' }
+  'main-ci': "waits for main's CI", memory: 'waits for memory to free up', later: 'tries again shortly' }
 
 export function ciDigest(rollup) {
   return JSON.stringify((rollup || []).filter(Boolean).map((c) => [c.name || c.context || '', c.status || c.state || '', c.conclusion || '']).sort())
@@ -149,9 +149,10 @@ export function holdKey(until, pr, main) {
 }
 
 // Still held? A key-based hold lasts while its key is unchanged (an unknown key never holds); a later-hold lasts until
-// its back-off ends.
+// its back-off ends; a memory-hold is re-approved by memory_guard when pressure is normal.
 export function stillHeld(hold, pr, main, now = Date.now()) {
   if (!hold || typeof hold !== 'object' || !HOLD_TEXT[hold.until]) return false
+  if (hold.until === 'memory') return true  // memory hold: cleared only via fresh approve() (#845/#940)
   // no key to watch ("later", or main's commit unknown): the back-off alone, so a hold can never spin
   if (hold.until === 'later' || hold.key == null) return Number(hold.notBefore) > now
   return holdKey(hold.until, pr, main) === hold.key

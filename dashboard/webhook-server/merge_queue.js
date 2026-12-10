@@ -175,6 +175,22 @@ export function conflictStuckComment(days) {
   return `${days} day${days === 1 ? '' : 's'} in the merge queue on a conflict: the hourly automatic resolution couldn't fix it. The conflict needs main merged in by hand, or the PR rebased.`
 }
 
+// The queue's onStuck (marvin#1183, #1563): one message, to the owner (notify) and on the PR (comment). index.js wires
+// the real notifier and gh here, so a test drives the same code. Never throws into the queue: a refused comment or a
+// broken notifier is logged and the queue goes on.
+export function makeConflictStuckNotifier({ now = Date.now, notify, comment, log = console.error }) {
+  return (repo, pr, { since }) => {
+    const days = Math.max(1, Math.round((now() - since) / 86_400_000))
+    const message = conflictStuckComment(days)
+    try { notify(`#${pr.number} is stuck on a conflict`, message, pr.url) } catch (err) {
+      log(`[merge-queue] #${pr.number}: owner notification failed: ${String(err?.message || err).slice(0, 200)}`)
+    }
+    Promise.resolve().then(() => comment(pr.url, message)).catch((err) => {
+      log(`[merge-queue] #${pr.number}: failed to post conflict notification: ${String(err?.message || err).slice(0, 200)}`)
+    })
+  }
+}
+
 export function createMergeQueue({ store, load, run, afterRun = async () => {}, onWaiting = () => {}, onStuck = () => {}, log = () => {}, clock = Date.now,
   wake = (ms, fn) => { const t = setTimeout(fn, ms); t.unref?.(); return t } }) {
   const busy = new Set()
@@ -269,7 +285,7 @@ export function createMergeQueue({ store, load, run, afterRun = async () => {}, 
             store.fail(repo, url, { reason: `${o.reason} (after ${tries} tries)`, code: o.code })
             log(`[merge-queue] ${repo}: #${prNumber(url)} left the queue after ${tries} tries (${o.code}): ${o.reason}`)
           } else {
-            const notBefore = o.until === 'later' || key == null ? (temporary ? retryAt(o.reason, clock()) : clock() + HOLD_RETRY_MS) : null
+            const notBefore = o.until === 'memory' ? null : o.until === 'later' || key == null ? (temporary ? retryAt(o.reason, clock()) : clock() + HOLD_RETRY_MS) : null
             store.hold(repo, url, { code: o.code, until: o.until, reason: o.reason, key, notBefore, at: clock(), ...(temporary ? { tries } : {}) })
             log(`[merge-queue] ${repo}: #${prNumber(url)} held (${o.code}${temporary ? `, try ${tries} of ${TEMPORARY_TRIES}` : ''}): ${o.reason}`)
           }

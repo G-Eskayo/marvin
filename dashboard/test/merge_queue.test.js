@@ -1,8 +1,8 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { mkdtempSync, rmSync, readFileSync, writeFileSync } from 'fs'
 import { tmpdir } from 'os'
 import path from 'path'
-import { createMergeQueue, createQueueStore, outcomeFor } from '../webhook-server/merge_queue.js'
+import { createMergeQueue, createQueueStore, outcomeFor, HOLD_RETRY_MS } from '../webhook-server/merge_queue.js'
 import { enrichForOrder, mainStateFrom } from '../webhook-server/merge_order.js'
 import { unbuiltFrom, createUnbuiltCache } from '../webhook-server/merge_facts.js'
 
@@ -289,7 +289,7 @@ describe('outcomeFor', () => {
     expect(outcomeFor({ result: { reengaged: true, code: 'REBASE_CONFLICT' } }).kind).toBe('conflict')
     expect(outcomeFor({ body: { code: 'NOT_MERGEABLE', message: 'x' } }).kind).toBe('conflict')
     expect(outcomeFor({ result: { reengaged: true, code: 'CI_FAILED', reason: '**CI: failing checks**\n\ntests failed' } })).toMatchObject({ kind: 'failed', reason: 'CI_FAILED: tests failed' })
-    expect(outcomeFor({ body: { code: 'MEMORY_PRESSURE', message: 'memory' } })).toMatchObject({ kind: 'failed', reason: 'memory' })
+    expect(outcomeFor({ body: { code: 'MEMORY_PRESSURE', message: 'memory' } })).toMatchObject({ kind: 'hold', until: 'memory' })
     expect(outcomeFor(undefined)).toMatchObject({ kind: 'failed', reason: 'the merge failed' })
   })
 })
@@ -326,7 +326,7 @@ describe('temporary refusals hold, they never drop the PR', () => {
     expect(outcomeFor(refuse('MAIN_RED'))).toMatchObject({ kind: 'hold', until: 'main' })
     for (const c of ['NO_UI_EVIDENCE', 'IMAGES_STALE', 'IMAGES_UNPINNED']) expect(outcomeFor(refuse(c))).toMatchObject({ kind: 'hold', until: 'head' })
     expect(outcomeFor(refuse('GATE_INFRA'))).toMatchObject({ kind: 'hold', until: 'later' })
-    expect(outcomeFor(refuse('MEMORY_PRESSURE')).kind).toBe('failed')   // the memory queue resumes it (#940)
+    expect(outcomeFor(refuse('MEMORY_PRESSURE'))).toMatchObject({ kind: 'hold', until: 'memory' })   // the memory queue resumes it (#845/#940)
     for (const c of ['GATE_TESTS_FAILED', 'CI_FAILED', 'SENT_BACK', 'DECISIONS_PENDING', 'WRONG_BASE', 'PR_DRAFT']) expect(outcomeFor(refuse(c)).kind).toBe('failed')
     expect(outcomeFor({ result: { merged: false, code: 'GATE_TESTS_FAILED', reason: 'x' } }).kind).toBe('failed')
   })
@@ -550,37 +550,53 @@ describe('a conflict held too long is told once (#1183)', () => {
     expect(w.merged).toEqual([2])
   })
 
-  it('test #11: onStuck callback receives correct conflict message for PR', async () => {
-    const { conflictStuckComment } = await import('../webhook-server/merge_queue.js')
-    // conflictStuckComment is the single source of truth for both notify() and gh pr comment
-    expect(conflictStuckComment(1)).toBe('1 day in the merge queue on a conflict: the hourly automatic resolution couldn\'t fix it. The conflict needs main merged in by hand, or the PR rebased.')
+  it('test #11: the real stuck notifier (index.js wires this one) tells the owner and the PR the same message, once', async () => {
+    const { conflictStuckComment, makeConflictStuckNotifier } = await import('../webhook-server/merge_queue.js')
     expect(conflictStuckComment(2)).toBe('2 days in the merge queue on a conflict: the hourly automatic resolution couldn\'t fix it. The conflict needs main merged in by hand, or the PR rebased.')
 
-    // Verify that the queue calls onStuck with data that produces the expected message
     const DAY = 24 * 60 * 60 * 1000
     let now = 1000
     const w = world([{ number: 942 }])
     w.outcome = () => ({ body: { code: 'NOT_MERGEABLE', message: 'conflicts with main' } })
-
-    const stuckCalls = []
-    const { queue } = make(w, {
-      clock: () => now,
-      onStuck: (repo, pr, { since, head }) => {
-        const days = Math.max(1, Math.round((now - since) / 86_400_000))
-        stuckCalls.push({ pr: pr.number, days, message: conflictStuckComment(days), head })
-      }
+    const notified = []
+    const commented = []
+    const onStuck = makeConflictStuckNotifier({
+      now: () => now,
+      notify: (title, message, link) => notified.push({ title, message, link }),
+      comment: async (prUrl, body) => { commented.push({ prUrl, body }) }
     })
+    const { queue } = make(w, { clock: () => now, onStuck })
 
     await queue.approve(REPO, url(942))
-    now += DAY + 1
+    now += 2 * DAY + 1
     await queue.kick(REPO)
+    await queue.kick(REPO)                           // still stuck: told once, not every pass
 
-    expect(stuckCalls).toHaveLength(1)
-    expect(stuckCalls[0]).toMatchObject({
-      pr: 942,
-      days: 1,
-      message: '1 day in the merge queue on a conflict: the hourly automatic resolution couldn\'t fix it. The conflict needs main merged in by hand, or the PR rebased.'
+    const message = conflictStuckComment(2)
+    expect(notified).toEqual([{ title: '#942 is stuck on a conflict', message, link: url(942) }])
+    expect(commented).toEqual([{ prUrl: url(942), body: message }])
+  })
+
+  it('the stuck notifier: a refused comment or a broken notifier never throws into the queue', async () => {
+    const { makeConflictStuckNotifier } = await import('../webhook-server/merge_queue.js')
+    const log = vi.fn()
+    const onStuck = makeConflictStuckNotifier({
+      now: () => 10 * 86_400_000,
+      notify: () => { throw new Error('no notifier') },
+      comment: async () => { throw new Error('GitHub down') },
+      log
     })
+    expect(() => onStuck(REPO, { number: 7, url: url(7) }, { since: 0 })).not.toThrow()
+    await new Promise((r) => setTimeout(r, 0))
+    expect(log).toHaveBeenCalledWith(expect.stringContaining('#7'))
+  })
+
+  it.each([[0, 1], [0.4, 1], [1.6, 2], [10, 10]])('the stuck notifier counts %s days stuck as %s day(s)', async (stuckDays, shown) => {
+    const { makeConflictStuckNotifier, conflictStuckComment } = await import('../webhook-server/merge_queue.js')
+    const seen = []
+    const onStuck = makeConflictStuckNotifier({ now: () => stuckDays * 86_400_000, notify: (t, m) => seen.push(m), comment: async () => {} })
+    onStuck(REPO, { number: 1, url: url(1) }, { since: 0 })
+    expect(seen).toEqual([conflictStuckComment(shown)])
   })
 })
 
@@ -671,5 +687,54 @@ describe('merge queue: wakes itself at the silent-CI deadline', () => {
     await queue.approve(REPO, url(1))
     await queue.kick(REPO)
     expect(wakes).toEqual([5000])
+  })
+})
+
+// marvin#845/#940: memory pressure hold waits until the memory_guard queue re-approves
+describe('memory pressure hold', () => {
+  const refuse = (code, message = code) => ({ body: { code, message } })
+  const stored = () => createQueueStore(file).forRepo(REPO)
+
+  it('memory pressure refusal holds the PR, never drops it, and has no queue-owned timer', async () => {
+    const w = world([{ number: 8 }])
+    w.outcome = () => refuse('MEMORY_PRESSURE', 'memory pressure now')
+    const { queue, store } = make(w)
+    await queue.approve(REPO, url(8))
+    expect(w.merged).toEqual([])
+    expect(stored().items.map((i) => i.number)).toEqual([8])
+    expect(stored().failed[url(8)]).toBeUndefined()
+    const hold = stored().items[0].hold
+    expect(hold).toMatchObject({ code: 'MEMORY_PRESSURE', until: 'memory', notBefore: null })
+    expect(outcomeFor(refuse('MEMORY_PRESSURE'))).toMatchObject({ kind: 'hold', until: 'memory' })
+  })
+
+  it('the queue does not auto-retry a memory hold even if time passes', async () => {
+    const w = world([{ number: 8 }])
+    w.outcome = () => refuse('MEMORY_PRESSURE', 'memory pressure')
+    // Use a controllable clock to advance time past HOLD_RETRY_MS
+    let time = 0
+    const store = createQueueStore(file, { now: () => ++time })
+    const queue = createMergeQueue({ store, load: w.load, run: w.run, afterRun: w.afterRun, clock: () => time })
+    await queue.approve(REPO, url(8))
+    expect(w.runs.length).toBe(1)
+    // Advance the clock past HOLD_RETRY_MS to verify it still doesn't auto-retry (the fix: notBefore is null for memory holds)
+    time += HOLD_RETRY_MS + 1000
+    await queue.kick(REPO)
+    expect(w.runs.length).toBe(1)   // no retry; memory holds don't auto-retry even if time passes
+  })
+
+  it('a fresh approve clears the hold and tries to merge again', async () => {
+    const w = world([{ number: 8 }])
+    let attempts = 0
+    w.outcome = () => {
+      attempts++
+      return attempts === 1 ? refuse('MEMORY_PRESSURE') : { result: { merged: true } }
+    }
+    const { queue } = make(w)
+    await queue.approve(REPO, url(8))
+    expect(stored().items[0].hold?.code).toBe('MEMORY_PRESSURE')
+    await queue.approve(REPO, url(8))
+    expect(w.merged).toEqual([8])
+    expect(stored().items).toEqual([])
   })
 })
