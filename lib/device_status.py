@@ -30,10 +30,16 @@ def probe_remote(host: str):
         return None
 
 
-def _row(device_id, device_entry, is_self, state, why=None, slotsUsed=None, slotsTotal=None, tickets=None):
+def _row(device_id, device_entry, is_self, state, why=None, slotsUsed=None, slotsTotal=None, tickets=None, paused=False):
     busy = state.get("busy") if state else False
+    if busy:
+        state_val = "busy"
+    elif paused:
+        state_val = "paused"
+    else:
+        state_val = "idle"
     row = {"id": device_id, "kind": device_entry.get("kind"), "self": is_self,
-            "state": "busy" if busy else "idle", "task": (state or {}).get("task") if busy else None,
+            "state": state_val, "task": (state or {}).get("task") if busy else None,
             "startedAt": (state or {}).get("started_at") if busy else None, "why": why}
     if slotsUsed is not None and slotsTotal is not None:
         row["slotsUsed"] = slotsUsed
@@ -75,6 +81,12 @@ def device_statuses(devices: dict, self_id: str, local, online, probe, local_slo
     peer_lookup = peer_lookup or (lambda h: None)
     now = now or datetime.now(timezone.utc)
 
+    try:
+        from dispatch_concurrency import load as load_dispatch_config
+        cfg = load_dispatch_config()
+    except Exception:
+        cfg = {}
+
     def add_slot_info(row, device_id, is_self):
         if is_self:
             slots = local_slots(device_id)
@@ -82,8 +94,6 @@ def device_statuses(devices: dict, self_id: str, local, online, probe, local_slo
             host = devices[device_id].get("tailscale_hostname")
             slots = remote_slots(host, device_id) if host else None
         if slots is not None:
-            from dispatch_concurrency import load as load_dispatch_config
-            cfg = load_dispatch_config()
             total = cfg.get("machine_slots", {}).get(device_id, 1)
             row["slotsUsed"] = len(slots)
             row["slotsTotal"] = total
@@ -96,7 +106,8 @@ def device_statuses(devices: dict, self_id: str, local, online, probe, local_slo
     import health_checks as hc
 
     local_state = local()
-    out = [add_slot_info(_row(self_id, devices.get(self_id, {}), True, local_state), self_id, True)]
+    is_paused = cfg.get("machine_slots", {}).get(self_id, 1) == 0 and not (local_state or {}).get("busy")
+    out = [add_slot_info(_row(self_id, devices.get(self_id, {}), True, local_state, paused=is_paused), self_id, True)]
     online_hosts = None
     for device_id, info in devices.items():
         if device_id == self_id:
@@ -123,7 +134,8 @@ def device_statuses(devices: dict, self_id: str, local, online, probe, local_slo
             continue
         state = probe(host)
         if state is not None:
-            out.append(add_slot_info(_row(device_id, info, False, state), device_id, False))
+            is_remote_paused = cfg.get("machine_slots", {}).get(device_id, 1) == 0 and not state.get("busy")
+            out.append(add_slot_info(_row(device_id, info, False, state, paused=is_remote_paused), device_id, False))
         else:
             out.append({**_row(device_id, info, False, None), "state": "unreachable", "why": "online in Tailscale but ssh/read failed"})
 
