@@ -1,9 +1,9 @@
-import { app, BrowserWindow, ipcMain, dialog, session, shell, protocol, net, nativeImage, Notification, powerMonitor, WebContentsView, screen } from 'electron'
+import { app, BrowserWindow, ipcMain, dialog, session, shell, protocol, net, nativeImage, Notification, powerMonitor, WebContentsView, screen, desktopCapturer, systemPreferences } from 'electron'
 import { pathToFileURL } from 'url'
 import { instrumentIpc } from './timing.js'
 import { installDevSiteCors } from './dev_site_cors.js'
 import { join, dirname } from 'path'
-import { existsSync, mkdirSync, appendFileSync, statSync, readFileSync, writeFileSync, renameSync } from 'fs'
+import { existsSync, mkdirSync, appendFileSync, statSync, readFileSync, writeFileSync, renameSync, writeFile } from 'fs'
 import { homedir } from 'os'
 import { execFile } from 'child_process'
 import { promisify } from 'util'
@@ -168,6 +168,7 @@ import { createImageLoader, mediaFileFor } from './pr_images.js'
 import { createMockupSource, MOCKUP_SCHEME } from './mockups.js'
 import { createMockupWindows } from './mockup_window.js'
 import { createShowWindows } from './show_window.js'
+import { createCapture } from './capture_window.js'
 import { varPath } from './marvin_paths.js'
 import { allowedRoots } from './show.js'
 import { createBoundsStore } from './show_bounds.js'
@@ -1374,7 +1375,13 @@ function registerShowHandlers() {
     else send()
     return { ok: true }
   })
-  return showWindows
+  const capture = createCapture({
+    desktopCapturer,
+    systemPreferences,
+    screen,
+    writeFile
+  })
+  return { showWindows, capture }
 }
 
 // PR recordings (screen recordings in PR descriptions) are cached by the main process and streamed to the PR detail's
@@ -1409,7 +1416,7 @@ app.whenReady().then(() => {
   registerInstanceHandlers()
   registerDocsHandlers()
   registerActivityHandlers()
-  const showWindows = registerShowHandlers()
+  const { showWindows, capture } = registerShowHandlers()
   createWindow()
 
   // Local state: watch where it's stored, so every writer (Python, Node, any chat) is covered.
@@ -1476,7 +1483,7 @@ app.whenReady().then(() => {
         if (m && typeof m.url === 'string' && m.url.startsWith('https://github.com/')) pushMergeOp(m.url, receiveMergeMessage(mergeOps, m))
       } else triggerHub.emit(topic, payload.source || 'ping')
     }
-  }, { port: DASHBOARD_REFRESH_PORT, host: '127.0.0.1', onShow: (body) => showWindows.show(body) })
+  }, { port: DASHBOARD_REFRESH_PORT, host: '127.0.0.1', onShow: (body) => showWindows.show(body), onCapture: (body) => capture.handle(body) })
 
   app.on('activate', () => {
     // The Dock icon brings the dashboard back even while `marvin show` windows are open (#715).

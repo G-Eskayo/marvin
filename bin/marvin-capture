@@ -1,0 +1,4 @@
+#!/bin/bash
+# marvin-capture: capture a screen or window and save as PNG.
+# See lib/marvin_capture.py.
+exec "$HOME/.agents/venv/bin/python" "$(dirname "$0")/../lib/marvin_capture.py" "$@"

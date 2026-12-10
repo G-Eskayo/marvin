@@ -2097,12 +2097,43 @@ def _mirror_health():
     return mirror_health
 
 
+def check_capture_permission() -> dict:
+  """Screen capture permission check: runs marvin_capture.check_permission() directly (read-only, no prompts)."""
+  cid = "capture:permission"
+  label = "Screen capture permission"
+  try:
+    # Import and call the check_permission function directly (read-only, no prompts)
+    # to avoid issues with the shell wrapper's execute permissions.
+    capture_script = os.path.expanduser("~/.agents/lib/marvin_capture.py")
+    result = subprocess.run(
+      [AGENTS_PYTHON, capture_script, "--check"],
+      shell=False,
+      capture_output=True,
+      text=True,
+      timeout=5
+    )
+    if result.returncode == 0:
+      return _result(cid, label, "green", "Screen capture permission is granted")
+    if result.returncode == 2:
+      return _result(cid, label, "yellow", "Screen capture permission denied — may prevent screenshots and screen captures")
+    if result.returncode == 3:
+      return _result(cid, label, "yellow", "Dashboard not running or unreachable — permission check deferred")
+    return _result(cid, label, "red", f"Unexpected error (code {result.returncode})")
+  except subprocess.TimeoutExpired:
+    return _result(cid, label, "yellow", "Permission check timed out — dashboard may be slow")
+  except FileNotFoundError:
+    return _result(cid, label, "yellow", "marvin_capture.py not found — permission check not available")
+  except Exception as e:
+    return _result(cid, label, "yellow", f"Permission check failed: {e}")
+
+
 def default_checks(reach: dict[str, str] | None = None, reach_results: list[dict] | None = None) -> list[tuple]:
     """Every check the sweep runs, in the order the Health tab shows them. `reach` maps machine:<id> -> severity from
     the reachability check, which runs first; `reach_results` are its rows, listed where they always appeared."""
     reach = reach or {}
     return [
         ("token", "Auth tokens", check_token_files, CHECK_BUDGET_S),
+        ("capture:permission", "Screen capture permission", check_capture_permission, CHECK_BUDGET_S),
         ("route:intent-routing-collection", "route.py embedding classifier (ChromaDB)", check_intent_routing_collection, CHECK_BUDGET_S),
         ("model:availability", "Model registry matches what's installed", lambda: check_model_availability(reach), CROSS_MACHINE_BUDGET_S),
         ("dispatch:lock-age", "Local dispatch lock", check_dispatch_lock, CHECK_BUDGET_S),
