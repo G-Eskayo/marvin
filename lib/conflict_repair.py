@@ -281,6 +281,18 @@ class Budget:
         self.left = n
 
 
+# Bumped when the model resolver changes in a way that can turn an old failure into a success. Until #1670 the
+# model could not edit at all, so a model failure remembered without this version is retried, not trusted.
+RESOLVER_VERSION = 2
+_MODEL_REASONS = ("model resolution verification failed", "rebase could not continue after model fix")
+
+
+def _remembered(prev: dict, sha: str) -> bool:
+    if not sha or prev.get("failed_sha") != sha:
+        return False
+    return not (str(prev.get("reason", "")).startswith(_MODEL_REASONS) and prev.get("resolver") != RESOLVER_VERSION)
+
+
 def attempt(repo: str, pr: dict, budget: Budget, state_path: Path | None = None, do_repair=repair) -> dict:
     """One PR: repair it if this commit hasn't already failed a repair and the scan has budget left.
     state_path is read at call time: bound as a default it pinned the real file, so tests could not move it."""
@@ -291,7 +303,7 @@ def attempt(repo: str, pr: dict, budget: Budget, state_path: Path | None = None,
         return {"outcome": "rebuild", "files": [], "reason": "no clone of this project here to repair it in", "cost_usd": 0.0}
     state = _load(state_path)
     key = f"{repo}#{pr.get('number')}"
-    if sha and state.get(key, {}).get("failed_sha") == sha:
+    if _remembered(state.get(key, {}), sha):
         prev = state[key]
         return {"outcome": "rebuild", "files": prev.get("files", []), "reason": prev.get("reason", ""), "cost_usd": 0.0}
     if budget.left <= 0:
@@ -299,6 +311,7 @@ def attempt(repo: str, pr: dict, budget: Budget, state_path: Path | None = None,
     budget.left -= 1
     res = do_repair(repo, head, clone, base, pr=pr)
     if res["outcome"] == "rebuild" and sha:
-        state[key] = {"failed_sha": sha, "files": res.get("files", []), "reason": res.get("reason", "")[:500]}
+        state[key] = {"failed_sha": sha, "files": res.get("files", []), "reason": res.get("reason", "")[:500],
+                      "resolver": RESOLVER_VERSION}
         _save(state, state_path)
     return res
