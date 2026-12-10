@@ -173,7 +173,7 @@ def conditional_get(rest_path: str, transform: Callable[[list], list] | None = N
 
 
 def _remap_issue(issue: dict) -> dict | None:
-    """A REST issue -> what `gh issue list --json number,title,labels,createdAt,updatedAt,body` gives; None for a PR.
+    """A REST issue -> what `gh issue list --json number,title,labels,createdAt,updatedAt,closedAt,body` gives; None for a PR.
     These are the only fields ticket_pipeline, ticket_queue, rework_status and ticket_policy read."""
     if "pull_request" in issue:  # REST's /issues list includes pull requests; `gh issue list` doesn't
         return None
@@ -184,6 +184,7 @@ def _remap_issue(issue: dict) -> dict | None:
                    for l in issue.get("labels") or []],
         "createdAt": issue.get("created_at"),
         "updatedAt": issue.get("updated_at"),
+        "closedAt": issue.get("closed_at"),     # set on a reopened ticket: when it was last closed (marvin#1702)
         "body": issue.get("body") or "",
     }
 
