@@ -110,7 +110,7 @@ if a == "502":
 sys.stdout.write('HTTP/2.0 200 OK\nEtag: "x"\n\n[{"number": 1, "title": "t", "labels": [], "created_at": "2026-10-01T00:00:00Z", "updated_at": "2026-10-01T00:00:00Z", "body": null}]')
 '''
 ONE = [{"number": 1, "title": "t", "labels": [], "createdAt": "2026-10-01T00:00:00Z",
-        "updatedAt": "2026-10-01T00:00:00Z", "body": ""}]
+        "updatedAt": "2026-10-01T00:00:00Z", "closedAt": None, "body": ""}]
 
 
 @pytest.fixture
