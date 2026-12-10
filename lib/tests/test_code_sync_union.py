@@ -633,3 +633,91 @@ def test_push_merge_path_also_removes_duplicate_index_lines_and_flags_the_rest(m
     cs.push(b)   # the dedup edit trails like any other change, and the next push ships it
     _git(a, "pull", "-q", "--no-rebase", "origin", "main")
     assert (a / path).read_text().splitlines().count(shared) == 1
+
+
+def test_briefs_read_sidecars_merge_with_union_driver(macs):
+    """briefs/*.read sidecars are union-merged so both machines' read times are preserved."""
+    a, b = macs
+    briefs_dir = "briefs"
+    (a / briefs_dir).mkdir()
+    (b / briefs_dir).mkdir()
+
+    # Set union merge rule for briefs
+    cs.ensure_union_rule(a)
+
+    # Establish a common .read file on both machines
+    brief_read_path = f"{briefs_dir}/2026-10-09.read"
+    (a / brief_read_path).write_text("2026-10-09T08:00:00+00:00\n")
+    _publish(a, "initial read")
+    _git(b, "pull", "-q", "--no-rebase", "origin", "main")
+
+    # Both machines independently mark reads (concurrent reads)
+    _append(a, brief_read_path, "2026-10-09T10:30:00+00:00\n")
+    _publish(a, "A read")
+
+    _append(b, brief_read_path, "2026-10-09T14:45:00+00:00\n")
+
+    # B pulls and merges (union driver keeps both machines' appends)
+    cs.pull(b)
+
+    _assert_unstuck(b)
+    # Both timestamps should be in the merged file
+    content = (b / brief_read_path).read_text()
+    assert "2026-10-09T10:30:00+00:00" in content
+    assert "2026-10-09T14:45:00+00:00" in content
+
+
+def test_briefs_read_pull_with_uncommitted_changes_stashes_and_unstashes(macs):
+    """pull() handles briefs/*.read stash/pop when machine has uncommitted read sidecars."""
+    a, b = macs
+    briefs_dir = "briefs"
+    (a / briefs_dir).mkdir()
+    (b / briefs_dir).mkdir()
+
+    cs.ensure_union_rule(a)
+
+    # B has an uncommitted read sidecar
+    brief_read_path = f"{briefs_dir}/2026-10-09.read"
+    (b / brief_read_path).write_text("2026-10-09T14:45:00+00:00\n")
+
+    # A writes a conflicting one and publishes
+    (a / brief_read_path).write_text("2026-10-09T10:30:00+00:00\n")
+    _publish(a, "A read")
+
+    # B pulls with uncommitted work
+    cs.pull(b)
+
+    # B's uncommitted work should be stashed, merged, and popped without conflict
+    _assert_unstuck(b)
+    content = (b / brief_read_path).read_text()
+    assert "2026-10-09T10:30:00+00:00" in content
+    assert "2026-10-09T14:45:00+00:00" in content
+
+
+def test_briefs_read_push_merges_without_stopping(macs):
+    """push() on briefs/*.read files merges without blocking on conflict."""
+    a, b = macs
+    briefs_dir = "briefs"
+    (a / briefs_dir).mkdir()
+    (b / briefs_dir).mkdir()
+
+    cs.ensure_union_rule(a)
+
+    # A publishes first
+    brief_read_path = f"{briefs_dir}/2026-10-09.read"
+    (a / brief_read_path).write_text("2026-10-09T10:30:00+00:00\n")
+    _publish(a, "A read")
+
+    # B commits and pushes with different read time (push is rejected, then merged)
+    (b / brief_read_path).write_text("2026-10-09T14:45:00+00:00\n")
+
+    cs.push(b)
+
+    # Push should succeed without stopping
+    _assert_unstuck(b)
+    assert _git(b, "rev-parse", "HEAD") == _git(b, "rev-parse", "origin/main")
+
+    # Both timestamps should be merged
+    content = (b / brief_read_path).read_text()
+    assert "2026-10-09T10:30:00+00:00" in content
+    assert "2026-10-09T14:45:00+00:00" in content

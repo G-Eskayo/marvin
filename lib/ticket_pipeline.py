@@ -392,6 +392,7 @@ def _resolve_hunks_with_model(scratch_dir: str, prompt: str) -> dict:
         prompt=prompt,
         cwd=Path(scratch_dir),
         tools="Read,Edit",
+        allowed_tools="Read,Edit",  # dontAsk refuses any tool not allowed: without this every edit failed (#1670)
         permission_mode="dontAsk"
     )
     return {"cost_usd": result.cost_usd, "text": result.text, "exit_code": result.exit_code}

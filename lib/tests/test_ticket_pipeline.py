@@ -2638,3 +2638,21 @@ def test_open_issues_clears_unreadable_on_success(monkeypatch, tmp_path):
 
     assert result == [{"number": 1}]
     assert "o/test" not in tp._UNREADABLE
+
+
+def test_the_conflict_resolver_may_actually_edit_in_dont_ask(monkeypatch, tmp_path):
+    """#1670: tools="Read,Edit" in dontAsk without Edit allowed refused every edit, so every repair failed."""
+    import marvin_launcher
+    seen = {}
+
+    class R:
+        cost_usd, text, exit_code = 0.0, "", 0
+
+    def fake_launch(kind, prompt, **kw):
+        seen.update(kw)
+        return R()
+
+    monkeypatch.setattr(marvin_launcher, "launch", fake_launch)
+    tp._resolve_hunks_with_model(str(tmp_path), "resolve")
+    allowed = {t.strip().split("(")[0] for t in (seen.get("allowed_tools") or "").split(",")}
+    assert "Edit" in allowed or seen.get("permission_mode") in (None, "acceptEdits")
