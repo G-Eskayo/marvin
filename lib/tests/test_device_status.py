@@ -318,3 +318,88 @@ def test_no_box_work_adds_no_tickets_key():
     r = {x["id"]: x for x in ds.device_statuses(DEVICES, "mac-mini-1", lambda: {"busy": False}, lambda: {"mac-mini-2012"},
                                                  lambda h: {"busy": False}, box_tickets=[])}
     assert "tickets" not in r["mac-mini-2012"]
+
+
+# ── paused machines (config machine_slots: 0) ─ tests 14–17 ───────────────────────
+
+def test_paused_machine_shows_paused_state_when_idle(monkeypatch):
+    """When a machine has 0 slots and is not busy, it shows 'paused' state."""
+    def mock_load():
+        return {"machine_slots": {"mac-mini-1": 0, "macbook-pro-1": 1}}
+
+    import dispatch_concurrency as dc_module
+    original_load = dc_module.load
+    try:
+        dc_module.load = mock_load
+        r = {x["id"]: x for x in ds.device_statuses(
+            DEVICES, self_id="mac-mini-1",
+            local=lambda: {"busy": False},
+            online=lambda: {"mbp"},
+            probe=lambda h: {"busy": False},
+            local_slots=lambda m: [],
+        )}
+        assert r["mac-mini-1"]["state"] == "paused"
+        assert r["macbook-pro-1"]["state"] == "idle"
+    finally:
+        dc_module.load = original_load
+
+
+def test_paused_remote_machine_shows_paused_when_idle(monkeypatch):
+    """When a remote machine has 0 slots and is not busy, it shows 'paused' state."""
+    def mock_load():
+        return {"machine_slots": {"mac-mini-1": 2, "macbook-pro-1": 0}}
+
+    import dispatch_concurrency as dc_module
+    original_load = dc_module.load
+    try:
+        dc_module.load = mock_load
+        r = {x["id"]: x for x in ds.device_statuses(
+            DEVICES, self_id="mac-mini-1",
+            local=lambda: {"busy": False},
+            online=lambda: {"mbp"},
+            probe=lambda h: {"busy": False},
+            remote_slots=lambda h, m: [] if m == "macbook-pro-1" else None,
+        )}
+        assert r["macbook-pro-1"]["state"] == "paused"
+    finally:
+        dc_module.load = original_load
+
+
+def test_busy_paused_machine_shows_busy_not_paused():
+    """When a paused machine is currently running a task, it shows 'busy', not 'paused'."""
+    def mock_load():
+        return {"machine_slots": {"mac-mini-1": 0}}
+
+    import dispatch_concurrency as dc_module
+    original_load = dc_module.load
+    try:
+        dc_module.load = mock_load
+        r = {x["id"]: x for x in ds.device_statuses(
+            DEVICES, self_id="mac-mini-1",
+            local=lambda: {"busy": True, "task": "ticket #5", "started_at": "2026-10-05T10:00:00Z"},
+            online=lambda: set(),
+            probe=lambda h: {"busy": False},
+        )}
+        assert r["mac-mini-1"]["state"] == "busy"
+    finally:
+        dc_module.load = original_load
+
+
+def test_unregistered_machines_do_not_show_paused():
+    """Machines not in the slot config don't get paused state (they're not in machine_slots)."""
+    def mock_load():
+        return {"machine_slots": {"mac-mini-1": 2}}  # note-3 not listed
+
+    import dispatch_concurrency as dc_module
+    original_load = dc_module.load
+    try:
+        dc_module.load = mock_load
+        r = {x["id"]: x for x in ds.device_statuses(
+            DEVICES, self_id="mac-mini-1",
+            local=lambda: {"busy": False},
+            online=lambda: {"n3"},
+            probe=lambda h: {"busy": False},
+        )}
+        assert r["node-3"]["state"] == "idle"  # not in machine_slots, so no paused behavior
+    finally:
+        dc_module.load = original_load
