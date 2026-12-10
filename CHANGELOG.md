@@ -1,5 +1,7 @@
 # Changelog
 
+- Footprint: a ticket's expected files, a PR's actual files, and one overlap check ([#1696](https://github.com/G-Eskayo/marvin/pull/1696))
+
 - Tests overwrite the real session-start report (~/.agents/var/session-start-report.md) on every suite run ([#1693](https://github.com/G-Eskayo/marvin/pull/1693))
 
 - Health turns red when conflict repair keeps failing ([#1691](https://github.com/G-Eskayo/marvin/pull/1691))
