@@ -129,10 +129,11 @@ export const HOLD_UNTIL = {
   CI_PENDING: 'checks', MAIN_RED: 'main', MAIN_CI_PENDING: 'main-ci', MAIN_CI_UNREACHABLE: 'main-ci', NO_UI_EVIDENCE: 'head', IMAGES_STALE: 'head', IMAGES_UNPINNED: 'head',
   GATE_INFRA: 'later', UI_EVIDENCE_UNCHECKED: 'later', DECISIONS_UNCHECKED: 'later', OWNER_DECISIONS_UNCHECKED: 'later', OWNER_DECISIONS_UNBUILT: 'later',
   // marvin#1184: GitHub or the network failing for a while (failure.js's retryable codes): try again later, bounded
-  RATE_LIMITED: 'later', GITHUB_OUTAGE: 'later', TRANSIENT_NETWORK: 'later', BASE_MOVED: 'later'
-}   // MEMORY_PRESSURE has its own resume: the memory queue re-approves when pressure is normal (#940)
+  RATE_LIMITED: 'later', GITHUB_OUTAGE: 'later', TRANSIENT_NETWORK: 'later', BASE_MOVED: 'later',
+  MEMORY_PRESSURE: 'memory'
+}
 const HOLD_TEXT = { checks: 'waits for its checks to change', head: 'waits for a new commit', main: 'waits for main to change',
-  'main-ci': "waits for main's CI", later: 'tries again shortly' }
+  'main-ci': "waits for main's CI", memory: 'waits for memory to free up', later: 'tries again shortly' }
 
 export function ciDigest(rollup) {
   return JSON.stringify((rollup || []).filter(Boolean).map((c) => [c.name || c.context || '', c.status || c.state || '', c.conclusion || '']).sort())
@@ -147,9 +148,10 @@ export function holdKey(until, pr, main) {
 }
 
 // Still held? A key-based hold lasts while its key is unchanged (an unknown key never holds); a later-hold lasts until
-// its back-off ends.
+// its back-off ends; a memory-hold is re-approved by memory_guard when pressure is normal.
 export function stillHeld(hold, pr, main, now = Date.now()) {
   if (!hold || typeof hold !== 'object' || !HOLD_TEXT[hold.until]) return false
+  if (hold.until === 'memory') return true  // memory hold: cleared only via fresh approve() (#845/#940)
   // no key to watch ("later", or main's commit unknown): the back-off alone, so a hold can never spin
   if (hold.until === 'later' || hold.key == null) return Number(hold.notBefore) > now
   return holdKey(hold.until, pr, main) === hold.key

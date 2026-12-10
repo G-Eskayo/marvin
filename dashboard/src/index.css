@@ -7,6 +7,16 @@
 .titlebar { -webkit-app-region: drag; }
 .titlebar button, .titlebar a, .titlebar input, .titlebar select { -webkit-app-region: no-drag; }
 
+/* Scrollbars (Gil, 2026-12-02: option D, boxy like the terminal). Nothing at rest; a square amber bar while the pointer
+   is over a scrollable area; full amber while dragged. Colours from config/palette/wezterm.json, each at least 3:1 on
+   the window (#0f1117) and panel (#0a0a0a) backgrounds (test/scrollbar_style.test.js). */
+::-webkit-scrollbar { width: 6px; height: 6px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-corner { background: transparent; }
+::-webkit-scrollbar-thumb { background: transparent; border-radius: 0; }
+*:hover::-webkit-scrollbar-thumb { background: #b8871f; }
+::-webkit-scrollbar-thumb:active { background: #f0b32a; }
+
 /* MR Review's merge motion (marvin#838, lib/merge_motion.js; approved as the #761 mock-up). The solid band that
    crosses a card is the brand blue with the site's focus-glow halo. Its leading edge carries the light bar, round 1's
    look the owner asked back for (round 2 notes): a bright core line with a blue bloom. --mm-lightbar-lead and

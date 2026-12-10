@@ -613,3 +613,76 @@ def test_account_provider(acct, provider):
 def test_account_defaults_per_name():
     s = ms.account_settings("icloud", {"address": "me@icloud.com", "host": "imap.mail.me.com"})
     assert s["keychain_service"] == "marvin-mail-icloud" and s["provider"] == "imap"
+
+
+# ---------- marvin#1629: iCloud's empty SEARCH, and a bug that repeats ----------
+
+class EmptySearch(FakeImap):
+    """iCloud answers `UID SEARCH UID N:*` with a bare `* SEARCH` when nothing is newer (no N:* quirk), which
+    imaplib returns as [None]. From 2026-12-04 every quiet check died on it and reconnected 5 minutes later."""
+
+    def __init__(self, data, **kw):
+        super().__init__(**kw)
+        self.data = data
+
+    def uid(self, command, *args):
+        if command.upper() == "SEARCH":
+            self.calls.append(("SEARCH",) + args)
+            return "OK", self.data
+        return super().uid(command, *args)
+
+
+@pytest.mark.parametrize("data", [[None], [None, None], [], None, [b""]])
+def test_an_empty_search_is_nothing_new_not_a_crash(tmp_path, data):
+    (tmp_path / "state.json").write_text(json.dumps({"uidvalidity": 7, "last_uid": 32654}))
+    n, state = run_catch_up(EmptySearch(data), tmp_path)
+    assert n == 0 and state.load() == {"uidvalidity": 7, "last_uid": 32654}
+
+
+def test_new_mail_beside_an_empty_item_is_still_handled(tmp_path):
+    (tmp_path / "state.json").write_text(json.dumps({"uidvalidity": 7, "last_uid": 11}))
+    f = EmptySearch([None, b"12"], headers={12: H("x@chase.com")})
+    n, state = run_catch_up(f, tmp_path)
+    assert n == 1 and state.load()["last_uid"] == 12
+
+
+class BuggyConn:
+    """Signs in fine, then the sorter's own code fails the same way every time (not the network)."""
+
+    def __init__(self, *a):
+        pass
+
+    def status_values(self):
+        raise TypeError("sequence item 0: expected a bytes-like object, NoneType found")
+
+    def close(self):
+        pass
+
+
+def _run_until(tmp_path, monkeypatch, conn, n_sleeps):
+    for name, body in [("gmail.json", {"address": "a@b.c"}), ("rules.json", RULES)]:
+        (tmp_path / name).write_text(json.dumps(body))
+    monkeypatch.setattr(ms, "STATE_DIR", tmp_path)
+    monkeypatch.setattr(ms, "keychain_password", lambda s, a: "pw")
+    told, sleeps = [], []
+    monkeypatch.setattr(ms, "_tell_once", told.append)
+
+    def sleep(s):
+        sleeps.append(s)
+        if len(sleeps) >= n_sleeps:
+            raise KeyboardInterrupt
+    with pytest.raises(KeyboardInterrupt):
+        ms.run(tmp_path, "gmail", connect=conn, sleep=sleep)
+    return told, sleeps
+
+
+def test_a_repeating_bug_tells_the_owner_once_and_keeps_trying(tmp_path, monkeypatch):
+    told, sleeps = _run_until(tmp_path, monkeypatch, BuggyConn, 6)
+    assert len(told) == 1 and "gmail" in told[0] and "TypeError" in told[0]
+    assert len(sleeps) == 6     # still retrying: a fix deployed later is picked up without a restart
+
+
+def test_a_dropped_connection_never_tells_the_owner(tmp_path, monkeypatch):
+    FlakyConn.made = 0
+    told, _ = _run_until(tmp_path, monkeypatch, FlakyConn, 6)
+    assert told == []
