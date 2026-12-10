@@ -1,0 +1,6 @@
+#!/bin/bash
+# marvin-commands: show or check the catalog of all marvin commands (lib/, skills/*/scripts/, bin/).
+# See lib/command_catalog.py.
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+exec "$HOME/.agents/venv/bin/python" "$REPO_ROOT/lib/command_catalog.py" "$@"

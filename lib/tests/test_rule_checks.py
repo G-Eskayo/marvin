@@ -205,3 +205,25 @@ def test_the_rules_check_is_on_the_required_list():
     import required_checks
     rules = next(c for c in required_checks.load(ROOT) if c["id"] == "rules")
     assert rules["command"] == ["python", "lib/rule_checks.py", "ci"] and rules["where"] == "both"
+
+
+def test_catalog_checks_complete_quickly_at_full_repo_scale():
+    """Regression test: catalog checks added to CI must not exceed the 300s timeout budget."""
+    import time
+    import command_catalog as cc
+
+    # Simulate a full CI run with catalog checks
+    t = time.monotonic()
+
+    # Build catalog for the real repo (slowest operation)
+    catalog = cc.build_catalog(ROOT)
+
+    # Run pack violations check (AST walk)
+    violations = cc.pack_violations(ROOT)
+
+    elapsed = time.monotonic() - t
+
+    # Catalog checks should complete in under 10 seconds for the full repo
+    # (they run in CI alongside pytest which has a 300s budget; we want to leave headroom)
+    assert elapsed < 10, f"catalog checks took {elapsed:.1f}s (should be <10s at full-repo scale)"
+    assert isinstance(catalog, dict)  # Sanity check

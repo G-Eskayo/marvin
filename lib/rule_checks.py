@@ -33,6 +33,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import decisions_check  # noqa: E402
+import command_catalog  # noqa: E402
 
 MARK = "# marvin-rule-checks (marvin#826)"
 PRIVATE = Path.home() / ".claude" / "private-push-patterns.txt"
@@ -47,7 +48,7 @@ RULE_TESTS = [
 ]
 # CI's Rules check runs these files whole: the rules and the checkers' own tests.
 RULE_FILES = ["lib/tests/test_instance.py", "lib/tests/test_instance_move.py", "lib/tests/test_decisions_check.py",
-              "lib/tests/test_rule_checks.py"]
+              "lib/tests/test_rule_checks.py", "lib/tests/test_command_catalog.py"]
 
 
 def _git(repo: Path, *args: str) -> str:
@@ -153,6 +154,19 @@ def ci(repo: Path, base: str | None, run_tests=lambda r: run_rule_tests(r, full=
     else:
         paths = _git(repo, "ls-files").splitlines()
     problems = list(check_docs(repo, [p for p in paths if p.endswith(".md")]))
+
+    # Catalog checks: only the static ones in CI (help_safety requires pytest isolation)
+    if base:
+        try:
+            problems += command_catalog.missing_or_stale(repo, paths)
+            problems += command_catalog.pack_violations(repo)
+            # help_safety_violations is not run in CI because it requires executing scripts
+            # in a properly sandboxed environment (available in pytest, not in CI subprocess).
+            # Pre-commit hook runs only missing_or_stale on staged files; full help checks
+            # run as part of the test suite (test_command_catalog.py).
+        except Exception as e:
+            problems.append(f"catalog checks failed: {e}")
+
     ok, out = run_tests(repo)
     if not ok:
         problems.append(f"rule tests failed:\n{out}")
