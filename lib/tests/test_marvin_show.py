@@ -354,11 +354,28 @@ def test_ticket_cannot_be_combined_with_line(world):
         build(world, target=None, ticket=123, line=42, repo="O/R")
 
 
-def test_cwd_argument_is_used_for_path_resolution(world):
-    """--cwd is passed to build_request and used instead of os.getcwd()."""
-    f = world["agents"] / "file.md"
-    f.write_text("x")
-    # Build with a different cwd: should use the specified one for repo detection
-    body, what = build(world, str(f), cwd=str(world["agents"]))
-    assert body["kind"] == "file"
-    assert body["project"] == "marvin"  # Detected from the cwd (agents is marvin's localPath)
+def test_the_cwd_flag_resolves_a_relative_target_and_the_project(world, monkeypatch, tmp_path):
+    """main(["--cwd", dir, relative]) resolves the file and its project from dir, not from the process's own cwd
+    (review finding: the old test passed an absolute path to build_request and never touched --cwd)."""
+    (world["agents"] / "notes.md").write_text("x")
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    monkeypatch.chdir(elsewhere)
+    sent = []
+    monkeypatch.setattr(ms, "read_catalog", lambda: world["projects"])
+    monkeypatch.setattr(ms, "prune_inbox", lambda *a, **k: None)
+    monkeypatch.setattr(ms, "deliver", lambda body, port, launch=True: (sent.append(body), (0, {"ok": True}))[1])
+    assert ms.main(["notes.md", "--cwd", str(world["agents"]), "--here", "--json", "--no-launch"]) == 0
+    assert sent[0]["path"] == str(world["agents"] / "notes.md") and sent[0]["project"] == "marvin"
+
+
+def test_without_the_cwd_flag_a_relative_target_resolves_from_the_process_cwd(world, monkeypatch):
+    (world["portfolio"] / "docs" / "a.md").write_text("x")
+    monkeypatch.chdir(world["portfolio"])
+    sent = []
+    monkeypatch.setattr(ms, "read_catalog", lambda: world["projects"])
+    monkeypatch.setattr(ms, "prune_inbox", lambda *a, **k: None)
+    monkeypatch.setattr(ms, "deliver", lambda body, port, launch=True: (sent.append(body), (0, {"ok": True}))[1])
+    assert ms.main(["docs/a.md", "--here", "--json", "--no-launch"]) == 0
+    assert sent[0]["project"] == "portfolio-website-updater"
+

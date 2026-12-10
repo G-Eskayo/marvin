@@ -29,7 +29,7 @@ function M.rules(default_rules)
     },
     -- file:line pattern: path/to/file.ext:123 or ~/file.txt:45
     {
-      regex = [[([~/a-zA-Z0-9._/-]+\.[a-zA-Z0-9]+):(\d+)\b]],
+      regex = [[([~/a-zA-Z0-9._/-]+\.[a-zA-Z][a-zA-Z0-9]*):(\d+)\b]],  -- extension starts with a letter: 10.0.0.1:22 is a host
       format = 'marvin://file/$1/$2',
       highlight = 1,
     },

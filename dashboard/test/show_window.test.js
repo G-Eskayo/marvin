@@ -524,32 +524,29 @@ describe('a new window opens where the last one was moved', () => {
 })
 
 describe('tickets via openTicket', () => {
-  it('a ticket request is passed to openTicket, which must return {ok, item, ...}', async () => {
-    const { sw, windows } = make({
-      openTicket: vi.fn(async (repo, number) => ({
-        ok: true,
-        item: {
-          kind: 'ticket',
-          label: `${repo}#${number}`,
-          project: 'marvin',  // the project id
-          url: `https://github.com/${repo}/issues/${number}`
-        }
-      }))
-    })
-    const result = await sw.show({ kind: 'ticket', repo: 'G-Eskayo/marvin', number: 1072 })
-    expect(result.ok).toBe(true)
-    expect(result.label).toBe('G-Eskayo/marvin#1072')
-    expect(windows).toHaveLength(1)
+  it('a ticket opens in the main window only: no show window, no history entry (review finding)', async () => {
+    const openTicket = vi.fn(async () => ({ ok: true }))
+    const { sw, windows } = make({ openTicket })
+    const result = await sw.show({ kind: 'ticket', repo: 'G-Eskayo/marvin', number: 1072, project: 'marvin' })
+    expect(openTicket).toHaveBeenCalledWith('G-Eskayo/marvin', 1072)
+    expect(result).toMatchObject({ ok: true, kind: 'ticket', window: 'main', label: 'G-Eskayo/marvin#1072', project: 'marvin' })
+    expect(windows).toHaveLength(0)
+    expect(sw.history ? sw.history('marvin') : []).toEqual([])
   })
 
-  it('openTicket returning {ok: true} without item is handled gracefully with a default item', async () => {
-    const { sw, windows } = make({
-      openTicket: vi.fn(async () => ({ ok: true }))
-    })
-    const result = await sw.show({ kind: 'ticket', repo: 'G-Eskayo/marvin', number: 1072 })
-    expect(result.ok).toBe(true)
-    // A fallback item is created with label and project info
-    expect(result.label).toContain('1072')
+  it("a ticket keeps the project the CLI sent and never invents 'unknown'", async () => {
+    const { sw } = make({ openTicket: vi.fn(async () => ({ ok: true })) })
+    const sent = await sw.show({ kind: 'ticket', repo: 'G-Eskayo/other', number: 5, project: 'other-proj' })
+    expect(sent.project).toBe('other-proj')
+    const none = await sw.show({ kind: 'ticket', repo: 'G-Eskayo/nowhere', number: 5 })
+    expect(none.ok).toBe(true)
+    expect(none.project ?? null).not.toBe('unknown')
+  })
+
+  it("openTicket's own result object is never changed", async () => {
+    const own = Object.freeze({ ok: true })
+    const { sw } = make({ openTicket: vi.fn(async () => own) })
+    await expect(sw.show({ kind: 'ticket', repo: 'G-Eskayo/marvin', number: 1 })).resolves.toMatchObject({ ok: true })
   })
 
   it('openTicket returning {ok: false, reason} is handled as an error', async () => {

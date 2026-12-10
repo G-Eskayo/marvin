@@ -213,12 +213,12 @@ export function createShowWindows({
     const req = parsed.req
     const ctx = context() || {}
     if (req.kind === 'ticket') {
+      // A ticket opens in the main window's Workshop, never in a show window (there is no ticket view there) and
+      // never in a show window's history. The project is the one the CLI resolved; otherwise the repo's, else none.
       const result = await openTicket(req.repo, req.number)
-      // openTicket must return {ok, item, ...} on success or {ok: false, reason} on error; ensure item exists on success
-      if (result.ok && !result.item) {
-        result.item = { kind: 'ticket', label: `${req.repo}#${req.number}`, project: ctx.projects?.find?.(p => p.repo === req.repo)?.id || 'unknown' }
-      }
-      return result
+      if (!result || !result.ok) return { ok: false, reason: (result && result.reason) || 'The ticket could not be opened' }
+      const project = req.project || ctx.projects?.find?.((p) => p.repo === req.repo)?.id || null
+      return { ok: true, ticket: { label: `${req.repo}#${req.number}`, project } }
     }
     if (req.kind === 'url') {
       const project = projectFor(req, ctx)
@@ -318,6 +318,7 @@ export function createShowWindows({
   async function show(body) {
     const r = await resolve(body)
     if (!r.ok) return { ok: false, reason: r.reason }
+    if (r.ticket) return { ok: true, kind: 'ticket', window: 'main', label: r.ticket.label, project: r.ticket.project }
     const item = r.item
     const project = item.project
     // Two shows racing for one project: the window is made once (the second finds the first's entry).

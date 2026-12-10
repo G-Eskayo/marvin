@@ -28,6 +28,7 @@ from __future__ import annotations
 import fcntl
 import json
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -90,13 +91,131 @@ def du_kb(path: Path, timeout: int | None = None) -> int | str:
     return int(parts[0]) if parts and parts[0].isdigit() else 0
 
 
+DU_MANY_TIMEOUT_S = 1800  # one walk of every path together (home is ~80 GB): longer than one folder's limit
+GB_KB = 1048576
+
+
+def du_many(paths: list[Path]) -> dict[str, int | str]:
+    """KB per path from ONE du run, so a hard-linked file (pnpm store ↔ worktree node_modules, merge-gate copies)
+    counts once, under the first path that reaches it (BSD du remembers inodes with more than one link across its
+    arguments). Paths must not nest: du walks nested arguments twice. Each path is probed first; a protected one is
+    reported, never walked. If the joint walk times out, each path is measured alone (links may then count twice)."""
+    out: dict[str, int | str] = {}
+    walk = []
+    for p in map(Path, paths):
+        if not p.exists():
+            out[str(p)] = 0
+            continue
+        probe = _bounded([*PROBE_CMD, str(p)], PROBE_TIMEOUT_S)
+        if probe is None or (probe[0] != 0 and "not permitted" in probe[2].lower()):
+            out[str(p)] = NOT_MEASURED_PROTECTED
+        else:
+            walk.append(p)
+    if not walk:
+        return out
+    res = _bounded([*DU_CMD, *map(str, walk)], DU_MANY_TIMEOUT_S)
+    if res is None:
+        print("[disk_ledger] joint du timed out; measuring each folder alone", file=sys.stderr)
+        out.update({str(p): du_kb(p) for p in walk})
+        return out
+    for line in res[1].splitlines():
+        kb, _, path = line.partition("\t")
+        if kb.strip().isdigit():
+            out[path.strip()] = int(kb)
+    for p in walk:
+        out.setdefault(str(p), NOT_MEASURED_FAILED)
+    return out
+
+
+def complement(root: Path, covered: set[Path]):
+    """The paths under root that no covered path includes, as large as possible and never nested: a folder holding a
+    covered path is opened one level, anything else is taken whole. Symlinks are skipped (their target is counted
+    where it lives)."""
+    covered = {Path(c) for c in covered}
+
+    def holds(p):
+        return any(p in c.parents for c in covered)
+
+    def walk(d):
+        try:
+            names = sorted(os.listdir(d))
+        except OSError:
+            return
+        for name in names:
+            p = d / name
+            if p.is_symlink() or p in covered:
+                continue
+            if holds(p):
+                yield from walk(p)
+            else:
+                yield p
+    yield from walk(Path(root))
+
+
+def system_volumes(df_text: str, data_mount: str = "/System/Volumes/Data") -> dict[str, int]:
+    """From `df -k -P`: the macOS volumes sharing the Data volume's APFS container (they all draw on the same free
+    space). Each volume once (the sealed system shows as / and again as Update/mnt1; a snapshot as diskNsMsK)."""
+    rows = []
+    for line in (df_text or "").splitlines()[1:]:
+        f = line.split()
+        if len(f) >= 6 and f[0].startswith("/dev/") and f[2].isdigit():
+            rows.append((f[0][5:], int(f[2]), " ".join(f[5:])))
+    data = next((r for r in rows if r[2] == data_mount), None)
+    if data is None:
+        return {}
+    container = re.match(r"(disk\d+)", data[0]).group(1)
+    out = {"system_volumes": 0, "swap_vm": 0, "data_volume": data[1]}
+    seen = set()
+    for dev, used, mount in rows:
+        base = re.match(r"(disk\d+s\d+)", dev)
+        if not base or not dev.startswith(container + "s") or mount == data_mount:
+            continue
+        if not (mount == "/" or mount.startswith("/System/Volumes/")) or base.group(1) in seen:
+            continue
+        seen.add(base.group(1))
+        out["swap_vm" if mount == "/System/Volumes/VM" else "system_volumes"] += used
+    return out
+
+
+def _df_text() -> str:
+    res = _bounded(["/bin/df", "-k", "-P"], 30)
+    return res[1] if res else ""
+
+
+def swap_used_kb() -> int | None:
+    try:
+        text = subprocess.run(["sysctl", "-n", "vm.swapusage"], capture_output=True, text=True, timeout=5).stdout
+        m = re.search(r"used = ([\d.]+)M", text)
+        return int(float(m.group(1)) * 1024) if m else None
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
 def _default_du_kb(path: Path) -> int | str:
     """du exits 1 when any subfolder is unreadable but still prints the total, so the total is kept whatever the exit
     code; and a 5 s timeout read big folders as 0. Both hid ~/Library/Developer (33 GB) as 0 (2026-10-14)."""
     return du_kb(path)
 
 
-def measure_categories(du: callable = None, not_measured: list | None = None) -> dict[str, int]:
+SYSTEM_PATHS = {"applications": Path("/Applications"), "homebrew": Path("/opt/homebrew"),
+                "library_root": Path("/Library")}
+TEMP_ROOT = Path("/private/var/folders")
+USER_TEMP = Path(os.environ.get("TMPDIR") or "/tmp")
+# Copies made with APFS clones share their blocks: du counts each at full size, deleting one frees almost nothing
+# (2026-12-04: 55 merge-gate copies read 36 GB; removing 19 freed 0 MB). Counted, never sized.
+CLONE_PREFIXES = ("mr-merge-gate-",)
+
+
+def _clone_copies() -> list[Path]:
+    try:
+        return [USER_TEMP / n for n in os.listdir(USER_TEMP) if n.startswith(CLONE_PREFIXES)]
+    except OSError:
+        return []
+
+
+def measure_categories(du: callable = None, not_measured: list | None = None, df_text: str | None = None,
+                       breakdown: dict | None = None, du_batch: callable = None,
+                       extra: dict | None = None) -> dict[str, int]:
     r"""Measure disk usage by category (all in KB).
 
     - rebuildable_caches: npm, pnpm, pip caches and all of ~/Library/Caches
@@ -113,45 +232,53 @@ def measure_categories(du: callable = None, not_measured: list | None = None) ->
     If du callable is provided, use it instead of subprocess (for testing). A folder du could not measure (a
     "not measured (...)" string) adds nothing and is appended to not_measured as {"path", "reason"}.
     """
-    walk = du or _default_du_kb
     skipped = not_measured if not_measured is not None else []
+    big = breakdown if breakdown is not None else {}
+    lib = HOME / "Library"
+    plan: list[tuple[str, Path]] = [
+        ("rebuildable_caches", HOME / ".npm" / "_cacache"), ("rebuildable_caches", HOME / ".pnpm-store"),
+        ("rebuildable_caches", HOME / ".cache" / "pip"),
+        ("rebuildable_caches", lib / "Caches"),  # Homebrew, Electron, SwiftPM and every app's cache
+        ("worktrees", WORKTREES_ROOT),
+        ("models", HOME / ".ollama"), ("models", HOME / ".cache" / "huggingface"),
+        ("icloud_cache", lib / "Mobile Documents"),
+        # Messages and Photos live under ~/Library: a "~/Messages" entry here missed 53 GB on the laptop (2026-10-14)
+        *[("user_files", HOME / d) for d in ["Documents", "Desktop", "Pictures", "Downloads", "Library/Messages",
+                                              "Library/Photos"]],
+        # Found 2026-10-14: 18 GB of simulators, wallpapers and app data grew on the mini with no category to show it
+        ("xcode", lib / "Developer"),
+        *[("app_support", lib / d) for d in ["Application Support", "Containers", "Group Containers"]],
+    ]
+    # ticket 1574: everything else in home, taken whole at the highest level no named folder sits under, so the
+    # paths never nest and the home is counted exactly once.
+    named = {p for _, p in plan}
+    plan += [("home_other", p) for p in complement(HOME, named)]
+    plan += [(cat, p) for cat, p in SYSTEM_PATHS.items()]
+    clones = _clone_copies()
+    plan += [("temp", p) for p in complement(TEMP_ROOT, set(clones))]
+    if extra is not None:
+        extra["clone_copies"] = len(clones)
 
-    def du(path):
-        kb = walk(path)
-        if isinstance(kb, int):
-            return kb
-        skipped.append({"path": str(path), "reason": str(kb or NOT_MEASURED_FAILED)})
-        return 0
+    if du is not None:                     # tests, and the old per-folder path
+        sizes = {str(p): du(p) for _, p in plan}
+    else:
+        sizes = (du_batch or du_many)([p for _, p in plan])
 
-    result = {
-        "rebuildable_caches": 0,
-        "build_output": 0,
-        "worktrees": 0,
-        "models": 0,
-        "icloud_cache": 0,
-        "docker": 0,
-        "user_files": 0,
-        "xcode": 0,
-        "app_support": 0,
-        "other": 0,
-    }
+    result = {k: 0 for k in ("rebuildable_caches", "build_output", "worktrees", "models", "icloud_cache", "docker",
+                             "user_files", "xcode", "app_support", "home_other", *SYSTEM_PATHS, "temp", "system_volumes",
+                             "swap_vm", "other")}
+    for cat, p in plan:
+        kb = sizes.get(str(p), 0)
+        if not isinstance(kb, int):
+            skipped.append({"path": str(p), "reason": str(kb or NOT_MEASURED_FAILED)})
+            continue
+        result[cat] += kb
+        if cat == "home_other" and kb >= GB_KB:
+            big[p.relative_to(HOME).as_posix()] = kb
 
-    # Rebuildable caches
-    result["rebuildable_caches"] += du(HOME / ".npm" / "_cacache")
-    result["rebuildable_caches"] += du(HOME / ".pnpm-store")
-    result["rebuildable_caches"] += du(HOME / ".cache" / "pip")
-    result["rebuildable_caches"] += du(HOME / "Library" / "Caches")  # Homebrew, Electron, SwiftPM and every app's cache
-
-    # Worktrees
-    if WORKTREES_ROOT.exists():
-        result["worktrees"] = du(WORKTREES_ROOT)
-
-    # Models
-    result["models"] += du(HOME / ".ollama")
-    result["models"] += du(HOME / ".cache" / "huggingface")
-
-    # iCloud cache
-    result["icloud_cache"] = du(HOME / "Library" / "Mobile Documents")
+    vols = system_volumes(_df_text() if df_text is None else df_text)
+    result["system_volumes"] = vols.get("system_volumes", 0)
+    result["swap_vm"] = vols.get("swap_vm", 0)
 
     # Docker
     try:
@@ -161,30 +288,15 @@ def measure_categories(du: callable = None, not_measured: list | None = None) ->
         )
         if proc.returncode == 0 and proc.stdout.strip():
             data = json.loads(proc.stdout)
-            # Sum docker volumes, containers, images
             if isinstance(data, dict):
                 for section in ["Volumes", "Containers", "Images"]:
-                    if section in data:
-                        for item in data[section]:
-                            if "Size" in item:
-                                size_str = item["Size"].split()[0]
-                                try:
-                                    result["docker"] += int(size_str)
-                                except ValueError:
-                                    pass
+                    for item in data.get(section, []):
+                        try:
+                            result["docker"] += int(item.get("Size", "").split()[0])
+                        except (ValueError, IndexError):
+                            pass
     except Exception:
         pass
-
-    # User files
-    # Messages and Photos live under ~/Library: a "~/Messages" entry here missed 53 GB on the laptop (2026-10-14)
-    for user_dir in ["Documents", "Desktop", "Pictures", "Downloads", "Library/Messages", "Library/Photos"]:
-        result["user_files"] += du(HOME / user_dir)
-
-    # Found 2026-10-14: 18 GB of simulators, wallpapers and app data grew on the mini with no category to show it
-    result["xcode"] = du(HOME / "Library" / "Developer")
-    for app_dir in ["Application Support", "Containers", "Group Containers"]:
-        result["app_support"] += du(HOME / "Library" / app_dir)
-
     return result
 
 
@@ -204,6 +316,7 @@ def append_entry(
     path: Path = LEDGER_PATH,
     not_measured: list | None = None,
     cold_drive: dict | None = None,
+    extra: dict | None = None,
 ) -> None:
     """Append one entry to the ledger (JSONL format).
 
@@ -225,6 +338,7 @@ def append_entry(
     }
     if not_measured:
         entry["not_measured"] = not_measured
+    entry.update({k: v for k, v in (extra or {}).items() if v is not None})
     if cold_drive is not None:
         entry["cold_drive"] = cold_drive  # its own field: `categories` are shares of the internal disk
 
@@ -310,7 +424,9 @@ def run_daily_ledger() -> dict:
             print("[disk_ledger] another run is still measuring; skipped", file=sys.stderr)
             return {"busy": True}
         not_measured: list = []
-        categories = measure_categories(not_measured=not_measured)
+        breakdown: dict = {}
+        found: dict = {}
+        categories = measure_categories(not_measured=not_measured, breakdown=breakdown, extra=found)
 
         stat = os.statvfs(HOME)
         total_kb = (stat.f_blocks * stat.f_frsize) // 1024
@@ -320,7 +436,7 @@ def run_daily_ledger() -> dict:
         now = datetime.now(timezone.utc)
         cold = cold_drive_or_none()
         append_entry(categories, free_kb, total_kb, device=None, now=now, path=LEDGER_PATH, not_measured=not_measured,
-                     cold_drive=cold)
+                     cold_drive=cold, extra={"home_breakdown": breakdown, "swap_used_kb": swap_used_kb(), **found})
 
         return {
             "timestamp": now.isoformat(),
