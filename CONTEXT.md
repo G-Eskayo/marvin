@@ -2204,6 +2204,19 @@ runs no merge or test of its own and its memory is normal).
   while the bench shows that model meets edge cases and acceptance criteria measurably better. If it doesn't,
   the choice is reconsidered.
 
+## Model-release watch (#1656/#1657, built 2026-12-10)
+
+- **Purpose**: Daily monitor of trusted HuggingFace model authors for new releases and updates.
+  Deterministic (no model calls), one HTTP search per author, one tree fetch per candidate model.
+  Alerts Gil once per new model, once if an existing model is updated.
+- **Config location**: `instance/config/model-watch/watchlist.json` (trusted authors, include/exclude filters,
+  parameter counts for bits-per-weight fallback, format preferences) and `instance/config/model-watch/machines.json`
+  (memory facts for each registered machine, used to report fit).
+- **State location**: `~/.agents/var/model-watch/models.json` per machine (what has been told, tracks new vs updated).
+- **Scripts**: `skills/research-colony/scripts/model_watch.py` (run daily as part of `run_colony.py`; can be run
+  standalone with `model_watch.py run` or `model_watch.py show`).
+- **Alert path**: The standard notification path (`lib/notify.py`), one tell per run (not per model).
+
 ## Peer care: machine watchdog (designed #768/#769, built 2026-10-21 marvin#847, closes #763)
 
 The two always-home machines watch each other over Tailscale. No polling: four **no-polling triggers**
