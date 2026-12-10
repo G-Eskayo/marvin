@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import os
 import sqlite3
+import re
 import subprocess
 import sys
 import time
@@ -114,7 +115,7 @@ class VitalsCollector:
         sample.update(mr_sample)
 
         # Thermal via pmset (non-root proxy)
-        sample["thermal_c"] = self._read_thermal(timeout_s)
+        sample["thermal_level"] = self._read_thermal(timeout_s)   # 0 normal, 1 warn, 2 critical: a level, not °C
 
         # Disk I/O deltas (placeholder)
         sample["disk_io_read_kb"] = None
@@ -149,31 +150,37 @@ class VitalsCollector:
         except (subprocess.TimeoutExpired, FileNotFoundError, OSError):
             return {}
 
-    def _read_thermal(self, timeout_s: float) -> Optional[float]:
-        """Read thermal via pmset -g therm (macOS only, non-root). Returns max code (0=normal, 1=warn, 2=crit)."""
+    def _read_thermal(self, timeout_s: float) -> Optional[int]:
+        """Thermal level from `pmset -g therm` (macOS, no root): 0 normal, 1 warn, 2 critical, None unknown.
+
+        Reads only the warning-level lines (#1597 review: the old parser took the max integer on any line, so an Intel
+        Mac's `CPU_Scheduler_Limit = 100` read as 100). IOPMLib's thermal levels are Normal 0, Danger 5, Crisis 10;
+        a recorded performance warning counts as at least warn. "Note: No … warning level has been recorded" (all an
+        Apple Silicon Mac prints when nothing is wrong) means normal, so the thermal trigger can fire when one appears."""
         if sys.platform != "darwin":
             return None
         try:
-            result = subprocess.run(
-                ["pmset", "-g", "therm"],
-                capture_output=True,
-                text=True,
-                timeout=timeout_s,
-            )
-            if result.returncode != 0:
-                return None
-            max_code = -1
-            for line in result.stdout.splitlines():
-                if "=" in line:
-                    code_str = line.split("=")[-1].strip()
-                    try:
-                        code = int(code_str)
-                        max_code = max(max_code, code)
-                    except ValueError:
-                        pass
-            return float(max_code) if max_code >= 0 else None
-        except (subprocess.TimeoutExpired, FileNotFoundError):
+            result = subprocess.run(["pmset", "-g", "therm"], capture_output=True, text=True, timeout=timeout_s)
+        except (subprocess.TimeoutExpired, FileNotFoundError, OSError):
             return None
+        if result.returncode != 0:
+            return None
+        level, known = 0, False
+        for line in (result.stdout or "").splitlines():
+            low = line.strip().lower()
+            if low.startswith("note: no thermal warning level") or low.startswith("note: no performance warning level"):
+                known = True
+                continue
+            m = re.match(r"(thermal|performance) warning level\s*=\s*(\d+)", low)
+            if not m:
+                continue
+            known = True
+            value = int(m.group(2))
+            if m.group(1) == "thermal":
+                level = max(level, 0 if value == 0 else 2 if value >= 10 else 1)
+            elif value > 0:
+                level = max(level, 1)
+        return level if known else None
 
     def _read_ane(self, timeout_s: float) -> Optional[str]:
         """Read ANE utilization (Apple Neural Engine). Returns None or "n/a" if no non-root reading."""

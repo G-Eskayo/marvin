@@ -86,12 +86,12 @@ _SCHEMA = [
         id INTEGER PRIMARY KEY,
         hour_timestamp REAL NOT NULL,
         sample_data TEXT NOT NULL)""",
-    "CREATE INDEX IF NOT EXISTS vitals_hourly_timestamp ON vitals_hourly(hour_timestamp)",
+    "CREATE UNIQUE INDEX IF NOT EXISTS vitals_hourly_bucket ON vitals_hourly(hour_timestamp)",   # one bucket per hour
     """CREATE TABLE IF NOT EXISTS vitals_daily(
         id INTEGER PRIMARY KEY,
         day_timestamp REAL NOT NULL,
         sample_data TEXT NOT NULL)""",
-    "CREATE INDEX IF NOT EXISTS vitals_daily_timestamp ON vitals_daily(day_timestamp)",
+    "CREATE UNIQUE INDEX IF NOT EXISTS vitals_daily_bucket ON vitals_daily(day_timestamp)",      # one bucket per day
 ]
 # A virtual column (computed on read, no extra bytes per row, nothing to backfill or ship) so (ticket) can be indexed.
 # json_valid first: a malformed line is still stored, and json_extract on it would raise.
@@ -606,64 +606,89 @@ def default_sources(stream: str) -> list[tuple[str, str, Callable]]:
     return sources
 
 
-def rollup_vitals(conn: sqlite3.Connection, now: float | None = None) -> dict:
-    """Aggregate raw vitals samples into hourly and daily buckets, prune old data.
+def _vitals_fields(sample: dict) -> dict[str, float]:
+    """The numeric top-level fields of one sample (bools and nested lists like processes don't aggregate)."""
+    return {k: float(v) for k, v in sample.items()
+            if k != "timestamp" and isinstance(v, (int, float)) and not isinstance(v, bool) and v == v}
 
-    7-day raw: keep samples for 7 days
-    90-day hourly: aggregate to hourly, keep for 90 days
-    indefinite daily: aggregate to daily, keep forever
-    """
+
+def _merge_bucket(parts: list[dict]) -> dict:
+    """Combine buckets ({count, fields: {name: {min, max, mean}}}) into one; means are weighted by sample count."""
+    count = sum(p["count"] for p in parts)
+    fields: dict[str, dict] = {}
+    weight: dict[str, int] = {}
+    for p in parts:
+        for name, f in p["fields"].items():
+            n = f.get("n", p["count"])
+            cur = fields.get(name)
+            if cur is None:
+                fields[name] = {"min": f["min"], "max": f["max"], "sum": f["mean"] * n}
+                weight[name] = n
+            else:
+                cur["min"], cur["max"] = min(cur["min"], f["min"]), max(cur["max"], f["max"])
+                cur["sum"] += f["mean"] * n
+                weight[name] += n
+    out = {name: {"min": f["min"], "max": f["max"], "mean": round(f["sum"] / weight[name], 6)} for name, f in fields.items()}
+    for name, f in out.items():
+        if weight[name] != count:
+            f["n"] = weight[name]           # the field was missing from some samples: keep its own count for re-merging
+    return {"count": count, "fields": out}
+
+
+def rollup_vitals(conn: sqlite3.Connection, now: float | None = None) -> dict:
+    """Roll raw vitals samples up into hourly and daily buckets, then prune (#1227; rewritten for #1597's review).
+
+    Retention: raw 7 days, hourly 90 days, daily for good. Each bucket is {count, fields: {name: {min, max, mean}}} over
+    every sample in it, recomputed whenever its period has raw (or hourly) rows, so a sample arriving later in an hour
+    already rolled up updates that hour. Order matters: aggregate first, prune after, and prune only whole hours (raw)
+    and whole days (hourly), so a Mac that was off for more than 7 days rolls its old samples up before they go and a
+    bucket is never recomputed from a partly pruned period. Cost: one read of the raw table (7 days) and one of the
+    touched days' hourly rows; writes are one upsert per touched bucket. Returns counts of what it did."""
     import time
     import json as _json
-    now = now or time.time()
-    seven_days_ago = now - 7 * 86400
-    ninety_days_ago = now - 90 * 86400
+    now = time.time() if now is None else now
+    raw_cutoff = (now - 7 * 86400) // 3600 * 3600              # whole hours
+    hourly_cutoff = (now - 90 * 86400) // 86400 * 86400        # whole days
 
     conn.execute("BEGIN IMMEDIATE")
     try:
-        # Prune old raw samples (> 7 days)
-        conn.execute("DELETE FROM vitals_samples WHERE timestamp < ?", (seven_days_ago,))
+        hours: dict[float, list[dict]] = {}
+        for ts, data in conn.execute("SELECT timestamp, sample_data FROM vitals_samples"):
+            try:
+                sample = _json.loads(data)
+            except (TypeError, ValueError):
+                continue
+            if not isinstance(sample, dict):
+                continue
+            fields = _vitals_fields(sample)
+            hours.setdefault(float(ts // 3600 * 3600), []).append(
+                {"count": 1, "fields": {k: {"min": v, "max": v, "mean": v} for k, v in fields.items()}})
+        for hour_ts, parts in hours.items():
+            conn.execute("INSERT INTO vitals_hourly(hour_timestamp, sample_data) VALUES (?, ?) "
+                         "ON CONFLICT(hour_timestamp) DO UPDATE SET sample_data = excluded.sample_data",
+                         (hour_ts, _json.dumps(_merge_bucket(parts))))
 
-        # Aggregate raw samples to hourly (past 90 days) if not already aggregated
-        samples_to_aggregate = conn.execute(
-            "SELECT timestamp, sample_data FROM vitals_samples WHERE timestamp > ? ORDER BY timestamp",
-            (ninety_days_ago,)
-        ).fetchall()
+        days = sorted({h // 86400 * 86400 for h in hours})
+        for day_ts in days:
+            parts = []
+            for (data,) in conn.execute("SELECT sample_data FROM vitals_hourly WHERE hour_timestamp >= ? AND hour_timestamp < ?",
+                                        (day_ts, day_ts + 86400)):
+                try:
+                    b = _json.loads(data)
+                except (TypeError, ValueError):
+                    continue
+                if isinstance(b, dict) and isinstance(b.get("count"), int) and isinstance(b.get("fields"), dict):
+                    parts.append(b)
+            if parts:
+                conn.execute("INSERT INTO vitals_daily(day_timestamp, sample_data) VALUES (?, ?) "
+                             "ON CONFLICT(day_timestamp) DO UPDATE SET sample_data = excluded.sample_data",
+                             (float(day_ts), _json.dumps(_merge_bucket(parts))))
 
-        for ts, data in samples_to_aggregate:
-            hour_ts = int(ts // 3600) * 3600
-            existing = conn.execute(
-                "SELECT COUNT(*) FROM vitals_hourly WHERE hour_timestamp = ?",
-                (hour_ts,)
-            ).fetchone()[0]
-            if not existing:
-                conn.execute(
-                    "INSERT INTO vitals_hourly(hour_timestamp, sample_data) VALUES (?, ?)",
-                    (float(hour_ts), data)
-                )
-
-        # Aggregate hourly to daily
-        hourly_to_aggregate = conn.execute(
-            "SELECT hour_timestamp, sample_data FROM vitals_hourly ORDER BY hour_timestamp"
-        ).fetchall()
-
-        for hour_ts, data in hourly_to_aggregate:
-            day_ts = int(hour_ts // 86400) * 86400
-            existing = conn.execute(
-                "SELECT COUNT(*) FROM vitals_daily WHERE day_timestamp = ?",
-                (day_ts,)
-            ).fetchone()[0]
-            if not existing:
-                conn.execute(
-                    "INSERT INTO vitals_daily(day_timestamp, sample_data) VALUES (?, ?)",
-                    (float(day_ts), data)
-                )
-
-        # Prune hourly data older than 90 days
-        conn.execute("DELETE FROM vitals_hourly WHERE hour_timestamp < ?", (ninety_days_ago,))
-
+        raw_pruned = conn.execute("DELETE FROM vitals_samples WHERE timestamp < ?", (raw_cutoff,)).rowcount
+        hourly_pruned = conn.execute("DELETE FROM vitals_hourly WHERE hour_timestamp < ?", (hourly_cutoff,)).rowcount
         conn.execute("COMMIT")
-        return {"raw_pruned": True, "hourly_aggregated": True, "daily_aggregated": True}
+        return {"raw_pruned": raw_pruned, "hourly_buckets": len(hours), "daily_buckets": len(days),
+                "hourly_pruned": hourly_pruned}
     except BaseException:
         conn.execute("ROLLBACK")
         raise

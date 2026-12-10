@@ -182,24 +182,22 @@ def test_grouping_handles_none_cpu_rss_values():
 
 # ── process exits mid-sample ───────────────────────────────────────────────────────────────────────────────
 
-def test_process_exits_mid_sample_no_crash():
-    """When a pid disappears during sampling, enumeration handles it gracefully."""
-    ps_output = """  PID   PPID  UID   ST   %CPU   RSS  LWP
-    100      1  501    S    1.0  10000  1
-    101      100  501    S    2.0  20000  1
-"""
-    processes = vp.parse_process_list(ps_output)
-    initial = len(processes)
-    assert initial == 2
+def test_a_process_that_exits_between_listing_and_env_read_is_kept_without_a_work_unit():
+    """The race (#1597 review): ps lists pid 101, then it exits before its environment is read. The sample keeps the
+    pids ps saw, gives the vanished one no work unit, and never crashes."""
+    ps_out = "  PID  PPID  UID STAT %CPU   RSS THREADS\n  100     1  501 S     1.0 10000 1\n  101   100  501 S     2.0 20000 1\n"
+    run = lambda *a, **k: Mock(returncode=0, stdout=ps_out)
+    with patch.object(vp, "_read_all_process_env", return_value={100: {"MARVIN_WORK_UNIT": "ticket:1"}}):
+        out = vp.sample_processes_now(cmd_run=run)
+    by_pid = {p["pid"]: p for p in out["processes"]}
+    assert set(by_pid) == {100, 101}
+    assert by_pid[100]["work_unit"] == "ticket:1" and not by_pid[101].get("work_unit")
 
-    # Simulate one process disappearing by parsing output with one fewer process
-    ps_output_updated = """  PID   PPID  UID   ST   %CPU   RSS  LWP
-    100      1  501    S    1.0  10000  1
-"""
-    processes_updated = vp.parse_process_list(ps_output_updated)
-    assert len(processes_updated) == 1
-    # The enumeration gracefully handled the disappeared process without crashing
-    assert isinstance(processes_updated, list)
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="reads env with ps -E on macOS")
+def test_reading_the_env_of_a_pid_that_is_gone_returns_nothing():
+    with patch("vitals_processes.subprocess.run", return_value=Mock(returncode=1, stdout="", stderr="")):
+        assert vp._read_process_env(999999) == {}
 
 
 # ── collector trigger rules ────────────────────────────────────────────────────────────────────────────────
@@ -232,6 +230,7 @@ def test_collector_stores_row_only_on_value_change(db_conn):
             collector.sample()
             rows2 = db_conn.execute("SELECT COUNT(*) FROM vitals_samples").fetchone()[0]
 
+    assert rows1 == 1      # the first sample really was stored (sample() swallows errors, so 0 == 0 proved nothing)
     assert rows2 == rows1  # No new row for identical sample
 
 
@@ -267,28 +266,60 @@ def test_collector_does_not_close_provided_connection():
 
 # ── thermal reading ───────────────────────────────────────────────────────────────────────────────────────
 
-@pytest.mark.skipif(sys.platform != "darwin", reason="macOS-specific test")
-def test_thermal_parsing_returns_max_code():
-    """Thermal reading extracts max code from pmset output (real format with = delimiter)."""
-    pmset_output = """Battery Power = 0
-Charging = 0
-System Sleep = 0
-Reduced Chill = 1
-Thermal Warning Level = 0
-Thermal Critical Level = 2
+# Real `pmset -g therm` output (#1597 review: the old fixture was invented). Apple Silicon with nothing recorded, an Intel
+# Mac (CPU_* power lines, which are percentages and counts, not levels), and recorded warning levels (IOPMLib: thermal
+# Normal 0, Danger 5, Crisis 10).
+PMSET_APPLE_SILICON = """Note: No thermal warning level has been recorded
+Note: No performance warning level has been recorded
+Note: No CPU power status has been recorded
 """
-    with tempfile.TemporaryDirectory() as tmp:
-        tmp_path = Path(tmp)
-        conn = history_store.connect(tmp_path / "marvin.db")
-        history_store.ensure_schema(conn)
-        try:
-            collector = vc.VitalsCollector(db=conn)
-            with patch("vitals_collector.subprocess.run") as mock_run:
-                mock_run.return_value = Mock(returncode=0, stdout=pmset_output)
-                result = collector._read_thermal(1.0)
-            assert result == 2.0  # max of 0, 0, 0, 1, 0, 2 is 2
-        finally:
-            conn.close()
+PMSET_INTEL_THROTTLED = """Note: No thermal warning level has been recorded
+Note: No performance warning level has been recorded
+2026-12-10 08:00:00 -0700 CPU Power notify
+\tCPU_Scheduler_Limit \t= 100
+\tCPU_Available_CPUs \t= 8
+\tCPU_Speed_Limit \t= 70
+"""
+
+
+def _thermal(stdout):
+    collector = vc.VitalsCollector.__new__(vc.VitalsCollector)
+    with patch("vitals_collector.sys.platform", "darwin"), \
+         patch("vitals_collector.subprocess.run", return_value=Mock(returncode=0, stdout=stdout)):
+        return collector._read_thermal(1.0)
+
+
+def test_thermal_on_apple_silicon_with_nothing_recorded_is_normal_not_unknown():
+    assert _thermal(PMSET_APPLE_SILICON) == 0
+
+
+def test_thermal_ignores_intel_cpu_power_lines():
+    assert _thermal(PMSET_INTEL_THROTTLED) == 0      # was 100: the max integer on any line
+
+
+@pytest.mark.parametrize("level,expect", [(0, 0), (5, 1), (10, 2), (33, 2)])
+def test_thermal_maps_the_recorded_warning_level(level, expect):
+    out = f"Thermal Warning Level = {level}\nNote: No performance warning level has been recorded\n"
+    assert _thermal(out) == expect
+
+
+def test_a_performance_warning_counts_as_at_least_warn():
+    out = "Note: No thermal warning level has been recorded\nPerformance Warning Level = 1\n"
+    assert _thermal(out) == 1
+
+
+def test_thermal_is_unknown_when_pmset_fails_or_says_nothing_we_know():
+    assert _thermal("") is None
+    assert _thermal("something else entirely\n") is None
+
+
+def test_the_sample_field_is_a_level_not_celsius():
+    collector = vc.VitalsCollector.__new__(vc.VitalsCollector)
+    with patch.object(collector, "_sample_machine_resources", return_value={}), \
+         patch.object(collector, "_read_thermal", return_value=1), patch.object(collector, "_read_ane", return_value=None), \
+         patch.object(vp, "sample_processes_now", return_value={"processes": [], "groups": {}}):
+        sample = collector._sample_resources(1.0)
+    assert sample["thermal_level"] == 1 and "thermal_c" not in sample
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS-specific test")
@@ -507,25 +538,9 @@ def test_zombie_state_variations_excluded_from_sums():
     assert grouped["tag1"]["count"] == 4
 
 
-def test_thermal_parsing_handles_multiple_values():
-    """Thermal parser finds the max value from multiple lines."""
-    pmset_output = """Thermal_Status_1 = 0
-Thermal_Status_2 = 1
-Thermal_Status_Critical = 2
-Thermal_Status_Warning = 1
-"""
-    with tempfile.TemporaryDirectory() as tmp:
-        tmp_path = Path(tmp)
-        conn = history_store.connect(tmp_path / "marvin.db")
-        history_store.ensure_schema(conn)
-        try:
-            collector = vc.VitalsCollector(db=conn)
-            with patch("vitals_collector.subprocess.run") as mock_run:
-                mock_run.return_value = Mock(returncode=0, stdout=pmset_output)
-                result = collector._read_thermal(1.0)
-            assert result == 2.0  # max is 2
-        finally:
-            conn.close()
+def test_thermal_parsing_never_reads_unrelated_numbers():
+    """Lines that aren't warning levels are ignored, whatever their numbers."""
+    assert _thermal("Thermal_Status_1 = 7\nSome_Other = 2\n") is None
 
 
 def test_process_grouping_sums_correctly():
@@ -584,47 +599,99 @@ def test_change_detection_triggers_on_process_changes():
             conn.close()
 
 
-def test_rollup_prunes_and_aggregates():
-    """Vitals rollup prunes old raw data and aggregates to hourly/daily."""
-    with tempfile.TemporaryDirectory() as tmp:
-        tmp_path = Path(tmp)
-        conn = history_store.connect(tmp_path / "marvin.db")
-        history_store.ensure_schema(conn)
-        try:
-            now = time.time()
-            old_ts = now - 10 * 86400  # 10 days ago
-            recent_ts = now - 1 * 3600  # 1 hour ago
+def _rollup_db(tmp_path):
+    conn = history_store.connect(tmp_path / "marvin.db")
+    history_store.ensure_schema(conn)
+    return conn
 
-            # Insert old sample (should be pruned)
-            conn.execute(
-                "INSERT INTO vitals_samples(timestamp, sample_data) VALUES (?, ?)",
-                (old_ts, '{"cpu": 10}')
-            )
 
-            # Insert recent samples for aggregation
-            for i in range(3):
-                conn.execute(
-                    "INSERT INTO vitals_samples(timestamp, sample_data) VALUES (?, ?)",
-                    (recent_ts + i*600, f'{{"cpu": {10+i}}}')
-                )
+def _put(conn, ts, **fields):
+    conn.execute("INSERT INTO vitals_samples(timestamp, sample_data) VALUES (?, ?)", (ts, json.dumps(fields)))
 
-            conn.commit()
 
-            # Run rollup
-            result = history_store.rollup_vitals(conn, now=now)
-            assert result["raw_pruned"] is True
+def _bucket(conn, table, col, ts):
+    row = conn.execute(f"SELECT sample_data FROM {table} WHERE {col} = ?", (float(ts),)).fetchone()
+    return json.loads(row[0]) if row else None
 
-            # Check old data is gone
-            old_rows = conn.execute("SELECT COUNT(*) FROM vitals_samples WHERE timestamp < ?",
-                                   (now - 7 * 86400,)).fetchone()[0]
-            assert old_rows == 0
 
-            # Check new data is still there
-            recent_rows = conn.execute("SELECT COUNT(*) FROM vitals_samples WHERE timestamp > ?",
-                                      (now - 2 * 86400,)).fetchone()[0]
-            assert recent_rows == 3
-        finally:
-            conn.close()
+def test_rollup_aggregates_every_sample_in_the_hour(tmp_path):
+    """#1597 review: the hourly bucket copied the first sample and ignored the rest."""
+    conn = _rollup_db(tmp_path)
+    hour = 1_800_000_000 - 1_800_000_000 % 3600
+    for i, cpu in enumerate([10.0, 30.0, 20.0]):
+        _put(conn, hour + i * 600, cpu_pct=cpu, label="x")
+    conn.commit()
+    out = history_store.rollup_vitals(conn, now=hour + 3600 * 2)
+    b = _bucket(conn, "vitals_hourly", "hour_timestamp", hour)
+    assert b["count"] == 3
+    assert b["fields"]["cpu_pct"] == {"min": 10.0, "max": 30.0, "mean": 20.0}
+    assert "label" not in b["fields"]                       # only numbers aggregate
+    assert out["hourly_buckets"] == 1 and out["daily_buckets"] == 1
+
+
+def test_a_later_sample_in_an_hour_already_rolled_up_updates_the_bucket(tmp_path):
+    conn = _rollup_db(tmp_path)
+    hour = 1_800_000_000 - 1_800_000_000 % 3600
+    _put(conn, hour + 60, cpu_pct=10.0)
+    conn.commit()
+    history_store.rollup_vitals(conn, now=hour + 600)       # mid-hour
+    _put(conn, hour + 1800, cpu_pct=50.0)
+    conn.commit()
+    history_store.rollup_vitals(conn, now=hour + 3600)
+    b = _bucket(conn, "vitals_hourly", "hour_timestamp", hour)
+    assert b["count"] == 2 and b["fields"]["cpu_pct"]["max"] == 50.0
+    assert conn.execute("SELECT COUNT(*) FROM vitals_hourly").fetchone()[0] == 1     # one bucket, never a duplicate
+
+
+def test_the_daily_bucket_covers_every_hour_of_the_day(tmp_path):
+    conn = _rollup_db(tmp_path)
+    day = 1_800_000_000 - 1_800_000_000 % 86400
+    _put(conn, day + 3600, cpu_pct=10.0)
+    _put(conn, day + 5 * 3600, cpu_pct=40.0)
+    _put(conn, day + 5 * 3600 + 60, cpu_pct=40.0)
+    conn.commit()
+    history_store.rollup_vitals(conn, now=day + 86400)
+    d = _bucket(conn, "vitals_daily", "day_timestamp", day)
+    assert d["count"] == 3
+    assert d["fields"]["cpu_pct"] == {"min": 10.0, "max": 40.0, "mean": 30.0}   # weighted by samples, not hours
+
+
+def test_samples_older_than_seven_days_are_rolled_up_before_they_are_pruned(tmp_path):
+    """#1597 review: raw rows were deleted before aggregation, so a Mac off for 8 days lost them."""
+    conn = _rollup_db(tmp_path)
+    now = 1_800_000_000.0
+    old_hour = now - 10 * 86400 - (now - 10 * 86400) % 3600
+    _put(conn, old_hour + 60, cpu_pct=12.0)
+    _put(conn, now - 3600, cpu_pct=5.0)
+    conn.commit()
+    out = history_store.rollup_vitals(conn, now=now)
+    assert _bucket(conn, "vitals_hourly", "hour_timestamp", old_hour)["fields"]["cpu_pct"]["max"] == 12.0
+    assert conn.execute("SELECT COUNT(*) FROM vitals_samples WHERE timestamp < ?", (now - 7 * 86400,)).fetchone()[0] == 0
+    assert out["raw_pruned"] == 1
+    assert conn.execute("SELECT COUNT(*) FROM vitals_samples").fetchone()[0] == 1
+
+
+def test_rollup_reports_what_it_did_and_nothing_when_there_is_nothing(tmp_path):
+    conn = _rollup_db(tmp_path)
+    assert history_store.rollup_vitals(conn, now=1_800_000_000.0) == {
+        "raw_pruned": 0, "hourly_buckets": 0, "daily_buckets": 0, "hourly_pruned": 0}
+
+
+def test_rollup_skips_a_sample_that_is_not_json_without_losing_the_rest(tmp_path):
+    conn = _rollup_db(tmp_path)
+    hour = 1_800_000_000 - 1_800_000_000 % 3600
+    conn.execute("INSERT INTO vitals_samples(timestamp, sample_data) VALUES (?, ?)", (hour + 1, "not json"))
+    _put(conn, hour + 2, cpu_pct=7.0)
+    conn.commit()
+    history_store.rollup_vitals(conn, now=hour + 3600)
+    assert _bucket(conn, "vitals_hourly", "hour_timestamp", hour)["count"] == 1
+
+
+def test_hourly_buckets_are_unique_in_the_schema(tmp_path):
+    conn = _rollup_db(tmp_path)
+    conn.execute("INSERT INTO vitals_hourly(hour_timestamp, sample_data) VALUES (3600, '{}')")
+    with pytest.raises(sqlite3.IntegrityError):
+        conn.execute("INSERT INTO vitals_hourly(hour_timestamp, sample_data) VALUES (3600, '{}')")
 
 
 def test_should_sample_checks_pressure_changes():
@@ -635,6 +702,10 @@ def test_should_sample_checks_pressure_changes():
         history_store.ensure_schema(conn)
         try:
             collector = vc.VitalsCollector(db=conn)
+
+            # Thermal is held still so only memory pressure moves, and the real pmset never runs (#1597 review)
+            patch.object(collector, "_read_thermal", return_value=None).start()
+            collector._last_thermal = None
 
             # First call with no prior level
             assert collector._last_pressure_level is None
@@ -653,4 +724,5 @@ def test_should_sample_checks_pressure_changes():
                 result = collector._should_sample(1.0)
             assert result is True  # Pressure changed to "warn"
         finally:
+            patch.stopall()
             conn.close()
