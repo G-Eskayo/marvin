@@ -341,3 +341,20 @@ describe('docs_service uses the instance owner, not a hardcoded value', () => {
       expect(calls.every((c) => !c.includes('G-Eskayo'))).toBe(true)
     }))
 })
+
+describe('docs_service: the fallback record carries owner() into the saved copy', () => {
+  // #1633 review: tree() without a saved copy strips the owner (ghName) before docs.js, so only the saved-copy path
+  // exercises the record's own `repo`.
+  it('with no catalog, the saved copy is read under owner()/name', () =>
+    withOwner('alt-owner', async () => {
+      const keys = []
+      const saved = {
+        peek: (full) => { keys.push(['peek', full]); return { tree: [{ path: 'CONTEXT.md', label: 'CONTEXT.md' }], files: {} } },
+        content: async (full, file) => { keys.push(['content', full, file]); return '# ctx\n' }
+      }
+      const s = svc(null, { fallbackRepos: () => [{ name: 'test-repo' }], saved })
+      expect((await s.tree('test-repo')).source).toBe('github')
+      expect(await s.content('test-repo', 'CONTEXT.md')).toBe('# ctx\n')
+      expect(keys).toEqual([['peek', 'alt-owner/test-repo'], ['content', 'alt-owner/test-repo', 'CONTEXT.md']])
+    }))
+})
