@@ -102,3 +102,8 @@ The implementation in `disk_reclaim.py` already contained all required functiona
 - ✓ `BooleanOptionalAction` for `--dry-run`
 - ✓ `_build_parser()` function
 - ✓ Correct `__main__` block logic
+
+
+## Review follow-up (2026-12-10)
+
+The earlier "Defect 3" fix had not really landed: the test still copied the delete loop. The command now lives in `disk_reclaim.main(argv, stdin=)`, and the tests call it in-process with host tools stubbed, so they run the real loop and never reach `xcrun` (this also covers the subprocess tests' host dependence). A failed `simctl erase` no longer counts as deleted, and the sweep log names an erased simulator instead of crashing on its missing path.

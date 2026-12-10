@@ -11,6 +11,8 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch, call
 
 import pytest
+from datetime import datetime, timezone
+from types import SimpleNamespace
 
 LIB = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(LIB))
@@ -317,100 +319,79 @@ class TestBuildParserFunction:
 class TestMainBlockLogic:
     """Test the main block logic and flow."""
 
-    def test_dry_run_path_uses_list_candidates(self, tmp_path, monkeypatch, capsys):
-        """In dry-run mode, should use _list_candidates and exit. Runs actual module via subprocess."""
-        monkeypatch.setattr(dr, "HOME", tmp_path)
+    # #1265 review: these run the real main() in-process, with every host tool stubbed (no xcrun, no ollama), so the
+    # result never depends on the machine; the old subprocess runs reached the real `xcrun simctl list` on a Mac.
 
-        # Create a simple test candidate (duplicate installer)
+    @staticmethod
+    def _no_host_tools(monkeypatch, calls=None):
+        def fake_run(cmd, *a, **k):
+            if calls is not None:
+                calls.append(list(cmd))
+            raise FileNotFoundError(cmd[0])
+        monkeypatch.setattr(dr.subprocess, "run", fake_run)
+
+    @staticmethod
+    def _duplicates(tmp_path):
         downloads = tmp_path / "Downloads"
         downloads.mkdir()
         (downloads / "app.dmg").write_text("test content")
         (downloads / "app-copy.dmg").write_text("test content")
+        return downloads
 
-        # Run the module via subprocess with --dry-run (the default)
-        disk_reclaim_path = LIB / "disk_reclaim.py"
-        result = subprocess.run(
-            [sys.executable, str(disk_reclaim_path)],
-            capture_output=True,
-            text=True,
-            env={**os.environ, "HOME": str(tmp_path)},
-        )
+    class _Stdin:
+        def __init__(self, tty):
+            self.tty = tty
 
-        # Should exit with 0
-        assert result.returncode == 0, f"Expected exit code 0, got {result.returncode}. stderr: {result.stderr}"
-        # Should list the duplicate installer
-        output = result.stdout + result.stderr
-        assert "duplicate-installer" in output, f"Expected 'duplicate-installer' in output, got: {output}"
-        assert "MiB" in output, f"Expected 'MiB' in output, got: {output}"
+        def isatty(self):
+            return self.tty
+
+    def test_dry_run_path_uses_list_candidates(self, tmp_path, monkeypatch, capsys):
+        monkeypatch.setattr(dr, "HOME", tmp_path)
+        self._no_host_tools(monkeypatch)
+        downloads = self._duplicates(tmp_path)
+        assert dr.main([]) == 0
+        out = capsys.readouterr().out
+        assert "duplicate-installer" in out and "MiB" in out
+        assert len(list(downloads.iterdir())) == 2          # a dry run deletes nothing
 
     def test_no_tty_no_confirm_refuses_and_lists(self, tmp_path, monkeypatch, capsys):
-        """No TTY + no --confirm should refuse, list, and exit. Runs actual module via subprocess."""
         monkeypatch.setattr(dr, "HOME", tmp_path)
+        self._no_host_tools(monkeypatch)
+        downloads = self._duplicates(tmp_path)
+        monkeypatch.setattr("builtins.input", lambda *a: (_ for _ in ()).throw(AssertionError("prompted")))
+        assert dr.main(["--no-dry-run"], stdin=self._Stdin(False)) == 1
+        out = capsys.readouterr().out
+        assert "Error" in out and "MiB" in out
+        assert len(list(downloads.iterdir())) == 2
 
-        # Create a dummy candidate that enumerate_candidates would find
-        downloads = tmp_path / "Downloads"
-        downloads.mkdir()
-        (downloads / "app.dmg").write_text("content")
-        (downloads / "app-copy.dmg").write_text("content")
-
-        # Run the module via subprocess with --no-dry-run and no --confirm
-        # stdin=subprocess.DEVNULL makes it non-TTY
-        disk_reclaim_path = LIB / "disk_reclaim.py"
-        result = subprocess.run(
-            [sys.executable, str(disk_reclaim_path), "--no-dry-run"],
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            text=True,
-            env={**os.environ, "HOME": str(tmp_path)},
-        )
-
-        # Should exit with error (1) due to no-TTY check
-        assert result.returncode == 1, f"Expected exit code 1, got {result.returncode}"
-        # Output should include refusal message
-        output = result.stdout + result.stderr
-        assert "Error" in output, f"Expected 'Error' in output, got: {output}"
-        # Output should list the candidates
-        assert "MiB" in output, f"Expected 'MiB' in output, got: {output}"
-
-    def test_live_run_with_confirm_deletes_items(self, tmp_path, monkeypatch):
-        """With --no-dry-run --confirm, should delete items. Verifies file is actually deleted."""
+    def test_live_run_with_confirm_deletes_items(self, tmp_path, monkeypatch, capsys):
         file_to_delete = tmp_path / "test.txt"
         file_to_delete.write_text("content")
-
-        candidates = [
-            {
-                "type": "duplicate-installer",
-                "path": file_to_delete,
-                "size": 1024,
-                "tier": "disposable",
-                "reason": "test",
-            }
-        ]
-
+        cands = [{"type": "duplicate-installer", "path": file_to_delete, "size": 1024, "tier": "disposable",
+                  "reason": "test"}]
+        logged = []
         monkeypatch.setattr(dr, "HOME", tmp_path)
-        with patch.object(dr, "enumerate_candidates", return_value=candidates):
-            with patch.object(dr, "re_validate_path", return_value=True):
-                # Run the actual live-run loop logic
-                deleted = []
-                freed = 0
-                confirm_fn = lambda _: True
+        monkeypatch.setattr(dr, "enumerate_candidates", lambda dry_run=True: cands)
+        monkeypatch.setattr(dr, "re_validate_path", lambda p: True)
+        monkeypatch.setattr(dr, "log_sweep", lambda freed, items, start: logged.append((freed, items)))
+        self._no_host_tools(monkeypatch)
+        assert dr.main(["--no-dry-run", "--confirm"], stdin=self._Stdin(False)) == 0
+        assert not file_to_delete.exists()
+        assert logged == [(1024, cands)]
 
-                for cand in candidates:
-                    if cand["type"] == "unavailable-simulator":
-                        pass  # Skip simulator logic for now
-                    else:
-                        path = cand["path"]
-                        # Actually call delete_with_confirmation
-                        if dr.delete_with_confirmation(
-                            path, confirm_fn=confirm_fn, dry_run=False
-                        ):
-                            deleted.append(cand)
-                            freed += cand["size"]
+    def test_a_failed_simulator_erase_is_not_counted_deleted(self, tmp_path, monkeypatch):
+        cands = [{"type": "unavailable-simulator", "uuid": "ABC", "size": 0, "tier": "disposable", "reason": "x"}]
+        logged = []
+        monkeypatch.setattr(dr, "enumerate_candidates", lambda dry_run=True: cands)
+        monkeypatch.setattr(dr, "log_sweep", lambda freed, items, start: logged.append(items))
+        monkeypatch.setattr(dr.subprocess, "run", lambda cmd, **k: SimpleNamespace(returncode=1))
+        assert dr.main(["--no-dry-run", "--confirm"], stdin=self._Stdin(False)) == 0
+        assert logged == []
 
-                # Should have deleted the file
-                assert len(deleted) == 1, f"Expected 1 deleted item, got {len(deleted)}"
-                assert not file_to_delete.exists(), "File should be deleted but still exists"
-                assert freed == 1024, f"Expected freed=1024, got {freed}"
+    def test_the_sweep_log_names_an_erased_simulator(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(dr, "SWEEP_LOG", tmp_path / "sweep.md")
+        dr.log_sweep(0, [{"type": "unavailable-simulator", "uuid": "ABC", "size": 0}], datetime.now(timezone.utc))
+        assert "simulator ABC" in (tmp_path / "sweep.md").read_text()
 
 
 class TestModuleDocstring:

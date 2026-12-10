@@ -330,7 +330,8 @@ def log_sweep(freed_kb: int, deleted_items: list[dict], start_time: datetime) ->
 
 """
     for item in deleted_items:
-        log_entry += f"- {item['path'].name} ({item['size'] / 1024 / 1024:.0f} MiB)\n"
+        name = item["path"].name if item.get("path") else f"simulator {item.get('uuid', '?')}"   # simulators have no path
+        log_entry += f"- {name} ({item.get('size', 0) / 1024 / 1024:.0f} MiB)\n"
 
     SWEEP_LOG.parent.mkdir(parents=True, exist_ok=True)
     if SWEEP_LOG.exists():
@@ -357,24 +358,25 @@ def _build_parser():
     return parser
 
 
-if __name__ == "__main__":
-    parser = _build_parser()
-    args = parser.parse_args()
-
+def main(argv: list[str] | None = None, *, stdin=None) -> int:
+    """The command: list (default), refuse without a terminal or --confirm, or delete. Returns the exit code.
+    A function, not inline under __main__, so tests run this real loop (#1265 review)."""
+    stdin = stdin if stdin is not None else sys.stdin
+    args = _build_parser().parse_args(argv)
     candidates = enumerate_candidates(dry_run=args.dry_run)
 
     # Handle dry-run: just list and exit
     if args.dry_run:
         _list_candidates(candidates)
-        sys.exit(0)
+        return 0
 
     # Handle no-TTY without --confirm: refuse, list, and exit
-    if not args.confirm and not sys.stdin.isatty():
+    if not args.confirm and not stdin.isatty():
         print("Error: No TTY and --confirm not given; refusing to delete interactively.")
         print("Use --confirm to skip prompts, or run from an interactive terminal.")
         print()
         _list_candidates(candidates)
-        sys.exit(1)
+        return 1
 
     # Live deletion run
     deleted = []
@@ -384,13 +386,10 @@ if __name__ == "__main__":
 
     for cand in candidates:
         if cand["type"] == "unavailable-simulator":
-            # Special handling for simulators
             try:
-                subprocess.run(
-                    ["xcrun", "simctl", "erase", cand["uuid"]],
-                    capture_output=True, timeout=30,
-                )
-                deleted.append(cand)
+                r = subprocess.run(["xcrun", "simctl", "erase", cand["uuid"]], capture_output=True, timeout=30)
+                if r.returncode == 0:
+                    deleted.append(cand)
             except Exception:
                 pass
         else:
@@ -403,3 +402,8 @@ if __name__ == "__main__":
         log_sweep(freed, deleted, start)
 
     _list_candidates(deleted)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
