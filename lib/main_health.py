@@ -150,8 +150,12 @@ def needs_suite(changed: list[str] | None, named_by_a_test) -> bool:
 
 def _write(state_path: Path, health_record: dict) -> None:
     Path(state_path).parent.mkdir(parents=True, exist_ok=True)
+    import machine_profile
+    record = {k: v for k, v in health_record.items() if k != "ran"}
+    if "machine" not in record:
+        record["machine"] = machine_profile.machine_label()
     tmp = Path(state_path).with_suffix(".tmp")
-    tmp.write_text(json.dumps({k: v for k, v in health_record.items() if k != "ran"}))
+    tmp.write_text(json.dumps(record))
     tmp.replace(state_path)  # Health never reads a half-written answer
 
 
@@ -187,7 +191,12 @@ def _refresh_once(state_path, head, run_suite, now, changed, named_by_a_test) ->
                "carried": f"only docs or machine data changed since {prior['sha']}", "ran": False}
         _write(state_path, res)
         return res
-    ok, failed, summary, *rest = run_suite()     # a 4th item: outside-state failures (marvin#1047)
+    try:
+        ok, failed, summary, *rest = run_suite()     # a 4th item: outside-state failures (marvin#1047)
+    except subprocess.TimeoutExpired:
+        res = {"sha": sha, "ok": False, "failed": ["suite timed out"], "summary": "timed out after 1800 seconds", "checked_at": now.isoformat(), "ran": True}
+        _write(state_path, res)
+        return res
     res = {"sha": sha, "ok": ok, "failed": failed, "summary": summary, "checked_at": now.isoformat(), "ran": True}
     if rest and rest[0]:
         res["outside"] = rest[0]

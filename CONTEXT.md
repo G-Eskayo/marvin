@@ -508,7 +508,8 @@ ever been closed unmerged. Gil approves almost everything; the wait is the cost.
 - **Plan first** (billing, Gil 2026-10-30): every build runs on the Claude plan while it has room, however many run
   at once. A run that hits the plan's usage limit retries at once on the API credit, and that Mac stays on the credit
   for an hour before trying the plan again (`dispatch_concurrency.plan_limited`). A spent credit falls back to waiting
-  for the plan. Each switch is a line in `~/.claude/logs/builder-billing.jsonl`.
+  for the plan. A mark also expires as soon as this Mac's plan-usage log shows a newer 5-hour window has opened, not only
+  after the hour. Each switch is a line in `~/.claude/logs/builder-billing.jsonl`.
 - **Fix level**: every fix Vitals offers is one of three. **Auto**: low-risk, reversible, touches only MARVIN's own
   state; MARVIN runs it at once and reports it. **One tap**: a button Gil presses (spends a budget, touches another
   project, or is hard to undo). **Decision**: a real choice with options. An auto fix that fails twice drops to one
@@ -898,6 +899,12 @@ unbounded: any chat, either machine, raw `gh`, the GitHub UI). Polling stays onl
   commit statuses). A 304 is free; a 200 re-reads that repo's list only if the checks differ from what the
   list showed. A commit is dropped (etag forgotten) once the list no longer shows it pending. Its last
   probe is MR Review's "Last checked".
+- **Issue-list bodies** (marvin#1501, 2026-12-03): the ticket scan (`ticket_pipeline._open_issues`, also read by
+  `rework_status`) and the running list (`ticket_queue._fetch_open`) read `GET repos/{repo}/issues` a page at a time
+  through `lib/gh_etag_cache.py`. Each page is saved under `~/.claude/cache/gh-etag/` with its ETag and Link header;
+  the next read sends `If-None-Match` and a 304 (free) reuses the saved page. Unlike the change-detector this caches
+  bodies, so a 200 always replaces the copy and any failure raises (never the saved copy as if unchanged). gh exits 1
+  on a 304; the gate logs it as `"status": 304` in gh-calls.jsonl. The dashboard's issue and PR lists are not on it yet.
 - **Merge progress** (marvin#568, 2026-10-21; replaces MR Review's 2 s `mergeState` re-read): the merge gate reports
   each stage (queued, fetching, rebasing, installing, tests with a live count, merging, after-merge checks, done) and
   the webhook pushes it on the Approve request's own response, streamed (it reaches the dashboard on whichever Mac
@@ -1606,6 +1613,14 @@ Mac has no push channel. Gil applies the hooks on each Mac with `marvin_hooks.py
 - **One card, both states** (owner, 2026-11-02): a queued PR's card reads "Approved: in the merge queue" with its queue
   line; when its turn comes the same card becomes the merge pipeline (the stage strip), on every Mac, whichever device
   approved it, and a Mac that opens mid-merge catches up to where the merge is.
+- **GitHub CI is the one judge of main (2026-12-02, marvin#1094):** "While main is red, only a PR that fixes main goes"
+  now means GitHub's check-run status on main's current head is authoritative. The local `main_health.py` suite run
+  (nightly and on-demand, display-only) does not hold merges. See ADR 0061, ADR 0064, ADR 0078.
+- **Red tickets: label main-red only (2026-12-04, marvin#1546):** `isRedTicket` and `is_red_ticket` now count only the
+  `main-red` label — removed the bug+p0+title path (`bug` + `priority:p0` + "Main red" in title). The title-based
+  detection let a priority bump on ticket #1094 itself hold all 20 open PRs for ~17h on 2026-12-03; the fix removes
+  that path rather than scoping it narrower. Only the merge gate and auto-merge now check red-ticket status; the
+  automated CI job (`lib/main_red.py`) creates the tickets with the label. Hand-filed tickets must also use the label.
 
 ## clarity-captions app-build check is now required (2026-10-05)
 
@@ -1985,7 +2000,8 @@ MARVIN-as-OS north star).
   credential handed in for that run, which then earns trust under ADR 0064's ramp. `main` is PR-only for everyone
   except the Macs' code sync. The box's only scheduled job is the **mirror** (pull-only code sync,
   every 10 minutes). Its health is checked from the Macs, which already reach every registered device; Mac-only checks
-  skip it. Everything else arrives as dispatched work.
+  skip it. Everything else arrives as dispatched work. Pull-only is tracked as an explicit `pull_only` registry property
+  (not derived from accepted work tags), so a future contributor can't recouple the two concepts.
 - **Bot PRs** (built 2026-10-16, ramp 2026-10-30, #952): PRs by MARVIN-bot-gil wait for Gil until the bot's own
   **author ramp** opens: 5 clean approvals in a row (`ramp_authors` in config/auto_merge.json, `trust_ramp.record_author`).
   A deny, revert or break resets it to 0; the project's ramp must also be open. Trust is by author only: the `from-box`
@@ -2077,6 +2093,12 @@ runs no merge or test of its own and its memory is normal).
   lost catalog is rebuilt from the drive.
 - **Leftovers**: what git ignores in a worktree (build output, node_modules, caches, downloaded models). It's the only
   part of a worktree that goes to the drive: code comes back from GitHub, and uncommitted edits never leave the SSD.
+- **Build-cache temp roots** (marvin#1437, storage plan step 3): disposable temporary directories for pytest and builds
+  (`pytest_basetemp`, `build_tmpdir`), created and managed via `lib/build_cache_root.temp_root()`. Each has
+  `kind="temp"` and `replacement_cost="disposable"`. Recorded in the location catalog with `size_raw=None` (size filled
+  in later by the cleanup sweep). When the cold drive is healthy ("green" or "yellow"), temp roots live there; when
+  unreachable or unhealthy ("red"), fall back to local SSD. Temp roots are wrapped in unique session names on each use
+  and cleaned up unconditionally on exit, so the build-cache directory itself may accumulate them until the next sweep.
 
 ## Stamped copies (marvin#1223, decided with Gil 2026-11-09)
 
@@ -2091,6 +2113,14 @@ runs no merge or test of its own and its memory is normal).
 - **Producer**: the Mac that made a copy. A non-producing Mac shows the producer's live copy, labelled "<Mac>, as of
   N min ago" (Gil's decision); a stale copy is never shown as current. The board registry is derived on read: a repo
   whose profile is `archived` is left out by `list_boards()`, so a Mac that doesn't scan agrees with the one that does.
+- **GitHub feed copy** (marvin#1466): `github-feed.json` is also served over `GET /copy/github-feed` (copy_route.js).
+  A full Mac that isn't the producer (the laptop) reads its open PRs and boards from it (`createRemoteFeedSource`,
+  `github_reads.js`): no PR or board list call of its own while the feed is fresh (5 min), one direct `gh` read per repo
+  when it is stale or the Mini unreachable, said as such on screen. Memory and the feed are compared by time, newer
+  wins, so a `fresh` read after a merge or a local write is never undone by an older feed copy. Writes are unchanged.
+  The primary host's own Electron dashboard also reads `github-feed.json` locally (the same file its webhook-server
+  writes, marvin#1463) before falling back to a direct `gh` read (5 min stale threshold). The pull-only box still reads
+  its local copy (10 min stale threshold).
 
 ## Loops (ADR 0083, marvin#1123, 2026-11-04)
 

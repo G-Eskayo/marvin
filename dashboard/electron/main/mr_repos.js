@@ -26,16 +26,22 @@ export async function listOpenPrsAcrossRepos(repos, ghList, { listedAt = null } 
       return null
     }
   }
-  for (const repo of all) {
-    try {
-      const list = await ghList(repo)
-      const at = readAt(repo)
-      for (const pr of list) prs.push({ ...pr, repo, listedAt: at })
-    } catch (err) {
+  // Fetch all repos concurrently, but maintain original order and per-repo error isolation
+  const results = await Promise.allSettled(all.map((repo) =>
+    ghList(repo).then((list) => ({ repo, list, at: readAt(repo) }))
+  ))
+
+  // Process results in original order
+  results.forEach((result, index) => {
+    const repo = all[index]
+    if (result.status === 'fulfilled') {
+      for (const pr of result.value.list) prs.push({ ...pr, repo, listedAt: result.value.at })
+    } else {
       // One project's outage must not hide every other project's MRs.
-      errors.push({ repo, message: String(err.message || err) })
+      errors.push({ repo, message: String(result.reason?.message || result.reason) })
     }
-  }
+  })
+
   return { prs, errors }
 }
 

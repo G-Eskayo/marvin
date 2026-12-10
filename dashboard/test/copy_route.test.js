@@ -1,6 +1,6 @@
 // GET /copy/<name> (marvin#1223): a Mac serves its own stamped copies to its peers, so a standby Mac shows the
 // producer's live copy ("Mac mini, as of 2 min ago") instead of its own frozen one. Outward-facing, so it is attacked
-// (ADR 0063): only loopback and Tailscale addresses, only GET, only four named files, no traversal, no oversized body,
+// (ADR 0063): only loopback and Tailscale addresses, only GET, only five named files, no traversal, no oversized body,
 // nothing but the file's JSON in the reply.
 import { describe, it, expect } from 'vitest'
 import { mkdtempSync, writeFileSync } from 'fs'
@@ -37,7 +37,7 @@ describe('GET /copy/<name>', () => {
     expect(r.body).not.toContain('mac-mini-1')
   })
 
-  it.each(['/copy/../../.ssh/id_ed25519', '/copy/%2e%2e%2fsecrets', '/copy/health-status.json', '/copy/HEALTH-STATUS', '/copy/', '/copy/health-status/x'])('404s anything but the four names: %s', (url) => {
+  it.each(['/copy/../../.ssh/id_ed25519', '/copy/%2e%2e%2fsecrets', '/copy/health-status.json', '/copy/HEALTH-STATUS', '/copy/', '/copy/health-status/x'])('404s anything but the five names: %s', (url) => {
     const r = call({ url })
     expect(r.handled).toBe(true)
     expect([404, 400]).toContain(r.status)

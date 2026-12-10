@@ -68,7 +68,7 @@ def _merge(base: dict, patch) -> dict:
 
 
 def _whole(v) -> bool:
-    return isinstance(v, int) and not isinstance(v, bool) and 1 <= v <= MAX_LIMIT
+    return isinstance(v, int) and not isinstance(v, bool) and 0 <= v <= MAX_LIMIT
 
 
 def validate(raw: dict) -> tuple[dict, list[str]]:
@@ -83,7 +83,7 @@ def validate(raw: dict) -> tuple[dict, list[str]]:
             problems.append("parallel must be true or false")
     for key in ("max_total", "max_per_project", "wip_cap"):
         if key in raw:
-            if _whole(raw[key]):
+            if isinstance(raw[key], int) and not isinstance(raw[key], bool) and 1 <= raw[key] <= MAX_LIMIT:
                 out[key] = raw[key]
             else:
                 problems.append(f"{key} must be a whole number from 1 to {MAX_LIMIT}")
@@ -95,7 +95,7 @@ def validate(raw: dict) -> tuple[dict, list[str]]:
             if _whole(n):
                 out["machine_slots"][machine] = n
             else:
-                problems.append(f"machine_slots.{machine} must be a whole number from 1 to {MAX_LIMIT}")
+                problems.append(f"machine_slots.{machine} must be a whole number from 0 to {MAX_LIMIT}")
     credit_slots = raw.get("credit_slots")
     if credit_slots is not None and not isinstance(credit_slots, dict):
         problems.append("credit_slots must be an object")
@@ -161,11 +161,15 @@ def save(settings: dict, path: Path | None = None) -> dict:
 
 
 def effective_limit(settings: dict, machine: str, credit_ready: bool = False) -> int:
-    """Tickets this machine may run at once: one when parallel is off, else the smaller of its slots and max_total
-    (the plan's slots), plus its credit_slots on top while its API credit is ready (#849)."""
+    """Tickets this machine may run at once: 0 when paused (machine_slots is 0), 1 when parallel is off,
+    else the smaller of its slots and max_total (the plan's slots), plus its credit_slots on top
+    while its API credit is ready (#849)."""
+    slots = settings["machine_slots"].get(machine, 1)
+    if slots == 0:
+        return 0
     if not settings.get("parallel"):
         return 1
-    plan = max(1, min(settings["machine_slots"].get(machine, 1), settings["max_total"]))
+    plan = max(1, min(slots, settings["max_total"]))
     return plan + (settings.get("credit_slots", {}).get(machine, 0) if credit_ready else 0)
 
 
@@ -200,6 +204,8 @@ def can_start_another(machine: str, settings: dict, *, slots_in_use, disk_free_g
                       breaker_tripped, missing_tools, credit_ready=None) -> tuple[bool, str | None]:
     # An unreadable credit state means the plan's slots only: never a block, never extra builds on a guess.
     limit = effective_limit(settings, machine, credit_ready=bool(credit_ready and _safe(credit_ready, machine)))
+    if limit == 0:
+        return False, f"{machine} is paused (config/dispatch.json machine_slots)"
     used = slots_in_use(machine)
     if used >= limit:
         return False, f"{machine} is full: {used} of {limit} slots in use"
@@ -248,6 +254,25 @@ def credit_ready_local(home: Path | None = None, now: datetime | None = None) ->
 PLAN_RETRY_S = 3600   # after the plan's usage limit, builds use the credit this long, then the plan is tried again
 
 
+def _window_started_at(home: Path | None, now: datetime | None = None) -> datetime | None:
+    """When this Mac's current 5-hour plan window opened, as a UTC datetime. Returns None if the log is missing,
+    unreadable, malformed, or if there's no current open window. Lazy-imports plan_usage."""
+    try:
+        import plan_usage
+        log = (home or Path.home()) / ".claude" / "logs" / "plan-usage.jsonl"
+        rows = plan_usage.load_rows(log)
+        summary = plan_usage.summarize(rows, now=(now or datetime.now(timezone.utc)).timestamp())
+        window = summary["five_hour"]["current"]
+        if window is None:
+            return None
+        started_at_str = window.get("started_at")
+        if started_at_str is None:
+            return None
+        return datetime.fromisoformat(started_at_str.replace("Z", "+00:00"))
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, ImportError):
+        return None
+
+
 def _plan_state_path(home: Path | None) -> Path:
     return (home or Path.home()) / ".claude" / "dispatch" / "plan-state.json"
 
@@ -261,15 +286,22 @@ def mark_plan_limited(home: Path | None = None, now: datetime | None = None) -> 
 
 
 def plan_limited(home: Path | None = None, now: datetime | None = None) -> bool:
-    """This Mac hit the plan's usage limit in the last PLAN_RETRY_S. Anything unreadable, or dated in the future, reads
-    as False: the wrong way to fail here spends the credit while the plan has room."""
+    """This Mac hit the plan's usage limit in the last PLAN_RETRY_S, or in an earlier 5-hour window than the current one.
+    Anything unreadable, or dated in the future, reads as False: the wrong way to fail here spends the credit while the
+    plan has room. The mark expires early as soon as this Mac's plan-usage log shows a newer 5-hour window has opened."""
     try:
         at = datetime.strptime(json.loads(_plan_state_path(home).read_text())["limited_at"],
                                "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return False
-    age = ((now or datetime.now(timezone.utc)) - at).total_seconds()
-    return 0 <= age < PLAN_RETRY_S
+    now_utc = now or datetime.now(timezone.utc)
+    age = (now_utc - at).total_seconds()
+    if not (0 <= age < PLAN_RETRY_S):
+        return False
+    window_start = _window_started_at(home, now_utc)
+    if window_start is not None and at < window_start:
+        return False
+    return True
 
 
 def credit_env(home: Path | None = None, base: dict | None = None, now: datetime | None = None) -> dict | None:

@@ -132,3 +132,37 @@ def test_queue_with_finishing_tier_annotations():
     # Should build queue successfully with both tickets
     assert len(q) == 2
     assert [r["number"] for r in q] == [1, 2]  # finishing comes first (higher score)
+
+
+# --- _fetch_open integration with gh_etag_cache ---
+
+def test_fetch_open_uses_cache(monkeypatch, tmp_path):
+    """_fetch_open calls gh_etag_cache.cached_issue_list with correct parameters."""
+    import gh_etag_cache
+
+    monkeypatch.setattr(gh_etag_cache, "CACHE_DIR", tmp_path / "cache")
+
+    # Mock cached_issue_list to return a list
+    called = []
+    def mock_list(repo, *, state, limit):
+        called.append((repo, state, limit))
+        return [{"number": 42, "title": "cached issue", "createdAt": "2026-10-01T00:00:00Z"}]
+
+    monkeypatch.setattr(gh_etag_cache, "cached_issue_list", mock_list)
+
+    result = tq._fetch_open("o/test")
+
+    assert len(called) == 1
+    assert called[0] == ("o/test", "open", 200)
+    assert result == [{"number": 42, "title": "cached issue", "createdAt": "2026-10-01T00:00:00Z"}]
+
+
+def test_fetch_open_raises_when_github_cant_be_read_never_returns_empty():
+    # The real path: conftest's blocked gh is first on PATH, so the read fails like an offline gh. It must raise (the
+    # running list then says the repo is unreadable), never hand back [] as if the repo had no open tickets.
+    import gh_etag_cache
+    import pytest
+    with pytest.raises(gh_etag_cache.GhListError):
+        tq._fetch_open("o/test")
+    out = tq.running_tickets([{"repo": "o/test", "number": 5, "machine": "m"}], tq._fetch_open)
+    assert out[0]["title"] == "#5"

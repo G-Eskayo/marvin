@@ -499,7 +499,17 @@ def _ci_onnx_download_failures(fetch=None, repo: str = "G-Eskayo/marvin", runs: 
 # measure; the logs are per Mac (~/.claude/logs doesn't sync), so nothing is counted twice.
 # Each counter takes `days` (default the 7-day window): a watched incident is re-measured over the time since its last
 # recorded state, and first aid is judged over the minutes since it ran (lib/incident_ladder.py).
+def _conflict_repair_failures(days: float = PROBE_WINDOW_DAYS) -> float:
+    """Failed conflict repairs with a recorded time over the window, this Mac (marvin#1683). An unreadable log raises:
+    a probe that can't read its input must never pass."""
+    import conflict_repair
+    return float(len(conflict_repair.failures_since(conflict_repair._now() - timedelta(days=days))))
+
+
 PROBES: dict[str, tuple[Callable[..., float], float, str]] = {
+    # Six a week is under one a day: real conflicts the model can't fix do happen; a broken repairer fails every scan.
+    "conflict-repair-failed": (lambda days=PROBE_WINDOW_DAYS: _conflict_repair_failures(days=days), 6.0,
+                               "failed conflict repairs over 7 days, per Mac, summed (#1683)"),
     "gh-watch-change-storm": (lambda days=PROBE_WINDOW_DAYS: _gh_watch_busiest_hour(days=days), 120.0,
                               "the busiest hour's gh-watch 'change detected' lines over 7 days, all Macs (#604)"),
     "prd-dispatched": (lambda days=PROBE_WINDOW_DAYS: _prd_dispatches(days=days), 0.0,
@@ -694,6 +704,9 @@ FIRST_AID: dict[str, tuple[Callable[[], dict], str]] = {
     "disk-clean-merged-worktrees": (lambda: _disk_clean_merged_worktrees(),
                                     "remove merged PRs' worktrees (none with uncommitted work or a process inside) "
                                     "and their Xcode build products"),
+    # marvin#1437: move finished worktrees to the cold drive when space runs low
+    "cold-move-finished-worktrees": (lambda: _cold_move_finished_worktrees(),
+                                     "move finished worktrees' leftovers to the cold drive"),
 }
 
 
@@ -705,6 +718,13 @@ def _disk_clear_rebuildable() -> dict:
 def _disk_clean_merged_worktrees() -> dict:
     import disk_triggers
     return disk_triggers.merged_worktrees_step()
+
+
+def _cold_move_finished_worktrees() -> dict:
+    import cleanup_sweep
+    result = cleanup_sweep.run_finished_mover()
+    return {"changed": bool(result.get("moved")), "detail": f"moved {len(result.get('moved', []))} worktree(s), "
+                                                            f"{result.get('freed_bytes', 0) / 1e9:.2f} GB freed"}
 
 
 def first_aid_here(name: str) -> dict:

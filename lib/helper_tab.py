@@ -1,6 +1,6 @@
 """Start a helper in a labelled WezTerm tab on this machine (marvin#753).
 
-    helper-tab --group "Seal Speak" --title "#60 split wiring" [--cwd DIR] [--on-exit CMD] -- command args...
+    helper-tab --group "Seal Speak" --title "#60 split wiring" [--cwd DIR] [--on-exit CMD] [--keep-claude-env] -- command args...
     helper-tab --install-wezterm      # once per machine: colour helper tabs by group
 
 The tab joins the WezTerm window that already holds helper tabs (else any open window, else a new one), is titled
@@ -11,6 +11,8 @@ Over SSH (the Mini) `open -a WezTerm` starts the GUI in the login session, so th
 that a plain SSH process lacks. No LLM and no GitHub calls: plain Python, wezterm cli and the local logs.
 Before a tab opens: the disk pre-flight (#765), then the memory guard (#845): at warn or critical memory pressure the
 helper is refused and this same launch is queued until macOS reports pressure back at normal; nothing is stopped.
+By default, CLAUDE_CODE_* and CLAUDECODE/CLAUDE_EFFORT env vars are stripped so child Claude sessions start fresh (#1209).
+Pass --keep-claude-env to preserve them (rare: only when deliberately inheriting parent context).
 """
 from __future__ import annotations
 import argparse
@@ -70,16 +72,18 @@ def job_name(group: str, title: str) -> str:
     return "helper-" + re.sub(r"[^a-z0-9]+", "-", f"{group} {title}".lower()).strip("-")[:60]
 
 
-def wrapper_script(command: list[str], group: str, title: str, on_exit: str | None = None) -> str:
+def wrapper_script(command: list[str], group: str, title: str, on_exit: str | None = None, keep_claude_env: bool = False) -> str:
     """The shell the tab runs: the helper under `_run` (which does all the on-exit work), then an interactive shell
     so the tab stays readable."""
     run = [str(PY if PY.exists() else sys.executable), str(HERE), "_run", "--group", group, "--title", title]
     if on_exit:
         run += ["--on-exit", on_exit]
+    if keep_claude_env:
+        run += ["--keep-claude-env"]
     return f"{shlex.join(run + ['--', *command])}\nexec zsh -l\n"
 
 
-def run_helper(group: str, title: str, command: list[str], on_exit: str | None = None) -> int:
+def run_helper(group: str, title: str, command: list[str], on_exit: str | None = None, keep_claude_env: bool = False) -> int:
     """Run the command in this tab, then fire everything its exit triggers. The recording steps are best-effort:
     none of them may change the helper's own exit code. The helper is told where downloads go
     ($MARVIN_DOWNLOAD_CACHE), and its exit puts that cache back under its cap (marvin#765)."""
@@ -89,8 +93,14 @@ def run_helper(group: str, title: str, command: list[str], on_exit: str | None =
     jobs_dir = Path(os.environ["HELPER_TAB_JOBS_DIR"]) if os.environ.get("HELPER_TAB_JOBS_DIR") else None
     rc = 1
     try:
-        env = {**os.environ, "MARVIN_DOWNLOAD_CACHE": str(download_cache.cache_dir()),
-               "MARVIN_HELPER_TAB": "1"}  # a helper is never recorded as a chat tab (marvin#1060)
+        if keep_claude_env:
+            env = {**os.environ, "MARVIN_DOWNLOAD_CACHE": str(download_cache.cache_dir()),
+                   "MARVIN_HELPER_TAB": "1"}
+        else:
+            env = {k: v for k, v in os.environ.items()
+                   if not (k.startswith("CLAUDE_CODE_") or k in ("CLAUDECODE", "CLAUDE_EFFORT"))}
+            env.update({"MARVIN_DOWNLOAD_CACHE": str(download_cache.cache_dir()),
+                        "MARVIN_HELPER_TAB": "1"})
         with job_events.job_run(job_name(group, title), f"{group}: {title}", jobs_dir) as run:
             rc = subprocess.run(command, env=env).returncode
             if rc:
@@ -159,7 +169,7 @@ MEMORY_REFUSED_RC = 3
 HELPER_TAB_BIN = HERE.parents[1] / "bin" / "helper-tab"
 
 
-def memory_ok(group: str, title: str, command: list[str], cwd: str, on_exit: str | None) -> bool:
+def memory_ok(group: str, title: str, command: list[str], cwd: str, on_exit: str | None, keep_claude_env: bool = False) -> bool:
     """marvin#845: at warn or critical memory pressure the helper is refused, and this same launch (its --on-exit
     included, so a lane carries on) is queued to run when macOS reports pressure back at normal. Nothing running is
     stopped to make room."""
@@ -168,6 +178,8 @@ def memory_ok(group: str, title: str, command: list[str], cwd: str, on_exit: str
     argv = [str(HELPER_TAB_BIN), "--group", group, "--title", title, "--cwd", cwd]
     if on_exit:
         argv += ["--on-exit", on_exit]
+    if keep_claude_env:
+        argv += ["--keep-claude-env"]
     r = memory_guard.guard(f"{group}: {title}", argv + ["--", *command], cwd)
     if r["ok"]:
         return True
@@ -175,13 +187,13 @@ def memory_ok(group: str, title: str, command: list[str], cwd: str, on_exit: str
     return False
 
 
-def launch(group: str, title: str, command: list[str], cwd: str, on_exit: str | None = None) -> int:
+def launch(group: str, title: str, command: list[str], cwd: str, on_exit: str | None = None, keep_claude_env: bool = False) -> int:
     running = tab_title(group, title, "running")  # validates before anything opens
     if not disk_ok(group, title):
         return DISK_REFUSED_RC
-    if not memory_ok(group, title, command, cwd, on_exit):
+    if not memory_ok(group, title, command, cwd, on_exit, keep_claude_env):
         return MEMORY_REFUSED_RC
-    argv = ["zsh", "-lc", wrapper_script(command, group, title, on_exit)]
+    argv = ["zsh", "-lc", wrapper_script(command, group, title, on_exit, keep_claude_env)]
     panes = _list_panes()
     window = pick_window(panes or [])
     if window is None:
@@ -243,6 +255,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--title", required=True, help="what it's working on, e.g. '#60 split wiring'")
     ap.add_argument("--cwd", default=".", help="directory the command runs in")
     ap.add_argument("--on-exit", help="shell command run when the helper ends, with HELPER_RC set")
+    ap.add_argument("--keep-claude-env", action="store_true", help="preserve CLAUDE_CODE_* env vars (rarely needed)")
     ap.add_argument("command", nargs=argparse.REMAINDER, help="-- command args...")
     a = ap.parse_args(argv[1:] if internal else argv)
     command = a.command[1:] if a.command[:1] == ["--"] else a.command
@@ -250,9 +263,9 @@ def main(argv: list[str] | None = None) -> int:
         ap.error("give the command after --")
     try:
         if internal:
-            return run_helper(a.group, a.title, command, a.on_exit)
+            return run_helper(a.group, a.title, command, a.on_exit, a.keep_claude_env)
         a.group = group_name(a.group)
-        return launch(a.group, a.title, command, str(Path(a.cwd).expanduser().resolve()), a.on_exit)
+        return launch(a.group, a.title, command, str(Path(a.cwd).expanduser().resolve()), a.on_exit, a.keep_claude_env)
     except ValueError as e:
         ap.error(str(e))
 

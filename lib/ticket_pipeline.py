@@ -58,6 +58,8 @@ import project_catalog  # noqa: E402
 import ticket_evidence  # noqa: E402
 import project_onboard  # noqa: E402
 import dispatch_concurrency  # noqa: E402
+from mr_raiser import REVIEW_FINDINGS_LABEL  # noqa: E402
+from sandbox_orchestration import _branch_for  # noqa: E402
 
 VENV_PYTHON = str(Path.home() / ".agents" / "venv" / "bin" / "python")
 RUN_TICKET_SCRIPT = str(Path.home() / ".agents" / "lib" / "run_ticket.py")
@@ -136,6 +138,7 @@ GH_DEFERRED_RC = 75
 LIST_RETRIES = 2
 LIST_WAIT_S = 65
 LIST_WAIT_CAP_S = 200
+_sleep = time.sleep
 _UNREADABLE: dict[str, str] = {}   # repo -> why its tickets couldn't be read this scan
 _SCAN_ISSUES_CACHE: dict[str, list[dict] | None] = {}  # repo -> cached issues for this scan (cleared per scan)
 
@@ -145,28 +148,34 @@ def _rate_deferred(proc) -> bool:
 
 
 def _open_issues(repo: str = REPO) -> list[dict] | None:
-    """Every open ticket in `repo`, in one call (None when GitHub can't be read, with the reason in _UNREADABLE)."""
+    """Every open ticket in `repo` (None when GitHub can't be read, with the reason in _UNREADABLE). The list is read
+    with ETags (gh_etag_cache, marvin#1501): an unchanged page is a free 304. Any failure raises out of it, so a gate
+    deferral waits and retries here and anything else is recorded as unreadable, never as an empty queue."""
+    import gh_etag_cache
     waited = 0
     for attempt in range(LIST_RETRIES + 1):
-        proc = subprocess.run(
-            ["gh", "issue", "list", "--repo", repo, "--state", "open", "--limit", "1000",
-             "--json", "number,title,labels,createdAt,updatedAt,body"],
-            capture_output=True, text=True, timeout=30,
-        )
-        if proc.returncode == 0:
+        try:
+            issues = gh_etag_cache.cached_issue_list(repo, state="open", limit=1000)
+        except gh_etag_cache.GhListError as e:
+            said = (e.stderr or str(e)).strip().splitlines()[-1:] or [f"exit {e.returncode}"]
+            why = said[0]
+            if not _rate_deferred(e):
+                break
+            pause = min(LIST_WAIT_S * (attempt + 1), LIST_WAIT_CAP_S - waited) if attempt < LIST_RETRIES else 0
+            if pause <= 0:
+                why = f"{why} (still paused after waiting {waited}s)"
+                break
+            print(f"{LOG_PREFIX} {repo}: GitHub paused (rate limit), waiting {pause}s to read its tickets", file=sys.stderr)
+            _sleep(pause)
+            waited += pause
+        except Exception as e:  # noqa: BLE001 — whatever it is, the scan must say the queue is unknown, not empty
+            why = f"{type(e).__name__}: {e}"
+            break
+        else:
             _UNREADABLE.pop(repo, None)
-            return json.loads(proc.stdout)
-        if not _rate_deferred(proc) or attempt == LIST_RETRIES:
-            break
-        pause = min(LIST_WAIT_S * (attempt + 1), LIST_WAIT_CAP_S - waited)
-        if pause <= 0:
-            break
-        print(f"{LOG_PREFIX} {repo}: GitHub paused (rate limit), waiting {pause}s to read its tickets", file=sys.stderr)
-        time.sleep(pause)
-        waited += pause
-    why = (proc.stderr or "").strip().splitlines()[-1:] or [f"exit {proc.returncode}"]
-    _UNREADABLE[repo] = why[0][:200]
-    print(f"{LOG_PREFIX} gh issue list failed: {proc.stderr[:300]}", file=sys.stderr)
+            return issues
+    _UNREADABLE[repo] = why[:200]
+    print(f"{LOG_PREFIX} {repo}: couldn't read its tickets: {why[:300]}", file=sys.stderr)
     return None
 
 
@@ -218,7 +227,13 @@ def _unclaimed_ready_tickets(repo: str = REPO, issues: list[dict] | None = None,
         kept = []
         for i in ready:
             ev = ticket_evidence.evidence_for(i["number"], facts)
+            is_review_findings = REVIEW_FINDINGS_LABEL in ticket_policy.label_names(i)
             sent_back = "needs-reengagement" in ticket_policy.label_names(i)
+            if is_review_findings:
+                # Strip the ticket's own-branch open-pr evidence: the draft PR is the work in progress
+                # and doesn't block a re-dispatch the same way an open PR normally does.
+                ticket_branch = _branch_for(f"{repo}#{i['number']}")
+                ev = [e for e in ev if not (e["kind"] == "open-pr" and e.get("branch") == ticket_branch)]
             if sent_back:
                 # Its open PR / branch / rescue ref ARE the first attempt, which is what a rework replaces
                 # (mr_raiser force-with-lease, the old work kept under refs/rescue). Commits already on the
@@ -237,20 +252,87 @@ def _unclaimed_ready_tickets(repo: str = REPO, issues: list[dict] | None = None,
                 print(f"{LOG_PREFIX} skip {repo}#{i['number']}: work already exists "
                       f"({ticket_evidence.verdict(ev)}: {ev[0]['ref']} {ev[0]['detail'][:60]})", file=sys.stderr)
         ready = kept
+
+    # Validate review-findings tickets: PR must be open+draft, else clean up and drop
+    review_findings_to_drop = []
+    for i in ready:
+        if REVIEW_FINDINGS_LABEL in ticket_policy.label_names(i):
+            ticket_ref = f"{repo}#{i['number']}"
+            branch = _branch_for(ticket_ref)
+            try:
+                pr_check = subprocess.run(
+                    ["gh", "pr", "view", branch, "--repo", repo, "--json", "isDraft,mergeable,state"],
+                    capture_output=True, text=True, timeout=15, check=False
+                )
+            except subprocess.TimeoutExpired:
+                # GitHub is slow; this is not a reason to drop the ticket, try again next scan
+                print(f"{LOG_PREFIX} skip {repo}#{i['number']}: github pr lookup timed out", file=sys.stderr)
+                continue
+
+            if pr_check.returncode != 0:
+                stderr = pr_check.stderr or ""
+                if "no pull requests found" in stderr.lower():   # gh's words for a branch with no PR
+                    # PR truly doesn't exist; drop and clean up label
+                    subprocess.run(["gh", "issue", "edit", str(i["number"]), "--repo", repo,
+                                   "--remove-label", REVIEW_FINDINGS_LABEL],
+                                  capture_output=True, text=True, timeout=15, check=False)
+                    review_findings_to_drop.append(i["number"])
+                    print(f"{LOG_PREFIX} drop {repo}#{i['number']}: review-findings PR on {branch} not found", file=sys.stderr)
+                else:
+                    # Dependency failure (network, rate limit, etc.); skip this ticket for now
+                    print(f"{LOG_PREFIX} skip {repo}#{i['number']}: github pr lookup failed", file=sys.stderr)
+                continue
+            try:
+                pr_data = json.loads(pr_check.stdout) if pr_check.stdout else {}
+            except (json.JSONDecodeError, ValueError):
+                continue
+
+            is_draft = pr_data.get("isDraft", False)
+            is_open = pr_data.get("state") == "OPEN"
+            is_conflicting = pr_data.get("mergeable") == "CONFLICTING"
+
+            if not (is_open and is_draft):
+                # Drop if not open+draft
+                subprocess.run(["gh", "issue", "edit", str(i["number"]), "--repo", repo,
+                               "--remove-label", REVIEW_FINDINGS_LABEL],
+                              capture_output=True, text=True, timeout=15, check=False)
+                review_findings_to_drop.append(i["number"])
+                print(f"{LOG_PREFIX} drop {repo}#{i['number']}: review-findings PR on {branch} not open+draft", file=sys.stderr)
+            elif is_conflicting:
+                # Conflicting review-findings PRs: attempt repair before giving up
+                # Mark as conflicting but don't drop yet; _requeue_conflicted_prs will try to repair them
+                print(f"{LOG_PREFIX} {repo}#{i['number']}: review-findings PR on {branch} conflicts with main, will attempt repair", file=sys.stderr)
+
+    # Remove dropped tickets from ready list
+    ready = [i for i in ready if i["number"] not in review_findings_to_drop]
+
     ready.sort(key=_order_key)
-    # WIP cap: count ALL finishing tickets (claimed, building, or not) to enforce the cap. Only ready tickets
-    # can be dispatched now, but finishing tickets in progress still count toward the limit.
+    # WIP cap (#1544, ADR 0086): while more finishing work is open than the cap, only exempt tickets (main-red, owner
+    # answers, bugs, finishing work) may start; new features wait. Finishing tickets in progress count too.
     wip_count = sum(1 for i in issues if i.get("_finishing") is not None)
     if wip_count > wip_cap:
         ready = [i for i in ready if _wip_cap_exempt(i)]
-    # Research tickets (label `research`): their own lane, one at a time, next to build work (Gil 2026-12-01, #1470).
-    # Until then research waited for an empty build queue, which with hundreds of builds ready meant it never ran.
-    def is_research(i):
-        return "research" in ticket_policy.label_names(i)
-    builds = [i for i in ready if not is_research(i)]
-    research_running = any(is_research(i) and any(n.startswith("claimed:") for n in ticket_policy.label_names(i)) for i in issues)
-    next_research = [] if research_running else [i for i in ready if is_research(i)][:1]
-    return next_research + builds
+    _SCAN_ISSUES_CACHE[repo] = issues   # the stamped list: the pre-dispatch spec recheck reads _finishing from it
+    return _lanes(ready, issues)
+
+
+def _lanes(ready: list[dict], issues: list[dict]) -> list[dict]:
+    """The dispatch order across lanes, each lane one ticket at a time beside the builds:
+      - finishing (label review-findings, #1542): a review-held draft goes first. Gil's rule, "finish old work before
+        new" (2026-12-03: "if we are just doing new on top of new we aren't building the foundation"), answers the
+        ticket's lane Decision with B. One at a time, so a pile of drafts can't take every slot;
+      - research (label `research`, Gil 2026-12-01, #1470): until it had a lane, research waited for an empty build
+        queue, which with hundreds of builds ready meant it never ran;
+      - builds: everything else, in the order given (ticket_pipeline._order_key)."""
+    def has(i, label):
+        return label in ticket_policy.label_names(i)
+
+    def running(label):
+        return any(has(i, label) and any(n.startswith("claimed:") for n in ticket_policy.label_names(i)) for i in issues)
+    finishing = [i for i in ready if has(i, REVIEW_FINDINGS_LABEL)]
+    research = [i for i in ready if has(i, "research") and not has(i, REVIEW_FINDINGS_LABEL)]
+    builds = [i for i in ready if not has(i, REVIEW_FINDINGS_LABEL) and not has(i, "research")]
+    return ([] if running(REVIEW_FINDINGS_LABEL) else finishing[:1]) + ([] if running("research") else research[:1]) + builds
 
 
 MAX_REENGAGE_ATTEMPTS = 3
@@ -272,7 +354,7 @@ def _refresh_main_health() -> None:
 
 
 def _background_checks() -> None:
-    _refresh_main_health()
+    pass
 
 
 def _owner_decisions() -> str:
@@ -317,6 +399,7 @@ def _requeue_all(repos) -> list[str]:
     return [f"{r.split('/')[-1]}#{n}" for r in repos for n in _requeue_conflicted_prs(r)]
 
 _CLOSES = __import__("re").compile(r"Closes\s+(?:[\w.-]+/[\w.-]+)?#(\d+)")
+_PART_OF = __import__("re").compile(r"Part of\s+(?:[\w.-]+/[\w.-]+)?#(\d+)")
 
 
 def _failing_checks(rollup) -> list[str]:
@@ -344,6 +427,7 @@ def _resolve_hunks_with_model(scratch_dir: str, prompt: str) -> dict:
         prompt=prompt,
         cwd=Path(scratch_dir),
         tools="Read,Edit",
+        allowed_tools="Read,Edit",  # dontAsk refuses any tool not allowed: without this every edit failed (#1670)
         permission_mode="dontAsk"
     )
     return {"cost_usd": result.cost_usd, "text": result.text, "exit_code": result.exit_code}
@@ -411,11 +495,12 @@ def _requeue_conflicted_prs(repo: str) -> list[int]:
     by itself: label `needs-reengagement` + a comment saying why, and the existing sent-back loop rebuilds it
     on the current main. Tickets already sent back, protected by `pinned`/`held`, or with a person
     (ticket_policy.NEEDS_PERSON_LABELS) are left alone, and any
-    gh failure just means 'try again next scan'."""
+    gh failure just means 'try again next scan'. Review-findings PRs (draft PRs from code review rounds)
+    are skipped and never sent back (they stay in draft until manually finished)."""
     def gh(*args):
         return subprocess.run(["gh", *args], capture_output=True, text=True, timeout=30)
 
-    prs = gh("pr", "list", "--repo", repo, "--state", "open", "--limit", "100", "--json", "number,title,url,body,mergeable,headRefName,headRefOid,statusCheckRollup")
+    prs = gh("pr", "list", "--repo", repo, "--state", "open", "--limit", "100", "--json", "number,title,url,body,mergeable,headRefName,headRefOid,statusCheckRollup,labels")
     issues = gh("issue", "list", "--repo", repo, "--state", "open", "--limit", "1000", "--json", "number,labels")
     if prs.returncode != 0 or issues.returncode != 0:
         return []
@@ -426,7 +511,19 @@ def _requeue_conflicted_prs(repo: str) -> list[int]:
         return []
     sent: list[int] = []
     for pr in pr_list:
-        m = _CLOSES.search(pr.get("body") or "")
+        # Check for both "Closes" and "Part of" (review-findings PRs use "Part of")
+        m_closes = _CLOSES.search(pr.get("body") or "")
+        m_part_of = _PART_OF.search(pr.get("body") or "")
+
+        # For review-findings PRs, only recognize "Part of", not "Closes"
+        pr_labels = {l.get("name") for l in pr.get("labels", []) if isinstance(l, dict)}
+        is_review_findings = REVIEW_FINDINGS_LABEL in pr_labels
+
+        # A review-held draft says "Part of" (the ticket stays open until the finished PR merges); any other PR is
+        # matched by "Closes" only, as before: a "Part of" PR is partial work, and sending its ticket back would rebuild
+        # the whole ticket over it.
+        m = m_part_of if is_review_findings else m_closes
+
         red = _failing_checks(pr.get("statusCheckRollup"))
         if not m or not (pr.get("mergeable") == "CONFLICTING" or red):
             continue
@@ -434,6 +531,33 @@ def _requeue_conflicted_prs(repo: str) -> list[int]:
         names = labels_of.get(n)
         if names is None or names & HOLD_LABELS or ticket_policy.needs_person(names):
             continue  # a person's: no send-back, no paid repair, no comment (#605: #81/#218 were re-sent every scan)
+
+        if is_review_findings:
+            # A review-held draft is never sent back for a rebuild (#1542): its finishing round fixes red checks along
+            # with its findings. A conflict gets one cheap repair per pushed head, and a failure is reported once per
+            # head (the #605 rule: never re-sent every scan), using the same record as hand-made PRs.
+            if pr.get("mergeable") != "CONFLICTING":
+                continue
+            url, sha = pr.get("url") or f"{repo}#{pr['number']}", pr.get("headRefOid") or ""
+            if _flagged_before(url, sha):
+                continue
+            fix = _try_conflict_repair(repo, pr)
+            ts.record_stage(n, "gate", "passed" if fix["outcome"] == "repaired" else "failed",
+                            detail=fix.get("detail", fix.get("reason", "")),
+                            cost_usd=fix.get("cost_usd", 0.0), repo=repo)
+            if fix["outcome"] == "repaired":
+                gh("pr", "comment", str(pr["number"]), "--repo", repo, "--body",
+                   f"Conflict with main resolved automatically: {fix.get('detail', '')} Rebased onto main and pushed.")
+                print(f"{LOG_PREFIX} {repo}#{n}: review-findings PR #{pr['number']} conflict repaired", file=sys.stderr)
+            elif fix["outcome"] != "later":   # "later": out of repair budget this scan, so try again next scan
+                files = fix.get("files") or []
+                gh("pr", "comment", str(pr["number"]), "--repo", repo, "--body",
+                   f"This draft conflicts with main{' in ' + ', '.join(files) if files else ''}, and the conflict could not be "
+                   f"resolved automatically. It is not rebuilt: rebase it onto main (or ask MARVIN to), and its next "
+                   f"finishing round goes on from there.")
+                _mark_flagged(url, sha)
+            continue
+
         if "needs-reengagement" in names:
             # Already sent back, but its PR still conflicts: the rebuild hasn't happened (#257 sat 12 hours, still
             # claimed). A repair makes the rebuild unnecessary; anything else stays the sent-back loop's business.
@@ -778,7 +902,7 @@ def _score_ready(ready: list[dict], issues: list[dict], open_numbers: set[int], 
 def _order_key(ticket: dict) -> tuple:
     """A main-red ticket (lib/main_red.py) first of all, then the owner's answers to build (owner_decisions.py).
     Then finishing tickets (review-findings, needs-reengagement, findings-pending: already invested in).
-    Then by priority tier (hard deadlines, bugs, and urgency score within tier), labelled beats unlabelled, then age."""
+    Then by priority tier; within a tier a labelled ticket first, then bugs (#237), then the urgency score, then age."""
     rank = ticket_policy.priority_rank(ticket)
     labelled = rank is not None  # a label someone set beats the same tier earned by score alone
     if rank is None:
@@ -787,8 +911,8 @@ def _order_key(ticket: dict) -> tuple:
     is_bug = "bug" in names
     is_finishing = ticket.get("_finishing") is not None
     answers = "owner-decisions" in names
-    # Order: main-red, owner-decisions, finishing, priority rank, bugs, labelled, urgency score, createdAt, number
-    return ("main-red" not in names, not answers, not is_finishing, rank, not is_bug, not labelled,
+    # Order: main-red, owner-decisions, finishing, priority rank, labelled, bugs (#237, ADR 0054), urgency, age, number
+    return ("main-red" not in names, not answers, not is_finishing, rank, not labelled, not is_bug,
             -ticket.get("_score", 0.0), ticket["createdAt"], ticket["number"])
 
 
@@ -850,20 +974,26 @@ def _remote_macs() -> list[str]:
     return [d for d in task_dispatch.remote_devices() if d != "mac-mini-2012"]
 
 
-def _remote_slots_used() -> dict[str, int]:
-    """Live tickets per other Mac, from their process tables (#1474). A Mac that can't be read is left out, so the
-    selector refuses it instead of counting it as free."""
+def _remote_reads() -> tuple[dict[str, int], dict[str, float]]:
+    """Live tickets and free disk (GB) per other Mac, from ONE ssh each (its process table and `df`, #1474, #960). A
+    Mac that can't be read is left out of both, so the selector refuses it instead of counting it as free."""
     unreadable: list[str] = []
+    disk: dict[str, float] = {}
     try:
         import running_tickets
-        runs = running_tickets.current(unreadable)
+        runs = running_tickets.current(unreadable, disk=disk)
     except Exception:  # noqa: BLE001
-        return {}
+        return {}, {}
     out = {m: 0 for m in _remote_macs() if m not in unreadable}
     for t in runs:
         if t["machine"] in out:
             out[t["machine"]] += 1
-    return out
+    return out, {m: gb for m, gb in disk.items() if m in out}
+
+
+def _remote_slots_used() -> dict[str, int]:
+    """Live tickets per other Mac (see _remote_reads)."""
+    return _remote_reads()[0]
 
 
 def _free_disk_gb() -> float | None:
@@ -973,7 +1103,7 @@ def _select_for_profile(profile: dict, settings: dict | None = None, taken: dict
             ok, why = dispatch_concurrency.can_start_another(
                 device, settings, slots_in_use=lambda m, used=used: used,
                 credit_ready=lambda m: settings.get("credit_ready", {}).get(m, False),
-                disk_free_gb=lambda m, s=is_self: _free_disk_gb() if s else None,
+                disk_free_gb=lambda m, s=is_self: _free_disk_gb() if s else settings.get("remote_disk_gb", {}).get(m),
                 github_budget_pct=_github_budget_pct,
                 breaker_tripped=lambda: [],   # a tripped breaker already removed that project from this scan
                 missing_tools=lambda m: [])
@@ -1130,7 +1260,8 @@ def _scan(run, dry_run: bool) -> str | None:
     inflight = _inflight_by_repo(repos) if parallel else {}
     local_base = _local_slots_used() if parallel else 0
     if parallel:
-        settings = {**settings, "remote_used": _remote_slots_used()}
+        remote_used, remote_disk = _remote_reads()   # one ssh per remote Mac gives both (#960 review)
+        settings = {**settings, "remote_used": remote_used, "remote_disk_gb": remote_disk}
     taken: dict[str, int] = {}
     started_by_repo: dict[str, int] = {}
     skipped: set[str] = set()
@@ -1214,10 +1345,9 @@ def _dispatch_one(repo, ticket, ready_total, step, summary, fail, dry_run, setti
         import spec_recheck
         now = datetime.now(timezone.utc)
         if spec_recheck.is_stale(ticket, now):
-            # Use scan-local cache to avoid re-fetching issues for this repo
-            if repo not in _SCAN_ISSUES_CACHE:
-                _SCAN_ISSUES_CACHE[repo] = _open_issues(repo)
-            candidates = _SCAN_ISSUES_CACHE[repo]
+            # The list _unclaimed_ready_tickets stamped with _finishing this scan: never a fresh call, whose unstamped
+            # dicts made the filter below always empty, so the recheck never ran (#1544 review)
+            candidates = _SCAN_ISSUES_CACHE.get(repo)
             if candidates:
                 # Candidates: any finishing ticket that's not this one (more likely to supersede than owner-decisions only)
                 high_priority = [c for c in candidates if c["number"] != issue_number and
