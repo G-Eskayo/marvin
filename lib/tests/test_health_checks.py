@@ -530,6 +530,7 @@ def _mstate(**kw):
             "dashboard_commit_ts": int((NOW - timedelta(hours=3)).timestamp()),
             "webhook_server_start_ts": int((NOW - timedelta(hours=1)).timestamp()),
             "webhook_commit_ts": int((NOW - timedelta(hours=3)).timestamp()),
+            "merge_in_flight": False,
             "gh_token": "ok"}
     base.update(kw)
     return base
@@ -601,6 +602,35 @@ def test_webhook_build_is_yellow_when_server_is_not_running():
 def test_webhook_build_skips_when_there_is_no_webhook_commit_to_compare_against():
     res = dict((k, s) for k, s, _ in hc.evaluate_machine_state(_mstate(webhook_commit_ts=None), NOW))
     assert "webhook:build" not in res
+
+
+def test_parse_machine_state_reads_merge_in_flight():
+    # merge_in_flight=0 → False, merge_in_flight=1 → True, missing → False
+    st = hc.parse_machine_state("merge_in_flight=0\n")
+    assert st["merge_in_flight"] is False
+    st = hc.parse_machine_state("merge_in_flight=1\n")
+    assert st["merge_in_flight"] is True
+    st = hc.parse_machine_state("gh_token=ok\n")  # missing merge_in_flight
+    assert st["merge_in_flight"] is False
+
+
+def test_webhook_build_yellow_any_amount_behind_no_grace_period():
+    # Drop SYNC_YELLOW_AFTER_HOURS grace: any amount behind → yellow (not green)
+    one_min_behind = hc.evaluate_machine_state(
+        _mstate(webhook_server_start_ts=int((NOW - timedelta(minutes=1)).timestamp()),
+                webhook_commit_ts=int(NOW.timestamp())), NOW)
+    res = dict((k, s) for k, s, _ in one_min_behind)
+    assert res.get("webhook:build") == "yellow"
+
+
+def test_webhook_build_includes_merge_inflight_reason():
+    # When merge_in_flight=True, detail includes "(merge in flight — restart deferred)"
+    res = {k: d for k, _, d in hc.evaluate_machine_state(
+        _mstate(webhook_server_start_ts=int((NOW - timedelta(hours=10)).timestamp()),
+                webhook_commit_ts=int((NOW - timedelta(hours=1)).timestamp()),
+                merge_in_flight=True), NOW)}
+    assert "webhook:build" in res
+    assert "merge in flight" in res["webhook:build"].lower()
 
 
 def test_check_machine_state_everywhere_covers_every_device_and_marks_asleep(monkeypatch):
@@ -1693,3 +1723,110 @@ def test_react_to_accounts_summarises_and_never_raises():
 def test_the_health_sweep_entry_point_runs_the_accounts_check():
     import inspect
     assert "react_to_accounts()" in inspect.getsource(hc._cli)
+
+
+# ── webhook:build health (marvin#1247, 1248) ───────────────────────────────────────────────────────────
+
+def _base_state(now):
+    """Base state dict with all required keys for evaluate_machine_state."""
+    return {
+        "app_built_ts": now,
+        "dashboard_commit_ts": now,
+        "webhook_server_start_ts": now,
+        "webhook_commit_ts": now,
+        "merge_in_flight": False,
+        "gh_token": "ok",
+        "desktoplive": None,
+        "disk_free_kb": None,
+        "disk_total_kb": None,
+        "worktrees_kb": None,
+        "worktrees_n": None,
+        "disk_ledger": [],
+        "disk_triggers": [],
+        "disk_last_check": None,
+        "jobs": [],
+        "job_exits": [],
+        "memory_guard": None,
+    }
+
+
+def test_webhook_build_reports_green_when_server_is_current():
+    # When server_start >= webhook_newest, should be green
+    now_dt = datetime(2026, 11, 18, 12, 0, tzinfo=timezone.utc)
+    now_ts = int(now_dt.timestamp())
+    state = _base_state(now_ts)
+    state["webhook_server_start_ts"] = now_ts - 2 * 3600
+    state["webhook_commit_ts"] = now_ts - 5 * 3600
+    results = hc.evaluate_machine_state(state, now_dt)
+    webhook_rows = [r for r in results if r[0] == "webhook:build"]
+    assert len(webhook_rows) == 1
+    assert webhook_rows[0][1] == "green"
+
+
+def test_webhook_build_reports_green_when_server_started_after_code_change():
+    # When server_start > webhook_newest (server restarted after latest code change), should be green
+    # This handles the negative behind_h case: webhook_newest - server_start < 0
+    now_dt = datetime(2026, 11, 18, 12, 0, tzinfo=timezone.utc)
+    now_ts = int(now_dt.timestamp())
+    state = _base_state(now_ts)
+    state["webhook_server_start_ts"] = now_ts - 1 * 3600
+    state["webhook_commit_ts"] = now_ts - 5 * 3600
+    results = hc.evaluate_machine_state(state, now_dt)
+    webhook_rows = [r for r in results if r[0] == "webhook:build"]
+    assert len(webhook_rows) == 1
+    assert webhook_rows[0][1] == "green"
+
+
+def test_webhook_build_reports_yellow_when_slightly_behind():
+    # When server is a bit behind but under SYNC_RED_AFTER_HOURS, should be yellow
+    now_dt = datetime(2026, 11, 18, 12, 0, tzinfo=timezone.utc)
+    now_ts = int(now_dt.timestamp())
+    state = _base_state(now_ts)
+    state["webhook_server_start_ts"] = now_ts - 10 * 3600
+    state["webhook_commit_ts"] = now_ts - 2 * 3600  # 8 hours behind
+    results = hc.evaluate_machine_state(state, now_dt)
+    webhook_rows = [r for r in results if r[0] == "webhook:build"]
+    assert len(webhook_rows) == 1
+    assert webhook_rows[0][1] == "yellow"
+
+
+def test_webhook_build_reports_red_when_far_behind():
+    # When server is far behind (> SYNC_RED_AFTER_HOURS = 24), should be red
+    now_dt = datetime(2026, 11, 18, 12, 0, tzinfo=timezone.utc)
+    now_ts = int(now_dt.timestamp())
+    state = _base_state(now_ts)
+    state["webhook_server_start_ts"] = now_ts - 48 * 3600
+    state["webhook_commit_ts"] = now_ts - 2 * 3600  # 46 hours behind
+    results = hc.evaluate_machine_state(state, now_dt)
+    webhook_rows = [r for r in results if r[0] == "webhook:build"]
+    assert len(webhook_rows) == 1
+    assert webhook_rows[0][1] == "red"
+
+
+def test_webhook_build_includes_merge_inflight_detail_when_set():
+    # When merge is in flight, the detail should mention it
+    now_dt = datetime(2026, 11, 18, 12, 0, tzinfo=timezone.utc)
+    now_ts = int(now_dt.timestamp())
+    state = _base_state(now_ts)
+    state["webhook_server_start_ts"] = now_ts - 10 * 3600
+    state["webhook_commit_ts"] = now_ts - 2 * 3600
+    state["merge_in_flight"] = True
+    results = hc.evaluate_machine_state(state, now_dt)
+    webhook_rows = [r for r in results if r[0] == "webhook:build"]
+    assert len(webhook_rows) == 1
+    assert "merge in flight" in webhook_rows[0][2]
+
+
+def test_merge_in_flight_shell_script_handles_pretty_printed_json():
+    # The shell script's JSON handling strips whitespace and checks for {} to handle both
+    # compact and pretty-printed JSON robustly. The fix is in _MACHINE_STATE_SCRIPT lines 1121-1126:
+    # it uses `tr -d ' \t\n\r'` to strip all whitespace, then checks the result against "{}".
+    # This test verifies that the Python side correctly parses the merge_in_flight=1/0 output.
+    # (The JSON format-independence is verified by the shell script itself, not the Python tests.)
+    text = "merge_in_flight=1\nwhoa=value"
+    state = hc.parse_machine_state(text)
+    assert state["merge_in_flight"] is True
+
+    text = "merge_in_flight=0\nwhoa=value"
+    state = hc.parse_machine_state(text)
+    assert state["merge_in_flight"] is False

@@ -37,6 +37,7 @@ import { createPortfolio } from '../electron/main/portfolio.js'
 import { handlePortfolioRequest } from '../electron/main/portfolio_remote.js'
 import { resolveServiceDefaults } from '../electron/main/device_identity.js'
 import { createRebuildCheckTrigger } from './rebuild_check.js'
+import { createWebhookRestartTrigger } from './webhook_restart_check.js'
 import { supportRepos, createSupportSync } from './support_sync.js'
 import { handleSafetyRequest, SAFETY_MAX_BODY } from './safety_labels.js'
 
@@ -335,6 +336,7 @@ function announceThisMac(why) {
 }
 
 const rebuildCheck = createRebuildCheckTrigger()
+const webhookRestartCheck = createWebhookRestartTrigger()
 
 // marvin#568: which Mac runs the merges (shown on the card), and the in-flight record a restart reads.
 const machineId = resolveDeviceId()
@@ -542,6 +544,7 @@ server.listen(PORT, () => {
       console.log(`[gh-watch] change detected on ${repo} at ${new Date().toISOString()}`)
       githubFeed?.refresh(repo)
       if (rebuildCheck(repo)) console.log(`[rebuild-check] started for ${repo}`) // #443: any merge path updates the app
+      if (webhookRestartCheck(repo)) console.log(`[webhook-restart-check] started for ${repo}`) // marvin#1247: code change may require restart
       // marvin#231: a PR updated, a ticket labelled, main's CI opening or closing its main-red ticket: the queue looks
       // again (answers first, so a just-built PR is seen built).
       refreshFacts().finally(() => mergeQueue.kick(repo).catch(() => {}))

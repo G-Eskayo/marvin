@@ -1113,6 +1113,19 @@ if [ -f "$LASTCHK" ]; then echo "disk_last_check=$(cat "$LASTCHK")"; fi
 # marvin#845: the kernel's memory pressure level, what the memory guard holds back and what it refused/resumed today
 MG="$HOME/.agents/lib/memory_guard.py"
 if [ -f "$MG" ]; then echo "memory_guard=$("$HOME/.agents/venv/bin/python" "$MG" status 2>/dev/null | /usr/bin/tail -1)"; fi
+# Merge in-flight indicator: non-empty {} object = merge running, used by webhook-restart to defer restarts
+IF="$HOME/.claude/logs/merge-inflight.json"
+if [ -f "$IF" ]; then
+  if [ -s "$IF" ] && [ "$(wc -c < "$IF")" -lt 100000 ]; then
+    # Strip all whitespace and check if the result is not "{}"; robust to formatting (compact or pretty-printed)
+    content=$(cat "$IF" 2>/dev/null | /usr/bin/tr -d ' \t\n\r')
+    if [ "$content" != "{}" ]; then
+      echo "merge_in_flight=1"
+    else
+      echo "merge_in_flight=0"
+    fi
+  else echo "merge_in_flight=0"; fi
+else echo "merge_in_flight=0"; fi
 '''.replace("__ETIME_AWK__", _ETIME_AWK)
 
 
@@ -1168,6 +1181,7 @@ def parse_machine_state(text: str) -> dict:
 
     return {"app_built_ts": num("app_built_ts"), "dashboard_commit_ts": num("dashboard_commit_ts"),
             "webhook_server_start_ts": num("webhook_server_start_ts"), "webhook_commit_ts": num("webhook_commit_ts"),
+            "merge_in_flight": bool(num("merge_in_flight")),
             "gh_token": raw.get("gh_token", "").strip(),
             "desktoplive": raw.get("desktoplive", "").strip(),
             "disk_free_kb": num("disk_free_kb"), "disk_total_kb": num("disk_total_kb"),
@@ -1315,6 +1329,7 @@ def evaluate_machine_state(state: dict, now: datetime) -> list[tuple[str, str, s
         detail = f"installed app built {age:.0f}d ago, {behind_h:.0f}h older than the latest dashboard change -- run dashboard/scripts/rebuild_and_install.sh"
         out.append(("dashboard:build", sev, detail if sev != "green" else "installed app is current"))
     server_start, webhook_newest = state["webhook_server_start_ts"], state["webhook_commit_ts"]
+    merge_inflight = state.get("merge_in_flight", False)
     if webhook_newest is None:
         pass  # no webhook commits, no check
     elif server_start is None:
@@ -1324,8 +1339,12 @@ def evaluate_machine_state(state: dict, now: datetime) -> list[tuple[str, str, s
     else:
         behind_h = (webhook_newest - server_start) / 3600
         age = (now - datetime.fromtimestamp(server_start, tz=timezone.utc)).total_seconds() / 86400
-        sev = "red" if behind_h >= SYNC_RED_AFTER_HOURS else "yellow" if behind_h >= SYNC_YELLOW_AFTER_HOURS else "green"
-        detail = f"webhook-server started {age:.0f}d ago, {behind_h:.0f}h older than the latest webhook code change -- run launchctl kickstart -k gui/$(id -u)/com.marvin.dashboard-webhook"
+        # Drop the SYNC_YELLOW_AFTER_HOURS grace: any amount behind → yellow; red threshold unchanged
+        sev = "red" if behind_h >= SYNC_RED_AFTER_HOURS else "green" if behind_h <= 0 else "yellow"
+        detail = f"webhook-server started {age:.0f}d ago, {behind_h:.0f}h older than the latest webhook code change"
+        if merge_inflight:
+            detail += " (merge in flight — restart deferred)"
+        detail += " -- run launchctl kickstart -k gui/$(id -u)/com.marvin.dashboard-webhook"
         out.append(("webhook:build", sev, detail if sev != "green" else "webhook-server is current"))
     tok = state["gh_token"]
     if tok == "ok":

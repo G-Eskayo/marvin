@@ -57,6 +57,13 @@ ADR 0025's Deny action — one endpoint, two terminal actions carried in `action
 - `400 { "done": false, "error": "<message>" }` on a malformed request (bad JSON, unknown `action`)
 - `500 { "done": false, "error": "<message>" }` on failure (bad URL, `gh` call failed, etc.)
 
+## Automation: instant restarts (marvin#1247)
+
+The webhook-server's code change watch also triggers `lib/webhook_restart.py` via `createWebhookRestartTrigger`
+(mirrors `rebuild_check.js`'s pattern). The restart check defers if a merge is in flight (reads `merge-inflight.json`)
+to avoid interrupting the merge gate's logic. Health reports when the webhook-server is behind the code (yellow if any
+amount behind, red if over the red threshold) and includes the merge-in-flight reason when set.
+
 ## Running it
 
 ```
