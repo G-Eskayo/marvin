@@ -103,6 +103,28 @@ const TEST_NAME_PATTERNS = [
 // XCTest: "Test Case '-[Suite testName]' failed" -> Suite/testName
 const XCTEST_FAILED = /Test Case '-\[(\S+) (\S+)\]' failed/
 
+// Extract failing test names from test runner output (pytest, vitest, XCTest).
+// Returns array of test names, deduplicated and limited to 15.
+export function failingTestsIn(text) {
+  const lines = String(text ?? '').split('\n')
+  const failingTests = []
+  for (const line of lines) {
+    const xc = line.match(XCTEST_FAILED)
+    if (xc) {
+      failingTests.push(`${xc[1]}/${xc[2]}`)
+      continue
+    }
+    for (const re of TEST_NAME_PATTERNS) {
+      const m = line.match(re)
+      if (m) {
+        failingTests.push(m[1].replace(/\s+-\s+.*$/, ''))
+        break
+      }
+    }
+  }
+  return [...new Set(failingTests)].slice(0, 15)
+}
+
 // Signatures of the BUILD MACHINE or the project's test SETUP failing rather than the PR's code (a locked build
 // database from two builds at once, a full disk, a lost network, a project with no test script yet). These must not send a good PR back for a pointless rebuild.
 const GATE_INFRA = /did not finish within \d+ min|has no test command|missing script|database is locked|unable to attach db|no space left on device|could not resolve host|operation not permitted|resource temporarily unavailable|too many open files|cannot allocate memory/i
@@ -148,27 +170,13 @@ export function infraCause(reason, { where } = {}) {
 export function summarizeGateFailure(reason, { where } = {}) {
   const text = String(reason ?? '')
   const isRebase = /^rebase onto main failed/i.test(text)
-  const code = isRebase ? 'REBASE_CONFLICT' : GATE_INFRA.test(text) ? 'GATE_INFRA' : 'GATE_TESTS_FAILED'
+  const isFlaky = /^stress check failed/i.test(text)
+  const code = isRebase ? 'REBASE_CONFLICT' : isFlaky ? 'GATE_FLAKY' : GATE_INFRA.test(text) ? 'GATE_INFRA' : 'GATE_TESTS_FAILED'
   const infra = code === 'GATE_INFRA' ? infraCause(text, { where }) : null
   const body = text.replace(/^[^\n]*:\s*\n+/, '') // drop the "…failed:" header line
   const lines = body.split('\n')
 
-  const failingTests = []
-  for (const line of lines) {
-    const xc = line.match(XCTEST_FAILED)
-    if (xc) {
-      failingTests.push(`${xc[1]}/${xc[2]}`)
-      continue
-    }
-    for (const re of TEST_NAME_PATTERNS) {
-      const m = line.match(re)
-      if (m) {
-        failingTests.push(m[1].replace(/\s+-\s+.*$/, ''))
-        break
-      }
-    }
-  }
-  const unique = [...new Set(failingTests)].slice(0, 15)
+  const unique = failingTestsIn(body)
   const tail = lines.slice(-25).join('\n')
 
   const header = `**Merge gate: ${code}** (${isRebase ? 'rebasing onto main' : 'after rebasing onto main'})`

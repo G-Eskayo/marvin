@@ -6,6 +6,7 @@ import { tmpdir } from 'os'
 import path from 'path'
 import { classifyFailure, summarizeGateFailure, withRetry, MergeFailure, refusal } from './failure.js'
 import { recordFailure, recordFlaky } from './failure_log.js'
+import { stressCheckTests } from './stress_check.js'
 import { assertUiEvidence } from './ui_evidence.js'
 import { assertDecisions } from './decisions_gate.js'
 import { assertOwnerDecisionsBuilt } from './owner_decisions_gate.js'
@@ -239,14 +240,14 @@ export function gateChecks(cwd) {
 }
 
 // What the progress line calls a check: the runners' own words where the stage UI already used them.
-const CHECK_DETAIL = { pytest: 'Python', vitest: 'Dashboard' }
+const CHECK_DETAIL = { pytest: 'Python', vitest: 'Dashboard', stress: 'Stress testing' }
 
 // base: the branch the PR is tested against. Each check then runs only what the PR's change can affect (marvin#826:
 // run-check.sh skips a check none of whose paths changed; lib/affected_tests.py picks the Python tests). No base runs
 // everything.
 export { holdTestSlot }
 
-export async function _defaultRunTests(cwd, exec, progress = noProgress, parallelArgs = pytestParallelArgs, cache = nodeModulesCache, base = null, holdSlot = holdTestSlot, box = noBoxRunner) {
+export async function _defaultRunTests(cwd, exec, progress = noProgress, parallelArgs = pytestParallelArgs, cache = nodeModulesCache, base = null, holdSlot = holdTestSlot, box = noBoxRunner, stress = null) {
   const checks = gateChecks(cwd)
   // `python` in a check is the venv's interpreter: its bin goes first on PATH.
   const PATH = [path.dirname(VENV_PYTHON), process.env.PATH].filter(Boolean).join(path.delimiter)
@@ -306,6 +307,21 @@ export async function _defaultRunTests(cwd, exec, progress = noProgress, paralle
         throw err
       }
       if (sent) box.verdict(await sent, 'passed')
+    }
+    // Run stress check after all tests pass, before releasing slot
+    if (stress) {
+      progress('stress', 'running')
+      try {
+        const result = await stress(cwd, exec, progress, base)
+        if (!result.ok && result.flaky?.length > 0) {
+          const flakyTests = result.flaky.map(t => `flaky: ${t.file} failed ${t.failed} of ${t.total} runs`).join('\n')
+          throw Object.assign(new Error(`Stress check failed after rebasing onto ${base || 'main'}:\n\n${flakyTests}`), { stdout: result.output || '', stderr: '' })
+        }
+        progress('stress', 'done')
+      } catch (err) {
+        progress('stress', 'failed')
+        throw err
+      }
     }
   } finally {
     await slot.release()
@@ -486,9 +502,19 @@ export async function runDiskFirstAid(exec = execFileAsync) {
   }
 }
 
+// Stress test runner: collect test files and run them repeatedly under CPU load.
+const makeStressRunner = () => async (cwd, exec, progress, base) => {
+  return stressCheckTests(cwd, {
+    reps: 3,
+    cap: 10,
+    wallClockMs: 120_000,
+    exec
+  })
+}
+
 // The marvin gate's tests, with mac-mini-2012 as an extra runner beside them (#933).
 const marvinRunTests = (cwd, exec, progress, parallelArgs, cache, base) =>
-  _defaultRunTests(cwd, exec, progress, parallelArgs, cache, base, undefined, makeBoxRunner())
+  _defaultRunTests(cwd, exec, progress, parallelArgs, cache, base, undefined, makeBoxRunner(), makeStressRunner())
 
 // Failure containment (2026-10-30): PR #892 was sent back for rework because test/fits_window.test.jsx, a dashboard test
 // it never touched, failed once in the gate. A few failing tests that the PR did not change get ONE more run; if they
@@ -1033,6 +1059,9 @@ async function mergePrUnqueued(
       }
       stage('gate', 'failed', `${summary.code}: ${summary.failingTests.length ? summary.failingTests.length + ' failing test(s)' : 'see comment'}`)
       recordFailureFn({ ticket: ticketNumber ?? prNumberOf(prUrl), code: summary.code, message: summary.failingTests[0] || 'merge gate failed', project: repo, prUrl, stage: 'gate' })
+      if (summary.code === 'GATE_FLAKY') {
+        recordFlaky({ tests: summary.failingTests, prUrl, project: repo })
+      }
       // ADR 0025's existing re-engagement path, not a new failure state:
       // structured comment on both PR and ticket, claim released, tagged
       // needs-reengagement. The PR itself stays open for a human or a
