@@ -128,3 +128,93 @@ describe('call-site enumeration: navigate() call sites that use "activity" and "
     }
   })
 })
+
+// ── PR #1617 review findings: assert the wiring itself, not just the button text ──
+import { vi } from 'vitest'
+import { ItemNavLinks } from '../src/components/WorkshopItem.jsx'
+import { itemNavHandlers } from '../src/components/WorkshopTab.jsx'
+import { DECISIONS_ANCHOR } from '../src/components/MrDetail.jsx'
+import { projectIdOf } from '../src/lib/projects.js'
+
+function findAll(node, test, out = []) {
+  if (!node || typeof node !== 'object') return out
+  if (Array.isArray(node)) { for (const n of node) findAll(n, test, out); return out }
+  if (test(node)) out.push(node)
+  findAll(node.props?.children, test, out)
+  return out
+}
+const buttons = (el) => findAll(el, (n) => n.type === 'button')
+const labelled = (el, text) => buttons(el).find((b) => [].concat(b.props.children).join('').includes(text))
+
+describe('Docs→, Board→ and Jump call what they say (review finding, PR #1617)', () => {
+  it('Docs→ calls onOpenDocs with the repo\'s project id; Board→ calls onOpenBoard with the repo', () => {
+    const onOpenDocs = vi.fn(); const onOpenBoard = vi.fn()
+    const el = ItemNavLinks({ repo: REPO, onOpenDocs, onOpenBoard, hasDecisions: false })
+    labelled(el, 'Docs').props.onClick()
+    labelled(el, 'Board').props.onClick()
+    labelled(el, 'Board').props.onClick()          // a double click is two plain navigations, nothing else
+    expect(onOpenDocs.mock.calls).toEqual([[projectIdOf(REPO)]])
+    expect(onOpenBoard.mock.calls).toEqual([[REPO], [REPO]])
+  })
+
+  it('Jump scrolls to the Decisions anchor, and only shows when there are decisions', () => {
+    const scrollIntoView = vi.fn()
+    globalThis.document = { getElementById: vi.fn(() => ({ scrollIntoView })) }
+    const el = ItemNavLinks({ repo: REPO, hasDecisions: true })
+    labelled(el, 'Jump').props.onClick()
+    expect(globalThis.document.getElementById).toHaveBeenCalledWith(DECISIONS_ANCHOR)
+    expect(scrollIntoView).toHaveBeenCalledTimes(1)
+    delete globalThis.document
+    expect(ItemNavLinks({ repo: REPO, hasDecisions: false })).toBeNull()
+    expect(labelled(ItemNavLinks({ repo: REPO, onOpenDocs: () => {}, hasDecisions: false }), 'Jump')).toBeUndefined()
+  })
+
+  it('WorkshopTab\'s handlers navigate to the right tab with the right argument', () => {
+    const navigate = vi.fn()
+    const h = itemNavHandlers(navigate)
+    h.onOpenBoard(REPO)
+    h.onOpenDocs('app', 'docs/x.md')
+    expect(navigate.mock.calls).toEqual([['activity', { repo: REPO }], ['docs', { projectId: 'app', path: 'docs/x.md' }]])
+  })
+
+  it('a PR whose description holds the Decisions shows the Jump button on the item page (PR-led, not only ticket-led)', () => {
+    const body = '## Decisions\n<!-- marvin:decisions -->\n### a: Which?\n- [ ] One\n- [ ] Two\n'
+    const p = pr(860, { ticketRef: 854, decisions: { present: true, pending: ['a'], problems: [], questions: [{ id: 'a', question: 'Which?', options: [{ label: 'One' }, { label: 'Two' }] }] }, rawBody: body })
+    const h = page({ repo: REPO, pr: 860 }, feedOf({ prs: [p], tickets: [ticket(854)] }),
+      { ticket: { number: 854, title: 'Ticket', body: '', labels: [], state: 'OPEN', comments: [] } })
+    expect(h).toContain('data-jump-decisions="1"')
+  })
+})
+
+describe('navigate() call sites to activity / mr-review: the exact set (review finding, PR #1617)', () => {
+  it('lists every call site, so adding, removing or redirecting one fails here first', async () => {
+    const fs = await import('node:fs')
+    const path = await import('node:path')
+    const root = path.resolve(import.meta.dirname, '../src')
+    const walk = (d) => fs.readdirSync(d, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(path.join(d, e.name)) : e.name.endsWith('.jsx') ? [path.join(d, e.name)] : []))
+    const sites = []
+    for (const f of walk(root)) {
+      for (const m of fs.readFileSync(f, 'utf8').matchAll(/navigate\((['"])(activity|mr-review)\1\s*(?:,\s*(\{[^}]*\}))?\)/g)) {
+        sites.push(`${path.relative(root, f)} ${m[2]} ${(m[3] || '').replace(/\s+/g, ' ')}`.trim())
+      }
+    }
+    expect(sites.sort()).toEqual([
+      'App.jsx activity { repo }',
+      'App.jsx activity { repo }',
+      'App.jsx activity { repo }',
+      'components/WorkshopTab.jsx activity',
+      'components/WorkshopTab.jsx activity { repo }',
+      'components/WorkshopTab.jsx mr-review { view: \'merged\' }',
+      'components/WorkshopTab.jsx mr-review { view: \'proposals\' }',
+      'components/WorkshopTab.jsx mr-review { view: \'proposals\' }'
+    ].sort())
+  })
+
+  it('each destination still reads the field its call sites send', async () => {
+    const fs = await import('node:fs')
+    const path = await import('node:path')
+    const src = (f) => fs.readFileSync(path.resolve(import.meta.dirname, '../src/components', f), 'utf8')   // throws if missing: no silent pass
+    expect(src('ActivityBoard.jsx')).toMatch(/nav\??\.repo/)
+    expect(src('MrReview.jsx')).toMatch(/nav\?\.view/)
+  })
+})

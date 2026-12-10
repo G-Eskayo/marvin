@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach } from 'vitest'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { itemTarget, targetKey, resolveItem, lifeStages, currentStage, historyRows, barText, barWho, pinnedSha, LIFE } from '../src/lib/workshop_item.js'
-import WorkshopItem from '../src/components/WorkshopItem.jsx'
+import WorkshopItem, { ParentPrdBody } from '../src/components/WorkshopItem.jsx'
 import WorkshopTab from '../src/components/WorkshopTab.jsx'
 
 // #863 (ADR 0063: these try to break it). One page for a ticket and its PRs, from either link; every existing rule
@@ -29,7 +29,7 @@ const feedOf = (value, extra = {}) => ({ value: { prs: [], tickets: [], projects
 
 beforeEach(() => {
   const never = () => new Promise(() => {})
-  globalThis.window = { api: { relations: { pr: never, ticket: never }, mr: { mergeState: never, image: never, historyDetail: never, onMergeEvent: () => () => {} }, boards: { ticket: never }, activity: { timeline: never }, decisions: {} } }
+  globalThis.window = { api: { relations: { pr: never, ticket: never }, mr: { mergeState: never, image: never, historyDetail: never, ticketContext: never, onMergeEvent: () => () => {} }, boards: { ticket: never }, activity: { timeline: never }, decisions: {} } }
 })
 
 const page = (target, feed, initial = {}, props = {}) => {
@@ -450,22 +450,38 @@ describe('parent PRD context loading edge cases', () => {
     expect(h).toContain('Not available')
   })
 
-  it('parent PRD: when context fetch fails, error message renders (via code inspection)', () => {
-    // SSR (renderToStaticMarkup) doesn't run effects, so we can't actually trigger API rejections.
-    // Instead, verify the error-rendering JSX exists in the component and would work.
-    // The conditional logic is in WorkshopItem.jsx lines 284-285:
-    //   {contextRead.error ? (
-    //     <p className="text-sm text-red-400">Failed to load: {contextRead.error}</p>
-    // When contextRead.error is truthy, the error message renders with the actual error text.
-    // This test passes if the component has the right structure; full e2e error testing
-    // requires a mount harness that runs effects (outside SSR scope).
-    const h = page({ repo: REPO, ticket: 1 }, feedOf({ tickets: [ticket(1)] }),
-      { ticket: { number: 1, title: 'Ticket 1', body: '', labels: [], state: 'OPEN', comments: [] },
-        context: { parent: null, ticket: { number: 1 } } })
-    expect(h).toContain('data-testid="item-parent-prd"')
-    // Verify that when parent is null, the "Not available" fallback renders
+  // Review finding on PR #1617: the old test here never set an error. ParentPrdBody is the card's body, hookless, so
+  // every state is rendered for real: unreadable, still loading, failed, resolved with no parent, resolved to nothing.
+  it('parent PRD: a failed read says so, with the reason', () => {
+    const h = renderToStaticMarkup(<ParentPrdBody read={{ value: null, error: 'gh: HTTP 502', done: true }} available repo={REPO} />)
+    expect(h).toContain('Failed to load: gh: HTTP 502')
+    expect(h).not.toContain('Loading')
+  })
+
+  it('parent PRD: an app with no ticket-context reader says it is unavailable, never "Loading…" forever', () => {
+    const h = renderToStaticMarkup(<ParentPrdBody read={{ value: null, error: null, done: false }} available={false} repo={REPO} />)
     expect(h).toContain('Not available')
-    // The error path (contextRead.error) exists in the component JSX and would render
-    // "Failed to load: {error}" if contextRead.error were set by useRead's error handler.
+    expect(h).not.toContain('Loading')
+  })
+
+  it('parent PRD: still reading -> Loading…; read finished with nothing -> Not available, never Loading', () => {
+    expect(renderToStaticMarkup(<ParentPrdBody read={{ value: null, error: null, done: false }} available repo={REPO} />)).toContain('Loading…')
+    for (const value of [undefined, null, {}, { parent: null }]) {
+      const h = renderToStaticMarkup(<ParentPrdBody read={{ value, error: null, done: true }} available repo={REPO} />)
+      expect(h, JSON.stringify(value)).toContain('Not available')
+      expect(h).not.toContain('Loading')
+    }
+  })
+
+  it('parent PRD: with no reader in the app (window.api.mr.ticketContext missing), the page says unavailable', () => {
+    const saved = globalThis.window
+    globalThis.window = { api: { ...saved.api, mr: { ...saved.api.mr, ticketContext: undefined } } }
+    try {
+      const h = page({ repo: REPO, ticket: 1 }, feedOf({ tickets: [ticket(1)] }),
+        { ticket: { number: 1, title: 'Ticket 1', body: '', labels: [], state: 'OPEN', comments: [] } })
+      const card = h.slice(h.indexOf('data-testid="item-parent-prd"'))
+      expect(card).toContain('Not available')
+      expect(card.slice(0, 600)).not.toContain('Loading')
+    } finally { globalThis.window = saved }
   })
 })

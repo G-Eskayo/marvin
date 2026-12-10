@@ -124,13 +124,49 @@ function TicketCard({ repo, number, detail, error, stripDecisions, onLink, onSen
   )
 }
 
+// Docs→ / Board→ / Jump to the Decisions, beside the item's meta line (#1504). Hookless, so tests can press each button.
+// hasDecisions covers PR-led and ticket-led Decisions alike (the page's `decisions`); none, or a read-only PR -> no Jump.
+export function ItemNavLinks({ repo, onOpenDocs, onOpenBoard, hasDecisions }) {
+  if (!onOpenDocs && !onOpenBoard && !hasDecisions) return null
+  return (
+    <p className="mt-1 text-xs text-neutral-500">
+      {onOpenDocs && (
+        <button onClick={() => onOpenDocs(projectIdOf(repo))} className="text-neutral-400 hover:text-white">
+          Docs →
+        </button>
+      )}
+      {onOpenBoard && (
+        <button onClick={() => onOpenBoard(repo)} className="ml-2 text-neutral-400 hover:text-white">
+          Board →
+        </button>
+      )}
+      {hasDecisions && (
+        <button data-jump-decisions="1" onClick={() => document.getElementById(DECISIONS_ANCHOR)?.scrollIntoView({ behavior: 'smooth', block: 'start' })}
+          className="ml-2 text-sky-400 hover:text-sky-300">
+          Jump to the Decisions ↓
+        </button>
+      )}
+    </p>
+  )
+}
+
+// The parent-PRD card's body (#1504). `read` is a useRead state. No reader in this app -> unavailable, never a
+// "Loading…" that can't end; still reading -> Loading…; failed -> the reason; answered with no parent -> Not available.
+export function ParentPrdBody({ read, available, repo, onOpenTicket, onOpenDocs }) {
+  if (!available) return <p className="text-sm text-neutral-500">Not available: this app can’t read a ticket’s parent.</p>
+  if (read.error) return <p className="text-sm text-red-400">Failed to load: {read.error}</p>
+  if (!read.done) return <p className="text-sm text-neutral-500">Loading…</p>
+  return <LinkedIssue label="Parent" issue={read.value?.parent} repo={repo} onOpenTicket={onOpenTicket} onOpenDocs={onOpenDocs} />
+}
+
 // Reads one thing for the page, again whenever `key` changes (the feed re-read on a trigger). Never on a timer.
+// `done` says the read has answered (or was seeded): a value of null/undefined then means "nothing", not "loading".
 function useRead(read, key, initial) {
-  const [state, setState] = useState(() => (initial !== undefined ? { value: initial, error: null } : { value: null, error: null }))
+  const [state, setState] = useState(() => (initial !== undefined ? { value: initial, error: null, done: true } : { value: null, error: null, done: false }))
   useEffect(() => {
     if (!read) return
     let live = true
-    read().then((value) => live && setState({ value, error: null })).catch((e) => live && setState((s) => ({ value: s.value, error: String(e?.message || e) })))
+    read().then((value) => live && setState({ value, error: null, done: true })).catch((e) => live && setState((s) => ({ value: s.value, error: String(e?.message || e), done: true })))
     return () => { live = false }
   }, [key])
   return state
@@ -218,26 +254,7 @@ export default function WorkshopItem({ target, feed, onBack, onOpenItem, onOpenD
           ))}
           {ticketNumber == null && pr && <span>· no ticket</span>}
         </p>
-        {(onOpenDocs || onOpenBoard || ticketHasDecisions) && (
-          <p className="mt-1 text-xs text-neutral-500">
-            {onOpenDocs && (
-              <button onClick={() => onOpenDocs(projectIdOf(repo))} className="text-neutral-400 hover:text-white">
-                Docs →
-              </button>
-            )}
-            {onOpenBoard && (
-              <button onClick={() => onOpenBoard(repo)} className="ml-2 text-neutral-400 hover:text-white">
-                Board →
-              </button>
-            )}
-            {ticketHasDecisions && (
-              <button data-jump-decisions="1" onClick={() => document.getElementById(DECISIONS_ANCHOR)?.scrollIntoView({ behavior: 'smooth', block: 'start' })}
-                className="ml-2 text-sky-400 hover:text-sky-300">
-                Jump to the Decisions ↓
-              </button>
-            )}
-          </p>
-        )}
+        <ItemNavLinks repo={repo} onOpenDocs={onOpenDocs} onOpenBoard={onOpenBoard} hasDecisions={!!decisions} />
       </div>
 
       <LifeStrip stages={stages} />
@@ -281,13 +298,8 @@ export default function WorkshopItem({ target, feed, onBack, onOpenItem, onOpenD
 
       {ticketNumber != null && (
         <Card title="Design & Architecture (parent PRD)" testid="item-parent-prd">
-          {contextRead.error ? (
-            <p className="text-sm text-red-400">Failed to load: {contextRead.error}</p>
-          ) : contextRead.value === null ? (
-            <p className="text-sm text-neutral-500">Loading…</p>
-          ) : (
-            <LinkedIssue label="Parent" issue={contextRead.value?.parent} repo={repo} onOpenTicket={(r, n) => onOpenItem?.({ repo: r, ticket: n })} onOpenDocs={onOpenDocs} />
-          )}
+          <ParentPrdBody read={contextRead} available={!!api?.mr?.ticketContext || initial.context !== undefined} repo={repo}
+            onOpenTicket={(r, n) => onOpenItem?.({ repo: r, ticket: n })} onOpenDocs={onOpenDocs} />
         </Card>
       )}
 

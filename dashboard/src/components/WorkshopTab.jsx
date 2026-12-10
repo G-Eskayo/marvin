@@ -342,6 +342,14 @@ export function useOpenItem(nav) {
   return [current.target, open]
 }
 
+// Where the item page's Docs→ and Board→ go (#1504): Board→ opens the project's board, Docs→ the Docs tab.
+export function itemNavHandlers(navigate) {
+  return {
+    onOpenDocs: (projectId, path) => navigate('docs', { projectId, path }),
+    onOpenBoard: (repo) => navigate('activity', { repo })
+  }
+}
+
 export default function WorkshopTab({ feed, navigate, nav = null }) {
   const [target, setTarget] = useOpenItem(nav)
   const pick = (id) => {
@@ -358,7 +366,7 @@ export default function WorkshopTab({ feed, navigate, nav = null }) {
   if (target) {
     return (
       <WorkshopItem key={targetKey(target)} target={target} feed={feed} onBack={() => setTarget(null)} onOpenItem={setTarget}
-        onOpenDocs={(projectId, path) => navigate('docs', { projectId, path })} onOpenBoard={(repo) => navigate('activity', { repo })} />
+        {...itemNavHandlers(navigate)} />
     )
   }
   return (
