@@ -127,8 +127,30 @@ export async function mainChanges(headRef, exec = execFileAsync, repoPath = REPO
   }
 }
 
+// marvin#1677: regenerated and stamped files (lockfiles, VERSION, graphify-out/, bench/metrics/) say nothing about
+// whether two changes interact, so the shared-files retest leaves them out, by the same list lib/footprint.py reads.
+// A pattern with no '/' is a file name anywhere, one ending in '/' a folder, else a glob on the whole path.
+const FOOTPRINT_IGNORE_FILE = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'config', 'footprint-ignore.json')
+let footprintIgnore = null
+function footprintIgnoreList() {
+  if (footprintIgnore === null) {
+    try { footprintIgnore = JSON.parse(readFileSync(FOOTPRINT_IGNORE_FILE, 'utf8')) } catch { footprintIgnore = { patterns: [] } }
+  }
+  return footprintIgnore
+}
+const globToRegExp = (glob) => new RegExp('^' + glob.replace(/[.+^${}()|\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.') + '$')
+export function isFootprintIgnored(file, list = footprintIgnoreList()) {
+  const patterns = Array.isArray(list?.patterns) ? list.patterns : []
+  return patterns.some((p) => {
+    if (typeof p !== 'string' || !p) return false
+    if (p.endsWith('/')) return file.startsWith(p)
+    if (!p.includes('/')) return globToRegExp(p).test(file.split('/').pop())
+    return globToRegExp(p).test(file)
+  })
+}
+
 export async function sharedFiles(headRef, exec = execFileAsync, repoPath = REPO_PATH, base = 'main') {
-  return (await mainChanges(headRef, exec, repoPath, base)).shared
+  return (await mainChanges(headRef, exec, repoPath, base)).shared.filter((f) => !isFootprintIgnored(f))
 }
 
 // Would the PR still merge onto main? Answered by git merge-tree: no checkout, no tests, no push, seconds. Exit 1 is
