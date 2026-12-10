@@ -1335,3 +1335,106 @@ def test_clone_git_state_detects_dirty_and_stashed(tmp_path):
     git("commit", "-qm", "unpushed commit")
     state = cs._clone_git_state(clone)
     assert state["unpushed"] is True, "should detect unpushed commits"
+
+
+# ── cold clone mover fails closed (#1456 review) ──
+
+def _git_repo(tmp_path, name="repo"):
+    import subprocess
+    repo = tmp_path / name
+    subprocess.run(["git", "init", "-q", "-b", "main", str(repo)], check=True)
+    g = lambda *a: subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *a], cwd=repo, check=True,
+                                  capture_output=True, text=True)
+    (repo / "f").write_text("1")
+    g("add", ".")
+    g("commit", "-qm", "i")
+    return repo, g
+
+
+def test_a_detached_worktree_counts_as_a_linked_worktree(tmp_path):
+    repo, g = _git_repo(tmp_path)
+    g("worktree", "add", "-q", "--detach", str(tmp_path / "wt"))
+    assert cs.linked_worktrees(repo) == []          # the trimmers' list leaves it out
+    assert cs.has_linked_worktrees(repo) is True    # the mover's gate does not
+
+
+def test_no_linked_worktree_is_no(tmp_path):
+    repo, _ = _git_repo(tmp_path)
+    assert cs.has_linked_worktrees(repo) is False
+
+
+def test_an_unreadable_worktree_list_counts_as_having_worktrees(monkeypatch, tmp_path):
+    monkeypatch.setattr(cs, "_git", lambda *a, **k: subprocess.CompletedProcess(a, 128, "", "fatal"))
+    assert cs.has_linked_worktrees(tmp_path) is True
+
+
+def test_unreadable_git_state_is_never_clean(monkeypatch, tmp_path):
+    monkeypatch.setattr(cs, "_unpushed", lambda p: False)
+    monkeypatch.setattr(cs, "_git", lambda *a, **k: subprocess.CompletedProcess(a, 128, "", "fatal"))
+    assert cs._clone_git_state(tmp_path)["dirty"] is True
+
+    def status_ok_stash_fails(clone, *args, **k):
+        return subprocess.CompletedProcess(args, 0 if args[0] == "status" else 1, "", "")
+    monkeypatch.setattr(cs, "_git", status_ok_stash_fails)
+    assert cs._clone_git_state(tmp_path)["stashed"] is True
+
+
+def test_a_catalog_that_fails_to_load_is_none_not_empty(monkeypatch):
+    import project_profile
+    monkeypatch.setattr(project_profile, "all_profiles", lambda: (_ for _ in ()).throw(RuntimeError("bad catalog")))
+    assert cs._resolve_clone_bases() is None
+
+
+class _Drive:
+    def __init__(self):
+        self.packed = []
+
+    def pack(self, path, rels, **kw):
+        self.packed.append((path, kw))
+        return {"id": kw["item_id"]}
+
+
+def _mover_world(monkeypatch, tmp_path, clones, bases=frozenset(), running=frozenset()):
+    monkeypatch.setattr(cs, "_dev_clones", lambda: clones)
+    monkeypatch.setattr(cs, "_cwds_in_use", lambda: [])
+    monkeypatch.setattr(cs, "_in_use", lambda p, cwds: False)
+    monkeypatch.setattr(cs, "_resolve_clone_bases", lambda: set(bases) if bases is not None else None)
+    monkeypatch.setattr(cs, "_default_running", lambda: set(running))
+    monkeypatch.setattr(cs, "_clone_last_access", lambda p: time.time() - 60 * 86400)
+    monkeypatch.setattr(cs, "_unpushed", lambda p: False)
+
+
+def test_the_mover_moves_an_idle_clean_clone(monkeypatch, tmp_path):
+    # the draft called task_dispatch.running_repos(), which doesn't exist, so every run was skipped
+    repo, g = _git_repo(tmp_path)
+    g("remote", "add", "origin", "https://github.com/o/r.git")
+    _mover_world(monkeypatch, tmp_path, [repo])
+    drive = _Drive()
+    out = cs.move_dev_clones_to_cold(drive)
+    assert [p for p, _ in drive.packed] == [repo], out
+
+
+def test_the_mover_keeps_a_clone_whose_repo_has_a_running_task(monkeypatch, tmp_path):
+    repo, g = _git_repo(tmp_path)
+    g("remote", "add", "origin", "https://github.com/o/r.git")
+    _mover_world(monkeypatch, tmp_path, [repo], running={("o/r", 7)})
+    drive = _Drive()
+    out = cs.move_dev_clones_to_cold(drive)
+    assert drive.packed == [] and "dispatching" in out["kept"][0]["reason"]
+
+
+def test_the_mover_keeps_a_clone_with_only_a_detached_worktree(monkeypatch, tmp_path):
+    repo, g = _git_repo(tmp_path)
+    g("worktree", "add", "-q", "--detach", str(tmp_path / "wt"))
+    _mover_world(monkeypatch, tmp_path, [repo])
+    drive = _Drive()
+    out = cs.move_dev_clones_to_cold(drive)
+    assert drive.packed == [] and "worktree" in out["kept"][0]["reason"]
+
+
+def test_the_mover_skips_its_run_when_the_catalog_fails(monkeypatch, tmp_path):
+    repo, _ = _git_repo(tmp_path)
+    _mover_world(monkeypatch, tmp_path, [repo], bases=None)
+    drive = _Drive()
+    out = cs.move_dev_clones_to_cold(drive)
+    assert drive.packed == [] and out["detail"].startswith("skipped")
