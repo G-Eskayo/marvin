@@ -150,4 +150,13 @@ describe('OverallBadge verdict display', () => {
     expect(html).toContain('15 min old')
     expect(html).toContain('sweep hasn&#x27;t run')
   })
+
+  it('turns amber when the status file is missing (grey + stale): the sweep never ran or its output is gone', () => {
+    const html = renderToStaticMarkup(
+      <OverallBadge overall="grey" generatedAt={null} refreshing={false} onRefresh={vi.fn()} copy={{ ageS: null, stale: true }} />
+    )
+    expect(html).toContain('bg-amber-950')
+    expect(html).toContain('verdict is stale')
+    expect(html).not.toContain('All checks healthy')
+  })
 })

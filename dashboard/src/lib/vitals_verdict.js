@@ -28,3 +28,12 @@ export function verdictAge(copy) {
 
   return { stale, ago, old }
 }
+
+// The verdict to colour (marvin#899 review): a stale copy can't vouch for "healthy", so stale green, stale grey (no
+// status file: the sweep never ran or its output is gone) and no verdict at all show amber. Stale red and yellow
+// keep their own severity.
+export function shownOverall(overall, copy) {
+  const { stale } = verdictAge(copy)
+  if (!stale) return overall
+  return overall === 'red' || overall === 'yellow' ? overall : 'yellow'
+}

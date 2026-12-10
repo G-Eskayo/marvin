@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { verdictAge } from '../src/lib/vitals_verdict.js'
+import { verdictAge, shownOverall } from '../src/lib/vitals_verdict.js'
 
 describe('verdictAge', () => {
   it('returns null values for missing copy', () => {
@@ -76,5 +76,23 @@ describe('verdictAge', () => {
     const copy = { ageS: 7140, stale: false } // 1 h 59 m (1*3600 + 59*60), should round to 1 h
     const result = verdictAge(copy)
     expect(result.old).toBe('1 h old')
+  })
+})
+
+// Code review on #1583: a missing health-status.json reads as overall 'grey' + stale, and the sweep-stopped case must
+// still turn amber (AC2). Stale red/yellow keep their severity; stale green or grey (or no verdict) is amber.
+describe('shownOverall', () => {
+  it('turns a stale green or grey verdict amber', () => {
+    expect(shownOverall('green', { stale: true })).toBe('yellow')
+    expect(shownOverall('grey', { stale: true, ageS: null })).toBe('yellow')
+    expect(shownOverall(undefined, { stale: true })).toBe('yellow')
+  })
+  it('keeps red and yellow when stale', () => {
+    expect(shownOverall('red', { stale: true })).toBe('red')
+    expect(shownOverall('yellow', { stale: true })).toBe('yellow')
+  })
+  it('leaves a fresh verdict alone, including grey', () => {
+    expect(shownOverall('green', { stale: false })).toBe('green')
+    expect(shownOverall('grey', null)).toBe('grey')
   })
 })

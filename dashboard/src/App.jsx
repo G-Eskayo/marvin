@@ -16,7 +16,7 @@ import WorkshopTab, { useWorkshopNow } from '@components/WorkshopTab.jsx'
 import { visibleTabs } from './lib/tabs.js'
 import { ScrollArea, useScrollArea } from '@components/ScrollPlaces.jsx'
 import { reviewDotStatus } from './lib/pr_fetch_status.js'
-import { verdictAge } from './lib/vitals_verdict.js'
+import { verdictAge, shownOverall } from './lib/vitals_verdict.js'
 
 
 const DOT_COLOR = {
@@ -141,7 +141,7 @@ export default function App() {
             let healthDot = null, healthTitle = null
             if (tab.id === 'health' && healthStatus.overall) {
               const { stale, ago, old } = verdictAge(healthStatus.copy)
-              healthDot = stale && healthStatus.overall === 'green' ? 'yellow' : healthStatus.overall
+              healthDot = shownOverall(healthStatus.overall, healthStatus.copy)
               if (stale) {
                 if (healthStatus.overall === 'red' || healthStatus.overall === 'yellow') {
                   // Preserve severity for red/yellow, append stale message with age
