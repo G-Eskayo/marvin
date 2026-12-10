@@ -157,6 +157,22 @@ def _should_run_on_this_os(os_constraint: set[str] | None) -> bool:
     return _current_os() in os_constraint
 
 
+def _source_hash(path: Path) -> str:
+    import hashlib
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+def _engine_commit() -> str | None:
+    """The engine's HEAD commit, or None when git can't say."""
+    import subprocess
+    try:
+        r = subprocess.run(["git", "-C", str(Path(__file__).resolve().parents[1]), "rev-parse", "HEAD"],
+                           capture_output=True, text=True, timeout=10)
+        return r.stdout.strip() or None if r.returncode == 0 else None
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
 def discover() -> list[dict]:
     """Discover and validate all migrations in lib/migrations/.
 
@@ -170,6 +186,7 @@ def discover() -> list[dict]:
         module = _load_migration_module(file_path)
         mig = _validate_migration(module, module_name)
         mig["path"] = file_path
+        mig["source_hash"] = _source_hash(file_path)
         migrations.append(mig)
 
     _validate_discovery(migrations)
@@ -193,6 +210,7 @@ def status(conn=None) -> dict:
         applied = []
         pending = []
         failed = []
+        changed = []
 
         all_migrations = discover()
         recorded_dict = {r["migration_id"]: r for r in hs2.list_migrations(conn)} if conn else {}
@@ -204,7 +222,10 @@ def status(conn=None) -> dict:
             if not rec:
                 pending.append({"id": mid, "reason": "not yet run"})
             elif rec["status"] == "applied":
-                applied.append({"id": mid})
+                applied.append({"id": mid, "engine_commit": rec.get("engine_commit")})
+                if rec.get("source_hash") != mig.get("source_hash"):
+                    # edited after it ran on this machine (or recorded before hashes were kept): never silently trusted
+                    changed.append({"id": mid, "detail": "the migration file changed after it was applied here"})
             elif rec["status"] == "failed":
                 failed.append({"id": mid, "detail": rec["detail"]})
             elif rec["status"] == "skipped":
@@ -216,6 +237,7 @@ def status(conn=None) -> dict:
             "applied": applied,
             "pending": pending,
             "failed": failed,
+            "changed": changed,
         }
     finally:
         if close_conn:
@@ -279,6 +301,7 @@ def run_due_migrations(allow_ids: set[str] | None = None) -> dict:
         sys.modules["migration_runner"] = sys.modules[__name__]
 
         all_migrations = discover()
+        commit = _engine_commit()
         conn = hs.connect(DB_PATH)
         try:
             recorded = {r["migration_id"]: r for r in hs.list_migrations(conn)}
@@ -299,28 +322,28 @@ def run_due_migrations(allow_ids: set[str] | None = None) -> dict:
                     # An unapproved migration blocks further execution.
                     # Only OS skips and SkipMigration exceptions allow the run to continue.
                     if not rec:
-                        hs.record_migration(conn, mid, "queued", detail="awaiting approval")
+                        hs.record_migration(conn, mid, "queued", detail="awaiting approval", engine_commit=commit, source_hash=mig["source_hash"])
                     failed.append({"id": mid, "error": "awaiting approval (SAFE=False)"})
                     break
 
                 if not _should_run_on_this_os(mig["os"]):
-                    hs.record_migration(conn, mid, "skipped", detail=f"not on {_current_os()}")
+                    hs.record_migration(conn, mid, "skipped", detail=f"not on {_current_os()}", engine_commit=commit, source_hash=mig["source_hash"])
                     skipped.append(mid)
                     continue
 
                 try:
                     mig["execute"](conn)
-                    hs.record_migration(conn, mid, "applied")
+                    hs.record_migration(conn, mid, "applied", engine_commit=commit, source_hash=mig["source_hash"])
                     applied.append(mid)
                 except SkipMigration as exc:
-                    hs.record_migration(conn, mid, "skipped", detail=str(exc))
+                    hs.record_migration(conn, mid, "skipped", detail=str(exc), engine_commit=commit, source_hash=mig["source_hash"])
                     skipped.append(mid)
                 except MigrationError as exc:
-                    hs.record_migration(conn, mid, "failed", detail=str(exc))
+                    hs.record_migration(conn, mid, "failed", detail=str(exc), engine_commit=commit, source_hash=mig["source_hash"])
                     failed.append({"id": mid, "error": str(exc)})
                     break
                 except Exception as exc:
-                    hs.record_migration(conn, mid, "failed", detail=f"unexpected: {exc}")
+                    hs.record_migration(conn, mid, "failed", detail=f"unexpected: {exc}", engine_commit=commit, source_hash=mig["source_hash"])
                     failed.append({"id": mid, "error": f"unexpected: {exc}"})
                     break
         finally:

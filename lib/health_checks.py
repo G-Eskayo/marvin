@@ -2157,10 +2157,13 @@ def check_migrations() -> dict:
         pending_count = len(status.get("pending", []))
         applied_count = len(status.get("applied", []))
 
+        if status.get("changed"):
+            return _result(cid, label, "yellow", "changed after applying: "
+                           + ", ".join(m["id"] for m in status["changed"][:3]))
         if pending_count:
             return _result(cid, label, "yellow", f"{applied_count} applied, {pending_count} pending")
-
-        return _result(cid, label, "green", f"{applied_count} applied")
+        last = next((m.get("engine_commit") for m in status.get("applied", []) if m.get("engine_commit")), None)
+        return _result(cid, label, "green", f"{applied_count} applied" + (f" (engine {last[:8]})" if last else ""))
     except Exception as exc:  # noqa: BLE001
         return _unknown(cid, label, str(exc))
 

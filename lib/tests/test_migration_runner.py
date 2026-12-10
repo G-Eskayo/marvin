@@ -521,3 +521,94 @@ def execute(conn):
 
     with pytest.raises(mr.InvalidMigrationError, match="not ascending"):
         mr.discover()
+
+
+# ── #1195 review ──
+
+def test_an_existing_store_at_the_old_version_gets_the_ledger_table(tmp_path):
+    import sqlite3
+    p = tmp_path / "old.db"
+    hs.connect(p).close()                      # a full store, then made into one from before this change
+    c = sqlite3.connect(p)
+    c.execute("DROP TABLE migrations_applied")
+    c.execute("PRAGMA user_version = 1")
+    c.commit()
+    c.close()
+    db = hs.connect(p)
+    try:
+        assert hs.list_migrations(db) == []      # "no such table" before the version bump
+        assert db.execute("PRAGMA user_version").fetchone()[0] == hs.SCHEMA_VERSION >= 2
+    finally:
+        db.close()
+
+
+def test_an_applied_row_records_the_engine_commit_and_source_hash(tmp_path, migrations_dir, monkeypatch):
+    _create_safe_migration(migrations_dir, "first")
+    monkeypatch.setattr(mr, "_engine_commit", lambda: "abc123def")
+    db_path = tmp_path / "test.db"
+    with mock.patch.object(mr, "DB_PATH", db_path):
+        mr.run_due_migrations()
+    db = hs.connect(db_path)
+    try:
+        row = hs.get_migration(db, "0001_first")
+        assert row["engine_commit"] == "abc123def"
+        assert row["source_hash"] == mr._source_hash(next(migrations_dir.glob("0001_*.py")))
+    finally:
+        db.close()
+
+
+def test_a_migration_edited_after_it_was_applied_is_flagged(tmp_path, migrations_dir, monkeypatch):
+    _create_safe_migration(migrations_dir, "first")
+    db_path = tmp_path / "test.db"
+    with mock.patch.object(mr, "DB_PATH", db_path):
+        mr.run_due_migrations()
+        f = next(migrations_dir.glob("0001_*.py"))
+        f.write_text(f.read_text() + "\n# edited\n")
+        st = mr.status()
+    assert [m["id"] for m in st["changed"]] == ["0001_first"]
+
+
+# ── 0003: the shared, atomic move ──
+
+def _stage(path, events):
+    path.write_text(json.dumps(events))
+
+
+def test_apply_move_merges_once_and_removes_the_old_file(tmp_path):
+    import migrate_ticket_stages as mts
+    src, dst = tmp_path / "7.json", tmp_path / "G-Eskayo__marvin-7.json"
+    a, b = {"timestamp": "1", "stage": "x"}, {"timestamp": "2", "stage": "y"}
+    _stage(src, [a, b])
+    _stage(dst, [b])
+    mts.apply_move(src, dst)
+    assert json.loads(dst.read_text()) == [a, b] and not src.exists()
+
+
+def test_apply_move_never_deletes_an_unreadable_log(tmp_path):
+    import migrate_ticket_stages as mts
+    src, dst = tmp_path / "7.json", tmp_path / "G-Eskayo__marvin-7.json"
+    src.write_text("{corrupt")
+    with pytest.raises(mts.UnreadableStageLog):
+        mts.apply_move(src, dst)
+    assert src.read_text() == "{corrupt" and not dst.exists()
+
+
+def test_apply_move_leaves_dst_whole_if_the_write_fails(tmp_path, monkeypatch):
+    import migrate_ticket_stages as mts
+    src, dst = tmp_path / "7.json", tmp_path / "G-Eskayo__marvin-7.json"
+    _stage(src, [{"timestamp": "1"}])
+    _stage(dst, [{"timestamp": "0"}])
+    before = dst.read_text()
+    monkeypatch.setattr(os, "replace", lambda *a: (_ for _ in ()).throw(OSError("disk full")))
+    with pytest.raises(OSError):
+        mts.apply_move(src, dst)
+    assert dst.read_text() == before and src.exists()
+    assert [p.name for p in tmp_path.iterdir() if p.name.endswith(".tmp")] == []
+
+
+def test_apply_move_with_an_empty_old_file_and_no_new_one_writes_nothing(tmp_path):
+    import migrate_ticket_stages as mts
+    src, dst = tmp_path / "7.json", tmp_path / "G-Eskayo__marvin-7.json"
+    _stage(src, [])
+    mts.apply_move(src, dst)
+    assert not dst.exists() and not src.exists()
