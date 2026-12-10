@@ -50,6 +50,15 @@ _BOX_RANGES = {"memory_mb": (1024, 12288), "vcpus": (1, 8), "timeout_s": (600, 4
 _TOP_LEVEL_KEYS = ("parallel", "max_total", "max_per_project", "machine_slots", "credit_slots", "guards", "box_builds")
 _GUARD_KEYS = {"min_disk_gb": 10_000, "min_github_budget_pct": 100}
 _LOCK_PATH = Path.home() / ".claude" / "dispatch" / "dispatch-set.lock"
+_REPO_CONFIG = PATH   # the synced, git-tracked file as shipped (PATH may be repointed, e.g. by tests)
+
+
+def _lock_path(target: Path) -> Path:
+    """The real config's lock lives outside the repo (~/.claude/dispatch/), never in synced, git-tracked config/
+    (#1440 review). Any other file (a test's tmp copy) is locked by a hidden file beside it."""
+    if target.resolve() == _REPO_CONFIG.resolve():
+        return _LOCK_PATH
+    return target.with_name(f".{target.name}.lock")
 
 _NESTED_SECTIONS = ("machine_slots", "credit_slots", "guards", "box_builds")
 
@@ -153,15 +162,12 @@ def load(path: Path | None = None) -> dict:
 def save(settings: dict, path: Path | None = None) -> dict:
     """Merge partial settings onto the current config and write atomically, protected by an exclusive file lock
     to prevent concurrent corruption; invalid ones are refused (ValueError). Non-dict settings argument is
-    rejected immediately (no lock needed). Missing, unreadable, or invalid existing config is treated as
-    DEFAULTS before merging. Each config file has its own lock next to it to avoid test interference."""
+    rejected immediately (no lock needed). Missing, unreadable, or invalid existing config is treated as DEFAULTS
+    before merging. The real config's lock is outside the repo (_lock_path)."""
     if not isinstance(settings, dict):
         raise ValueError("settings must be an object")
     target = Path(path or PATH)
-    # Always derive lock from target, never from PATH comparison. For production (default PATH at
-    # ~/.agents/config/dispatch.json), lock is at ~/.agents/config/dispatch-set.lock. For tests with
-    # explicit paths, lock is next to the target, avoiding real filesystem writes.
-    lock_path = target.parent / "dispatch-set.lock"
+    lock_path = _lock_path(target)
     lock_path.parent.mkdir(parents=True, exist_ok=True)
     with open(lock_path, "a+") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)

@@ -527,16 +527,30 @@ def test_save_refuses_unknown_guards_keys(tmp_path):
 
 # --- lock path injection ---
 
-def test_lock_path_always_derived_from_target():
-    """Lock path is always derived from the target config file, never from PATH comparison.
-    This prevents tests that monkeypatch PATH from touching the real filesystem."""
-    # For a test file, lock is next to it
-    test_file = Path("/tmp/test/d.json")
-    expected_lock = Path("/tmp/test/dispatch-set.lock")
-    assert expected_lock.parent == test_file.parent
-    # For production PATH, lock is next to the config file, not in a separate directory
-    production_lock = dc.PATH.parent / "dispatch-set.lock"
-    assert production_lock == dc.PATH.parent / "dispatch-set.lock"
+def test_saving_a_test_copy_locks_beside_it_never_in_the_repo_config(tmp_path, monkeypatch):
+    # #1440 review: the old test never called save(). This one does, and checks where the lock really landed.
+    p = tmp_path / "d.json"
+    dc.save({"max_total": 4}, p)
+    assert (tmp_path / ".d.json.lock").exists()
+    assert not (dc._REPO_CONFIG.parent / "dispatch-set.lock").exists()
+
+
+def test_the_real_config_is_locked_outside_the_repo(tmp_path, monkeypatch):
+    repo_cfg = tmp_path / "repo" / "config" / "dispatch.json"
+    lock = tmp_path / "home" / ".claude" / "dispatch" / "dispatch-set.lock"
+    monkeypatch.setattr(dc, "_REPO_CONFIG", repo_cfg)
+    monkeypatch.setattr(dc, "_LOCK_PATH", lock)
+    dc.save({"max_total": 4}, repo_cfg)
+    assert lock.exists()
+    assert sorted(x.name for x in repo_cfg.parent.iterdir()) == ["dispatch.json"]
+
+
+def test_a_stray_key_on_disk_never_blocks_a_later_set(tmp_path):
+    # the other half of that finding: a key the caller never sent (e.g. from a newer machine) must not refuse every set
+    p = tmp_path / "d.json"
+    p.write_text(json.dumps({**dc.DEFAULTS, "parallel": True, "max_total": 7, "from_the_future": 1}))
+    out = dc.save({"max_total": 4}, p)
+    assert out["parallel"] is True and out["max_total"] == 4
 
 
 def test_save_creates_lock_in_tmp_not_home(tmp_path):
@@ -544,7 +558,7 @@ def test_save_creates_lock_in_tmp_not_home(tmp_path):
     p = tmp_path / "d.json"
     dc.save({"parallel": True}, p)
     # Lock should be next to the target file in tmp_path
-    expected_lock = tmp_path / "dispatch-set.lock"
+    expected_lock = tmp_path / ".d.json.lock"
     assert expected_lock.exists()
     # Verify the lock was actually created in tmp, not in home
     assert expected_lock.parent == tmp_path
@@ -564,7 +578,7 @@ def test_save_with_monkeypatched_path_uses_local_lock_not_real_home(tmp_path, mo
     dc.save({"parallel": True}, None)
 
     # The lock should be in tmp_path, not in the real home directory
-    expected_lock = test_config.parent / "dispatch-set.lock"
+    expected_lock = test_config.parent / ".dispatch.json.lock"
     assert expected_lock.exists()
     assert str(expected_lock).startswith(str(tmp_path))
 
