@@ -5,6 +5,7 @@ import WorkshopItem from './WorkshopItem.jsx'
 import ParallelToggle from './ParallelToggle.jsx'
 import ChatHelpers from './ChatHelpers.jsx'
 import { NOW_TOPICS, SHOWN_ROWS, loadSaved, readEvents, patchSectionState, readSectionState, readSources, save, shownRows, writeSectionState } from '../lib/workshop_feed.js'
+import { ApproveDenyActions } from './MrReview.jsx'
 
 // Workshop (ADR 0080, #862): the merge of Activity and MR Review. Only its Now view is built; Projects, Shipped and
 // Proposals point at today's screens until #864. Built to the approved mock-up (marvin-instance
@@ -202,11 +203,27 @@ function rightLabel(item, section, now) {
   return null
 }
 
-function Row({ item, section, onOpen, now }) {
+function Row({ item, section, onOpen, reload, now }) {
   const strip = section === 'marvin' ? stripFor(item, now) : []
+  const isPrRow = item.type === 'pr' && item.pr
+  const Wrapper = isPrRow ? 'div' : 'button'
+  const wrapperProps = isPrRow ? {
+    role: 'button',
+    tabIndex: 0,
+    onClick: () => onOpen(item),
+    onKeyDown: (e) => {
+      if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) {
+        e.preventDefault()
+        onOpen(item)
+      }
+    }
+  } : {
+    onClick: () => onOpen(item)
+  }
+
   return (
-    <button onClick={() => onOpen(item)} data-testid="now-row" data-section={section} data-key={item.key}
-      className="flex w-full min-w-0 flex-col gap-2 px-4 py-3 text-left hover:bg-white/[0.03] lg:flex-row lg:items-center lg:gap-0">
+    <Wrapper {...wrapperProps} data-testid="now-row" data-section={section} data-key={item.key}
+      className={`flex w-full min-w-0 flex-col gap-2 px-4 py-3 text-left hover:bg-white/[0.03] lg:flex-row lg:items-center lg:gap-0 ${isPrRow ? 'cursor-pointer' : ''}`}>
       <span className={`shrink-0 text-sm font-semibold lg:w-[164px] ${VERB_TONE[section]}`}>{leftLabel(item, section, now)}</span>
       <span className="flex w-full min-w-0 flex-1 items-center gap-4 lg:w-auto">
         <span className="min-w-0 flex-1">
@@ -220,10 +237,15 @@ function Row({ item, section, onOpen, now }) {
               {strip.map((s, i) => <span key={i} className={`h-[3px] w-[22px] rounded-sm ${BAR[s] || BAR.pending}`} />)}
             </span>
           )}
+          {isPrRow && section === 'yours' && (
+            <div onClick={(e) => e.stopPropagation()} onKeyDown={(e) => e.stopPropagation()} className="mt-3">
+              <ApproveDenyActions pr={item.pr} onApproved={reload} onDenied={reload} />
+            </div>
+          )}
         </span>
         <span className="shrink-0 text-xs text-neutral-400">{rightLabel(item, section, now)}</span>
       </span>
-    </button>
+    </Wrapper>
   )
 }
 
@@ -249,12 +271,12 @@ export function WorkshopNow({ feed, onOpen, onOpenMr, onOpenTicket, now = Date.n
   const stale = feed.failed?.length > 0
   if (!data) {
     return feed.loaded
-      ? <p className="mt-6 text-sm text-red-400">Can't reach GitHub yet ({[...(feed.failed || []), ...(feed.causes || [])].join(', ')}), and nothing is saved from an earlier read.</p>
+      ? <p className="mt-6 text-sm text-red-400">Can’t reach GitHub yet ({[...(feed.failed || []), ...(feed.causes || [])].join(', ')}), and nothing is saved from an earlier read.</p>
       : <p className="mt-6 text-sm text-neutral-500">Loading…</p>
   }
   const { stuck, yours, marvin, next, waiting } = data.sections
   const asOf = feed.at ? new Date(feed.at).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false }) : null
-  const rows = (list, section) => list.map((item) => <Row key={item.key} item={item} section={section} onOpen={onOpen} now={now} />)
+  const rows = (list, section) => list.map((item) => <Row key={item.key} item={item} section={section} onOpen={onOpen} reload={feed.reload} now={now} />)
   const long = (list, section) => (
     <>
       {rows(shownRows(list, !!sectionState[section]?.all), section)}
@@ -267,13 +289,13 @@ export function WorkshopNow({ feed, onOpen, onOpenMr, onOpenTicket, now = Date.n
     <div>
       {stale && (
         <p className="mt-4 rounded-md border border-amber-900/60 bg-amber-950/30 px-3 py-2 text-xs text-amber-300" data-testid="as-of">
-          Can't read {feed.failed.join(', ')} right now{feed.causes?.length ? ` (${feed.causes.join('; ')})` : ''}: showing the last known list{asOf ? `, as of ${asOf}` : ''}.
+          Can’t read {feed.failed.join(', ')} right now{feed.causes?.length ? ` (${feed.causes.join('; ')})` : ''}: showing the last known list{asOf ? `, as of ${asOf}` : ''}.
         </p>
       )}
       <ParallelToggle />
       <ChatHelpers onOpenTicket={onOpenTicket} onOpenMr={onOpenMr} />
       {stuck.length > 0 && (
-        <Section id="stuck" ui={ui} title="Stuck" aside="nobody's move, or over its limit (I5)" testid="now-stuck">
+        <Section id="stuck" ui={ui} title="Stuck" aside="nobody’s move, or over its limit (I5)" testid="now-stuck">
           <Box tone="stuck">{long(stuck, 'stuck')}</Box>
         </Section>
       )}
@@ -283,7 +305,7 @@ export function WorkshopNow({ feed, onOpen, onOpenMr, onOpenTicket, now = Date.n
       <Section id="marvin" ui={ui} title="MARVIN is on it" aside={`all ${marvin.length} · everything in motion`} testid="now-marvin">
         <Box>{marvin.length ? long(marvin, 'marvin') : <Empty>Nothing in motion.</Empty>}</Box>
       </Section>
-      <Section id="next" ui={ui} title="Up next" aside="the pipeline's queue" testid="now-next">
+      <Section id="next" ui={ui} title="Up next" aside="the pipeline’s queue" testid="now-next">
         <Box>
           {next.length === 0 && <Empty>Nothing ready.</Empty>}
           {rows(nextOpen ? next : next.slice(0, 1), 'next')}
