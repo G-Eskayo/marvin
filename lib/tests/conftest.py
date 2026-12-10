@@ -341,6 +341,17 @@ def _isolate_node_modules_cache(tmp_path_factory, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _isolate_session_report(tmp_path_factory, monkeypatch):
+    # marvin#1675: session_start_report.main() always saves the full report. Three tests called it without moving
+    # FULL_REPORT, so every suite run overwrote the real ~/.agents/var/session-start-report.md the hook points Gil to.
+    # The env var also covers a test that reloads the module (a reload resets FULL_REPORT from it).
+    import session_start_report
+    path = tmp_path_factory.mktemp("session-report") / "session-start-report.md"
+    monkeypatch.setenv("MARVIN_SESSION_REPORT", str(path))
+    monkeypatch.setattr(session_start_report, "FULL_REPORT", path)
+
+
+@pytest.fixture(autouse=True)
 def _isolate_history_store(tmp_path_factory, monkeypatch):
     # #621: a no-argument history_store.connect() opens (and on first use migrates into) this Mac's real
     # ~/.agents/var/marvin.db from ~/.claude/history.db. A test must never open, create or migrate either.
