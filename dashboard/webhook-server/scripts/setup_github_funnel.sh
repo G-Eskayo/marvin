@@ -44,8 +44,10 @@ echo "Setting up Tailscale Funnel for /github-webhook..."
 tailscale funnel --bg off $FUNNEL_PORT 2>/dev/null || true
 tailscale serve --bg off "https+insecure://$FUNNEL_PORT" 2>/dev/null || true
 # Serve only the /github-webhook path via HTTPS + Funnel (loopback not exposed).
-# --set-path restricts to that prefix; no prefix match, so /github-webhook-relay stays private.
-tailscale funnel --bg --set-path /github-webhook "http://127.0.0.1:$WEBHOOK_PORT"
+# Funnel strips the mount path when it proxies (/github-webhook arrives as /), so the target names the path itself:
+# the server matches /github-webhook exactly (#1572 review). Only that path is mounted; /github-webhook-relay, which
+# also refuses loopback callers, stays private.
+tailscale funnel --bg --set-path /github-webhook "http://127.0.0.1:$WEBHOOK_PORT/github-webhook"
 
 echo ""
 echo "✓ GitHub Webhook Funnel is configured"

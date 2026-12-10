@@ -40,7 +40,7 @@ import { createRebuildCheckTrigger } from './rebuild_check.js'
 import { createWebhookRestartCheckTrigger, restartAfterRun } from './webhook_restart_check.js'
 import { supportRepos, createSupportSync } from './support_sync.js'
 import { handleSafetyRequest, SAFETY_MAX_BODY } from './safety_labels.js'
-import { handleGithubWebhookRequest, createDeliveryDedup, createChangeRelay, loadGithubWebhookSecret, readRawBody, GITHUB_WEBHOOK_MAX_BODY } from './github_webhook.js'
+import { handleGithubWebhookRequest, createDeliveryDedup, createChangeRelay, loadGithubWebhookSecret, readRawBody, GITHUB_WEBHOOK_MAX_BODY, handleRelayRequest, RELAY_SIGNATURE_HEADER } from './github_webhook.js'
 
 // Authenticate gh/git children from the pipeline's shared credential file (see gh_auth.js).
 const ghTokenSource = loadGhToken()
@@ -169,27 +169,20 @@ const server = createServer(async (req, res) => {
     return
   }
 
-  // GitHub webhook relay: peers post back when they receive webhook notifications directly.
+  // GitHub webhook relay: a peer that got the webhook passes it on. Signed with the shared secret, never trusted from
+  // loopback (Funnel's public traffic arrives from 127.0.0.1): github_webhook.handleRelayRequest (#1572 review).
   if (req.method === 'POST' && req.url === '/github-webhook-relay') {
-    if (!allowedPeerAddress(req.socket?.remoteAddress)) {
-      res.writeHead(403, { 'Content-Type': 'application/json' }).end('{"ok":false}')
-      return
-    }
-    let body = null
+    let rawBody
     try {
-      body = await readJsonBody(req)
+      rawBody = await readRawBody(req, 64 * 1024)
     } catch {
-      res.writeHead(400, { 'Content-Type': 'application/json' }).end('{"ok":false}')
+      res.writeHead(413, { 'Content-Type': 'application/json' }).end('{"ok":false}')
       return
     }
-    const { cleanRelayMessage } = await import('./github_webhook.js')
-    const msg = cleanRelayMessage(body)
-    if (!msg || !readRegistry().map((b) => b.repo).includes(msg.repo)) {
-      res.writeHead(400, { 'Content-Type': 'application/json' }).end('{"ok":false}')
-      return
-    }
-    res.writeHead(200, { 'Content-Type': 'application/json' }).end('{"ok":true}')
-    onRepoChanged(msg.repo)
+    const { status, body } = handleRelayRequest(
+      { remoteAddress: req.socket?.remoteAddress, rawBody, signature: req.headers?.[RELAY_SIGNATURE_HEADER] },
+      { secret: process.env.GITHUB_WEBHOOK_SECRET, allowedRepos: () => readRegistry().map((b) => b.repo), onChange: onRepoChanged })
+    res.writeHead(status, { 'Content-Type': 'application/json' }).end(JSON.stringify(body))
     return
   }
 
@@ -407,7 +400,7 @@ const mergeLatch = createMergeLatch()
 const liveMerges = createLiveMerges()
 const relayStage = createStageRelay({
   peers: () => peerHosts(),
-  post: (url, body, { timeoutMs }) => fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(timeoutMs) }),
+  post: (url, body, { timeoutMs, headers }) => fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify(body), signal: AbortSignal.timeout(timeoutMs) }),
   log: (m) => console.warn(m)
 })
 // ADR 0075: webhook deduplication and relay for GitHub push notifications (real-time triggers over polling).

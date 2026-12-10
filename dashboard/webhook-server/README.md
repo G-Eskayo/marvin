@@ -110,13 +110,15 @@ and update each GitHub webhook's secret. No overlap period needed; the dedup win
 forwards the event to peers so they all refresh immediately, instead of waiting ~20 s for their
 own ETag watch.
 
-**Allowed sources**: loopback (`127.0.0.1`, `::1`) or Tailscale addresses (`100.64.0.0/10`, `fd7a:115c:a1e0::/48`).
-Any other source is rejected with `403`.
+**Allowed sources**: Tailscale addresses (`100.64.0.0/10`, `fd7a:115c:a1e0::/48`) only. Loopback is refused: on a
+Mac that runs the Funnel, public traffic reaches this server from `127.0.0.1`. Any other source gets `403`.
 
-**Request**: JSON body `{ "repo": "owner/repo", "event": "push" | "pull_request" | ... }`
+**Request**: JSON body `{ "repo": "owner/repo", "event": "push" | "pull_request" | ... }`, with header
+`x-marvin-relay-signature: sha256=<HMAC-SHA256 of the body with the shared webhook secret>`. A missing or wrong
+signature, or no secret on this Mac, gets `401`.
 
-**Behavior**:
-1. Check the source IP is loopback or Tailscale.
+**Behavior** (`github_webhook.handleRelayRequest`):
+1. Check the source IP is Tailscale (not loopback), then the signature.
 2. Parse and validate the message (repo must have `/`, event must be known).
 3. Check the repo is in the board registry.
 4. Call `onRepoChanged(repo)` synchronously.

@@ -1,5 +1,6 @@
 import { readFileSync, writeFileSync } from 'fs'
 import { createHmac, timingSafeEqual } from 'crypto'
+import { allowedPeerAddress } from './merge_stage_relay.js'
 import path from 'path'
 
 // GitHub webhook signature verification and delivery deduplication for real push notifications.
@@ -15,7 +16,9 @@ import path from 'path'
 //   loadGithubWebhookSecret(env, home, read): mirrors loadGhToken() pattern.
 //   handleGithubWebhookRequest(req, body, opts): all-in-one handler; calls onChange and relay.
 //   cleanRelayMessage(body): sanitizes a /github-webhook-relay message.
-//   createChangeRelay(opts): posts relay messages to peers.
+//   createChangeRelay(opts): posts relay messages to peers, signed with the shared secret.
+//   signRelay(secret, raw) / handleRelayRequest(req, opts): the /github-webhook-relay endpoint. Signed with the shared
+//     secret and never trusted from loopback: Tailscale Funnel delivers public traffic from 127.0.0.1 (#1572 review).
 
 export const GITHUB_WEBHOOK_MAX_BODY = 1024 * 1024 // 1 MB; real payloads are < 100 KB
 export const WEBHOOK_EVENTS = new Set(['push', 'pull_request', 'issues', 'check_run', 'check_suite'])
@@ -146,16 +149,46 @@ export function cleanRelayMessage(body) {
   return { repo, event }
 }
 
-export function createChangeRelay({ peers = () => [], post, timeoutMs = 2000 } = {}) {
+export const RELAY_SIGNATURE_HEADER = 'x-marvin-relay-signature'
+
+export function signRelay(secret, raw) {
+  return `sha256=${createHmac('sha256', secret).update(raw).digest('hex')}`
+}
+
+const isLoopback = (ip) => /^(127\.|::1$|::ffff:127\.)/.test(String(ip || ''))
+
+// The relay endpoint: { status, body }, and onChange(repo) only for a signed message from a Tailscale peer (never
+// loopback, which on a Funnel host is the public internet) about a board repo. No secret here: refused.
+export function handleRelayRequest({ remoteAddress, rawBody, signature }, { secret, allowedRepos, onChange }) {
+  if (isLoopback(remoteAddress) || !allowedPeerAddress(remoteAddress)) return { status: 403, body: { ok: false } }
+  const raw = Buffer.isBuffer(rawBody) ? rawBody.toString('utf8') : String(rawBody ?? '')
+  try {
+    if (!secret) throw new Error('no secret')
+    verifySignature(secret, raw, signature)
+  } catch {
+    return { status: 401, body: { ok: false } }
+  }
+  let parsed
+  try { parsed = JSON.parse(raw) } catch { return { status: 400, body: { ok: false } } }
+  const msg = cleanRelayMessage(parsed)
+  if (!msg || !allowedRepos().includes(msg.repo)) return { status: 400, body: { ok: false } }
+  onChange(msg.repo)
+  return { status: 200, body: { ok: true } }
+}
+
+export function createChangeRelay({ peers = () => [], post, secret = () => process.env.GITHUB_WEBHOOK_SECRET, timeoutMs = 2000 } = {}) {
   return async function relay(message) {
     if (!message || !message.repo || !message.event) return
+    const key = typeof secret === 'function' ? secret() : secret
+    if (!key) return   // an unsigned message would be refused by every peer
     const list = Array.isArray(peers) ? peers : (typeof peers === 'function' ? peers() : [])
     if (!list || !list.length) return
     const url = '/github-webhook-relay'
     const body = { repo: message.repo, event: message.event }
+    const headers = { [RELAY_SIGNATURE_HEADER]: signRelay(key, JSON.stringify(body)) }
     await Promise.allSettled(list.map((peer) => {
       if (!peer || !peer.host) return Promise.resolve()
-      return Promise.resolve(post(`http://${peer.host}:7878${url}`, body, { timeoutMs })).catch(() => {})
+      return Promise.resolve(post(`http://${peer.host}:7878${url}`, body, { timeoutMs, headers })).catch(() => {})
     }))
   }
 }

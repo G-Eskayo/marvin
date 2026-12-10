@@ -1,8 +1,8 @@
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, vi } from 'vitest'
 import { createHmac } from 'crypto'
 import {
   verifySignature, readRawBody, GITHUB_WEBHOOK_MAX_BODY, WEBHOOK_EVENTS, repoFromPayload,
-  createDeliveryDedup, loadGithubWebhookSecret, handleGithubWebhookRequest, cleanRelayMessage, createChangeRelay
+  createDeliveryDedup, loadGithubWebhookSecret, handleGithubWebhookRequest, cleanRelayMessage, createChangeRelay, signRelay, handleRelayRequest
 } from '../webhook-server/github_webhook.js'
 import { allowedPeerAddress } from '../webhook-server/merge_stage_relay.js'
 
@@ -27,20 +27,21 @@ describe('verifySignature', () => {
     expect(() => verifySignature('secret', 'body', 'sha1=abc')).toThrow('invalid signature format')
   })
 
-  it('uses constant-time comparison to prevent timing attacks (must check both correct and mismatch)', () => {
-    const secret = 'my-secret'
+  it('compares with crypto.timingSafeEqual, so a === regression is caught (#1572 review)', async () => {
+    vi.resetModules()
+    const calls = []
+    vi.doMock('crypto', async (orig) => {
+      const real = await orig()
+      return { ...real, timingSafeEqual: (a, b) => { calls.push([a, b]); return real.timingSafeEqual(a, b) } }
+    })
+    const { verifySignature: verify } = await import('../webhook-server/github_webhook.js')
     const payload = '{"action": "opened"}'
-    const correctHash = createHmac('sha256', secret).update(payload).digest('hex')
-    const correctSig = `sha256=${correctHash}`
-    const wrongSig = `sha256=${correctHash.slice(0, -1)}0`
-
-    // timingSafeEqual is used: both succeed and fail paths should use it, timing is consistent.
-    // A regression would use string comparison (fast fail on first diff).
-    expect(() => verifySignature(secret, payload, correctSig)).not.toThrow()
-    expect(() => verifySignature(secret, payload, wrongSig)).toThrow('signature mismatch')
-    // Also test a sig with same length but different value (not a prefix diff).
-    const otherWrongSig = `sha256=${'0'.repeat(64)}`
-    expect(() => verifySignature(secret, payload, otherWrongSig)).toThrow('signature mismatch')
+    const hash = createHmac('sha256', 'my-secret').update(payload).digest('hex')
+    expect(() => verify('my-secret', payload, `sha256=${hash}`)).not.toThrow()
+    expect(() => verify('my-secret', payload, `sha256=${'0'.repeat(64)}`)).toThrow('signature mismatch')
+    expect(calls).toHaveLength(2)
+    vi.doUnmock('crypto')
+    vi.resetModules()
   })
 })
 
@@ -325,6 +326,7 @@ describe('createChangeRelay', () => {
   it('posts to each peer', async () => {
     const posts = []
     const relay = createChangeRelay({
+      secret: 'k',
       peers: [{ host: 'peer1' }, { host: 'peer2' }],
       post: (url, body) => { posts.push({ url, body }); return Promise.resolve() }
     })
@@ -335,6 +337,7 @@ describe('createChangeRelay', () => {
 
   it('handles post failures gracefully', async () => {
     const relay = createChangeRelay({
+      secret: 'k',
       peers: [{ host: 'peer1' }],
       post: () => Promise.reject(new Error('down'))
     })
@@ -345,6 +348,7 @@ describe('createChangeRelay', () => {
     const posts = []
     let peerCount = 1
     const relay = createChangeRelay({
+      secret: 'k',
       peers: () => Array.from({ length: peerCount }, (_, i) => ({ host: `peer${i}` })),
       post: (url, body) => { posts.push(url); return Promise.resolve() }
     })
@@ -358,6 +362,7 @@ describe('createChangeRelay', () => {
   it('ignores invalid messages', async () => {
     const posts = []
     const relay = createChangeRelay({
+      secret: 'k',
       peers: [{ host: 'peer1' }],
       post: (url, body) => { posts.push(body); return Promise.resolve() }
     })
@@ -393,39 +398,74 @@ describe('/github-webhook-relay endpoint (tests 25-26)', () => {
   })
 })
 
-describe('/github-webhook-relay wiring (tests 27-29)', () => {
-  it('only Tailscale and loopback addresses trigger onChange', () => {
-    // This mirrors the allowedPeerAddress check in the endpoint
-    const allowedAddresses = ['127.0.0.1', '::1', '100.64.0.1', 'fd7a:115c:a1e0::1']
-    const deniedAddresses = ['192.168.1.1', '8.8.8.8', '100.128.0.1']
+describe('/github-webhook-relay: handleRelayRequest, the code index.js runs (#1572 review)', () => {
+  const SECRET = 's3cret'
+  const msg = { repo: 'owner/allowed', event: 'push' }
+  const raw = JSON.stringify(msg)
+  const call = (over = {}) => {
+    const onChange = vi.fn()
+    const req = { remoteAddress: '100.64.0.7', rawBody: raw, signature: signRelay(SECRET, raw), ...over.req }
+    const out = handleRelayRequest(req, { secret: SECRET, allowedRepos: () => ['owner/allowed'], onChange, ...over.opts })
+    return { out, onChange }
+  }
 
-    for (const addr of allowedAddresses) {
-      expect(allowedPeerAddress(addr)).toBe(true)
-    }
-    for (const addr of deniedAddresses) {
-      expect(allowedPeerAddress(addr)).toBe(false)
-    }
+  it('a signed message from a Tailscale peer for a board repo: 200 and onChange(repo)', () => {
+    const { out, onChange } = call()
+    expect(out.status).toBe(200)
+    expect(onChange).toHaveBeenCalledWith('owner/allowed')
   })
 
-  it('the relay message is validated before calling onChange', () => {
-    // cleanRelayMessage must pass before the endpoint calls onChange
-    const valid = { repo: 'owner/repo', event: 'pull_request' }
-    const invalid = { repo: 'owner/repo', event: 'invalid' }
-    const noRepo = { event: 'push' }
-
-    expect(cleanRelayMessage(valid)).toEqual(valid)
-    expect(cleanRelayMessage(invalid)).toBeNull()
-    expect(cleanRelayMessage(noRepo)).toBeNull()
+  it.each([
+    ['127.0.0.1'], ['::1'], ['::ffff:127.0.0.1']
+  ])('loopback (%s) is refused even when signed: Funnel delivers the public internet from loopback', (ip) => {
+    const { out, onChange } = call({ req: { remoteAddress: ip } })
+    expect(out.status).toBe(403)
+    expect(onChange).not.toHaveBeenCalled()
   })
 
-  it('the allowed repos list gates what can trigger onChange (the endpoint integration)', () => {
-    // In the endpoint, cleanRelayMessage passes, but the repo must be in allowedRepos()
-    const msg = cleanRelayMessage({ repo: 'owner/allowed', event: 'push' })
-    expect(msg).toEqual({ repo: 'owner/allowed', event: 'push' })
+  it.each([
+    ['no signature', { signature: undefined }],
+    ['a wrong signature', { signature: signRelay('other', raw) }],
+    ['a body changed after signing', { rawBody: JSON.stringify({ repo: 'owner/allowed', event: 'issues' }) }]
+  ])('%s: 401, nothing triggered', (_, req) => {
+    const { out, onChange } = call({ req })
+    expect(out.status).toBe(401)
+    expect(onChange).not.toHaveBeenCalled()
+  })
 
-    // The endpoint checks: if (!msg || !allowedRepos().includes(msg.repo))
-    // So a valid message for a disallowed repo is still rejected
-    const allowedRepos = () => ['other/repo']
-    expect(msg && allowedRepos().includes(msg.repo)).toBe(false)
+  it('no shared secret on this machine: refused (fails closed)', () => {
+    const { out, onChange } = call({ opts: { secret: undefined } })
+    expect(out.status).toBe(401)
+    expect(onChange).not.toHaveBeenCalled()
+  })
+
+  it('a non-Tailscale address: 403', () => {
+    expect(call({ req: { remoteAddress: '8.8.8.8' } }).out.status).toBe(403)
+  })
+
+  it('a signed message for a repo not on the board, or an unknown event: 400', () => {
+    const other = JSON.stringify({ repo: 'someone/else', event: 'push' })
+    expect(call({ req: { rawBody: other, signature: signRelay(SECRET, other) } }).out.status).toBe(400)
+    const junk = JSON.stringify({ repo: 'owner/allowed', event: 'nope' })
+    expect(call({ req: { rawBody: junk, signature: signRelay(SECRET, junk) } }).out.status).toBe(400)
+    const notJson = 'not json'
+    expect(call({ req: { rawBody: notJson, signature: signRelay(SECRET, notJson) } }).out.status).toBe(400)
+  })
+
+  it('createChangeRelay signs what it posts, and the receiver accepts it', async () => {
+    const posts = []
+    const relay = createChangeRelay({ peers: [{ host: '100.64.0.9' }], secret: () => SECRET,
+      post: (url, body, opts) => { posts.push({ url, body, opts }); return Promise.resolve() } })
+    await relay({ repo: 'owner/allowed', event: 'push' })
+    const [{ body, opts }] = posts
+    const out = handleRelayRequest({ remoteAddress: '100.64.0.9', rawBody: JSON.stringify(body), signature: opts.headers['x-marvin-relay-signature'] },
+      { secret: SECRET, allowedRepos: () => ['owner/allowed'], onChange: () => {} })
+    expect(out.status).toBe(200)
+  })
+
+  it('createChangeRelay with no secret sends nothing (a peer would refuse it)', async () => {
+    const post = vi.fn()
+    await createChangeRelay({ peers: [{ host: '100.64.0.9' }], secret: () => undefined, post })({ repo: 'o/r', event: 'push' })
+    expect(post).not.toHaveBeenCalled()
   })
 })
