@@ -508,7 +508,8 @@ ever been closed unmerged. Gil approves almost everything; the wait is the cost.
 - **Plan first** (billing, Gil 2026-10-30): every build runs on the Claude plan while it has room, however many run
   at once. A run that hits the plan's usage limit retries at once on the API credit, and that Mac stays on the credit
   for an hour before trying the plan again (`dispatch_concurrency.plan_limited`). A spent credit falls back to waiting
-  for the plan. Each switch is a line in `~/.claude/logs/builder-billing.jsonl`.
+  for the plan. A mark also expires as soon as this Mac's plan-usage log shows a newer 5-hour window has opened, not only
+  after the hour. Each switch is a line in `~/.claude/logs/builder-billing.jsonl`.
 - **Fix level**: every fix Vitals offers is one of three. **Auto**: low-risk, reversible, touches only MARVIN's own
   state; MARVIN runs it at once and reports it. **One tap**: a button Gil presses (spends a budget, touches another
   project, or is hard to undo). **Decision**: a real choice with options. An auto fix that fails twice drops to one
@@ -1999,7 +2000,8 @@ MARVIN-as-OS north star).
   credential handed in for that run, which then earns trust under ADR 0064's ramp. `main` is PR-only for everyone
   except the Macs' code sync. The box's only scheduled job is the **mirror** (pull-only code sync,
   every 10 minutes). Its health is checked from the Macs, which already reach every registered device; Mac-only checks
-  skip it. Everything else arrives as dispatched work.
+  skip it. Everything else arrives as dispatched work. Pull-only is tracked as an explicit `pull_only` registry property
+  (not derived from accepted work tags), so a future contributor can't recouple the two concepts.
 - **Bot PRs** (built 2026-10-16, ramp 2026-10-30, #952): PRs by MARVIN-bot-gil wait for Gil until the bot's own
   **author ramp** opens: 5 clean approvals in a row (`ramp_authors` in config/auto_merge.json, `trust_ramp.record_author`).
   A deny, revert or break resets it to 0; the project's ramp must also be open. Trust is by author only: the `from-box`
@@ -2127,7 +2129,9 @@ runs no merge or test of its own and its memory is normal).
   `github_reads.js`): no PR or board list call of its own while the feed is fresh (5 min), one direct `gh` read per repo
   when it is stale or the Mini unreachable, said as such on screen. Memory and the feed are compared by time, newer
   wins, so a `fresh` read after a merge or a local write is never undone by an older feed copy. Writes are unchanged.
-  The pull-only box still reads its local copy (10 min stale threshold).
+  The primary host's own Electron dashboard also reads `github-feed.json` locally (the same file its webhook-server
+  writes, marvin#1463) before falling back to a direct `gh` read (5 min stale threshold). The pull-only box still reads
+  its local copy (10 min stale threshold).
 
 ## Loops (ADR 0083, marvin#1123, 2026-11-04)
 

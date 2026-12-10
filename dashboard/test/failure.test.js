@@ -185,6 +185,13 @@ describe('Swift gate failures and refusals', () => {
     const r = refusal('NO_MERGE_PROFILE', 'request', 'x has no profile', 'Add merge_from_dashboard to its profile.')
     expect(r).toMatchObject({ code: 'NO_MERGE_PROFILE', stage: 'request', action: 'escalate', retryable: false, remediation: expect.stringContaining('merge_from_dashboard') })
   })
+
+  it('a refusal with action retry is retryable, while escalate is not', () => {
+    const retry = refusal('MEMORY_PRESSURE', 'gate', 'memory pressure', 'try again later', 'retry')
+    expect(retry).toMatchObject({ code: 'MEMORY_PRESSURE', action: 'retry', retryable: true })
+    const escalate = refusal('NO_MERGE_PROFILE', 'request', 'x', 'y', 'escalate')
+    expect(escalate).toMatchObject({ code: 'NO_MERGE_PROFILE', action: 'escalate', retryable: false })
+  })
 })
 
 // 2026-10-28: Approve on PRs #600 and #739 was refused in 3 s with "the build machine or the project's test setup
