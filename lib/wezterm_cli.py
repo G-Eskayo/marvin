@@ -23,7 +23,28 @@ from typing import Callable, Iterable
 HOME = Path.home()
 CANDIDATES = (HOME / ".local/bin/wezterm", Path("/Applications/WezTerm.app/Contents/MacOS/wezterm"),
               Path("/opt/homebrew/bin/wezterm"), Path("/usr/bin/wezterm"))
-SOCK_DIR = HOME / ".local/share/wezterm"
+SOCK_DIR = HOME / ".local/share/wezterm"   # macOS, and Linux's fallback
+
+
+def sock_dirs(env: dict | None = None, os_name: str | None = None, home: Path | None = None, uid: int | None = None,
+              run_root: Path = Path("/run/user")) -> list[Path]:
+    """Where this Mac's or box's WezTerm GUIs keep their gui-sock-<pid>, most likely first.
+    macOS: ~/.local/share/wezterm. Linux: $XDG_RUNTIME_DIR/wezterm when set (where WezTerm puts it), then
+    /run/user/<uid>/wezterm (a hook or ssh shell may lack XDG_RUNTIME_DIR while the GUI has it), then the macOS place."""
+    env = os.environ if env is None else env
+    home = home or HOME
+    if os_name is None:
+        import sys  # noqa: PLC0415
+        os_name = "linux" if sys.platform.startswith("linux") else "macos" if sys.platform == "darwin" else "unknown"
+    fallback = home / ".local/share/wezterm"
+    if os_name != "linux":
+        return [fallback]
+    out = []
+    if env.get("XDG_RUNTIME_DIR"):
+        out.append(Path(env["XDG_RUNTIME_DIR"]) / "wezterm")
+    out.append(Path(run_root) / str(os.getuid() if uid is None else uid) / "wezterm")
+    out.append(fallback)
+    return list(dict.fromkeys(out))
 TIMEOUT_S = 15
 GLOBAL_OPTS = {"--no-auto-start", "--prefer-mux"}
 
@@ -64,8 +85,10 @@ class Gui:
         return f"{self.pid} {self.started}"
 
 
-def guis(run: Callable | None = None, sock_dir: Path = SOCK_DIR) -> list[Gui]:
-    """Running WezTerm GUI processes, oldest first; [] if ps can't tell."""
+def guis(run: Callable | None = None, sock_dir: Path | None = None, sock_dirs: list[Path] | None = None) -> list[Gui]:
+    """Running WezTerm GUI processes, oldest first; [] if ps can't tell. Each one's socket is looked for in sock_dir
+    if given, else in sock_dirs() (Linux's runtime folder first)."""
+    dirs = [Path(sock_dir)] if sock_dir is not None else (sock_dirs if sock_dirs is not None else globals()["sock_dirs"]())
     run = run or subprocess.run   # looked up at call time, so a test that patches subprocess.run is honoured
     try:
         out = run(["/bin/ps", "-axo", "pid=,lstart=,comm="], capture_output=True, text=True, timeout=10)
@@ -82,8 +105,8 @@ def guis(run: Callable | None = None, sock_dir: Path = SOCK_DIR) -> list[Gui]:
         if Path(comm).name != "wezterm-gui":
             continue
         pid = int(fields[0])
-        sock = Path(sock_dir) / f"gui-sock-{pid}"
-        found.append(Gui(pid, " ".join(fields[1:6]), str(sock) if sock.exists() else None))
+        sock = next((d / f"gui-sock-{pid}" for d in dirs if (d / f"gui-sock-{pid}").exists()), None)
+        found.append(Gui(pid, " ".join(fields[1:6]), str(sock) if sock else None))
     from datetime import datetime
 
     def when(g: Gui):
@@ -94,7 +117,7 @@ def guis(run: Callable | None = None, sock_dir: Path = SOCK_DIR) -> list[Gui]:
     return sorted(found, key=lambda g: (when(g), g.pid))
 
 
-def main_gui(run: Callable | None = None, sock_dir: Path = SOCK_DIR, env: dict | None = None) -> Gui | None:
+def main_gui(run: Callable | None = None, sock_dir: Path | None = None, env: dict | None = None) -> Gui | None:
     """The GUI to talk to: this pane's own when inside WezTerm, else the oldest running one; None if none runs."""
     env = os.environ if env is None else env
     running = guis(run, sock_dir)
