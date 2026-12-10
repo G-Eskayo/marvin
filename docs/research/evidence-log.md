@@ -253,3 +253,17 @@ sources (general web + two vendor forensics blogs + three GitHub repos); no acad
 - **Drives:** mechanical risk dominates; software failures are reversible. USB-audio is a no-root
   fallback for the speaker if root stalls.
 - **Public use:** Careful.
+
+---
+
+## MCP semantic caching for MARVIN, 2026-12-10
+
+Full report: [`mcp-caching-2026-12-10.md`](mcp-caching-2026-12-10.md).
+
+### E18. FastMCP semantic caching is architecturally mismatched to MARVIN's session model; storage-level caching unknown pending tool-call reuse measurement
+
+- **Source:** Run 31 token-spend breakdown (bench/RESULTS.md, lines 1217–1386, 2026-11-02); MARVIN architecture review (best-practices/mcp-glossary.md, codebase inspection); ACKNOWLEDGEMENTS.md FastMCP entry (reference aspiration).
+- **What we took:** MARVIN's standing context changes every session, causing 13.4k of 18.6k tokens of overhead to be rewritten to cache per session (72% of MARVIN's standing overhead). Semantic caching across sessions is architecturally blocked (context changes every session). Storage-level tool-result caching is unknown — Run 31 didn't measure tool-call reuse. If reuse is rare (< 10%), it's not worth integrating; if common (> 30%), a spike should measure token savings against risks (stale results, cache poisoning, semantic context mismatch).
+- **Confidence:** Ours on the 72% measurement (Run 31, N=3); Moderate on architecture (codebase inspection + MCP glossary); Speculative on tool-reuse rate (unmeasured).
+- **Drives:** Recommendation: strike "(once integrated)" from `token-optimization.md` now (semantic caching is not feasible); design a spike to measure tool-call reuse before committing to FastMCP integration.
+- **Public use:** Yes (caveat: FastMCP implementation details unavailable during this research; conclusion rests on architectural analysis and Run 31 data).
