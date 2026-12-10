@@ -1,5 +1,7 @@
 # Changelog
 
+- Merge gate: a check with a result but a stale 'in progress' status holds the whole queue ([#1651](https://github.com/G-Eskayo/marvin/pull/1651))
+
 - Session start shows today's brief on whichever Mac Gil starts on ([#1648](https://github.com/G-Eskayo/marvin/pull/1648))
 
 - Pausing a Mac for dispatch must not flip its dashboard to pull-only (and 0 slots should mean paused) ([#1614](https://github.com/G-Eskayo/marvin/pull/1614))
