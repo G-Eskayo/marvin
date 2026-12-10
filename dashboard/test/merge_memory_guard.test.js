@@ -108,6 +108,22 @@ describe('kickMemoryGuard', () => {
   })
 })
 
+// #998 review: withMergeMark's finally runs before index.js clears the merge's in-flight record and before its
+// post-merge jobs, so it must not start the webhook-restart check (the queue's afterRun does, restartAfterRun).
+describe('withMergeMark and the webhook restart', () => {
+  it('does not start a restart check when a merge ends', async () => {
+    const spawned = []
+    const { withMergeMark } = await import('../webhook-server/merge.js')
+    const hold = vi.fn(async () => ({ release: vi.fn() }))
+    await withMergeMark(async () => 'done', { hold, kick: () => spawned.push('kick') })
+    expect(spawned).toEqual(['kick'])
+  })
+  it('repoJobsBusy: false when no merge or post-merge job is queued or running', async () => {
+    const { repoJobsBusy } = await import('../webhook-server/merge.js')
+    expect(repoJobsBusy()).toBe(false)
+  })
+})
+
 // marvin#845/#940: memory pressure hold waits until memory_guard re-approves
 describe('memory pressure refusal creates a hold with no queue timer', () => {
   it('the memory pressure refusal is retryable with action retry', async () => {

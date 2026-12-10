@@ -256,6 +256,52 @@ def check_dispatch_lock(state_path: Path | None = None) -> dict:
     return _result(cid, label, "green", f"busy {age_min:.0f}min on '{task}' — normal range", value=age_min)
 
 
+
+# ── conflict repair keeps failing (marvin#1683) ──────────────────────────
+# Until #1670 the repair could not edit and failed 39 times with nothing red, so conflicts piled up for weeks.
+REPAIR_ALARM_FAILURES = 3   # MARVIN_REPAIR_ALARM_FAILURES: this many failed repairs inside the window turns it red
+REPAIR_ALARM_HOURS = 24     # MARVIN_REPAIR_ALARM_HOURS
+
+
+def _positive_env(name: str, default: float) -> float:
+    try:
+        value = float(os.environ.get(name, ""))
+    except ValueError:
+        return default
+    return value if value > 0 else default
+
+
+def check_conflict_repair(state_path: Path | None = None, now: datetime | None = None) -> dict:
+    """Red when conflict repair failed N or more times inside the window (all PRs together): a broken safety net is
+    seen in hours, not weeks. The same reason across PRs is said once, with its count."""
+    cid, label = "pipeline:conflict-repair", "Conflict repair is working"
+    import conflict_repair
+    now = now or _now()
+    limit = int(_positive_env("MARVIN_REPAIR_ALARM_FAILURES", REPAIR_ALARM_FAILURES))
+    hours = _positive_env("MARVIN_REPAIR_ALARM_HOURS", REPAIR_ALARM_HOURS)
+    try:
+        events, undated = conflict_repair.read_failures(state_path)
+    except ValueError as exc:
+        return _result(cid, label, "yellow", f"can't read the conflict-repair log: {exc}")
+    recent = [e for e in events if e["at"] >= now - timedelta(hours=hours)]
+    window = f"{hours:g} h"
+    older = f"; {undated} older failure(s) recorded with no time" if undated else ""
+    if len(recent) < limit:
+        return _result(cid, label, "green", f"{len(recent)} failed repair(s) in the last {window}{older}",
+                       value=len(recent))
+    prs = sorted({e["pr"] for e in recent}, key=lambda p: max(e["at"] for e in recent if e["pr"] == p), reverse=True)
+    reasons: dict[str, int] = {}
+    for e in recent:
+        first = e["reason"].strip().splitlines()[0].rstrip(":").strip()[:100] if e["reason"].strip() else "unknown"
+        reasons[first] = reasons.get(first, 0) + 1
+    why = "; ".join(f"{r} ×{n}" for r, n in sorted(reasons.items(), key=lambda kv: -kv[1]))
+    if len(prs) == 1:
+        head = f"{prs[0]} failed repair {len(recent)} times in the last {window}"
+    else:
+        shown = ", ".join(prs[:4]) + (f", +{len(prs) - 4} more" if len(prs) > 4 else "")
+        head = f"{len(recent)} failed repairs in the last {window} across {len(prs)} PRs ({shown})"
+    return _result(cid, label, "red", f"{head}: {why}{older}", value=len(recent))
+
 # ── cron jobs (absorbed from cron_health.py -- literally the same
 # check_job() + persistent offset-tracking state, not a reimplementation,
 # per ADR 0033. Reimplementing the log-scan naively (whole-tail regex, no
@@ -1396,6 +1442,19 @@ def build_floor_check(free_kb: float | None, min_disk_gb: float | None = None) -
     return ("green", f"{free_gb:.0f} GB free, above dispatch's {floor:g} GB floor")
 
 
+def headroom_detail_with_growth(detail: str, ledger: list[dict]) -> str:
+    """The forecast plus the week's top 3 growing categories (ticket 1574), so a shrinking disk names its cause."""
+    try:
+        import disk_categories as dc
+        grew = dc.what_grew(ledger, (ledger[-1] or {}).get("device"))
+    except Exception:  # noqa: BLE001 - the growth line never costs the forecast
+        return detail
+    if not grew:
+        return detail
+    label = lambda k: dc.CATEGORY_INFO.get(k, {}).get("label", k)  # noqa: E731
+    return detail + "; grew this week: " + ", ".join(f"{label(k)} +{kb / 1048576:.1f} GB" for k, kb in grew)
+
+
 def forecast_days_to_critical(ledger: list[dict], critical_kb: int = 15 * 1048576) -> tuple[str, float, str] | None:
     """Linear-regress free KB over ledger entries, forecast days until critical.
 
@@ -1546,7 +1605,7 @@ def evaluate_machine_state(state: dict, now: datetime, min_disk_gb: float | None
         forecast = forecast_days_to_critical(ledger, critical_kb=15 * 1048576)
         if forecast:
             sev, days, detail = forecast
-            out.append(("disk:headroom", sev, detail))
+            out.append(("disk:headroom", sev, headroom_detail_with_growth(detail, ledger)))
     memory = memory_pressure(state.get("memory_guard"))
     if memory:
         out.append(("memory:pressure", *memory))
@@ -1977,6 +2036,69 @@ def check_merge_service() -> dict:
     return merge_service_result(merge_machines(), waiting_approvals())
 
 
+def _run_webhook_version(target: str | None = None) -> dict:
+    """Run webhook_restart.py --status-json locally (target=None) or on a remote machine (target=hostname).
+    Returns the JSON output as a dict. Raises on any failure."""
+    if target is None:
+        cmd = ["bash", "-c", "$HOME/.agents/venv/bin/python $HOME/.agents/lib/webhook_restart.py --status-json"]
+    else:
+        cmd = ["ssh", *SSH_OPTS, target, "$HOME/.agents/venv/bin/python $HOME/.agents/lib/webhook_restart.py --status-json"]
+    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=20)
+    if proc.returncode != 0:
+        raise OSError((proc.stderr or proc.stdout).strip()[:200] or f"exit {proc.returncode}")
+    return json.loads(proc.stdout or "{}")
+
+
+def merge_server_version_result(machines: list[dict], runner=_run_webhook_version) -> dict:
+    """Check webhook-server version on each machine. Pure; testable. Reports when server is behind its code."""
+    cid, label = "merge:server-version", "Webhook server code currency"
+    def name(m):
+        return f"this {m['label']}" if m.get("here") else f"the {m['label']}"
+
+    stale = []
+    errors = []
+    unverifiable = []
+    for m in machines:
+        try:
+            target = None if m.get("here") else m["host"]
+            result = runner(target)
+            server_start_ts = result.get("server_start_ts")
+            webhook_commit_ts = result.get("webhook_commit_ts")
+            merge_inflight = result.get("merge_inflight", False)
+
+            if merge_inflight:
+                # Merge in flight; server can't restart safely now
+                continue
+            if webhook_commit_ts is None or server_start_ts is None:
+                unverifiable.append(m)
+                continue
+            if server_start_ts < webhook_commit_ts:
+                stale.append((m, server_start_ts, webhook_commit_ts))
+        except Exception as exc:
+            errors.append((m, str(exc)[:100]))
+
+    if errors:
+        who = ", ".join(f"{name(m)}" for m, _ in errors)
+        return _result(cid, label, "yellow", f"Couldn't check on {who} (network or timeout); restart may be delayed there")
+
+    if unverifiable:
+        who = ", ".join(f"{name(m)}" for m in unverifiable)
+        return _result(cid, label, "yellow", f"Can't verify webhook server currency on {who} (couldn't read timestamps); restart status is unknown")
+
+    if stale:
+        machines_str = ", ".join(f"{name(m)}" for m, _, _ in stale)
+        behind_hours = max((wct - sst) / 3600 for _, sst, wct in stale)
+        return _result(cid, label, "yellow",
+                       f"{machines_str} webhook server is {behind_hours:.0f}h behind its code; restart is pending",
+                       value=[(m["id"], wct - sst) for m, sst, wct in stale])
+
+    return _result(cid, label, "green", "All webhook servers are current with their code")
+
+
+def check_merge_server_version() -> dict:
+    return merge_server_version_result(merge_machines())
+
+
 def _cold_drive_check() -> dict | None:
     import cold_drive  # lib/cold_drive.py: the external cold-storage drive (marvin#1420); None on a Mac without one
     return cold_drive.check()
@@ -2120,6 +2242,7 @@ def default_checks(reach: dict[str, str] | None = None, reach_results: list[dict
         ("dispatch:lock-age", "Local dispatch lock", check_dispatch_lock, CHECK_BUDGET_S),
         ("pipeline:breaker", "Ticket pipeline circuit breaker", lambda: check_pipeline_breaker(reach), CROSS_MACHINE_BUDGET_S),
         ("pipeline:stalled", "Ticket pipeline is starting work", check_pipeline_stalled, CHECK_BUDGET_S),
+        ("pipeline:conflict-repair", "Conflict repair is working", check_conflict_repair, CHECK_BUDGET_S),
         ("sync:stuck", "Code sync", lambda: check_sync_stuck(reach), CROSS_MACHINE_BUDGET_S),
         ("sync:union-review", "Code sync: merged lines to check", check_union_merge_review, CHECK_BUDGET_S),
         ("dispatch:parallel", "Parallel dispatch keeping up", check_parallel_dispatch, CHECK_BUDGET_S),
@@ -2146,6 +2269,7 @@ def default_checks(reach: dict[str, str] | None = None, reach_results: list[dict
         ("seal:beta-ingest", "Seal Speak beta reports are picked up", check_seal_beta_ingest, CHECK_BUDGET_S),
         ("brief:builder", "Morning brief builder", check_brief_builder, CHECK_BUDGET_S),
         ("merge:service", "Merge service reachable", check_merge_service, CROSS_MACHINE_BUDGET_S),
+        ("merge:server-version", "Webhook server code currency", check_merge_server_version, CROSS_MACHINE_BUDGET_S),
         ("cron", "Cron job logs", _cron_job_logs, CHECK_BUDGET_S),
         ("machine", "Machine reachability", lambda: list(reach_results or []), CHECK_BUDGET_S),
         ("repo:sync", "Repo sync", lambda: check_repo_sync_everywhere(reach), CROSS_MACHINE_BUDGET_S),
