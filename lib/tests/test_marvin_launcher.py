@@ -359,6 +359,41 @@ def test_the_callers_env_dict_is_not_changed(memory, tmp_path, token_file):
     assert mine == {"PATH": "/usr/bin"}
 
 
+# ── is_usage_limit: shared helper combining pattern + overload/quota checks ──
+
+@pytest.mark.parametrize("text", [
+    "hit your 5-hour limit",
+    "You've hit your session limit",
+    "weekly limit reached",
+    "rate limit exceeded",
+    "HTTP 429 rate limit",
+    "overloaded",
+    "OVERLOADED",
+    "quota exceeded",
+    "QUOTA",
+    "resets 12:10am",
+])
+def test_is_usage_limit_detects_plan_and_credit_limits(text):
+    assert ml.is_usage_limit(text) is True
+
+
+@pytest.mark.parametrize("text", [
+    "unavailable",
+    "authentication failed",
+    "credit balance low",
+    "connection refused",
+    "",
+    "no limits here",
+])
+def test_is_usage_limit_rejects_non_limit_errors(text):
+    assert ml.is_usage_limit(text) is False
+
+
+def test_is_usage_limit_handles_none_safely():
+    """is_usage_limit must not raise TypeError when reason is None."""
+    assert ml.is_usage_limit(None) is False
+
+
 # ── a dontAsk run that is offered a write tool it may not use (#1670) ──────────
 # The conflict resolver ran tools="Read,Edit" in dontAsk with no allowed_tools: every Edit was refused, the model
 # said so and spent $0.13-0.20, and 39 drafts' repairs failed. Refuse that launch before it spends anything.
