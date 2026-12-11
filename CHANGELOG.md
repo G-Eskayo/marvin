@@ -1,5 +1,7 @@
 # Changelog
 
+- Vitals: failures with one cause fold into one row ([#1584](https://github.com/G-Eskayo/marvin/pull/1584))
+
 - Merge gate waits for the required checks on the rebased commit before merging (blocks branch protection, part of #826) ([#1580](https://github.com/G-Eskayo/marvin/pull/1580))
 
 - Real push from GitHub: webhooks to the dashboard (Tailscale Funnel), so changes arrive without asking ([#1572](https://github.com/G-Eskayo/marvin/pull/1572))
