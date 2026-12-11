@@ -477,3 +477,24 @@ def test_automated_comment_kinds():
     assert pol.automated_comment(f"anything\n{pol.HANDOFF_MARKER}") == "handoff"
     for person in ("try again", "", None, 7, f"I disagree with: {pol.SENT_BACK_MARKER}", "PR #3 looks fine to me"):
         assert pol.automated_comment(person) is None, person
+
+
+# ── bare-ticket early exit (ADR 0082, marvin#1236) ───────────────────────────
+
+def test_triage_verdict_handles_bare_ticket_with_needs_triage():
+    # A bare ticket marked with needs-triage can be triaged: needs-triage is not a state label,
+    # so it doesn't block triage_verdict. This test verifies the pure function can process it.
+    t_bare = issue(body="## What to build\n\nAn idea", labels=["needs-triage"])
+    v = tp.triage_verdict(t_bare)
+    # Sparse content: should be triaged as needs-info (missing acceptance criteria)
+    assert v is not None
+    assert v["state"] == "needs-info"
+
+
+def test_parent_prd_check_for_filing():
+    # Parent PRDs are exempt from triage (they're never triaged by the agent).
+    prd1 = issue(body="## Problem Statement\n\nThe issue", labels=())
+    prd2 = issue(body="## User Stories\n\n- As a user", labels=())
+    # Neither should be triaged
+    assert tp.triage_verdict(prd1) is None
+    assert tp.triage_verdict(prd2) is None
