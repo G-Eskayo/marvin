@@ -1150,6 +1150,8 @@ nothing connected them. "Where things are" was only the tidy agent's file-filing
   4. **refeed** - a denied or gate-failed ticket (`needs-reengagement`, which nothing used to read) goes back
      to `ready-for-agent` with a note; after 2 re-queues it goes to `ready-for-human`. The planner prompt now
      also reads the ticket comments (`gh issue view --comments`), which is where the denial feedback lives.
+     **`ready-for-agent` is never auto-cleared on tickets with `hold`/`held`/`pinned` labels** (they are on a person's say-so);
+     the hold state is surfaced in the rework status and health checks when present alongside queue states.
   5. **project_tag** - a ticket that clearly belongs to another project gets a `project:` label; unclear ones
      are listed for Gil in Health. Acts from the start, never removes a label a person set.
   6. **revisit** - examines tickets with the `hold` label for a `Revisit by: YYYY-MM-DD [— condition]`

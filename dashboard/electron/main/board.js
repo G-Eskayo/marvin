@@ -1,6 +1,7 @@
 import { hasEvidenceSchema, parseTicketRef } from './mr_review.js'
 import { ticketLinked } from './ticket_refs.js'
 import { latestRevisit } from '../../src/lib/revisit.js'
+import { isHeld } from '../../src/lib/hold_labels.js'
 
 // Jira-style project board (CONTEXT.md "Project boards"). A board is never
 // stored: columns are derived live from the tracker's issues + PRs plus the
@@ -175,8 +176,8 @@ export function buildBoard({ repo, issues, prs, eventsByNumber = {}, liveNumbers
     const evidence = ev ? { verdict: ev.verdict, items: ev.evidence } : null
     const idle = d.column === 'ready' || d.column === 'backlog'
     const reason = ev && idle ? `Work already exists (${ev.verdict === 'in-flight' ? 'in flight' : 'commit mentions it'}: ${ev.evidence[0].ref}) - ${d.reason}` : d.reason
-    const isHeld = names.includes('hold')
-    const revisit = isHeld ? latestRevisit(holdComments[issue.number] || []) : undefined
+    const held = isHeld(names)
+    const revisit = held ? latestRevisit(holdComments[issue.number] || []) : undefined
     const card = {
       number: issue.number,
       title: issue.title,
@@ -198,7 +199,7 @@ export function buildBoard({ repo, issues, prs, eventsByNumber = {}, liveNumbers
       prs: d.prs,
       hasTimeline: events.length > 0,
       isLive: liveNumbers.has(issue.number),
-      ...(isHeld && { revisit })
+      ...(held && { revisit })
     }
     // Closed long ago -> archive (never deleted, just out of the way). A closed ticket with no date stays visible.
     const closedMs = Date.parse(issue.closedAt)

@@ -548,3 +548,15 @@ def test_planned_actions_are_sorted_by_apply_order_using_rank_by(tmp_path):
     assert "triage" in agent_sequence, f"triage not found in {agent_sequence}"
     assert agent_sequence.index("stale_claims") < agent_sequence.index("triage"),\
         f"stale_claims should come before triage in {agent_sequence}"
+
+
+def test_plan_refeed_skips_held_tickets():
+    """Held tickets (hold/held/pinned) should not be refed back to the queue."""
+    for hold_label in ["hold", "held", "pinned"]:
+        held_ticket = issue(100, labels=["needs-reengagement", hold_label])
+        normal_ticket = issue(101, labels=["needs-reengagement"])
+        acts = ta.plan_refeed(REPO, [held_ticket, normal_ticket], {})
+        # The held ticket should not appear in the actions
+        assert not ops(acts, number=100)
+        # The normal ticket should be refed
+        assert ops(acts, number=101)
