@@ -18,6 +18,10 @@ import { createActionsApiRouter } from './actions_api.js'
 import { createVoiceApiRouter, createVoiceApprovalHandler } from './voice_api.js'
 import { warmFastBrain } from './fast_brain.js'
 import { postJson } from './post_json.js'
+import { createApnsSender } from './apns_sender.js'
+import { loadPushTokens } from './push_token_store.js'
+import { createProactiveDelivery } from './proactive_delivery.js'
+import { startDeliverServer } from './deliver_api.js'
 import { postTicketInput } from '../electron/main/ticket_input.js'
 import { approveMr, denyMr } from '../electron/main/mr_review.js'
 import { resolveServiceDefaults } from '../electron/main/device_identity.js'
@@ -26,12 +30,21 @@ const execFileP = promisify(execFile)
 
 const TAILSCALE_BIN = '/Applications/Tailscale.app/Contents/MacOS/Tailscale'
 const PORT = process.env.PORT || 7880
+const DELIVER_PORT = process.env.MARVIN_MOBILE_DELIVER_PORT || 7882
 const ALLOWLIST_PATH = path.join(homedir(), '.claude', 'mobile-allowlist.json')
+const PUSH_TOKENS_PATH = path.join(homedir(), '.claude', 'mobile-push-tokens.json')
 
 // Resolve webhook URLs the same way Electron does (ADR 0032)
 const { host: defaultWebhookHost } = resolveServiceDefaults()
 const MR_WEBHOOK_URL = process.env.MARVIN_MR_WEBHOOK_URL || `http://${defaultWebhookHost}:7878/approve`
 const MR_DENY_WEBHOOK_URL = process.env.MARVIN_MR_DENY_WEBHOOK_URL || `http://${defaultWebhookHost}:7878/deny`
+
+// APNS configuration from environment
+const APNS_KEY_ID = process.env.APNS_KEY_ID
+const APNS_TEAM_ID = process.env.APNS_TEAM_ID
+const APNS_BUNDLE_ID = process.env.APNS_BUNDLE_ID
+const APNS_HOST = process.env.APNS_HOST || 'api.push.apple.com'
+const APNS_KEY_PATH = process.env.APNS_KEY_PATH
 
 // Resolve this machine's Tailscale IPv4 address. Fails loud and exits non-zero if unresolvable.
 async function resolveTailscaleIp() {
@@ -69,6 +82,24 @@ const permissionApiRouter = createPermissionApiRouter({ pendingActionStore, onRe
 const voiceApiRouter = createVoiceApiRouter({ threadStore, pendingActionStore })
 const liveChannel = createLiveChannel()
 const liveApiRouter = createLiveApiRouter(liveChannel)
+
+// APNS and proactive delivery setup (optional if APNS keys are configured)
+let apnsSender = null
+let proactiveDelivery = null
+if (APNS_KEY_ID && APNS_TEAM_ID && APNS_BUNDLE_ID && APNS_KEY_PATH) {
+  apnsSender = createApnsSender({
+    keyId: APNS_KEY_ID,
+    teamId: APNS_TEAM_ID,
+    bundleId: APNS_BUNDLE_ID,
+    host: APNS_HOST,
+    keyPath: APNS_KEY_PATH
+  })
+  proactiveDelivery = createProactiveDelivery({
+    threadStore,
+    apnsSender,
+    loadDeviceTokens: () => loadPushTokens(PUSH_TOKENS_PATH)
+  })
+}
 
 // Actions API: confirmed-gated write operations (ticket reply, MR approve/deny)
 const actionsApiRouter = createActionsApiRouter({
@@ -140,6 +171,14 @@ const server = createServer(async (req, res) => {
   // 404 for unmatched routes
   res.writeHead(404).end()
 })
+
+// Start deliver server if APNS is configured
+if (proactiveDelivery) {
+  await startDeliverServer(
+    (message, urgency) => proactiveDelivery.deliver(message, urgency),
+    { port: DELIVER_PORT, host: '127.0.0.1' }
+  )
+}
 
 // Resolve Tailscale IP and start listening
 const tailscaleIp = await resolveTailscaleIp()

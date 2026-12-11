@@ -1,0 +1,15 @@
+1. **`dashboard/mobile-backend/apns_sender.js`** — `createApnsSender({keyId, teamId, bundleId, host, keyPath, readKey, transport})`: ES256 JWT auth-token builder (cached, Node core `crypto` only) + `send({deviceToken, title, body, collapseId})` over an injectable HTTP/2 transport (default: real `node:http2`). Validates `deviceToken`, truncates oversized title/body.
+2. Write and pass `dashboard/test/mobile_backend_apns_sender.test.js` against a faked transport.
+3. **`dashboard/mobile-backend/push_token_store.js`** — `loadPushTokens(path)`, mirroring `device_gate.loadAllowlist`; reads `~/.claude/mobile-push-tokens.json`.
+4. Write and pass `dashboard/test/mobile_backend_push_token_store.test.js`.
+5. **`dashboard/mobile-backend/proactive_delivery.js`** — `createProactiveDelivery({threadStore, apnsSender, loadDeviceTokens})` → `deliver(message, urgency)`: Thread append (`source:'proactive'`) + fan-out push to every registered token, dedup via `threadStore.findByClientId`, bounded title/body, per-token failure isolation.
+6. Write and pass `dashboard/test/mobile_backend_proactive_delivery.test.js`.
+7. **`dashboard/mobile-backend/deliver_api.js`** — `createDeliverServer(onDeliver)` + `startDeliverServer(onDeliver, {port, host, log})`, mirroring `refresh_server.js`'s JSON-POST/size-cap/`EADDRINUSE`-safe shape, route `POST /deliver`.
+8. Write and pass `dashboard/test/mobile_backend_deliver_api.test.js`.
+9. Wire all four into **`dashboard/mobile-backend/index.js`**: instantiate `apnsSender`/`proactiveDelivery` from env (`APNS_KEY_ID`, `APNS_TEAM_ID`, `APNS_BUNDLE_ID`, `APNS_HOST`), start the deliver listener unconditionally on `127.0.0.1:${MARVIN_MOBILE_DELIVER_PORT:-7882}`, call `proactiveDelivery.deliver(...)` from `onDeliver`.
+10. Document the new endpoint, ports, and `~/.claude/mobile-push-tokens.json` format in `dashboard/mobile-backend/README.md`, matching the existing per-endpoint doc style.
+11. **`lib/mobile_push.py`** (new) — `deliver_push(title, message, open_target)`: POST JSON to `http://127.0.0.1:${MARVIN_MOBILE_DELIVER_PORT:-7882}/deliver`, return `"sent"`/raise, matching `phone_notify`'s existing contract.
+12. Write and pass `lib/tests/test_mobile_push.py`.
+13. Edit **`lib/mr_notification.py`**: `import mobile_push as _mobile_push`; change `phone_notify: Callable | None = None` to `phone_notify: Callable = _mobile_push.deliver_push`; update the stale `#958`-era docstring/comment (line 9-11, 52) to reflect that this slot is now filled by #162.
+14. Update `lib/tests/test_mr_notification.py` per the tests-first list above (new default-wiring test, reframed "slot empty" test, dedupe-key assertion on `notify_mr_ready`).
+15. Run the full suites before considering this done (not just the new files): `cd dashboard && npm test` and `~/.agents/venv/bin/python -m pytest lib/tests/ -q` — per the full-suites-before-hand-merge rule, since this touches the shared alert path every other channel (`alert_on_change`, `notify_needs_you`, `notify_regression`) also runs through.
