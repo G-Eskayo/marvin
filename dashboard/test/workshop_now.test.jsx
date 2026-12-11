@@ -812,3 +812,41 @@ describe('Approve/Deny actions inline in Workshop Now (#1632)', () => {
     expect(h).not.toMatch(/<button[^>]*data-testid="now-row".*?<\/button>/s)
   })
 })
+
+// Workshop carry-over 4 (#1505): the pipeline controls live on the Workshop, and links from them open the item page.
+// Review finding on PR #1619: the earlier rewrite of this file dropped the adversarial suite above; it is restored
+// whole, and these cover only what #1505 adds.
+import { prKeyTarget } from '../src/lib/workshop_item.js'
+
+describe('pipeline controls on the Workshop (#1505)', () => {
+  it('the parallel toggle is on the Now view, above the sections, and the footer no longer sends you to Health for it', () => {
+    const h = render(feedOf(snapshot()))
+    expect(h).toContain('data-testid="parallel-toggle"')
+    expect(h.indexOf('data-testid="parallel-toggle"')).toBeLessThan(h.indexOf('data-testid="now-yours"'))
+    expect(h).toContain('Device columns and machine health: Health tab.')
+    expect(h).not.toContain('the parallel toggle: Health')
+  })
+
+  it('the controls render when GitHub is unreachable but a saved list exists, and never when there is nothing to show', () => {
+    const stale = render(feedOf(snapshot(), { failed: ['tickets'], at: NOW - 3600_000 }))
+    expect(stale).toContain('data-testid="parallel-toggle"')
+    expect(render({ now: null, failed: ['tickets'], loaded: true, at: null })).not.toContain('parallel-toggle')
+  })
+
+  it('keeps the house typography in the copy it touched (curly apostrophes)', () => {
+    const h = render(feedOf(snapshot(), { failed: ['tickets'], at: NOW - 3600_000 }))
+    expect(h).toMatch(/Can’t read tickets right now/)
+    expect(h).toContain('the pipeline’s queue')
+    expect(render({ now: null, failed: ['tickets'], loaded: true, at: null })).toContain('Can’t reach GitHub yet')
+  })
+})
+
+describe('prKeyTarget: a PR key from a chat helper or the Health tab opens the item page (#1505)', () => {
+  it.each([
+    ['G-Eskayo/marvin#1505', { repo: 'G-Eskayo/marvin', pr: 1505 }],
+    ['a.b/c-d#1', { repo: 'a.b/c-d', pr: 1 }]
+  ])('%s -> its page', (key, want) => expect(prKeyTarget(key)).toEqual(want))
+
+  it.each([['marvin#12'], ['a/b#0'], ['a/b#-3'], ['a/b#x'], ['a/b#'], ['#12'], ['a/b/c#1'], ['a b/c#1'], [''], [null], [undefined], [42], [{}]])(
+    'junk %p -> null, never a half target', (key) => expect(prKeyTarget(key)).toBeNull())
+})

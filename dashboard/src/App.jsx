@@ -16,6 +16,7 @@ import WorkshopTab, { useWorkshopNow } from '@components/WorkshopTab.jsx'
 import { visibleTabs } from './lib/tabs.js'
 import { ScrollArea, useScrollArea } from '@components/ScrollPlaces.jsx'
 import { reviewDotStatus } from './lib/pr_fetch_status.js'
+import { prKeyTarget } from './lib/workshop_item.js'
 
 
 const DOT_COLOR = {
@@ -47,7 +48,7 @@ const HEALTH_DOT_COLOR = {
 export default function App() {
   const [activeTab, setActiveTab] = useState('metrics')
   // Cross-tab links by project: { tab, ...target, at } -- the target tab reads what it needs
-  // (prKey for MR Review, projectId for Docs, repo for Activity) and acts once per `at`.
+  // (prKey for workshop, projectId for Docs, repo for Activity) and acts once per `at`.
   const [nav, setNav] = useState(null)
   const navigate = (tab, target = {}) => {
     setNav({ ...target, tab, at: Date.now() })
@@ -56,8 +57,8 @@ export default function App() {
   // The Workshop's item page (#863): every cross-tab link to a ticket or a PR opens its one page.
   const openItem = (repo, number, kind) => navigate('workshop', { item: { repo, [kind]: Number(number) } })
   const openPrKey = (prKey) => {
-    const m = /^(.+)#(\d+)$/.exec(String(prKey || ''))
-    if (m) openItem(m[1], m[2], 'pr')
+    const target = prKeyTarget(prKey)
+    if (target) openItem(target.repo, target.pr, 'pr')
   }
   const [reviewStatus, setReviewStatus] = useState(null)
   const [healthOverall, setHealthOverall] = useState(null)
@@ -178,7 +179,7 @@ export default function App() {
           ) : activeTab === 'mr-review' ? (
             <MrReview nav={nav} onOpenDocs={(projectId, path) => navigate('docs', { projectId, path })} onOpenBoard={(repo) => navigate('activity', { repo })} onOpenTicket={(repo, number) => openItem(repo, number, 'ticket')} />
           ) : activeTab === 'health' ? (
-            <HealthDashboard nav={nav} onOpenTicket={(repo, number) => openItem(repo, number, 'ticket')} />
+            <HealthDashboard nav={nav} onOpenTicket={(repo, number) => openItem(repo, number, 'ticket')} onOpenMr={openPrKey} />
           ) : activeTab === 'docs' ? (
             <DocsExplorer nav={nav} onOpenBoard={(repo) => navigate('activity', { repo })} onOpenTicket={(repo, number) => openItem(repo, number, 'ticket')} onOpenPr={(repo, number) => openItem(repo, number, 'pr')} />
           ) : activeTab === 'workshop' ? (
@@ -188,7 +189,7 @@ export default function App() {
           ) : activeTab === 'portfolio' ? (
             <PortfolioHubGate />
           ) : (
-            <ActivityBoard nav={nav} onOpenMr={openPrKey} onOpenDocs={(projectId, path) => navigate('docs', { projectId, path })} onOpenTicket={(repo, number) => openItem(repo, number, 'ticket')} onOpenProject={(repo) => navigate('activity', { repo })} />
+            <ActivityBoard nav={nav} onOpenWorkshop={() => navigate('workshop')} onOpenMr={openPrKey} onOpenDocs={(projectId, path) => navigate('docs', { projectId, path })} onOpenTicket={(repo, number) => openItem(repo, number, 'ticket')} onOpenProject={(repo) => navigate('activity', { repo })} />
           )}
         </ScrollArea>
       </main>
