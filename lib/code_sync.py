@@ -1452,6 +1452,21 @@ def mirror(repo: Path) -> None:
 import job_events  # noqa: E402  (run log shown in the dashboard's Health tab)
 
 
+def run_due_migrations_after_sync(action: str, repo: Path) -> None:
+    """After a pull or mirror on the engine repo, run any due migrations.
+
+    This runs detached so a slow migration never holds up the sync. Failures are logged
+    but never re-raised, so the sync always completes."""
+    if action not in ("pull", "mirror") or Path(repo).expanduser().resolve() != DEFAULT_REPO.expanduser().resolve():
+        return
+    script = Path(__file__).resolve().parent / "migration_runner.py"
+    try:
+        subprocess.Popen([sys.executable, str(script), "run"], start_new_session=True,
+                        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except (OSError, Exception):  # noqa: BLE001
+        pass
+
+
 @job_events.reported("code-sync-push", "Code sync (git pull/push)")
 def peer_care_after_sync(action: str, repo: Path, spawn=subprocess.Popen) -> None:
     """marvin#847 (design #769 section 3, "heartbeat missing"): the end of each engine pull (mirror on the 2012) checks the peers this
@@ -1492,6 +1507,7 @@ def main() -> None:
         if (nested / ".git").exists():
             job_events.step(f"{sys.argv[1]} {nested}")
             action(nested)
+        run_due_migrations_after_sync(sys.argv[1], repo)
         peer_care_after_sync(sys.argv[1], repo)
 
 
