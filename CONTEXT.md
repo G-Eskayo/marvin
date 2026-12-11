@@ -1290,6 +1290,14 @@ untouched (it is the "legacy profile"); only repos with a profile file use the p
   PR once per commit and never sent for an agent rebuild; on a pipeline PR it is sent back as before, naming the files.
   Two repairs per scan; a commit that failed a repair isn't retried. The Approve gate's resolver gained the same
   both-added rule.
+- **Conflict hotspots (marvin#1680)**: track files that conflict repeatedly to unblock high-impact churn. 
+  `lib/conflict_hotspots.py` consolidates repair failures and open-PR conflicts by file, ranking by total count
+  and breaking ties by fewest PRs (simpler, concentrated problems). The Health check shows top 5 files; the morning
+  brief includes them when a new ISO week is recorded. When a file conflicts for 2+ consecutive weeks, a proposal
+  is filed naming the blocking PRs, so it can be refactored or split. Streak state is idempotent per week, and
+  proposals never corrupt state if `proposals.add` fails. `conflict_repair.read_failures()` now yields events with
+  a `"files"` key (the conflicting paths from that failure), and `purpose_metrics.conflicting_pr_files()` extracts
+  PR numbers and their files from the github-feed cache.
 - **Approving and denying from MR Review (2026-10-05)**: the merge gate now reads the profile too. A project's
   PRs get Approve/Deny only if its profile says `"merge_from_dashboard": true`; the webhook enforces that
   itself (not just the screen) and refuses others with `NO_MERGE_PROFILE`. **Deny** needs no profile: the repo

@@ -302,6 +302,35 @@ def check_conflict_repair(state_path: Path | None = None, now: datetime | None =
         head = f"{len(recent)} failed repairs in the last {window} across {len(prs)} PRs ({shown})"
     return _result(cid, label, "red", f"{head}: {why}{older}", value=len(recent))
 
+
+def check_conflict_hotspots() -> dict:
+    """Informational: show top 5 most-conflicting files. Always green/yellow, never red (observed state only)."""
+    cid, label = "pipeline:conflict-hotspots", "Conflict hotspots (top files)"
+    import conflict_hotspots
+    try:
+        import conflict_repair
+        import purpose_metrics
+        repair_events, _ = conflict_repair.read_failures()
+        open_conflicts = purpose_metrics.conflicting_pr_files()
+    except (ValueError, OSError) as exc:
+        return _result(cid, label, "yellow", f"can't read conflict data: {exc}")
+
+    try:
+        top = conflict_hotspots.count_files(repair_events, open_conflicts)[:5]
+    except Exception as exc:  # noqa: BLE001
+        return _result(cid, label, "yellow", f"can't compute hotspots: {exc}")
+
+    if not top:
+        return _result(cid, label, "green", "No conflicting files recorded.", value=0)
+
+    lines = []
+    for f in top:
+        line = f"{f['file']}: {f['total']} conflicts ({f['open_count']} open, {f['repair_count']} failed repairs) across {len(f['prs'])} PR(s)"
+        lines.append(line)
+
+    detail = "; ".join(lines)
+    return _result(cid, label, "green", detail, value=len(top))
+
 # ── cron jobs (absorbed from cron_health.py -- literally the same
 # check_job() + persistent offset-tracking state, not a reimplementation,
 # per ADR 0033. Reimplementing the log-scan naively (whole-tail regex, no
@@ -2155,6 +2184,7 @@ def default_checks(reach: dict[str, str] | None = None, reach_results: list[dict
         ("pipeline:breaker", "Ticket pipeline circuit breaker", lambda: check_pipeline_breaker(reach), CROSS_MACHINE_BUDGET_S),
         ("pipeline:stalled", "Ticket pipeline is starting work", check_pipeline_stalled, CHECK_BUDGET_S),
         ("pipeline:conflict-repair", "Conflict repair is working", check_conflict_repair, CHECK_BUDGET_S),
+        ("pipeline:conflict-hotspots", "Conflict hotspots (top files)", check_conflict_hotspots, CHECK_BUDGET_S),
         ("sync:stuck", "Code sync", lambda: check_sync_stuck(reach), CROSS_MACHINE_BUDGET_S),
         ("sync:union-review", "Code sync: merged lines to check", check_union_merge_review, CHECK_BUDGET_S),
         ("dispatch:parallel", "Parallel dispatch keeping up", check_parallel_dispatch, CHECK_BUDGET_S),

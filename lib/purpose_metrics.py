@@ -205,6 +205,44 @@ def conflicting_prs(feed_path: Path | None = None, now: datetime | None = None, 
     return out
 
 
+def conflicting_pr_files(feed_path: Path | None = None, now: datetime | None = None,
+                         here: str | None = None) -> dict[str, list[dict]]:
+    """{"repo": [{"number", "files"}, ...]} for open PRs with mergeable == "CONFLICTING", factored out of conflicting_prs'
+    feed-read and staleness logic. Raises when the cache can't be read (same as conflicting_prs)."""
+    path = FEED_PATH if feed_path is None else Path(feed_path)
+    now = now or _now()
+    try:
+        feed = json.loads(path.read_text())
+    except FileNotFoundError as exc:
+        raise OSError(f"no PR cache (github-feed) at {path}: the merge server writes it") from exc
+    except (OSError, ValueError) as exc:
+        raise OSError(f"can't read {path.name}: {exc}") from exc
+    if not isinstance(feed, dict) or not isinstance(feed.get("repos"), dict):
+        raise OSError(f"can't read {path.name}: not a feed")
+    here = _here() if here is None else here
+    if feed.get("host") != here:
+        return {}  # only the producer has the data
+    cut_ms = (now - timedelta(hours=FEED_MAX_AGE_H)).timestamp() * 1000
+    stale = []
+    out = {}
+    for repo, entry in sorted(feed["repos"].items()):
+        prs = entry.get("prs") if isinstance(entry, dict) else None
+        if not isinstance(prs, dict) or not isinstance(prs.get("value"), list):
+            continue  # a repo the feed holds no PR list for yet
+        at = prs.get("at")
+        if not isinstance(at, (int, float)) or at < cut_ms:
+            stale.append(repo)
+            continue
+        rows = [p for p in prs["value"] if isinstance(p, dict)]
+        conflicting = [{"number": p["number"], "files": p.get("files", [])} for p in rows
+                       if p.get("mergeable") == "CONFLICTING" and isinstance(p.get("number"), int)]
+        if conflicting:
+            out[repo] = conflicting
+    if stale:
+        raise OSError(f"{path.name} is stale for {', '.join(stale)} (older than {FEED_MAX_AGE_H} h)")
+    return out
+
+
 def record_conflicting(feed_path: Path | None = None, log: Path | None = None, now: datetime | None = None,
                        here: str | None = None) -> dict | None:
     """Record today's counts once per repo (a second call the same day adds nothing) and return {"today", "previous",

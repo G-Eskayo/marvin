@@ -342,7 +342,7 @@ def _when(value) -> datetime | None:
 
 
 def read_failures(path: Path | None = None) -> tuple[list[dict], int]:
-    """Every recorded failed repair with a time, as {"pr", "at", "reason"} (one per time in a PR's history), and how
+    """Every recorded failed repair with a time, as {"pr", "at", "reason", "files"} (one per time in a PR's history), and how
     many PRs' failures carry no time (recorded before times were kept, or malformed). A missing log is no failures;
     one that can't be read raises ValueError, so a caller never mistakes it for an empty one."""
     path = STATE_PATH if path is None else Path(path)
@@ -369,7 +369,8 @@ def read_failures(path: Path | None = None) -> tuple[list[dict], int]:
             undated += 1
             continue
         reason = str(rec.get("reason") or "unknown reason")
-        events += [{"pr": pr, "at": t, "reason": reason} for t in times]
+        files = rec.get("files", []) if isinstance(rec.get("files"), list) else []
+        events += [{"pr": pr, "at": t, "reason": reason, "files": files} for t in times]
     return events, undated
 
 

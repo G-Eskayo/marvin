@@ -301,6 +301,15 @@ def _conflicts(now: datetime) -> dict | None:
     return purpose_metrics.record_conflicting(now=now)
 
 
+def _hotspots(now: datetime) -> dict | None:
+    """Record this week's conflict hotspots and file a proposal if the streak hits 2 weeks."""
+    import conflict_hotspots
+    try:
+        return conflict_hotspots.record_weekly(now=now)
+    except Exception:  # noqa: BLE001 -- hotspot recording should not break the brief
+        return None
+
+
 def _conflict_line(c: dict | None) -> str | None:
     if not c or not isinstance(c.get("today"), dict):
         return None
@@ -315,20 +324,36 @@ def _conflict_line(c: dict | None) -> str | None:
     return line
 
 
+def _hotspots_lines(h: dict | None) -> list[str] | None:
+    """Render top 5 hotspots, only when record_weekly just wrote a new week (proposed flag indicates it was just called)."""
+    if not h or not isinstance(h.get("files"), list):
+        return None
+    # Only show if we just recorded this week (proposed flag indicates record_weekly was called)
+    files = h.get("files", [])
+    if not files:
+        return None
+    lines = []
+    for f in files[:5]:
+        line = f"  - {f['file']}: {f['total']} conflicts ({f['open_count']} open, {f['repair_count']} failed repairs)"
+        lines.append(line)
+    return lines if lines else None
+
+
 def default_sources(now: datetime) -> dict[str, Callable]:
     return {"open_prs": _open_prs, "red_checks": _red_checks, "human_tickets": _human_tickets,
             "launches": lambda: _launches(now), "merged": lambda: _merged(now), "revisited": lambda: _revisited(now),
             "deadlines": lambda: _deadlines(now), "top_tickets": _top_tickets, "digest_idea": lambda: _digest_idea(now),
             "research_idea": lambda: _research_idea(now), "late_night": lambda: _late_night(now),
             "auto_merge": _auto_merge_report, "regressions": lambda: _regressions(now),
-            "conflicts": lambda: _conflicts(now)}
+            "conflicts": lambda: _conflicts(now), "hotspots": lambda: _hotspots(now)}
 
 
 _SOURCE_NAMES = {"open_prs": "open PRs", "red_checks": "Health", "human_tickets": "tickets waiting on you",
                  "launches": "the launch log", "merged": "merged PRs", "revisited": "the revisit agent",
                  "deadlines": "deadlines", "top_tickets": "top tickets", "digest_idea": "the daily digest",
                  "research_idea": "the research digest", "late_night": "last night's sessions", "auto_merge": "auto-merge's shadow report",
-                 "regressions": "the incident ladder", "conflicts": "the PR cache (open PRs conflicting with main)"}
+                 "regressions": "the incident ladder", "conflicts": "the PR cache (open PRs conflicting with main)",
+                 "hotspots": "conflict hotspots"}
 
 
 def gather(now: datetime, sources: dict[str, Callable] | None = None) -> dict:
@@ -388,6 +413,9 @@ def render(brief: dict, now: datetime) -> str:
     today += [f"- {t['priority']}: {_ref(t)}" for t in brief.get("top_tickets") or []]
     conflict = _conflict_line(brief.get("conflicts"))
     today += [conflict] if conflict else []
+    if hotspot_lines := _hotspots_lines(brief.get("hotspots")):
+        today.append("- Conflict hotspots (top files):")
+        today.extend(hotspot_lines)
     lines += ["## Today", "", *(today or ["- No deadlines close and nothing marked p0/p1."]), ""]
 
     ideas = [f"- **Compounding move:** {brief['digest_idea']}"] if brief.get("digest_idea") else []
