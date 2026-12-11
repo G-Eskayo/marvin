@@ -1,9 +1,11 @@
 import { describe, it, expect, vi } from 'vitest'
-import { mkdtempSync, rmSync } from 'fs'
+import { mkdtempSync, rmSync, writeFileSync } from 'fs'
+import { execFileSync } from 'child_process'
 import { tmpdir } from 'os'
 import path from 'path'
 import { extractOutline, splitSections } from '../src/lib/docs_text.js'
 import { searchDocs, buildDocsIndex, loadIndex, isStale } from '../electron/main/docs_search.js'
+import * as inst from '../electron/main/instance.js'
 
 const MD = `# Title
 
@@ -103,6 +105,32 @@ function fakeExec() {
     if (key.endsWith('contents/CONTEXT.md --jq .name')) return { stdout: 'CONTEXT.md' }
     if (key.includes('contents/docs/adr')) throw new Error('404')
     throw new Error(`unexpected: ${key}`)
+  })
+}
+
+function withOwner(owner, fn) {
+  const root = mkdtempSync(path.join(tmpdir(), 'docssearch-owner-test-'))
+  const engine = mkdtempSync(path.join(root, 'engine-'))
+  execFileSync('git', ['init', '-q', engine])
+  if (owner) {
+    execFileSync('git', ['-C', engine, 'remote', 'add', 'origin', `https://github.com/${owner}/marvin.git`])
+  }
+  const instDir = mkdtempSync(path.join(root, 'inst-'))
+  if (owner) {
+    writeFileSync(path.join(instDir, 'instance.json'), JSON.stringify({ owner }))
+  }
+  const savedEngine = process.env.MARVIN_ENGINE_DIR
+  const savedInst = process.env.MARVIN_INSTANCE_DIR
+  process.env.MARVIN_ENGINE_DIR = engine
+  process.env.MARVIN_INSTANCE_DIR = instDir
+  inst.reset()
+  return Promise.resolve(fn()).finally(() => {
+    if (savedEngine === undefined) delete process.env.MARVIN_ENGINE_DIR
+    else process.env.MARVIN_ENGINE_DIR = savedEngine
+    if (savedInst === undefined) delete process.env.MARVIN_INSTANCE_DIR
+    else process.env.MARVIN_INSTANCE_DIR = savedInst
+    inst.reset()
+    rmSync(root, { recursive: true, force: true })
   })
 }
 
@@ -231,6 +259,43 @@ describe('buildDocsIndex keys docs by project id when given one', () => {
       rmSync(dir, { recursive: true, force: true })
     }
   })
+})
+
+describe('buildDocsIndex uses the instance owner, not a hardcoded value', () => {
+  // #1633 review: the `${owner()}/${repo.name}` fallback is on the saved-copy path, so the test must pass a saved copy.
+  it('the saved copy is revalidated and read under owner()/name when repo.repo is not given', () =>
+    withOwner('alt-owner', async () => {
+      const dir = mkdtempSync(path.join(tmpdir(), 'docsidx-owner-'))
+      const keys = []
+      const saved = {
+        revalidate: async (full) => { keys.push(['revalidate', full]) },
+        peek: (full) => { keys.push(['peek', full]); return { tree: [{ path: 'CONTEXT.md', label: 'CONTEXT.md' }], files: { 'CONTEXT.md': '# Ctx\n\nhello\n' } } }
+      }
+      try {
+        const built = await buildDocsIndex(vi.fn(), [{ name: 'marvin' }], path.join(dir, 'i.json'), { saved })
+        expect(keys).toEqual([['revalidate', 'alt-owner/marvin'], ['peek', 'alt-owner/marvin']])
+        expect(built.docs.map((d) => d.path)).toEqual(['CONTEXT.md'])
+      } finally {
+        rmSync(dir, { recursive: true, force: true })
+      }
+    }))
+
+  it('without a saved copy, the GitHub reads in docs.js go to owner()', () =>
+    withOwner('alt-owner', async () => {
+      const dir = mkdtempSync(path.join(tmpdir(), 'docsidx-owner-'))
+      try {
+        const faked = vi.fn(async (_c, args) => {
+          const key = args.join(' ')
+          if (key.includes('alt-owner/marvin')) return { stdout: Buffer.from('# Ctx\n\nhello\n').toString('base64') }
+          throw new Error(`unexpected: ${key}`)
+        })
+        await buildDocsIndex(faked, [{ name: 'marvin' }], path.join(dir, 'i.json'))
+        expect(faked.mock.calls.length).toBeGreaterThan(0)
+        expect(faked.mock.calls.every((c) => c[1].join(' ').includes('alt-owner/marvin'))).toBe(true)
+      } finally {
+        rmSync(dir, { recursive: true, force: true })
+      }
+    }))
 })
 
 describe('createIndexer: local docs are read once, not on every keystroke (2026-10-09: searches took up to 20 s)', () => {

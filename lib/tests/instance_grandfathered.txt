@@ -11,10 +11,6 @@ brain-map/scripts/facts.py
 dashboard/electron/main/activity.js
 dashboard/electron/main/boards.js
 dashboard/electron/main/deliverables.js
-dashboard/electron/main/docs.js
-dashboard/electron/main/docs_local.js
-dashboard/electron/main/docs_search.js
-dashboard/electron/main/docs_service.js
 dashboard/electron/main/mr_repos.js
 dashboard/electron/main/ticket_input.js
 dashboard/scripts/chat_helpers_evidence.mjs

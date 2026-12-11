@@ -1,6 +1,7 @@
 import { readFileSync, writeFileSync, existsSync, mkdirSync } from 'fs'
 import { homedir } from 'os'
 import path from 'path'
+import { owner } from './instance.js'
 import { listRepoDocTree, fetchFileContent, searchableText } from './docs.js'
 import { splitSections } from '../../src/lib/docs_text.js'
 
@@ -23,7 +24,7 @@ export async function buildDocsIndex(execFileAsync, repos, indexPath = INDEX_PAT
   const docs = []
   for (const repo of repos) {
     if (saved) {
-      const full = repo.repo || `G-Eskayo/${repo.name}`
+      const full = repo.repo || `${owner()}/${repo.name}`
       if (!offline) await saved.revalidate(full)
       const copy = saved.peek(full)
       for (const f of flatten(copy?.tree || [])) {

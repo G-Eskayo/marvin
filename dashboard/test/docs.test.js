@@ -1,8 +1,10 @@
-import { describe, it, expect, vi } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { mkdtempSync, rmSync, writeFileSync, readFileSync } from 'fs'
+import { execFileSync } from 'child_process'
 import { tmpdir } from 'os'
 import path from 'path'
 import { discoverDocFirstRepos, readCachedRepos, listRepoDocTree, fetchFileContent } from '../electron/main/docs.js'
+import * as inst from '../electron/main/instance.js'
 
 // Fakes `gh`'s shape: execFileAsync('gh', [...args]) -> { stdout }.
 function fakeExec(responses) {
@@ -15,6 +17,32 @@ function fakeExec(responses) {
       }
     }
     throw new Error(`fakeExec: no response configured for: ${key}`)
+  })
+}
+
+function withOwner(owner, fn) {
+  const root = mkdtempSync(path.join(tmpdir(), 'docs-owner-test-'))
+  const engine = mkdtempSync(path.join(root, 'engine-'))
+  execFileSync('git', ['init', '-q', engine])
+  if (owner) {
+    execFileSync('git', ['-C', engine, 'remote', 'add', 'origin', `https://github.com/${owner}/marvin.git`])
+  }
+  const instDir = mkdtempSync(path.join(root, 'inst-'))
+  if (owner) {
+    writeFileSync(path.join(instDir, 'instance.json'), JSON.stringify({ owner }))
+  }
+  const savedEngine = process.env.MARVIN_ENGINE_DIR
+  const savedInst = process.env.MARVIN_INSTANCE_DIR
+  process.env.MARVIN_ENGINE_DIR = engine
+  process.env.MARVIN_INSTANCE_DIR = instDir
+  inst.reset()
+  return Promise.resolve(fn()).finally(() => {
+    if (savedEngine === undefined) delete process.env.MARVIN_ENGINE_DIR
+    else process.env.MARVIN_ENGINE_DIR = savedEngine
+    if (savedInst === undefined) delete process.env.MARVIN_INSTANCE_DIR
+    else process.env.MARVIN_INSTANCE_DIR = savedInst
+    inst.reset()
+    rmSync(root, { recursive: true, force: true })
   })
 }
 
@@ -152,4 +180,42 @@ describe('listRepoDocTree lists everything under docs/ (repos with no local clon
     expect(sections[2].items).toEqual([{ path: 'docs/audits/content-audit.md', label: 'content-audit.md' }])
     expect(sections[3].items).toEqual([{ path: 'nb.ipynb', label: 'nb.ipynb' }])
   })
+})
+
+describe('docs uses the instance owner, not a hardcoded value', () => {
+  it('discoverDocFirstRepos uses owner() in the repo list call', () =>
+    withOwner('alt-owner', async () => {
+      const execFileAsync = fakeExec([
+        ['repo list alt-owner', JSON.stringify([])]
+      ])
+      await discoverDocFirstRepos(execFileAsync)
+      const call = execFileAsync.mock.calls.find((c) => c[1].includes('repo'))
+      expect(call[1]).toContain('alt-owner')
+      expect(call[1]).not.toContain('G-Eskayo')
+    }))
+
+  it('listRepoDocTree uses owner() in GitHub API calls', () =>
+    withOwner('alt-owner', async () => {
+      const execFileAsync = fakeExec([
+        ['repos/alt-owner/proj/contents/README.md', new Error('404')],
+        ['repos/alt-owner/proj/git/trees/HEAD', JSON.stringify({ tree: [] })],
+        ['repos/alt-owner/proj/contents/docs/adr', new Error('404')],
+        ['repos/alt-owner/proj/contents', new Error('404')]
+      ])
+      await listRepoDocTree(execFileAsync, 'proj')
+      const calls = execFileAsync.mock.calls.map((c) => c[1].join(' '))
+      expect(calls.some((c) => c.includes('alt-owner'))).toBe(true)
+      expect(calls.every((c) => !c.includes('G-Eskayo'))).toBe(true)
+    }))
+
+  it('fetchFileContent uses owner() in the fallback repo path', () =>
+    withOwner('alt-owner', async () => {
+      const execFileAsync = fakeExec([
+        ['repos/alt-owner/proj/contents/CONTEXT.md', Buffer.from('# test').toString('base64')]
+      ])
+      const content = await fetchFileContent(execFileAsync, 'proj', 'CONTEXT.md')
+      expect(content).toBe('# test')
+      const calls = execFileAsync.mock.calls.map((c) => c[1].join(' '))
+      expect(calls.some((c) => c.includes('alt-owner'))).toBe(true)
+    }))
 })
