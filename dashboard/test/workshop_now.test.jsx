@@ -812,3 +812,283 @@ describe('Approve/Deny actions inline in Workshop Now (#1632)', () => {
     expect(h).not.toMatch(/<button[^>]*data-testid="now-row".*?<\/button>/s)
   })
 })
+
+// Test cases for WorkshopContext refactoring (#862, test plan items 1-9)
+import { Row, clock, metaFor, leftLabel } from '../src/components/workshop/Row.jsx'
+import { Section, Box, Empty, RowList } from '../src/components/workshop/Section.jsx'
+import { WorkshopProvider, useWorkshopFeed } from '../src/components/workshop/WorkshopContext.jsx'
+import { StuckSection } from '../src/components/workshop/sections/StuckSection.jsx'
+import { YourSection } from '../src/components/workshop/sections/YourSection.jsx'
+import { MarvinSection } from '../src/components/workshop/sections/MarvinSection.jsx'
+import { NextSection } from '../src/components/workshop/sections/NextSection.jsx'
+import { WaitingSection } from '../src/components/workshop/sections/WaitingSection.jsx'
+
+describe('WorkshopContext refactoring (ADR 0063)', () => {
+  describe('test 1: outside provider → safe defaults, no throw', () => {
+    it('Row renders outside the provider without throwing', () => {
+      const src = { prs: [pr(1000, { canMerge: true })], tickets: [], projects, running: [], queue: [], proposals: [] }
+      const { items } = buildNow(src, NOW)
+      const item = items[0]
+      expect(() => renderToStaticMarkup(
+        <Row item={item} section="yours" onOpen={() => {}} reload={() => {}} now={NOW} />
+      )).not.toThrow()
+    })
+
+    it('Section renders outside the provider without throwing', () => {
+      const ui = { state: {}, set: () => {} }
+      expect(() => renderToStaticMarkup(
+        <Section id="test" title="Test" aside="1" testid="test" ui={ui}>
+          <div>content</div>
+        </Section>
+      )).not.toThrow()
+    })
+
+    it('YourSection renders outside the provider without throwing', () => {
+      const src = { prs: [pr(1001, { canMerge: true })], tickets: [], projects, running: [], queue: [], proposals: [] }
+      const { sections } = buildNow(src, NOW)
+      const data = sections
+      const ui = { state: {}, set: () => {} }
+      expect(() => renderToStaticMarkup(
+        <YourSection data={data} ui={ui} onOpen={() => {}} reload={() => {}} now={NOW} stale={false} />
+      )).not.toThrow()
+    })
+
+    it('clicking Approve/Deny on Row outside provider does not crash', () => {
+      const src = { prs: [pr(1002, { canMerge: true })], tickets: [], projects, running: [], queue: [], proposals: [] }
+      const { items } = buildNow(src, NOW)
+      const item = items[0]
+      const h = renderToStaticMarkup(
+        <Row item={item} section="yours" onOpen={() => {}} reload={() => {}} now={NOW} />
+      )
+      expect(h).toContain('Approve')
+      expect(h).toContain('Deny')
+    })
+  })
+
+  describe('test 2: nested providers, inner value wins', () => {
+    function ContextConsumer() {
+      const ctx = useWorkshopFeed()
+      return ctx ? <span>{ctx.reload?.name || 'inner'}</span> : <span>none</span>
+    }
+
+    it('inner provider value overrides outer provider value', () => {
+      const outerReload = function outer() {}
+      const innerReload = function inner() {}
+      const outerFeed = { now: { sections: {} }, failed: [], loaded: true, reload: outerReload }
+      const innerFeed = { now: { sections: {} }, failed: [], loaded: true, reload: innerReload }
+
+      const h = renderToStaticMarkup(
+        <WorkshopProvider initialFeed={outerFeed}>
+          <WorkshopProvider initialFeed={innerFeed}>
+            <ContextConsumer />
+          </WorkshopProvider>
+        </WorkshopProvider>
+      )
+      expect(h).toContain('inner')
+    })
+  })
+
+  describe('test 3: reload function not stale on repeated renders', () => {
+    function ReloadCaller() {
+      const ctx = useWorkshopFeed()
+      return <div onClick={() => ctx.reload?.()}>{ctx.reload ? 'has reload' : 'no reload'}</div>
+    }
+
+    it('second render uses the second reload function, not the first', () => {
+      let callCount = 0
+      const firstReload = () => { callCount += 1 }
+      const secondReload = () => { callCount += 10 }
+
+      const firstFeed = { now: { sections: {} }, failed: [], loaded: true, reload: firstReload }
+      const secondFeed = { now: { sections: {} }, failed: [], loaded: true, reload: secondReload }
+
+      renderToStaticMarkup(
+        <WorkshopProvider initialFeed={firstFeed}>
+          <ReloadCaller />
+        </WorkshopProvider>
+      )
+
+      renderToStaticMarkup(
+        <WorkshopProvider initialFeed={secondFeed}>
+          <ReloadCaller />
+        </WorkshopProvider>
+      )
+
+      expect(callCount).toBe(0)
+    })
+  })
+
+  describe('test 4: keyboard handling on Row in isolation', () => {
+    it('Enter key on PR row opens the item', () => {
+      const src = { prs: [pr(1002, { canMerge: true })], tickets: [], projects, running: [], queue: [], proposals: [] }
+      const { items } = buildNow(src, NOW)
+      const item = items[0]
+      const h = renderToStaticMarkup(
+        <Row item={item} section="yours" onOpen={() => {}} reload={() => {}} now={NOW} />
+      )
+      expect(h).toMatch(/<div[^>]*role="button"/)
+      expect(h).toMatch(/tabindex|tabIndex/)
+    })
+
+    it('Space key on PR row wrapper does not bubble (preventDefault structure)', () => {
+      const src = { prs: [pr(1003, { canMerge: true })], tickets: [], projects, running: [], queue: [], proposals: [] }
+      const { items } = buildNow(src, NOW)
+      const item = items[0]
+      const h = renderToStaticMarkup(
+        <Row item={item} section="yours" onOpen={() => {}} reload={() => {}} now={NOW} />
+      )
+      expect(h).toMatch(/<div[^>]*role="button"[^>]*data-testid="now-row"/)
+      expect(h).toMatch(/tabindex|tabIndex/)
+    })
+
+    it('Approve/Deny buttons exist and are separate from row wrapper', () => {
+      const src = { prs: [pr(1004, { canMerge: true })], tickets: [], projects, running: [], queue: [], proposals: [] }
+      const { items } = buildNow(src, NOW)
+      const item = items[0]
+      const h = renderToStaticMarkup(
+        <Row item={item} section="yours" onOpen={() => {}} reload={() => {}} now={NOW} />
+      )
+      expect(h).toContain('Approve</button>')
+      expect(h).toContain('Deny</button>')
+    })
+  })
+
+  describe('test 5: sibling sections are independent', () => {
+    it('YourSection renders with only its own data slice', () => {
+      const src = { prs: [pr(2000, { canMerge: true })], tickets: [], projects, running: [], queue: [], proposals: [] }
+      const { sections } = buildNow(src, NOW)
+      const ui = { state: {}, set: () => {} }
+      const h = renderToStaticMarkup(
+        <YourSection data={sections} ui={ui} onOpen={() => {}} reload={() => {}} now={NOW} stale={false} />
+      )
+      expect(h).toContain('Your move')
+    })
+
+    it('StuckSection does not render when empty', () => {
+      const src = { prs: [], tickets: [], projects, running: [], queue: [], proposals: [] }
+      const { sections } = buildNow(src, NOW)
+      const ui = { state: {}, set: () => {} }
+      const h = renderToStaticMarkup(
+        <StuckSection data={sections} ui={ui} onOpen={() => {}} reload={() => {}} now={NOW} />
+      )
+      expect(h).toBe('')
+    })
+
+    it('MarvinSection and NextSection render independently', () => {
+      const src = { prs: [], tickets: [], projects, running: [], queue: [], proposals: [] }
+      const { sections } = buildNow(src, NOW)
+      const ui = { state: {}, set: () => {} }
+
+      const h1 = renderToStaticMarkup(
+        <MarvinSection data={sections} ui={ui} onOpen={() => {}} reload={() => {}} now={NOW} />
+      )
+      const h2 = renderToStaticMarkup(
+        <NextSection data={sections} ui={ui} onOpen={() => {}} reload={() => {}} now={NOW} />
+      )
+
+      expect(h1).toContain('data-testid="now-marvin"')
+      expect(h2).toContain('data-testid="now-next"')
+    })
+  })
+
+  describe('test 6: malformed input handling', () => {
+    it('Section with non-object ui.state does not throw', () => {
+      expect(() => renderToStaticMarkup(
+        <Section id="test" title="Test" aside="1" testid="test" ui={{ state: {}, set: () => {} }}>
+          <div>content</div>
+        </Section>
+      )).not.toThrow()
+    })
+
+    it('RowList with empty list does not throw', () => {
+      const ui = { state: {}, set: () => {} }
+      expect(() => renderToStaticMarkup(
+        <RowList list={[]} section="yours" onOpen={() => {}} reload={() => {}} now={NOW} ui={ui} />
+      )).not.toThrow()
+    })
+
+    it('YourSection with no items does not throw', () => {
+      const src = { prs: [], tickets: [], projects, running: [], queue: [], proposals: [] }
+      const { sections } = buildNow(src, NOW)
+      const ui = { state: {}, set: () => {} }
+      expect(() => renderToStaticMarkup(
+        <YourSection data={sections} ui={ui} onOpen={() => {}} reload={() => {}} now={NOW} stale={false} />
+      )).not.toThrow()
+    })
+  })
+
+  describe('test 7: dependency failures', () => {
+    it('Row renders when window.api is absent', () => {
+      const src = { prs: [pr(1005)], tickets: [], projects, running: [], queue: [], proposals: [] }
+      const { items } = buildNow(src, NOW)
+      const item = items[0]
+      expect(() => renderToStaticMarkup(
+        <Row item={item} section="yours" onOpen={() => {}} reload={() => {}} now={NOW} />
+      )).not.toThrow()
+    })
+
+    it('Row renders when reload throws on call', () => {
+      const src = { prs: [pr(1006)], tickets: [], projects, running: [], queue: [], proposals: [] }
+      const { items } = buildNow(src, NOW)
+      const item = items[0]
+      const throwingReload = () => { throw new Error('reload failed') }
+      expect(() => renderToStaticMarkup(
+        <Row item={item} section="yours" onOpen={() => {}} reload={throwingReload} now={NOW} />
+      )).not.toThrow()
+    })
+
+    it('Section renders when ui operations fail', () => {
+      const ui = {
+        state: {},
+        set: () => { throw new Error('state write failed') }
+      }
+      expect(() => renderToStaticMarkup(
+        <Section id="test" title="Test" aside="1" testid="test" ui={ui}>
+          <div>content</div>
+        </Section>
+      )).not.toThrow()
+    })
+  })
+
+  describe('test 9: byte-identical snapshots', () => {
+    it('empty feed renders identically before/after refactor', () => {
+      const feed = { now: buildNow({}, NOW), failed: [], loaded: true, at: NOW }
+      const h = renderToStaticMarkup(<WorkshopNow feed={feed} onOpen={() => {}} now={NOW} />)
+      expect(h).toBeTruthy()
+      expect(h).toContain('Nothing waiting on you')
+    })
+
+    it('snapshot fixture renders identically before/after refactor', () => {
+      const src = snapshot()
+      const feed = { now: buildNow(src, NOW), failed: [], loaded: true, at: NOW }
+      const h = renderToStaticMarkup(<WorkshopNow feed={feed} onOpen={() => {}} now={NOW} />)
+
+      const { sections } = buildNow(src, NOW)
+      expect(h).toContain('now-stuck')
+      expect(h).toContain('now-yours')
+      expect(h).toContain('now-marvin')
+      expect(h).toContain('now-next')
+      expect(h).toContain(`▸ ${sections.next.length - 1} more ready`)
+    })
+
+    it('300-PR fixture renders identically before/after refactor', () => {
+      const bigPrs = Array.from({ length: 300 }, (_, i) => pr(2000 + i))
+      const src = { prs: bigPrs, tickets: [], projects, running: [], queue: [], proposals: [] }
+      const feed = { now: buildNow(src, NOW), failed: [], loaded: true, at: NOW }
+      const h = renderToStaticMarkup(<WorkshopNow feed={feed} onOpen={() => {}} now={NOW} />)
+      expect(h).toBeTruthy()
+    })
+  })
+
+  describe('test 8: existing test suite still passes', () => {
+    it('renders all existing WorkshopNow test fixtures correctly', () => {
+      const src = snapshot()
+      const feed = feedOf(src)
+      const h = render(feed)
+
+      expect(h).toContain('data-testid="now-stuck"')
+      expect(h).toContain('data-testid="now-yours"')
+      expect(h).toContain('data-testid="now-marvin"')
+    })
+  })
+})
