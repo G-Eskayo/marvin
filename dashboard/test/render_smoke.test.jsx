@@ -71,10 +71,71 @@ describe('AgentsPanel', () => {
 })
 
 import CompletedView from '../src/components/CompletedView.jsx'
+import { AutoMergeBanner, ParitySummary } from '../src/components/MrReview.jsx'
 
 describe('CompletedView', () => {
   it('shows a loading state before data arrives (the fetch runs in an effect, not on the server)', () => {
     expect(renderToStaticMarkup(<CompletedView repo="G-Eskayo/marvin" onSelect={() => {}} />)).toContain('Loading the finished work')
+  })
+})
+
+describe('AutoMergeBanner', () => {
+  it('shows nothing when report is null', () => {
+    const html = renderToStaticMarkup(<AutoMergeBanner report={null} />)
+    expect(html).toBe('')
+  })
+
+  it('shows nothing when report is not ready', () => {
+    const html = renderToStaticMarkup(<AutoMergeBanner report={{ ready: false, mode: 'off', line: 'Test' }} />)
+    expect(html).toBe('')
+  })
+
+  it('shows nothing when auto-merge is on', () => {
+    const html = renderToStaticMarkup(<AutoMergeBanner report={{ ready: true, mode: 'on', line: 'Test' }} />)
+    expect(html).toBe('')
+  })
+
+  it('shows the banner with emerald styling when no disagreements', () => {
+    const html = renderToStaticMarkup(<AutoMergeBanner report={{ ready: true, mode: 'off', line: 'All PRs ready', disagreements: [] }} />)
+    expect(html).toContain('border-emerald-700')
+    expect(html).toContain('bg-emerald-950/40')
+    expect(html).toContain('All PRs ready')
+  })
+
+  it('shows the banner with amber styling when there are disagreements', () => {
+    const html = renderToStaticMarkup(<AutoMergeBanner report={{ ready: true, mode: 'off', line: 'Some PRs disagree', disagreements: [{ pr: 1 }] }} />)
+    expect(html).toContain('border-amber-700')
+    expect(html).toContain('bg-amber-950/40')
+    expect(html).toContain('Some PRs disagree')
+  })
+})
+
+describe('ParitySummary', () => {
+  it('shows nothing when parity is null', () => {
+    const html = renderToStaticMarkup(<ParitySummary parity={null} />)
+    expect(html).toBe('')
+  })
+
+  it('shows success message when parity is ok with one PR', () => {
+    const html = renderToStaticMarkup(<ParitySummary parity={{ ok: true, prs: [{ key: 'pr1' }] }} />)
+    expect(html).toContain('border-emerald-900')
+    expect(html).toContain('bg-emerald-950/40')
+    expect(html).toContain('Matches the boards')
+    expect(html).toContain('1 open PR')
+  })
+
+  it('shows success message when parity is ok with multiple PRs', () => {
+    const html = renderToStaticMarkup(<ParitySummary parity={{ ok: true, prs: [{ key: 'pr1' }, { key: 'pr2' }] }} />)
+    expect(html).toContain('2 open PRs')
+  })
+
+  it('shows problems when parity is not ok', () => {
+    const html = renderToStaticMarkup(<ParitySummary parity={{ ok: false, prs: [], problems: ['PR #1 has no ticket', 'Ticket #2 is not on board'] }} />)
+    expect(html).toContain('border-red-900')
+    expect(html).toContain('bg-red-950/40')
+    expect(html).toContain('The boards and this list disagree')
+    expect(html).toContain('PR #1 has no ticket')
+    expect(html).toContain('Ticket #2 is not on board')
   })
 })
 

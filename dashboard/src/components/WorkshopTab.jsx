@@ -3,7 +3,8 @@ import { buildNow, durationText, stripFor } from '../lib/next_step.js'
 import { itemTarget, targetKey } from '../lib/workshop_item.js'
 import WorkshopItem from './WorkshopItem.jsx'
 import { NOW_TOPICS, SHOWN_ROWS, loadSaved, readEvents, patchSectionState, readSectionState, readSources, save, shownRows, writeSectionState } from '../lib/workshop_feed.js'
-import { ApproveDenyActions } from './MrReview.jsx'
+import { FetchBanner, CorrectionNotice, AutoMergeBanner, ParitySummary, ApproveDenyActions } from './MrReview.jsx'
+import ActivityBanner from './ActivityBanner.jsx'
 
 // Workshop (ADR 0080, #862): the merge of Activity and MR Review. Only its Now view is built; Projects, Shipped and
 // Proposals point at today's screens until #864. Built to the approved mock-up (marvin-instance
@@ -20,9 +21,12 @@ export function useWorkshopNow() {
     const saved = loadSaved(storage())
     return saved ? { value: saved.value, events: saved.events, at: saved.at, failed: [], loaded: false, saved: true } : { value: null, events: new Map(), at: null, failed: [], loaded: false, saved: false }
   })
+  const [correction, setCorrection] = useState(null)
   const latest = useRef(state)
   latest.current = state
   const running = useRef(null)
+
+  const dismissCorrection = useCallback(() => setCorrection(null), [])
 
   const load = useCallback(() => {
     if (running.current) return running.current
@@ -53,11 +57,12 @@ export function useWorkshopNow() {
     const api = globalThis.window?.api
     const offMr = api?.mr?.onRefresh?.(load) || (() => {})
     const offTrigger = api?.triggers?.on?.((t) => NOW_TOPICS.has(t?.topic) && load()) || (() => {})
-    return () => { offMr(); offTrigger() }
+    const offCorrected = api?.mr?.onCorrected?.((c) => setCorrection({ ...c, at: Date.now() })) || (() => {})
+    return () => { offMr(); offTrigger(); offCorrected() }
   }, [load])
 
   const now = state.value ? buildNow({ ...state.value, events: state.events }) : null
-  return { ...state, now, reload: load }
+  return { ...state, now, reload: load, correction, dismissCorrection }
 }
 
 const VIEWS = [
@@ -284,7 +289,13 @@ export function WorkshopNow({ feed, onOpen, now = Date.now(), store = storageOf(
   const nextOpen = !!sectionState.next?.all
   const waitingOpen = sectionState.waiting ? !sectionState.waiting.collapsed : false
   return (
-    <div>
+    <div className="flex flex-col gap-4 p-6">
+      <ActivityBanner />
+      <AutoMergeBanner report={feed.value?.amReport} />
+      <FetchBanner status={feed.value?.prStatus} />
+      {feed.correction && <CorrectionNotice notice={feed.correction} onDismiss={feed.dismissCorrection} />}
+      <ParitySummary parity={feed.value?.parity} />
+      <div>
       {stale && (
         <p className="mt-4 rounded-md border border-amber-900/60 bg-amber-950/30 px-3 py-2 text-xs text-amber-300" data-testid="as-of">
           Can’t read {feed.failed.join(', ')} right now{feed.causes?.length ? ` (${feed.causes.join('; ')})` : ''}: showing the last known list{asOf ? `, as of ${asOf}` : ''}.
@@ -325,6 +336,7 @@ export function WorkshopNow({ feed, onOpen, now = Date.now(), store = storageOf(
         </section>
       )}
       <p className="mt-3 text-xs text-neutral-500">Machines, helpers’ health and the parallel toggle: Health.</p>
+      </div>
     </div>
   )
 }
