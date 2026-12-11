@@ -7,6 +7,8 @@ BRAIN_MAP_DIR="$HOME/.agents/brain-map"
 PLIST_SRC="$BRAIN_MAP_DIR/launchd/com.marvin.desktoplive.plist"
 PLIST_DEST="$HOME/Library/LaunchAgents/com.marvin.desktoplive.plist"
 OLD_RESTART_PLIST="$HOME/Library/LaunchAgents/com.marvin.desktoplive-restart.plist"
+MAP_SERVER_PLIST_SRC="$BRAIN_MAP_DIR/launchd/com.marvin.map-server.plist"
+MAP_SERVER_PLIST_DEST="$HOME/Library/LaunchAgents/com.marvin.map-server.plist"
 LOG_DIR="$HOME/.claude/logs"
 
 mkdir -p "$LOG_DIR"
@@ -18,7 +20,7 @@ echo "→ Compiling DesktopLive..."
 APP_BUNDLE="$BRAIN_MAP_DIR/DesktopLive/DesktopLive.app"
 APP_BIN_DIR="$APP_BUNDLE/Contents/MacOS"
 mkdir -p "$APP_BIN_DIR"
-( cd "$BRAIN_MAP_DIR/DesktopLive" && swiftc -O main.swift EventLog.swift Recovery.swift Activity.swift -o "$APP_BIN_DIR/DesktopLive" )
+( cd "$BRAIN_MAP_DIR/DesktopLive" && swiftc -O main.swift EventLog.swift Recovery.swift Activity.swift MapServer.swift -o "$APP_BIN_DIR/DesktopLive" )
 
 # A bare binary (no .app bundle) leaves LSUIElement/accessory status to a
 # runtime NSApp.setActivationPolicy() call inside applicationDidFinishLaunching
@@ -50,11 +52,19 @@ PLIST
 # Unload first if already installed (allows re-install)
 if launchctl list | grep -q "com.marvin.desktoplive"; then
     launchctl bootout "gui/$(id -u)/com.marvin.desktoplive" 2>/dev/null || true
-    echo "Unloaded existing agent."
+    echo "Unloaded existing DesktopLive agent."
 fi
 
 cp "$PLIST_SRC" "$PLIST_DEST"
 launchctl bootstrap "gui/$(id -u)" "$PLIST_DEST"
+
+# Install the map-server agent (also idempotent: unload before bootstrap if already installed)
+if launchctl list | grep -q "com.marvin.map-server"; then
+    launchctl bootout "gui/$(id -u)/com.marvin.map-server" 2>/dev/null || true
+fi
+
+cp "$MAP_SERVER_PLIST_SRC" "$MAP_SERVER_PLIST_DEST"
+launchctl bootstrap "gui/$(id -u)" "$MAP_SERVER_PLIST_DEST"
 
 # The old daily 4 a.m. kill (com.marvin.desktoplive-restart) is gone: the app
 # now reloads a page that stops drawing by itself (#176). Remove it wherever
@@ -62,9 +72,10 @@ launchctl bootstrap "gui/$(id -u)" "$PLIST_DEST"
 launchctl bootout "gui/$(id -u)/com.marvin.desktoplive-restart" 2>/dev/null || true
 rm -f "$OLD_RESTART_PLIST"
 
-echo "✓ com.marvin.desktoplive installed."
-echo "  Runs at every login, restarts on crash. Logs → $LOG_DIR/desktoplive*.log"
+echo "✓ com.marvin.desktoplive and com.marvin.map-server installed."
+echo "  Both run at every login, restart on crash."
+echo "  Logs → $LOG_DIR/desktoplive*.log and $LOG_DIR/map-server*.log"
 echo "  Regenerate the graph after skill changes: ~/.agents/venv/bin/python $BRAIN_MAP_DIR/generate.py"
 echo "  (this now also runs automatically via the rebuild-manifest hook — see architecture.md ADR notes)"
 echo "  Showcase without touching anything real: ~/.agents/venv/bin/python $BRAIN_MAP_DIR/demo.py"
-echo "  To uninstall: launchctl bootout gui/\$(id -u)/com.marvin.desktoplive && rm $PLIST_DEST"
+echo "  To uninstall: launchctl bootout gui/\$(id -u)/com.marvin.desktoplive && launchctl bootout gui/\$(id -u)/com.marvin.map-server && rm $PLIST_DEST $MAP_SERVER_PLIST_DEST"

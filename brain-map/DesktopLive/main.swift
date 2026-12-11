@@ -105,6 +105,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate {
     // Last renderFrame outcome per window ("ok", "missing", "error: ..."),
     // so only changes get logged, not 24 lines a second.
     var drawState: [UInt32: String] = [:]
+    // Track whether each window is attempting to load from the map server (#176).
+    var attemptingMapServer: [UInt32: Bool] = [:]
     var sigtermSource: DispatchSourceSignal?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -209,7 +211,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate {
 
     func load(_ webView: DesktopWebView) {
         liveness.start("\(webView.displayID)", at: Date())
-        webView.loadFileURL(fileURL, allowingReadAccessTo: readAccessDir)
+        attemptingMapServer[webView.displayID] = true
+        webView.load(URLRequest(url: mapServerURL(port: mapServerPort)))
     }
 
     // Display changes arrive in bursts (60 identical notifications a second
@@ -342,18 +345,47 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate {
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        guard let webView = webView as? DesktopWebView else { return }
         eventLog.write("page-loaded", "screen", webView.window?.screen?.localizedName ?? "none")
+        attemptingMapServer[webView.displayID] = false
         lastWorkMTime = nil
     }
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
-        eventLog.write("page-load-failed", "screen", webView.window?.screen?.localizedName ?? "none",
-                       "error", error.localizedDescription)
+        guard let webView = webView as? DesktopWebView else { return }
+        let id = webView.displayID
+        let screen = webView.window?.screen?.localizedName ?? "none"
+
+        // Ignore cancelled navigations (-999) and frame load interrupted (102):
+        // these occur when a new load cancels an earlier in-flight one, not actual server down.
+        let nsError = error as NSError
+        if nsError.code == NSURLErrorCancelled || nsError.code == 102 { return }
+
+        if attemptingMapServer[id] == true {
+            eventLog.write("map-server-down", "screen", screen, "error", error.localizedDescription)
+            attemptingMapServer[id] = false
+            webView.loadHTMLString(mapServerDownHTML(), baseURL: nil)
+        } else {
+            eventLog.write("page-load-failed", "screen", screen, "error", error.localizedDescription)
+        }
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
-        eventLog.write("page-load-failed", "screen", webView.window?.screen?.localizedName ?? "none",
-                       "error", error.localizedDescription)
+        guard let webView = webView as? DesktopWebView else { return }
+        let id = webView.displayID
+        let screen = webView.window?.screen?.localizedName ?? "none"
+
+        // Ignore cancelled navigations (-999) and frame load interrupted (102).
+        let nsError = error as NSError
+        if nsError.code == NSURLErrorCancelled || nsError.code == 102 { return }
+
+        if attemptingMapServer[id] == true {
+            eventLog.write("map-server-down", "screen", screen, "error", error.localizedDescription)
+            attemptingMapServer[id] = false
+            webView.loadHTMLString(mapServerDownHTML(), baseURL: nil)
+        } else {
+            eventLog.write("page-load-failed", "screen", screen, "error", error.localizedDescription)
+        }
     }
 
     // WebKit's content process died: the window would go black and stay that
