@@ -184,6 +184,18 @@ function M.apply(config)
     local text = (ok_status and pane) and status_line.text(window, pane) or ''
     pcall(function() window:set_right_status(text .. (tick and ' ' or '')) end)
   end)
+  -- Keybindings for chat helpers (marvin#1077)
+  local keys = config.keys or {}
+  table.insert(keys, { key = 'd', mods = 'CMD', action = wezterm.action.SplitPane { direction = 'Right' } })
+  table.insert(keys, { key = 't', mods = 'CMD|SHIFT',
+    action = wezterm.action.SplitPane {
+      direction = 'Right',
+      command = { args = { os.getenv('HOME') .. '/.agents/venv/bin/python',
+                           os.getenv('HOME') .. '/.agents/lib/chat_tests_split.py' } }
+    }
+  })
+  config.keys = keys
+
   pcall(function() require('helper_tabs_marvin') end)
   pcall(function() require('readability').apply(config, t, {
     size_keys = 'B',      -- new dedicated keys (CMD+SHIFT+= and CMD+SHIFT+-)
