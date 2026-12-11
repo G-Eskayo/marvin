@@ -728,6 +728,23 @@ ever been closed unmerged. Gil approves almost everything; the wait is the cost.
   when nothing could be read, nothing at all when the instance keeps no facts file. Surfaces are re-read at most every
   6 hours, or as soon as the facts file changes.
 
+## Features coverage (built 2026-12-06, marvin#1243)
+
+- **Features catalogue**: the owner's product features (each feature: id, name, status, public/private flag, number counts),
+  each with its current status (shipped / in testing / planned / retired), when it changed, and evidence. They live in one
+  file in the private instance, `config/features-catalog.json`, like the profile facts, never in the engine.
+- **Surface**: one place those feature descriptions show up: live web pages, a PDF, a local file, a GitHub profile, or a git
+  branch of a site's source — the same kinds as profile parity (reuses `profile_parity.py`'s readers). A surface that can't be read is **couldn't check**, never a pass.
+- **Coverage rule**: a test of a surface's text against the catalogue: does the feature appear, with the right status and counts, and never on a public surface if private?
+  Reuses profile parity's rule kinds (`forbid`, `count`, `title_near`, `require`), one per feature-surface pair. Status words
+  match against a vocabulary (default: shipped→["shipped","live","in production"], in_testing→["in testing","beta"], etc).
+- `lib/feature_parity.py` compiles each feature into rules, runs them on every surface via the aggregated `"(all)"` field
+  (joined text across all fields), and reports per surface and feature. Private feature mentions are redacted. **Health check
+  `features:coverage`**: amber when features drift from catalogued status/count/presence, unknown when nothing could be read,
+  nothing at all when the instance keeps no catalogue. By design (ADR...): ticket filing follows the existing ticket pipeline
+  like `parked.py` does; `source` tags in entries let #726 (add-on loader) and #1241 (value metrics) start feeding the
+  catalogue's raw data later. Surfaces are re-read at most every 6 hours, or as soon as the catalogue file changes.
+
 ## Memory graph (built 2026-10-26, marvin#696)
 
 - **Memory graph**: `lib/memory_graph.py` follows memory's `[[links]]` instead of grepping for them. It is built
