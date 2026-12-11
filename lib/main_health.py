@@ -22,17 +22,19 @@ starve the merge gate: single-flight lock + skip docs/log-only commits"; pipelin
   The running one, once it has recorded its answer, sees the mark and checks again on the newest main: a burst of
   merges during a run costs one more run, not one per merge. The 2026-10-30 memory fill was these runs piling up.
 - In the machine's one test slot (lib/test_slot.py): it waits behind the merge gate and any other test run, merges
-  first, and its pytest-xdist workers are sized to free memory, not cores.
+  first, and its pytest-xdist workers are sized to free memory, not cores, running at background QoS.
 Cost: O(changed paths) git calls per refresh; one suite run per code-changing move of main, never two at once.
 """
 from __future__ import annotations
 
 import fcntl
 import json
+import os
 import re
 import subprocess
 import sys
 import tempfile
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -95,11 +97,27 @@ def _run_suite_in_slot() -> tuple[bool, list[str], str, list[dict]]:
     tmp = tempfile.mkdtemp(prefix="main-health-")
     try:
         subprocess.run(["git", "worktree", "add", "-q", "--detach", tmp, "origin/main"], cwd=REPO_DIR, check=True, capture_output=True, timeout=120)
-        # Niced: a background backstop must not starve the merge gate or Gil's own work (marvin#457).
+        # Wait for no other tickets running on this machine (Decision mainhealth: after-merge suite runs after tickets end)
+        try:
+            import dispatch_concurrency
+            deadline = time.monotonic() + 300  # wait max 5 minutes
+            while time.monotonic() < deadline:
+                slots = dispatch_concurrency.slots_in_use()
+                if not any(slot.get("machine") == os.uname()[1] for slot in slots):
+                    break
+                time.sleep(1)
+        except Exception:
+            pass  # unable to check; proceed anyway
+
+        # Wrapped at background QoS, workers sized to free memory with background=True
         import cleanup_sweep
+        import host_os
+        import test_slot
+        n = test_slot.workers(background=True)
         with cleanup_sweep.disposable_basetemp() as basetemp_args:
-            p = subprocess.run(["nice", "-n", "10", str(VENV_PY), "-m", "pytest", "lib/tests", "-q", "-p", "no:cacheprovider",
-                                *parallel_args(), *basetemp_args], cwd=tmp, capture_output=True, text=True, timeout=1800)
+            cmd = host_os.low_priority_cmd([str(VENV_PY), "-m", "pytest", "lib/tests", "-q", "-p", "no:cacheprovider",
+                                           "-n", str(n), *basetemp_args])
+            p = subprocess.run(cmd, cwd=tmp, capture_output=True, text=True, timeout=1800)
         last = [l for l in p.stdout.strip().splitlines() if l.strip()][-1:] or [""]
         ok, failed, outside = verdict(p.returncode, p.stdout)
         return ok, failed, last[0].strip(" ="), outside

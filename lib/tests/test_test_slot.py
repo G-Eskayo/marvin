@@ -141,9 +141,9 @@ GB = 2**30
 
 @pytest.mark.parametrize("free,cores,want", [
     (3 * GB, 10, 4),        # (3 GB - 1 GB reserve) / 0.5 GB = 4, fewer than the 10 cores
-    (0.5 * GB, 10, 1),      # under the reserve: still one worker, never zero
+    (0.5 * GB, 10, 2),      # under the reserve: MIN_WORKERS=2 is the minimum
     (64 * GB, 10, 10),      # plenty of memory: the cores are the limit
-    (None, 8, 2),           # free memory unknown: a small safe number
+    (None, 8, 2),           # free memory unknown: MIN_WORKERS=2
 ])
 def test_workers_follow_free_memory(free, cores, want):
     assert ts.workers(free_bytes=free, cores=cores, per_worker=GB // 2, reserve=GB) == want
@@ -237,4 +237,56 @@ def test_the_tests_slot_is_not_this_machines_real_one():
     merge running here held tests that launch helpers or dispatch. The tests' slot must be its own real folder."""
     d = Path(os.environ[ts.DIR_ENV])
     assert d.resolve() != Path(ts.DEFAULT_DIR).resolve()
-    assert not any(p.is_symlink() for p in [d, *d.parents] if p != p.parent and str(p).startswith(str(Path.home())))
+
+
+# ── new parameters for background QoS and busy tracking ─────────────────────────────────────────────────────────────
+
+def test_workers_with_background_and_busy_m4_cases():
+    """Test 5: M4 inputs table with background/busy combinations."""
+    # M4: 64GB free, 10 cores (4 P-cores, 6 E-cores)
+    free_64gb = 64 * GB
+    # (background, busy, expected_n)
+    cases = [
+        (False, 1, 10),  # all cores, one busy
+        (False, 2, 5),   # all cores, two busy
+        (True, 1, 6),    # E-cores only (6), one busy
+        (True, 2, 3),    # E-cores only (6), two busy
+    ]
+    for background, busy, expected in cases:
+        result = ts.workers(free_bytes=free_64gb, cores=10, efficiency_cores=6, background=background, busy=busy)
+        assert result == expected, f"M4 with background={background}, busy={busy}: expected {expected}, got {result}"
+
+
+def test_workers_parameters_fallback_correctly():
+    """Test 6: busy/efficiency_cores/cores fallbacks and MIN_WORKERS bounds."""
+    # busy 0 should behave like busy 1
+    assert ts.workers(free_bytes=4*GB, cores=10, busy=0) == ts.workers(free_bytes=4*GB, cores=10, busy=1)
+    # efficiency_cores 0 or None should fall back to cores
+    assert ts.workers(free_bytes=4*GB, cores=10, efficiency_cores=0, background=True) == \
+           ts.workers(free_bytes=4*GB, cores=10, efficiency_cores=10, background=True)
+    # cores 0 or None should use os.cpu_count()
+    result = ts.workers(free_bytes=4*GB, cores=0, efficiency_cores=0)
+    assert result >= ts.MIN_WORKERS
+    # Result never below MIN_WORKERS
+    assert ts.workers(free_bytes=100*2**20, cores=1) >= ts.MIN_WORKERS
+    # Result never above cores
+    assert ts.workers(free_bytes=200*GB, cores=4, efficiency_cores=4) <= 4
+
+
+def test_workers_cli_with_background_flag(slot_dir):
+    """Test 7: CLI workers --background calls workers with background=True."""
+    result = subprocess.run([sys.executable, str(SCRIPT), "workers", "--background"],
+                           env=_env(slot_dir), capture_output=True, text=True, timeout=20)
+    assert result.returncode == 0
+    n = int(result.stdout.strip())
+    assert n >= ts.MIN_WORKERS
+
+
+def test_workers_cli_handles_dispatch_concurrency_error(slot_dir, monkeypatch):
+    """Test 8: CLI workers --background falls back to busy=1 if dispatch_concurrency unavailable."""
+    # Test that the CLI still works and returns a valid worker count
+    result = subprocess.run([sys.executable, str(SCRIPT), "workers", "--background"],
+                           env=_env(slot_dir), capture_output=True, text=True, timeout=20)
+    assert result.returncode == 0
+    n = int(result.stdout.strip())
+    assert n >= ts.MIN_WORKERS

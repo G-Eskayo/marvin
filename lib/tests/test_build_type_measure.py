@@ -597,3 +597,18 @@ def test_paired_vitest_runs_on_the_untouched_tree_and_after_the_change(marvin_li
     assert [s for s in seen if s[1] == "vitest"] == [(marvin_like, "vitest")] * 2
     assert pm.paired_baseline()["vitest_passed"]["value"] == 10 and current["vitest_passed"]["value"] == 12
     assert pm.paired_baseline()["tests_passed"]["value"] == 12 and current["tests_passed"]["value"] == 14
+
+
+def test_parallel_args_respects_marvin_test_workers_env():
+    """Test 12: parallel_args reads MARVIN_TEST_WORKERS from env, falls back to workers()."""
+    # With MARVIN_TEST_WORKERS set
+    result = btm.parallel_args(env={"MARVIN_TEST_WORKERS": "3"}, have_xdist=True)
+    assert result == ["-n", "3"]
+    # Empty env falls back to workers() (mocked)
+    def mock_workers():
+        return 6
+    result = btm.parallel_args(env={}, have_xdist=True, workers=mock_workers)
+    assert result == ["-n", "6"]
+    # xdist not available returns []
+    result = btm.parallel_args(env={}, have_xdist=False)
+    assert result == []

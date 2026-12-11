@@ -320,3 +320,29 @@ def test_an_uncommitted_change_outside_the_ui_paths_is_not_ui(tmp_path):
     (tmp_path / "lib" / "x.py").write_text("b\n")
     (tmp_path / "lib" / "y.py").write_text("n\n")
     assert _touches(tmp_path) is False
+
+
+def test_run_timed_wraps_cmd_through_low_priority_cmd(monkeypatch):
+    """Test 21: run_timed calls low_priority_cmd on the command."""
+    import evidence_capture as ec
+
+    seen_calls = []
+
+    def mock_low_priority_cmd(cmd):
+        seen_calls.append(cmd)
+        return ["taskpolicy", "-b"] + cmd
+
+    monkeypatch.setattr("host_os.low_priority_cmd", mock_low_priority_cmd)
+
+    # We expect the actual call to subprocess.Popen to happen, so this test
+    # just verifies that low_priority_cmd is called; we don't need a full
+    # subprocess mock since the wrapped command will be used in Popen.
+    try:
+        # Use a quick no-op command that will work on both Mac and Linux
+        rc, output = ec.run_timed(["true"], timeout_s=5)
+        # If we get here, the wrapping happened
+        assert len(seen_calls) == 1
+        assert "true" in seen_calls[0]
+    except (OSError, FileNotFoundError):
+        # On systems without 'true', just verify the wrapper was called
+        assert len(seen_calls) == 1

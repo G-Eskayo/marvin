@@ -233,7 +233,7 @@ def test_read_remote_empty_stdout_not_logged(hook_errors_log, monkeypatch):
 
 
 def test_read_remote_subprocess_exception_is_logged(hook_errors_log, monkeypatch):
-	"""When subprocess raises an exception, it's logged."""
+	"""When subprocess raises an exception, it's logged via _ssh helper."""
 	import subprocess as sp
 	import task_dispatch as td
 	with patch.object(td.subprocess, "run", side_effect=TimeoutError("ssh timed out")):
@@ -242,7 +242,7 @@ def test_read_remote_subprocess_exception_is_logged(hook_errors_log, monkeypatch
 	assert hook_errors_log.exists()
 	logs = hook_errors_log.read_text()
 	assert "TimeoutError" in logs
-	assert "_read_remote_dispatch_state" in logs
+	assert "_ssh" in logs
 
 
 def test_read_remote_json_decode_exception_is_logged(hook_errors_log, monkeypatch):
@@ -269,7 +269,7 @@ def test_read_remote_success_path_no_logging(hook_errors_log, monkeypatch):
 
 
 def test_machine_load_remote_subprocess_exception_is_logged(hook_errors_log, monkeypatch):
-	"""When remote ssh raises an exception, it's logged."""
+	"""When remote ssh raises an exception, it's logged via _ssh helper."""
 	import subprocess as sp
 	import task_dispatch as td
 	with patch.object(td.subprocess, "run", side_effect=OSError("no ssh")):
@@ -278,11 +278,11 @@ def test_machine_load_remote_subprocess_exception_is_logged(hook_errors_log, mon
 	assert hook_errors_log.exists()
 	logs = hook_errors_log.read_text()
 	assert "OSError" in logs
-	assert "machine_load" in logs
+	assert "_ssh" in logs
 
 
 def test_machine_load_remote_timeout_is_logged(hook_errors_log, monkeypatch):
-	"""When remote ssh times out, it's logged."""
+	"""When remote ssh times out after retries, it's logged as RuntimeError."""
 	import subprocess as sp
 	import task_dispatch as td
 	with patch.object(td.subprocess, "run", side_effect=sp.TimeoutExpired("cmd", 10)):
@@ -290,8 +290,7 @@ def test_machine_load_remote_timeout_is_logged(hook_errors_log, monkeypatch):
 	assert result is None
 	assert hook_errors_log.exists()
 	logs = hook_errors_log.read_text()
-	assert "TimeoutExpired" in logs
-	assert "machine_load" in logs
+	assert "timed out on retry" in logs or "RuntimeError" in logs
 
 
 def test_machine_load_remote_parse_error_is_logged(hook_errors_log, monkeypatch):
@@ -365,3 +364,139 @@ def test_dispatch_hands_ignore_busy_to_the_machine_check(monkeypatch):
     assert not td.dispatch("true", target="macbook-pro-1", mode="async", ignore_busy=True).ok
     assert not td.dispatch("true", target="macbook-pro-1", mode="async").ok
     assert seen == [True, False]
+
+
+# ── SSH retry logic tests ────────────────────────────────────────────────────────────────────
+
+def test_ssh_helper_retries_on_connect_timeout(monkeypatch):
+    """Test 16: SSH connect timeout retries with longer timeout."""
+    import subprocess
+    import task_dispatch
+
+    call_count = [0]
+    orig_run = subprocess.run
+
+    def mock_run(cmd, **kwargs):
+        call_count[0] += 1
+        if call_count[0] == 1:
+            # First attempt: timeout
+            raise subprocess.TimeoutExpired(cmd, 10)
+        # Second attempt: success
+        return subprocess.CompletedProcess(cmd, 0, "result", "")
+
+    monkeypatch.setattr(subprocess, "run", mock_run)
+    result = task_dispatch._ssh("host", "cmd", timeout=10)
+    assert result is not None
+    assert result.returncode == 0
+    assert call_count[0] == 2
+
+
+def test_ssh_helper_retries_on_255_with_timeout_stderr(monkeypatch):
+    """Test 16b: SSH 255 + timeout stderr retries with longer ConnectTimeout."""
+    import subprocess
+    import task_dispatch
+
+    call_count = [0]
+
+    def mock_run(cmd, **kwargs):
+        call_count[0] += 1
+        if call_count[0] == 1:
+            return subprocess.CompletedProcess(cmd, 255, "", "Operation timed out")
+        # Second attempt: success
+        return subprocess.CompletedProcess(cmd, 0, "result", "")
+
+    monkeypatch.setattr(subprocess, "run", mock_run)
+    result = task_dispatch._ssh("host", "cmd", timeout=10)
+    assert result is not None
+    assert result.returncode == 0
+    assert call_count[0] == 2
+
+
+def test_ssh_helper_does_not_retry_permission_denied(monkeypatch):
+    """Test 17: SSH 255 + permission denied is not retried."""
+    import subprocess
+    import task_dispatch
+
+    call_count = [0]
+
+    def mock_run(cmd, **kwargs):
+        call_count[0] += 1
+        return subprocess.CompletedProcess(cmd, 255, "", "Permission denied (publickey)")
+
+    monkeypatch.setattr(subprocess, "run", mock_run)
+    result = task_dispatch._ssh("host", "cmd", timeout=10)
+    assert result is not None
+    assert call_count[0] == 1  # Only one attempt
+
+
+def test_ssh_helper_bounds_total_wait_time_on_double_timeout(monkeypatch):
+    """Test 18: SSH double timeout is bounded, logs once."""
+    import subprocess
+    import task_dispatch
+
+    call_count = [0]
+
+    def mock_run(cmd, **kwargs):
+        call_count[0] += 1
+        raise subprocess.TimeoutExpired(cmd, kwargs.get("timeout", 10))
+
+    monkeypatch.setattr(subprocess, "run", mock_run)
+    result = task_dispatch._ssh("host", "cmd", timeout=10)
+    assert result is None  # Should give up after retries
+    assert call_count[0] == 2  # Two attempts max
+
+
+def test_ssh_helper_retries_subprocess_timeout_expired(monkeypatch):
+    """Test 19: SubprocessTimeoutExpired on first try retries once."""
+    import subprocess
+    import task_dispatch
+
+    call_count = [0]
+
+    def mock_run(cmd, **kwargs):
+        call_count[0] += 1
+        if call_count[0] == 1:
+            raise subprocess.TimeoutExpired(cmd, kwargs.get("timeout", 10))
+        return subprocess.CompletedProcess(cmd, 0, "result", "")
+
+    monkeypatch.setattr(subprocess, "run", mock_run)
+    result = task_dispatch._ssh("host", "cmd", timeout=10)
+    assert result is not None
+    assert result.returncode == 0
+    assert call_count[0] == 2
+
+
+def test_ssh_helper_does_not_retry_non_timeout_exit_codes(monkeypatch):
+    """Test 20: Exit 1 (command failed, not connect) is not retried."""
+    import subprocess
+    import task_dispatch
+
+    call_count = [0]
+
+    def mock_run(cmd, **kwargs):
+        call_count[0] += 1
+        return subprocess.CompletedProcess(cmd, 1, "", "command not found")
+
+    monkeypatch.setattr(subprocess, "run", mock_run)
+    result = task_dispatch._ssh("host", "cmd", timeout=10)
+    assert result is not None
+    assert result.returncode == 1
+    assert call_count[0] == 1  # No retry
+
+
+def test_read_remote_dispatch_state_routes_through_ssh_helper(monkeypatch):
+    """Test 20b: _read_remote_dispatch_state uses _ssh helper."""
+    import task_dispatch
+
+    seen_calls = []
+
+    def mock_ssh(host, cmd, **kwargs):
+        seen_calls.append((host, cmd))
+        import subprocess
+        return subprocess.CompletedProcess(["ssh"], 0, '{"busy": true}', "")
+
+    monkeypatch.setattr(task_dispatch, "_ssh", mock_ssh)
+    result = task_dispatch._read_remote_dispatch_state("test-host")
+    assert result == {"busy": True}
+    assert len(seen_calls) == 1
+    assert seen_calls[0][0] == "test-host"

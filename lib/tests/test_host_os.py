@@ -106,3 +106,42 @@ def test_memory_dir_falls_back_to_claude_codes_own_default_when_the_setting_is_m
     claude = _settings(tmp_path, monkeypatch, body)
     home = str(tmp_path / "home")
     assert host_os.memory_dir() == claude / "projects" / home.replace("/", "-") / "memory"
+
+
+def test_low_priority_cmd_uses_taskpolicy_on_macos(monkeypatch):
+    """Test 1: taskpolicy -b prefix when taskpolicy is present."""
+    monkeypatch.setattr(host_os.os, "access", lambda p, m: p == host_os.TASKPOLICY_BIN)
+    result = host_os.low_priority_cmd(["pytest", "-q"])
+    assert result == ["/usr/bin/taskpolicy", "-b", "pytest", "-q"]
+
+
+def test_low_priority_cmd_uses_nice_when_taskpolicy_unavailable(monkeypatch):
+    """Test 2: nice -n 10 prefix when only nice is available."""
+    def mock_access(p, m):
+        return p == "/usr/bin/nice"
+    monkeypatch.setattr(host_os.os, "access", mock_access)
+    monkeypatch.setattr(host_os, "_nice_bin", lambda: "/usr/bin/nice")
+    result = host_os.low_priority_cmd(["pytest", "-q"])
+    assert result == ["/usr/bin/nice", "-n", "10", "pytest", "-q"]
+
+
+def test_low_priority_cmd_returns_unchanged_when_no_tools_available(monkeypatch, caplog):
+    """Test 3: command unchanged when neither taskpolicy nor nice is available, with log line."""
+    monkeypatch.setattr(host_os.os, "access", lambda p, m: False)
+    monkeypatch.setattr(host_os, "_nice_bin", lambda: None)
+    result = host_os.low_priority_cmd(["pytest", "-q"])
+    assert result == ["pytest", "-q"]
+    assert "low_priority_cmd: no taskpolicy or nice available" in caplog.text
+
+
+def test_low_priority_cmd_subprocess_shows_lowered_priority(monkeypatch):
+    """Test 4: wrapped command includes the low-priority prefix when available."""
+    import subprocess
+    # Mock os.access to simulate taskpolicy being available, then verify the
+    # command structure. We don't actually run the subprocess since taskpolicy
+    # may not exist on the test machine.
+    monkeypatch.setattr(host_os.os, "access", lambda p, m: p == host_os.TASKPOLICY_BIN)
+    cmd = host_os.low_priority_cmd(["true"])
+    assert cmd[0] == "/usr/bin/taskpolicy"
+    assert cmd[1] == "-b"
+    assert cmd[2] == "true"

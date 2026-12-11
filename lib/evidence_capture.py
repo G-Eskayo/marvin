@@ -136,9 +136,12 @@ def run_timed(cmd: list[str], cwd=None, env: dict | None = None, timeout_s: floa
     not counting any time it spends waiting for this machine's test slot (marvin#1113): the slot says on stderr when
     a run starts waiting and when it takes the slot (test_slot.WAITING_RE / TOOK_RE), and the clock stops in between.
     A wait longer than slot_wait_cap_s (default SLOT_WAIT_CAP_S) raises SlotWaitTimedOut. Either way the whole process
-    group is killed. Event-driven: the deadline is re-read whenever a slot line arrives or the process ends."""
+    group is killed. Event-driven: the deadline is re-read whenever a slot line arrives or the process ends. Cmd is
+    wrapped through low_priority_cmd so ticket-verify runs don't starve SSH."""
+    import host_os
     cap = SLOT_WAIT_CAP_S if slot_wait_cap_s is None else slot_wait_cap_s
-    proc = subprocess.Popen(cmd, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+    wrapped_cmd = host_os.low_priority_cmd(cmd)
+    proc = subprocess.Popen(wrapped_cmd, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                             start_new_session=True, preexec_fn=preexec_fn)
     out: list[bytes] = []
     err: list[bytes] = []

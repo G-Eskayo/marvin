@@ -7,10 +7,13 @@ never shadows the standard library's platform module.
 from __future__ import annotations
 
 import json
+import logging
 import os
 import shutil
 import sys
 from pathlib import Path
+
+logger = logging.getLogger(__name__)
 
 MAC_TAILSCALE = "/Applications/Tailscale.app/Contents/MacOS/Tailscale"
 LINUX_TAILSCALE = "/usr/bin/tailscale"   # where the Debian/Kali package installs it
@@ -48,6 +51,26 @@ def lsof_bin() -> str | None:
     """Absolute path to lsof, or None. The cleanup sweep asks it what live processes use before removing anything;
     a Mac-only path made every folder on the Linux box read as unused (marvin#911)."""
     return next((p for p in LSOF_CANDIDATES if os.access(p, os.X_OK)), None) or shutil.which("lsof")
+
+
+TASKPOLICY_BIN = "/usr/bin/taskpolicy"
+NICE_CANDIDATES = ["/usr/bin/nice", "/bin/nice"]
+
+
+def _nice_bin() -> str | None:
+    """Absolute path to nice, or None. Used for lower-priority execution on systems without taskpolicy."""
+    return next((p for p in NICE_CANDIDATES if os.access(p, os.X_OK)), None) or shutil.which("nice")
+
+
+def low_priority_cmd(cmd: list[str]) -> list[str]:
+    """Wrap cmd with taskpolicy (macOS) or nice (macOS/Linux) to lower its priority, or return unchanged if unavailable."""
+    if os.access(TASKPOLICY_BIN, os.X_OK):
+        return [TASKPOLICY_BIN, "-b"] + cmd
+    nice = _nice_bin()
+    if nice:
+        return [nice, "-n", "10"] + cmd
+    logger.warning("low_priority_cmd: no taskpolicy or nice available; running unchanged")
+    return cmd
 
 
 def memory_dir(home: Path | None = None) -> Path:

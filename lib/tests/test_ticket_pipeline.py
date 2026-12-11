@@ -2389,3 +2389,30 @@ def test_the_scan_retries_queued_box_settles_and_says_what_happened(monkeypatch,
         assert tp._retry_box_settles() == "another scan is retrying them"
     monkeypatch.setattr(bb, "retry_pending_settles", lambda: 1 / 0)
     assert tp._retry_box_settles().startswith("skipped")
+
+
+def test_build_wrapper_command_includes_low_priority_prefix_and_worker_count(monkeypatch):
+    """Test 13: wrapper command includes low-priority prefix and MARVIN_TEST_WORKERS."""
+    import shlex
+    # Mock test_slot.workers and host_os.low_priority_cmd
+    monkeypatch.setattr("test_slot.workers", lambda **k: 6)
+    def mock_low_priority_cmd(cmd):
+        if not cmd:
+            return ["taskpolicy", "-b"]
+        return ["taskpolicy", "-b"] + cmd
+    monkeypatch.setattr("host_os.low_priority_cmd", mock_low_priority_cmd)
+
+    cmd = tp._build_wrapper_command(123, repo=tp.REPO, run_id="abc")
+    assert "taskpolicy" in cmd
+    assert "MARVIN_TEST_WORKERS=6" in cmd
+    assert "MARVIN_RUN_ID=abc" in cmd
+    assert "-b" in cmd or "taskpolicy" in cmd
+
+
+def test_build_wrapper_command_no_bare_pytest_addopts_in_env():
+    """Test 14: profile env with PYTEST_ADDOPTS reaches executor unchanged."""
+    # This is a negative test: we verify that _build_wrapper_command doesn't set PYTEST_ADDOPTS
+    import shlex
+    cmd = tp._build_wrapper_command(456, repo=tp.REPO, run_id="def")
+    # Parse the command string to check environment variables
+    assert "PYTEST_ADDOPTS" not in cmd, "PYTEST_ADDOPTS should never be set by ticket pipeline"

@@ -706,15 +706,27 @@ def _build_wrapper_command(issue_number: int, repo: str = REPO, run_id: str = ""
     execute_ticket -- no git checkout/branch dance needed here, unlike
     the pre-#95 raw-prompt dispatch this replaced. Another project's ticket is named
     `owner/repo#n` and gets its own log file. run_id is threaded through
-    the environment so run_ticket.py can check it on release."""
+    the environment so run_ticket.py can check it on release. Command is wrapped
+    at background QoS (taskpolicy -b or nice -n 10) to not starve SSH; test worker
+    count is exported so the ticket's runs read it."""
+    import shlex
+    import host_os
+    import test_slot
+
+    # Compute worker count and prepend low-priority wrapper
+    n = test_slot.workers(background=True)
+    prefix = " ".join(shlex.quote(p) for p in host_os.low_priority_cmd([]))
+    if prefix:
+        prefix = prefix + " "
+
     if repo == REPO:
         return (
-            f"MARVIN_RUN_ID={run_id} {VENV_PYTHON} {RUN_TICKET_SCRIPT} {issue_number} "
+            f"{prefix}env MARVIN_TEST_WORKERS={n} MARVIN_RUN_ID={run_id} {VENV_PYTHON} {RUN_TICKET_SCRIPT} {issue_number} "
             f"> ~/dispatch_issue{issue_number}.log 2>&1"
         )
     slug = repo.split("/")[-1].lower()
     return (
-        f"MARVIN_RUN_ID={run_id} {VENV_PYTHON} {RUN_TICKET_SCRIPT} {repo}#{issue_number} "
+        f"{prefix}env MARVIN_TEST_WORKERS={n} MARVIN_RUN_ID={run_id} {VENV_PYTHON} {RUN_TICKET_SCRIPT} {repo}#{issue_number} "
         f"> ~/dispatch_{slug}_issue{issue_number}.log 2>&1"
     )
 

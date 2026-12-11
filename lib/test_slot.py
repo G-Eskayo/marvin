@@ -56,6 +56,8 @@ GB = 2**30
 PER_WORKER = 512 * 2**20
 RESERVE = GB
 UNKNOWN_WORKERS = 2
+MIN_WORKERS = 2
+CORE_RESERVE = 1
 # A run that waits says so twice, on stderr, as "test-slot: ...": when it starts waiting and when it takes the slot.
 # The pipeline's test runner reads both and stops its timeout clock in between (marvin#1113), so these must match
 # what slot() says, through any prefix a caller adds ("test-slot: <what>: ").
@@ -184,10 +186,13 @@ def free_memory() -> int | None:
 
 
 def workers(free_bytes: int | None = -1, cores: int | None = None, per_worker: int | None = None,
-            reserve: int = RESERVE) -> int:
-    """How many test workers fit: (free - reserve) / per worker, at least 1, at most the cores. Unknown free memory
-    gives a small safe number."""
+            reserve: int = RESERVE, background: bool = False, efficiency_cores: int | None = None,
+            busy: int = 1) -> int:
+    """How many test workers fit: (free - reserve) / per worker, at least MIN_WORKERS, at most the cores. Unknown
+    free memory gives a small safe number. When background=True, runs only on efficiency cores (fewer on a Mac M4).
+    busy: number of concurrent test jobs on this machine (from dispatch_concurrency.slots_in_use())."""
     cores = cores or os.cpu_count() or 1
+    efficiency_cores = efficiency_cores or cores
     if per_worker is None:
         try:
             per_worker = int(os.environ.get(WORKER_MB_ENV, "")) * 2**20
@@ -195,8 +200,15 @@ def workers(free_bytes: int | None = -1, cores: int | None = None, per_worker: i
             per_worker = PER_WORKER
     free_bytes = free_memory() if free_bytes == -1 else free_bytes
     if free_bytes is None:
-        return min(UNKNOWN_WORKERS, cores)
-    return max(1, min(cores, int((free_bytes - reserve) // per_worker)))
+        # When memory is unknown, return a small safe default (MIN_WORKERS)
+        return MIN_WORKERS
+    if background:
+        # Reserve 1 core on systems without efficiency cores (Linux: efficiency_cores == cores)
+        available_cores = max(CORE_RESERVE, efficiency_cores - CORE_RESERVE) if efficiency_cores == cores else efficiency_cores
+    else:
+        available_cores = cores
+    max_workers = max(MIN_WORKERS, available_cores // max(1, busy))
+    return max(MIN_WORKERS, min(max_workers, int((free_bytes - reserve) // per_worker)))
 
 
 # ── which runs take the slot ─────────────────────────────────────────────────────────────────────────────────────
@@ -223,7 +235,9 @@ def main(argv: list[str] | None = None) -> int:
     h = sub.add_parser("hold")
     h.add_argument("--merge", action="store_true")
     h.add_argument("--what", default="a test run")
-    for name in ("hold-merge", "workers", "status"):
+    w = sub.add_parser("workers")
+    w.add_argument("--background", action="store_true")
+    for name in ("hold-merge", "status"):
         sub.add_parser(name)
     a = ap.parse_args(argv)
     if a.cmd == "run":
@@ -246,7 +260,14 @@ def main(argv: list[str] | None = None) -> int:
             sys.stdin.read()   # until the webhook closes the pipe or dies
         return 0
     if a.cmd == "workers":
-        print(workers())
+        busy = 1
+        try:
+            import dispatch_concurrency
+            busy = max(1, len(dispatch_concurrency.slots_in_use()))
+        except Exception as e:
+            import logging
+            logging.warning(f"Could not read dispatch_concurrency.slots_in_use(): {e}; using busy=1")
+        print(workers(background=a.background, busy=busy))
         return 0
     print(json.dumps({"holder": holder(), "merge_pending": merge_pending()}))
     return 0
