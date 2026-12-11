@@ -119,6 +119,7 @@ function checkMergedElsewhere(repo, only = null) {
 }
 import { readRegistry, loadBoard, prsOfProjects, fetchBoardData, fetchCompletedData, withProjectStatus, defaultStagesFor, defaultLiveNumbers, getEvidence, clearCrossProjectCache, REGISTRY_PATH } from './boards.js'
 import { createRelationsService } from './relations_service.js'
+import { getStorageStatus, restoreItem, pinItem } from './storage_service.js'
 import { machineNames } from './machine_names.js'
 import { summarizeBoard, buildCompleted } from './board.js'
 import { createTriggerHub, createReconciler, refetchesGithub } from './triggers.js'
@@ -536,6 +537,20 @@ function registerHealthHandlers() {
     return { ...result, status: readHealthStatus() }
   })
   ipcMain.handle('health:readiness', () => readOnboardingPlans(readRegistry()))
+  // Storage panel: cold drive and catalog info
+  ipcMain.handle('storage:status', () => getStorageStatus())
+  ipcMain.handle('storage:restore', async (_event, itemId) => {
+    if (!itemId || typeof itemId !== 'string' || itemId.length === 0) {
+      return { success: false, error: 'Invalid item ID' }
+    }
+    return restoreItem(itemId)
+  })
+  ipcMain.handle('storage:pin', async (_event, itemId, pinned) => {
+    if (!itemId || typeof itemId !== 'string' || itemId.length === 0) {
+      return { error: 'Invalid item ID' }
+    }
+    return pinItem(itemId, Boolean(pinned))
+  })
   // Vitals > Accounts (marvin#974; the card itself waits on Gil's approval, #640): saved view first, then this
   // machine checked live; Renew opens a helper tab where the person approves or pastes the login.
   ipcMain.handle('accounts:list', (_event, opts) => accountsView.list({ fresh: !!opts?.fresh }))

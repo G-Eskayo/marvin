@@ -71,7 +71,17 @@ export function createDocsService({ getCatalog, exec, readMaster, fallbackRepos 
       repos: [
         master,
         ...unsortedEntry(),
-        ...cat.projects.map((p) => ({ id: p.id, name: p.name, kind: p.kind, status: p.status, local: dirOf(p), tags: p.tags, repo: p.repo, board: p.board }))
+        ...cat.projects.map((p) => ({
+          id: p.id,
+          name: p.name,
+          kind: p.kind,
+          status: p.status,
+          local: dirOf(p),
+          tags: p.tags,
+          repo: p.repo,
+          board: p.board,
+          coldLocation: false  // TODO: check storage catalog for cold drive location
+        }))
       ]
     }
   }
