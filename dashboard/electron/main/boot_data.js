@@ -12,6 +12,13 @@ import { resolveDeviceId } from './device_identity.js'
 
 export const STALE_MINUTES = 20 // health_checks.py runs every 15 minutes (ADR 0033)
 
+export function ageLabel(ageMin) {
+  if (ageMin == null || !Number.isFinite(ageMin)) return null
+  const clamped = Math.max(0, ageMin)
+  if (clamped < 60) return `${Math.floor(clamped)} MIN`
+  return `${Math.floor(clamped / 60)} H`
+}
+
 const LEVELS = new Set(['green', 'yellow', 'red'])
 const RANK = { green: 0, yellow: 1, red: 2 }
 const level = (s) => (LEVELS.has(s) ? s : 'yellow') // unknown severity is a warning, never green
@@ -170,8 +177,15 @@ export function buildBootData(opts = {}) {
     handoffLine(p.handoffsDir),
     testLine(checks, freshInstall)
   ]
-  if (health && (ageMin === null || ageMin > STALE_MINUTES)) {
-    lines.push({ chip: 'STALE', level: 'yellow', text: ageMin === null ? 'HEALTH SNAPSHOT UNDATED' : `HEALTH SNAPSHOT ${ageMin} MIN OLD`, target: HEALTH })
+  if (health) {
+    const age = ageLabel(ageMin)
+    if (ageMin === null) {
+      lines.push({ chip: 'STALE', level: 'yellow', text: 'HEALTH SNAPSHOT UNDATED', target: HEALTH })
+    } else if (ageMin > STALE_MINUTES) {
+      lines.push({ chip: 'STALE', level: 'yellow', text: `STALE · ${age}`, target: HEALTH })
+    } else {
+      lines.push({ chip: 'AGE', level: 'green', text: `AGE · ${age}` })
+    }
   }
   return {
     generatedAt: now.toISOString(),

@@ -8,6 +8,7 @@ import AgentsPanel from './AgentsPanel.jsx'
 import ProjectReadinessPanel from './ProjectReadinessPanel.jsx'
 import SafetyReviews from './SafetyReviews.jsx'
 import { healthFocus } from '../lib/boot_view.js'
+import { verdictAge, sourceLineCopy, staleBannerCopy, noDataLineCopy } from '../lib/vitals_verdict.js'
 import { STALE_AFTER_MS, stalenessOpacity } from '../lib/staleness.js'
 
 const SEVERITY_COLOR = {
@@ -106,24 +107,40 @@ function UnmonitoredCard({ jobName, onClick }) {
   )
 }
 
-function OverallBadge({ overall, generatedAt, refreshing, onRefresh }) {
-  const colors = SEVERITY_COLOR[overall] ?? SEVERITY_COLOR.unmonitored
+export function OverallBadge({ overall, generatedAt, refreshing, onRefresh, copy = null }) {
+  const isStaleBut = copy?.stale && overall && overall !== 'red' && overall !== 'yellow' && overall !== 'grey'
+  const displayOverall = isStaleBut ? 'stale' : overall
+  const colors = displayOverall === 'stale' ? SEVERITY_COLOR.yellow : (SEVERITY_COLOR[overall] ?? SEVERITY_COLOR.unmonitored)
+  const banner = staleBannerCopy(copy)
+  const noData = noDataLineCopy(copy)
+  const sourceLine = sourceLineCopy(copy)
+
+  // Severity first (#1605 review): a real red/yellow verdict is never hidden behind "no data" because its copy lacks an age
+  let badgeText = 'All checks healthy'
+  if (overall === 'red') badgeText = 'Something is broken'
+  else if (overall === 'yellow') badgeText = 'Degraded'
+  else if (overall === 'grey' || noData) badgeText = 'No health data yet'
+
   return (
-    <div className="mb-4 flex items-center gap-3">
-      <span className={`flex items-center gap-2 rounded-md ${colors.bg} ${colors.border} border px-3 py-1.5 text-sm font-medium ${colors.text}`}>
-        <span className={`h-2 w-2 rounded-full ${colors.dot}`} />
-        {overall === 'red' ? 'Something is broken' : overall === 'yellow' ? 'Degraded' : 'All checks healthy'}
-      </span>
-      <span className="text-xs text-neutral-500">
-        last run: {generatedAt ? new Date(generatedAt).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' }) : 'never'}
-      </span>
-      <button
-        onClick={onRefresh}
-        disabled={refreshing}
-        className="ml-auto rounded-md border border-neutral-700 px-3 py-1.5 text-xs text-neutral-300 transition-colors hover:border-neutral-500 disabled:opacity-50"
-      >
-        {refreshing ? 'Refreshing…' : 'Refresh now'}
-      </button>
+    <div className="mb-4 flex flex-col gap-2">
+      <div className="flex items-center gap-3">
+        <span className={`flex items-center gap-2 rounded-md ${colors.bg} ${colors.border} border px-3 py-1.5 text-sm font-medium ${colors.text}`}>
+          <span className={`h-2 w-2 rounded-full ${colors.dot}`} />
+          {badgeText}
+        </span>
+        <span className="text-xs text-neutral-500">
+          last run: {generatedAt ? new Date(generatedAt).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' }) : 'never'}
+        </span>
+        <button
+          onClick={onRefresh}
+          disabled={refreshing}
+          className="ml-auto rounded-md border border-neutral-700 px-3 py-1.5 text-xs text-neutral-300 transition-colors hover:border-neutral-500 disabled:opacity-50"
+        >
+          {refreshing ? 'Refreshing…' : 'Refresh now'}
+        </button>
+      </div>
+      {sourceLine && <span className="text-xs text-neutral-400">{sourceLine}</span>}
+      {banner && <div className={`flex items-center gap-2 rounded px-3 py-1.5 text-xs ${banner.level === 'amber' ? 'bg-amber-950 text-amber-300' : ''}`}>{banner.text}</div>}
     </div>
   )
 }
@@ -277,7 +294,7 @@ export default function HealthDashboard({ nav, onOpenTicket = null }) {
         <ProjectReadinessPanel plans={readiness} profiles={profiles} loading={readinessLoading} onChanged={reloadReadinessAndProfiles} />
       ) : (
       <>
-      <OverallBadge overall={status.overall} generatedAt={status.generated_at} refreshing={refreshing} onRefresh={handleRefresh} />
+      <OverallBadge overall={status.overall} generatedAt={status.generated_at} refreshing={refreshing} onRefresh={handleRefresh} copy={status.copy} />
       <ReachRow />
       <AccountsPanel />
 
