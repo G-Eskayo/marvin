@@ -18,6 +18,7 @@ Run standalone to preview what a session would see:
 """
 from __future__ import annotations
 
+import os
 import re
 import subprocess
 import sys
@@ -47,7 +48,8 @@ INLINE_LIMIT = 10_000
 BUDGET = 8_000
 LEXICON_MAX = 2_500  # full definitions every session (PR #1124); the live lexicon is ~1.2 KB without the MCP glossary
 BRIEF_MAX = 3_500  # the morning brief is shown first (marvin#306); this keeps room for the checklist below it
-FULL_REPORT = HOME / ".agents" / "var" / "session-start-report.md"  # everything, for whatever had to be cut
+# everything, for whatever had to be cut; MARVIN_SESSION_REPORT moves it (tests: lib/tests/conftest.py, marvin#1675)
+FULL_REPORT = Path(os.environ.get("MARVIN_SESSION_REPORT") or HOME / ".agents" / "var" / "session-start-report.md")
 
 
 def _now() -> datetime:

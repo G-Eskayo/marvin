@@ -1,0 +1,20 @@
+{
+  "_doc": "Files left out of footprint overlap (lib/footprint.py) and the merge gate's shared-files retest (dashboard/webhook-server/merge.js sharedFiles): regenerated or stamped files that change in many PRs and say nothing about whether two pieces of work collide. A pattern with no '/' matches that file name anywhere; one ending in '/' matches everything under that folder; otherwise it is a glob on the whole path. marvin#1677. Both test suites check the examples below, so Python and JS agree.",
+  "patterns": [
+    "package-lock.json",
+    "yarn.lock",
+    "pnpm-lock.yaml",
+    "uv.lock",
+    "Cargo.lock",
+    "Package.resolved",
+    "VERSION",
+    "graphify-out/",
+    "bench/metrics/"
+  ],
+  "examples": {
+    "ignored": ["package-lock.json", "dashboard/package-lock.json", "VERSION", "graphify-out/graph.json",
+                "bench/metrics/ticket-1.mac.json", "Apps/X.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved"],
+    "kept": ["package.json", "lib/VERSION_NOTES.md", "lib/version.py", "graphify-out.md", "bench/metrics.py",
+             "dashboard/src/components/WorkshopTab.jsx", "CHANGELOG.md"]
+  }
+}

@@ -566,6 +566,7 @@ ever been closed unmerged. Gil approves almost everything; the wait is the cost.
   A verdict is never trusted past its age.
 - **Common cause**: failures that share one root (main is red, so every build fails) fold into one row in "what
   needs you" ("main is red · 15 builds blocked"), with the blocked parts under it. The map still marks each one.
+  See `lib/common_cause.py` (ADR 0084).
 - **Unstable**: a check that keeps flipping between passing and failing. It shows amber as unstable instead of
   blinking, so the map's motion stays truthful.
 - **Stage view**: the map and Vitals as shown to someone else (a demo, a screen share). Names of tickets, files and
@@ -884,13 +885,20 @@ unbounded: any chat, either machine, raw `gh`, the GitHub UI). Polling stays onl
 - **Local state** (`ticket-stages/`, `dispatch-state.json`, `boards/registry.json`): the Electron main
   process watches the files and emits a debounced `activity` trigger to the renderer. Catches Python
   and Node writers alike.
-- **GitHub state** (issues, labels, PRs, comments): the webhook-server's change-detector
-  (`webhook-server/gh_watch.js`) sends one conditional request per registered board repo every ~20s
-  against its most-recently-updated issue (304 = free against the rate limit) and, on change, pings the
-  app's `/refresh` port with topics. "Change" is the newest issue's number + `updated_at` from a 200's body,
-  never the ETag alone (marvin#603: GitHub sent a new ETag on every 200 for four hours on 2026-10-22 and every
-  repo "changed" every tick, ~150 gh calls a minute). Real GitHub webhooks were rejected: they need a public URL and the
-  one static ngrok domain belongs to Marlin. The events feed was rejected: it lags by minutes.
+- **GitHub state** (issues, labels, PRs, comments): the webhook-server receives real push notifications
+  from GitHub via Tailscale Funnel (`POST /github-webhook`, ADR 0075) with HMAC-SHA256 verification
+  (zero rate-limit cost, event-driven latency) and relays them to peers (`POST /github-webhook-relay`).
+  The ETag watch (`webhook-server/gh_watch.js`) remains a ~20s backstop, sending one conditional request
+  per registered board repo against its most-recently-updated issue (304 = free against the rate limit)
+  and, on change, pinging the app's `/refresh` port with topics. "Change" is the newest issue's number
+  + `updated_at` from a 200's body, never the ETag alone (marvin#603: GitHub sent a new ETag on every
+  200 for four hours on 2026-10-22 and every repo "changed" every tick, ~150 gh calls a minute). The
+  webhook was rejected in 2026-10-03's decision but became viable in late 2026 when Tailscale Funnel
+  went live for the Mini; setup: `dashboard/webhook-server/scripts/setup_github_funnel.sh`.
+  Real push is now live (implemented 2026-12-04): `github_webhook.js` verifies GitHub's HMAC-SHA256
+  signature with constant-time comparison, deduplicates deliveries by ID across a 24-hour window,
+  and relays to peers via `/github-webhook-relay` using peer-address allowlisting (Tailscale/loopback only).
+  The ETag backstop is kept unslowed and unchanged as a fallback.
 - **GitHub checks** (marvin#555, 2026-10-21; replaces #554's 90 s re-read of the whole PR list): checks
   starting or finishing are not issue updates, so the change-detector never sees them. The **check watch**
   (`createCheckWatcher` in `gh_watch.js`) runs in the dashboard's main process and the mobile backend, which
