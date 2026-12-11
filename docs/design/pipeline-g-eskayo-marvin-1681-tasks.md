@@ -1,0 +1,7 @@
+1. Add `compute_chains()` to `lib/footprint.py` (union-find over `overlap()`, nearest-predecessor-per-component, cross-repo exclusion, unknown-conservative-overlap, `existing`-graph cycle guard).
+2. Add the `plan` subparser to `footprint.py main()`: stdin-JSON draft mode (no `--prd`) printing `{"footprints", "chains"}`.
+3. Add `--prd N` scan mode: fetch open issues, filter by `## Parent` reference, exclude `claimed:*` and PR-referenced (via `pr_ticket_check.ticket_refs`) candidates, build footprints + `existing` (via `ticket_policy.parse_blocked_by`), run `compute_chains()`, print proposed edges — no writes.
+4. Add `--apply`: re-scan, write each still-valid proposed edge into its dependent ticket's `## Blocked by` section via `gh issue edit --body-file` (idempotent insert, preserves existing blockers).
+5. Write the tests in the list above in `lib/tests/test_footprint.py`.
+6. Update `skills/to-issues/SKILL.md`: move the `## Files` guess earlier (step 3), run `footprint.py plan` before presenting the breakdown (step 4) and fold its chains into the shown Blocked-by column, carry them into the published body (step 5), and document the one-off-pass recipe (`plan --prd N` → review comment → `plan --prd N --apply`) as a new step.
+7. Run the full `lib/tests/test_footprint.py` suite (and the existing `to-issues` template test) green before calling this done.

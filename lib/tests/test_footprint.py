@@ -197,9 +197,191 @@ def test_the_cli_refuses_a_bad_ref(capsys):
         fp.main(["overlap", "ticket:x", "pr:9"])
 
 
+# ── compute_chains ─────────────────────────────────────────────────────────
+
+def test_compute_chains_groups_tickets_by_overlap():
+    """Tickets sharing files are grouped and chained to their predecessor."""
+    t1 = {"footprint": fp.Footprint({"lib/a.py"})}
+    t2 = {"footprint": fp.Footprint({"lib/a.py"})}  # Overlaps t1
+    t3 = {"footprint": fp.Footprint({"lib/b.py"})}  # No overlap
+
+    tickets = {"o/r#1": t1, "o/r#2": t2, "o/r#3": t3}
+    chains = fp.compute_chains(tickets, {}, [])
+
+    assert any(dep == 2 and blocker == 1 for dep, blocker in chains["proposed"])
+    assert not any(3 in edge for edge in chains["proposed"])  # #3 doesn't overlap
+
+
+def test_compute_chains_handles_unknown_footprints_conservatively():
+    """Unknown footprints are assumed to overlap with everything in the component."""
+    t1 = {"footprint": fp.Footprint({"lib/a.py"})}
+    t2 = {"footprint": fp.Footprint(unknown=True)}  # Unknown
+    t3 = {"footprint": fp.Footprint({"lib/c.py"})}  # No overlap with t1
+
+    tickets = {"o/r#1": t1, "o/r#2": t2, "o/r#3": t3}
+    chains = fp.compute_chains(tickets, {}, [])
+
+    # t2 (unknown) should be grouped with both t1 and t3
+    proposed_edges = [(d, b) for d, b in chains["proposed"]]
+    assert any(dep == 2 and blocker == 1 for dep, blocker in proposed_edges)
+    assert any(dep == 3 for dep, blocker in proposed_edges)
+
+
+def test_compute_chains_avoids_cycles():
+    """Proposed edges don't create cycles with existing blockers."""
+    # Scenario: 1←2←3 exists; we have a new overlapping ticket 4 that would chain.
+    # If 4 is numbered between 1 and 2, the chain would be 2←1, then 4←3.
+    # But if existing has 3←2, we can't propose 1←3 (would create 2←1←3, but 3←2 already).
+    t1 = {"footprint": fp.Footprint({"lib/a.py"}), "repo": "o/r"}
+    t2 = {"footprint": fp.Footprint({"lib/a.py"}), "repo": "o/r"}
+    t3 = {"footprint": fp.Footprint({"lib/a.py"}), "repo": "o/r"}
+
+    tickets = {"o/r#1": t1, "o/r#2": t2, "o/r#3": t3}
+    # Existing: 2 blocked by 1, 3 blocked by 2 (chain 1→2→3)
+    existing = {"o/r#2": {1}, "o/r#3": {2}}
+
+    chains = fp.compute_chains(tickets, existing, [])
+    proposed = chains["proposed"]
+
+    # With existing 1→2→3, the nearest-predecessor chain should propose:
+    # 2←1 (already exists, skip), 3←2 (already exists, skip)
+    # So proposed should be empty
+    assert proposed == []
+
+
+def test_compute_chains_ignores_cross_repo_simple():
+    """Different repos don't block each other even with identical paths."""
+    t1 = {"footprint": fp.Footprint({"lib/a.py"}), "repo": "r1/e"}
+    t2 = {"footprint": fp.Footprint({"lib/a.py"}), "repo": "r2/e"}
+
+    tickets = {"r1/e#1": t1, "r2/e#2": t2}
+    chains = fp.compute_chains(tickets, {}, [])
+
+    # Same file path in different repos: should NOT propose a blocking edge
+    assert not any(1 in edge or 2 in edge for edge in chains["proposed"])
+
+
+def test_has_parent_ref_finds_parent_section():
+    """_has_parent_ref detects parent references in the body."""
+    body_with_parent = """## Task
+x
+
+## Parent
+See #42
+
+## Files
+- lib/a.py
+"""
+    assert fp._has_parent_ref(body_with_parent, 42)
+    assert not fp._has_parent_ref(body_with_parent, 43)
+
+
+def test_has_parent_ref_ignores_missing_parent_section():
+    assert not fp._has_parent_ref("## Files\n- lib/a.py", 42)
+
+
 # ── the ticket template ─────────────────────────────────────────────────────
 
 def test_the_to_issues_template_has_a_files_section():
     text = (AGENTS / "skills" / "to-issues" / "SKILL.md").read_text()
     template = text.split("<issue-template>", 1)[1].split("</issue-template>", 1)[0]
     assert "## Files" in template
+
+
+def test_compute_chains_builds_nearest_predecessor_chain_not_star():
+    """Nearest-predecessor chain (2←1, 3←2) not star (all←1)."""
+    t1 = {"footprint": fp.Footprint({"lib/a.py"}), "repo": "o/r"}
+    t2 = {"footprint": fp.Footprint({"lib/a.py"}), "repo": "o/r"}
+    t3 = {"footprint": fp.Footprint({"lib/a.py"}), "repo": "o/r"}
+    t4 = {"footprint": fp.Footprint({"lib/a.py"}), "repo": "o/r"}
+
+    tickets = {"o/r#1": t1, "o/r#2": t2, "o/r#3": t3, "o/r#4": t4}
+    chains = fp.compute_chains(tickets, {}, [])
+    proposed = chains["proposed"]
+
+    # Should propose: 2←1, 3←2, 4←3
+    assert (2, 1) in proposed
+    assert (3, 2) in proposed
+    assert (4, 3) in proposed
+    # Should NOT propose: 3←1, 4←1, 4←2 (those would be a star)
+    assert (3, 1) not in proposed
+    assert (4, 1) not in proposed
+    assert (4, 2) not in proposed
+
+
+def test_compute_chains_returns_json_serializable_existing():
+    """Existing blockers in returned dict are lists, not sets."""
+    t1 = {"footprint": fp.Footprint({"lib/a.py"}), "repo": "o/r"}
+    t2 = {"footprint": fp.Footprint({"lib/a.py"}), "repo": "o/r"}
+
+    tickets = {"o/r#1": t1, "o/r#2": t2}
+    existing = {"o/r#2": {1}}
+
+    chains = fp.compute_chains(tickets, existing, [])
+
+    # Should be JSON-serializable (no sets)
+    result_json = json.dumps(chains)
+    assert result_json  # Doesn't raise TypeError
+    parsed = json.loads(result_json)
+    assert parsed["existing"]["o/r#2"] == [1]
+
+
+def test_apply_blocker_replaces_none_template_text(monkeypatch):
+    """_apply_blocker replaces 'None - can start immediately' with the first blocker."""
+    body_before = """## Task
+Test task
+
+## Blocked by
+None - can start immediately
+
+## Acceptance criteria
+- [ ] done
+"""
+
+    def mock_issue_body(repo, n):
+        return body_before
+
+    captured_new_body = []
+    def mock_edit_body(repo, n, body):
+        captured_new_body.append(body)
+
+    monkeypatch.setattr(fp, "_issue_body", mock_issue_body)
+    monkeypatch.setattr(fp, "_gh_issue_edit_body", mock_edit_body)
+
+    fp._apply_blocker("o/r", 5, 3)
+
+    new_body = captured_new_body[0]
+    # Should replace "None - can start immediately" with "- #3"
+    assert "- #3" in new_body
+    assert "None - can start immediately" not in new_body
+
+
+def test_compute_chains_ignores_cross_repo_with_unknown_footprints():
+    """Cross-repo tickets with unknown footprints don't get forced into same component."""
+    t1 = {"footprint": fp.Footprint(unknown=True), "repo": "r1/e"}
+    t2 = {"footprint": fp.Footprint(unknown=True), "repo": "r2/e"}
+
+    tickets = {"r1/e#1": t1, "r2/e#2": t2}
+    chains = fp.compute_chains(tickets, {}, [])
+
+    # Different repos, so should not propose blocking even with unknown footprints
+    assert not any(1 in edge or 2 in edge for edge in chains["proposed"])
+
+
+def test_compute_chains_draft_mode_json_serializable():
+    """compute_chains output is JSON serializable for draft mode (no sets)."""
+    t1 = {"footprint": fp.Footprint({"lib/a.py"}), "repo": "o/r"}
+    t2 = {"footprint": fp.Footprint({"lib/a.py"}), "repo": "o/r"}
+
+    tickets = {"o/r#1": t1, "o/r#2": t2}
+    existing = {}
+
+    chains = fp.compute_chains(tickets, existing, [])
+
+    # Should be JSON-serializable
+    result_json = json.dumps(chains)
+    parsed = json.loads(result_json)
+    assert "proposed" in parsed
+    assert "existing" in parsed
+    # existing should be empty dict (no sets)
+    assert parsed["existing"] == {}

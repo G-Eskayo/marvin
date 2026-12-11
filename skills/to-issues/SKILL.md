@@ -20,7 +20,19 @@ Work from whatever is already in the conversation context. If the user passes an
 
 If you have not already explored the codebase, do so to understand the current state of the code. Issue titles and descriptions should use the project's domain glossary vocabulary, and respect ADRs in the area you're touching.
 
-### 3. Draft vertical slices
+### 3. Guess expected files and run chain planning
+
+For each slice, write a rough `## Files` section. One path, folder (ending in `/`), or glob per line; best guess is fine, the build adds what was missed.
+
+Then run chain planning on the draft slices (they're not filed yet, so use stdin mode):
+```bash
+echo '{"tickets": [{"number": 1, "repo": "owner/repo", "body": "..."}, ...]}' | \
+  ~/.agents/venv/bin/python lib/footprint.py plan
+```
+
+This computes blocking edges (`compute_chains`) for sibling slices that share files. The output shows proposed dependencies: slice A should be blocked by slice B if they touch the same files and B is earlier. Review the proposed chains and consider whether they match your intent (sometimes they do; sometimes a cross-slice interaction is deliberate).
+
+### 4. Draft vertical slices
 
 Break the plan into **tracer bullet** issues. Each issue is a thin vertical slice that cuts through ALL integration layers end-to-end, NOT a horizontal slice of one layer.
 
@@ -37,35 +49,41 @@ Slices may be 'HITL' or 'AFK'. HITL slices require human interaction, such as an
 - Acceptance criteria span more than one subsystem/file-area
 - The slice mixes a HITL decision (something needing the maintainer's judgment) with AFK implementation work
 
-Split any slice matching one of these before presenting the list in step 4 — don't rely on the user's own "too coarse?" answer to catch what a fixed criterion already would have.
+Split any slice matching one of these before presenting the list in step 5 — don't rely on the user's own "too coarse?" answer to catch what a fixed criterion already would have.
 
 **AFK slices must land in the repo the ticket is filed in.** The ticket pipeline judges a run by measuring *that* repo's tests. If the work actually lives in a different repo (a website, a companion app, a new repo that doesn't exist yet), every run measures "unchanged" and the ticket fails or gets parked even when the agent did the work. clarity-captions #44 (its website) was parked for exactly this reason. Either file the slice in the repo where the code will live, or mark it HITL.
 
 **AFK slices need acceptance criteria a machine can check.** If "done" is a matter of taste ("human readable", "a lay person could understand it", "visually appealing", "looks right"), no test can pass it. The pipeline keeps building, Gil keeps sending it back, and the loop never ends. marvin #102 "Suggestions tab" failed 119 times this way. Mark such slices HITL and build them interactively, the way the boot sequence was done (#431, #433): show mock-ups and real screenshots, let Gil pick, then lock what he chose into checkable criteria and tests. Or split it: AFK for the data and behaviour, HITL for how it reads and looks.
 
-### 4. Quiz the user
+### 5. Quiz the user
 
 Present the proposed breakdown as a numbered list. For each slice, show:
 
 - **Title**: short descriptive name
 - **Type**: HITL / AFK
-- **Blocked by**: which other slices (if any) must complete first
+- **Blocked by**: which other slices (if any) must complete first (include the proposed chains from step 3)
 - **User stories covered**: which user stories this addresses (if the source material has them)
 
 Ask the user:
 
 - Does the granularity feel right? (too coarse / too fine)
-- Are the dependency relationships correct?
+- Are the dependency relationships correct (including the proposed chains)?
 - Should any slices be merged or split further?
 - Are the correct slices marked as HITL and AFK?
 
 Iterate until the user approves the breakdown.
 
-### 5. Publish the issues to the issue tracker
+### 6. Publish the issues to the issue tracker
 
 For each approved slice, publish a new issue to the issue tracker. Use the issue body template below. These issues are considered ready for AFK agents, so publish them with the correct triage label unless instructed otherwise.
 
-Publish issues in dependency order (blockers first) so you can reference real issue identifiers in the "Blocked by" field.
+Publish issues in dependency order (blockers first) so you can reference real issue identifiers in the "Blocked by" field. Carry any approved chains from step 3 into the published body's `## Blocked by` section.
+
+After publishing, you can optionally run the one-off-pass recipe to wire the dependencies:
+```bash
+~/.agents/venv/bin/python lib/footprint.py plan --prd N --apply
+```
+This re-scans the PRD's child issues, computes fresh chains, and writes them into the tickets' `## Blocked by` sections (idempotent insert, preserves existing blockers). Use this after a manual publish if chains weren't carried in automatically.
 
 <issue-template>
 ## Task and purpose
@@ -80,15 +98,15 @@ Three short lines, first in every ticket. They're there to steer whoever builds 
 
 A reference to the parent issue on the issue tracker (if the source was an existing issue, otherwise omit this section).
 
+## Files
+
+The files this slice expects to change, one per line: a path, a folder ending in `/`, or a glob (`dashboard/test/*.test.js`). This is the one place file paths belong in a ticket. `lib/footprint.py` reads it (marvin#1677): planning chains sibling slices that share files, and pickup won't start a slice beside open work on the same files. Best guess is fine, and the build's design doc adds what it missed. Leave it out only when you truly can't tell; the slice is then "unknown", never "touches nothing".
+
 ## What to build
 
 A concise description of this vertical slice. Describe the end-to-end behavior, not layer-by-layer implementation.
 
 Avoid specific file paths or code snippets — they go stale fast. Exception: if a prototype produced a snippet that encodes a decision more precisely than prose can (state machine, reducer, schema, type shape), inline it here and note briefly that it came from a prototype. Trim to the decision-rich parts — not a working demo, just the important bits.
-
-## Files
-
-The files this slice expects to change, one per line: a path, a folder ending in `/`, or a glob (`dashboard/test/*.test.js`). This is the one place file paths belong in a ticket. `lib/footprint.py` reads it (marvin#1677): planning chains sibling slices that share files, and pickup won't start a slice beside open work on the same files. Best guess is fine, and the build's design doc adds what it missed. Leave it out only when you truly can't tell; the slice is then "unknown", never "touches nothing".
 
 ## North-star fit
 
@@ -143,6 +161,6 @@ Or "None" if it touches no documented decision.
 
 Do NOT close or modify any parent issue.
 
-### 6. Make sure the project has a dashboard board
+### 7. Make sure the project has a dashboard board
 
 After publishing, run `~/.agents/venv/bin/python ~/.agents/lib/board_registry.py ensure <owner/repo>` (add `--due YYYY-MM-DD --hard` if the project has a fixed deadline). It is idempotent; the Activity tab's per-project board then shows these tickets by column (backlog, ready, blocked, in progress, in review/testing, done) with PR links. Never store tickets in the registry -- the board reads them live from the tracker.
