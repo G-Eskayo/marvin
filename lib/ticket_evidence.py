@@ -51,6 +51,47 @@ def _named(ref: str, n: int) -> bool:
     return bool(re.search(rf"[/-]{n}(?![\d])", ref))
 
 
+def _pipeline_branch(repo: str | None, n: int) -> str | None:
+    """The branch the pipeline builds ticket n on (sandbox_orchestration._branch_for), or None without a repo."""
+    return f"pipeline/{repo.lower()}#{n}" if repo else None
+
+
+def shipped_by(n: int, facts: dict | None) -> dict | None:
+    """{number, mergedAt} of a merged PR on ticket n's own pipeline branch, or None (marvin#1702). That branch builds
+    the whole ticket by construction, so its merge ships the ticket even when the body still says "Part of" (a
+    review-held draft finished by hand). A hand-made branch saying "Part of" is partial work and never counts."""
+    branch = _pipeline_branch((facts or {}).get("repo"), n)
+    for pr in (facts or {}).get("merged", []) if branch else []:
+        if isinstance(pr, dict) and pr.get("headRefName") == branch:
+            return {"number": pr.get("number"), "mergedAt": pr.get("mergedAt")}
+    return None
+
+
+# A person's call stays a person's: held/pinned tickets, and a regression the incident ladder reopened on purpose.
+_LEAVE_OPEN = {"held", "pinned", "regression"}
+
+
+def shipped_tickets(issues: list[dict], facts: dict | None) -> list[tuple[int, int]]:
+    """(ticket, PR) for open tickets that shipped from their pipeline branch and should be closed. A ticket closed again
+    after that merge and reopened (closedAt at or after mergedAt) was reopened by a person on purpose: left open."""
+    if not facts:
+        return []
+    out = []
+    for i in issues or []:
+        n = i.get("number")
+        names = {l.get("name") for l in i.get("labels") or [] if isinstance(l, dict)}
+        if not isinstance(n, int) or names & _LEAVE_OPEN:
+            continue
+        pr = shipped_by(n, facts)
+        if not pr:
+            continue
+        closed, merged = i.get("closedAt") or "", pr.get("mergedAt") or ""
+        if closed and (not merged or closed >= merged):     # ISO-8601 UTC strings compare in time order
+            continue
+        out.append((n, pr["number"]))
+    return out
+
+
 def evidence_for(n: int, facts: dict) -> list[dict]:
     ev: list[dict] = []
     for pr in facts.get("prs", []):
@@ -63,7 +104,8 @@ def evidence_for(n: int, facts: dict) -> list[dict]:
         if _named(r.rsplit("/", 1)[0], n):
             ev.append({"kind": "rescue-ref", "ref": r, "detail": "a prior run's work was preserved"})
     for pr in facts.get("merged", []):
-        if _claims(pr.get("body"), n) or _named(pr.get("headRefName", ""), n):
+        if (_claims(pr.get("body"), n) or _named(pr.get("headRefName", ""), n)
+                or pr.get("headRefName") == _pipeline_branch(facts.get("repo"), n)):
             ev.append({"kind": "merged-pr", "ref": f"PR #{pr['number']}", "detail": "merged pull request"})
     for sha, subject in facts.get("commits", []):
         if _commit_claims(subject, n) and not re.search(r"\brevert", subject, re.I):
@@ -91,8 +133,8 @@ def gather(repo: str, clone: str | None, base: str = "origin/main") -> dict | No
     if not prs_raw:
         return None
     merged_raw = _sh(["gh", "pr", "list", "-R", repo, "--state", "merged", "--limit", "200",
-                      "--json", "number,body,headRefName"])
-    facts: dict = {"prs": json.loads(prs_raw), "merged": json.loads(merged_raw or "[]"),
+                      "--json", "number,body,headRefName,mergedAt"])
+    facts: dict = {"repo": repo, "prs": json.loads(prs_raw), "merged": json.loads(merged_raw or "[]"),
                    "branches": [], "rescue": [], "commits": []}
     if clone:
         subprocess.run(["git", "fetch", "-q", "origin"], cwd=clone, capture_output=True, timeout=TIMEOUT)

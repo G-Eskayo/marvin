@@ -66,6 +66,27 @@ def _leave_out_generated(worktree_path: Path, ticket_ref: str) -> None:
         print(f"[mr_raiser] generated-file filter skipped: {exc}", file=sys.stderr)
 
 
+def _format_dashboard_style(worktree_path: Path) -> None:
+    """Fix the dashboard code style on the lines this ticket added, before committing (marvin#1679), so CI's Rules
+    check finds nothing to refuse. Only staged dashboard JS/JSX is touched, and only on added lines. Best effort: a
+    project without the checker, or a checker that fails, commits exactly as before."""
+    script = worktree_path / "dashboard" / "scripts" / "style_check.mjs"
+    if not script.is_file() or not (worktree_path / "dashboard" / "node_modules" / "eslint").exists():
+        return
+    try:
+        staged = subprocess.run(["git", "diff", "--cached", "--name-only", "--diff-filter=ACMR", "--", "dashboard"],
+                                cwd=worktree_path, capture_output=True, text=True, timeout=60).stdout.split()
+        staged = [p for p in staged if p.endswith((".js", ".jsx", ".mjs"))]
+        if not staged:
+            return
+        base = os.environ.get("MARVIN_BASE") or "origin/main"
+        subprocess.run(["node", str(script), "--fix", "--base", base], cwd=worktree_path, capture_output=True,
+                       text=True, timeout=240)
+        subprocess.run(["git", "add", "--", *staged], cwd=worktree_path, check=True, capture_output=True, timeout=60)
+    except Exception as exc:  # noqa: BLE001
+        print(f"[mr_raiser] dashboard style fix skipped: {exc}", file=sys.stderr)
+
+
 def _ticket_title(ticket_ref: str) -> str | None:
     repo, _, number = ticket_ref.rpartition("#")
     try:
@@ -94,6 +115,7 @@ def _commit_and_push(worktree_path: Path, ticket_ref: str) -> str:
     branch = _current_branch(worktree_path)
     subprocess.run(["git", "add", "-A"], cwd=worktree_path, check=True)
     _leave_out_generated(worktree_path, ticket_ref)
+    _format_dashboard_style(worktree_path)
     status = subprocess.run(
         ["git", "status", "--porcelain"], cwd=worktree_path, check=True, capture_output=True, text=True,
     ).stdout
