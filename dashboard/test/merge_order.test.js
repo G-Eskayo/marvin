@@ -265,16 +265,22 @@ describe('checks the gate runs itself', () => {
     const out = mergeOrder(prs, green_main, q(1093))
     expect(out.next).toBe(url(1093))
   })
-  it('without gateCovers the same PR is held as before', () => {
+  it('without gateCovers, a required check no runner started holds the PR as pending, not failing (marvin#1021)', () => {
     const out = mergeOrder(enrichForOrder([pr(1093, { statusCheckRollup: cancelledPython })], { repo: REPO }), green_main, q(1093))
     expect(out.next).toBeNull()
-    expect(lineOf(out, 1093).reason).toMatch(/checks failing: Python tests/)
+    expect(lineOf(out, 1093).reason).toMatch(/checks pending: Python tests/)
+  })
+  it('a conflicted PR keeps its conflict flag while its checks are still running', () => {
+    const running = [{ __typename: 'CheckRun', name: 'Python tests', status: 'IN_PROGRESS', conclusion: null }]
+    const prs = enrichForOrder([pr(1093, { statusCheckRollup: running, mergeable: 'CONFLICTING' })], { repo: REPO })
+    const line = lineOf(mergeOrder(prs, green_main, q(1093)), 1093)
+    expect(line.reason).toMatch(/conflicts with/)
   })
   it('a failing check the gate does not run still holds it', () => {
     const prs = enrichForOrder([pr(1093, { statusCheckRollup: failedScan })], { repo: REPO, gateCovers: ['Python tests'] })
     expect(lineOf(mergeOrder(prs, green_main, q(1093)), 1093).reason).toMatch(/checks failing: Secret and transcript scan/)
   })
-  it('a junk gateCovers value covers nothing', () => {
+  it('a junk gateCovers value covers nothing: the not-started check still holds it', () => {
     for (const junk of [null, 'Python tests', 42, {}]) {
       const prs = enrichForOrder([pr(1093, { statusCheckRollup: cancelledPython })], { repo: REPO, gateCovers: junk })
       expect(mergeOrder(prs, green_main, q(1093)).next).toBeNull()

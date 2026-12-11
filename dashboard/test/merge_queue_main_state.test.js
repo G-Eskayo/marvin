@@ -91,8 +91,15 @@ describe('fetchMainCiStatus reads main\'s head check-runs', () => {
     const out = await fetchMainCiStatus(ex(`${run('Rules', 'completed', 'success')}\n${run('Python tests', 'in_progress', null)}\n`), 'o/r', HEAD, { required: [] })
     expect(out.state).toBe('pending')
   })
-  it('a cancelled run on main is failing, never green', async () => {
+  it('a run on main cancelled before any runner started it leaves main untested: pending, never green (marvin#1021)', async () => {
     const out = await fetchMainCiStatus(ex(run('Rules', 'completed', 'cancelled')), 'o/r', HEAD, { required: ['Rules'] })
+    expect(out.state).toBe('pending')
+    expect(out.failing).toEqual([])
+    expect(out.pending).toEqual(['Rules'])
+  })
+  it('a cancelled run on main that started then was cancelled is failing', async () => {
+    const run_cancelled_started = JSON.stringify({ name: 'Rules', status: 'completed', conclusion: 'cancelled', startedAt: '2026-10-21T05:58:02Z', completedAt: '2026-10-21T05:58:50Z' })
+    const out = await fetchMainCiStatus(ex(run_cancelled_started), 'o/r', HEAD, { required: ['Rules'] })
     expect(out.state).toBe('failing')
   })
   it('only the required checks count: an optional check failing on main does not make it red', async () => {

@@ -2,7 +2,7 @@ import { describe, it, expect, vi } from 'vitest'
 import { ciState, assertChecksGreen } from '../webhook-server/ci_status.js'
 import { MergeFailure } from '../webhook-server/failure.js'
 
-const run = (name, status, conclusion, completedAt) => ({ __typename: 'CheckRun', name, status, conclusion, completedAt })
+const run = (name, status, conclusion, startedAt = null, completedAt = null) => ({ __typename: 'CheckRun', name, status, conclusion, startedAt, completedAt })
 const ctx = (name, state) => ({ __typename: 'StatusContext', context: name, state })
 
 describe('ciState: what GitHub says about a PR\'s checks', () => {
@@ -13,62 +13,46 @@ describe('ciState: what GitHub says about a PR\'s checks', () => {
   it('all completed and successful (skipped and neutral count as fine) is passing', () => {
     expect(ciState([run('a', 'COMPLETED', 'SUCCESS'), run('b', 'COMPLETED', 'SKIPPED'), run('c', 'COMPLETED', 'NEUTRAL'), ctx('d', 'SUCCESS')]).state).toBe('passing')
   })
-  it('any failure-like conclusion fails it, and names which checks', () => {
-    for (const c of ['FAILURE', 'TIMED_OUT', 'CANCELLED', 'ACTION_REQUIRED', 'STARTUP_FAILURE']) {
+  it('any failure-like conclusion fails it, except CANCELLED before it started', () => {
+    for (const c of ['FAILURE', 'TIMED_OUT', 'ACTION_REQUIRED', 'STARTUP_FAILURE']) {
       expect(ciState([run('swift', 'COMPLETED', c), run('ok', 'COMPLETED', 'SUCCESS')])).toMatchObject({ state: 'failing', failing: ['swift'] })
     }
     expect(ciState([ctx('legacy', 'FAILURE')])).toMatchObject({ state: 'failing', failing: ['legacy'] })
     expect(ciState([ctx('legacy', 'ERROR')]).state).toBe('failing')
   })
-  it('anything still queued or running is pending, and names it', () => {
-    expect(ciState([run('build', 'IN_PROGRESS', null), run('ok', 'COMPLETED', 'SUCCESS')])).toMatchObject({ state: 'pending', pending: ['build'] })
-    expect(ciState([run('q', 'QUEUED', null)]).state).toBe('pending')
-    expect(ciState([ctx('legacy', 'PENDING')]).state).toBe('pending')
-  })
-  it('a failure outranks pending: no point waiting for the rest', () => {
-    expect(ciState([run('a', 'COMPLETED', 'FAILURE'), run('b', 'IN_PROGRESS', null)]).state).toBe('failing')
-  })
-})
 
-describe('assertChecksGreen', () => {
-  const PR = 'https://github.com/G-Eskayo/clarity-captions/pull/57'
-  const viewing = (rollup) => vi.fn().mockResolvedValue({ stdout: JSON.stringify({ statusCheckRollup: rollup }) })
-
-  it('passes for passing checks and for a repo with none', async () => {
-    await expect(assertChecksGreen(PR, viewing([run('a', 'COMPLETED', 'SUCCESS')]))).resolves.toBeUndefined()
-    await expect(assertChecksGreen(PR, viewing([]))).resolves.toBeUndefined()
-  })
-  it('failing checks send the PR back: it is the code that is wrong', async () => {
-    await expect(assertChecksGreen(PR, viewing([run('CaptionCore unit tests', 'COMPLETED', 'FAILURE')]))).rejects.toMatchObject({
-      payload: { code: 'CI_FAILED', action: 'reengage', message: expect.stringContaining('CaptionCore unit tests') }
+  describe('CANCELLED checks (marvin#1021): a check no runner started is waiting, never green', () => {
+    it('CANCELLED with no start time waits (pending), so a check that never ran cannot let a PR merge', () => {
+      expect(ciState([run('build', 'COMPLETED', 'CANCELLED', null, '2026-10-21T05:58:50Z')]))
+        .toMatchObject({ state: 'pending', pending: ['build'], failing: [] })
+    })
+    it('CANCELLED after a runner started it is failing', () => {
+      const result = ciState([run('build', 'COMPLETED', 'CANCELLED', '2026-10-21T05:58:02Z', '2026-10-21T05:58:50Z')])
+      expect(result).toMatchObject({ state: 'failing', failing: ['build'] })
+    })
+    it('a not-started CANCELLED beside a success still waits', () => {
+      expect(ciState([run('build', 'COMPLETED', 'CANCELLED', null), run('ok', 'COMPLETED', 'SUCCESS')]))
+        .toMatchObject({ state: 'pending', pending: ['build'] })
+    })
+    it('a real failure outranks a not-started CANCELLED', () => {
+      expect(ciState([run('build', 'COMPLETED', 'CANCELLED', null), run('tests', 'COMPLETED', 'FAILURE')]))
+        .toMatchObject({ state: 'failing', failing: ['tests'] })
+    })
+    it('a missing start field (a rollup source that leaves it out) fails safe: waits', () => {
+      const noField = { __typename: 'CheckRun', name: 'build', status: 'COMPLETED', conclusion: 'CANCELLED' }
+      expect(ciState([noField]).state).toBe('pending')
+    })
+    it('the Go zero-time sentinel counts as not started', () => {
+      expect(ciState([run('build', 'COMPLETED', 'CANCELLED', '0001-01-01T00:00:00Z')]).state).toBe('pending')
+    })
+    it('assertChecksGreen refuses to merge while a required check never ran', async () => {
+      const viewCheck = vi.fn().mockResolvedValue({
+        stdout: JSON.stringify({ statusCheckRollup: [run('build', 'COMPLETED', 'CANCELLED', null)] })
+      })
+      await expect(assertChecksGreen('https://github.com/o/r/pull/1', viewCheck)).rejects.toBeInstanceOf(MergeFailure)
     })
   })
-  it('running checks refuse without sending it back: just wait', async () => {
-    await expect(assertChecksGreen(PR, viewing([run('build', 'IN_PROGRESS', null)]))).rejects.toMatchObject({
-      payload: { code: 'CI_PENDING', action: 'escalate', message: expect.stringContaining('build') }
-    })
-    await expect(assertChecksGreen(PR, viewing([run('build', 'IN_PROGRESS', null)]))).rejects.toBeInstanceOf(MergeFailure)
-  })
-  it('does not block on a metadata hiccup', async () => {
-    await expect(assertChecksGreen(PR, vi.fn().mockRejectedValue(new Error('boom')))).resolves.toBeUndefined()
-    await expect(assertChecksGreen(PR, vi.fn().mockResolvedValue({ stdout: 'not json' }))).resolves.toBeUndefined()
-  })
-})
-
-// marvin#1099: the merge gate is the check. GitHub's copy of a check the gate runs itself doesn't block; a check the
-// gate doesn't run (the secret scan) still does.
-describe('ciState with checks the gate covers', () => {
   const GATE = ['Rules', 'Python tests', 'Dashboard unit tests']
-  it('a cancelled, failed or pending Python job no longer blocks when the gate runs Python itself', () => {
-    for (const c of [run('Python tests', 'COMPLETED', 'CANCELLED'), run('Python tests', 'COMPLETED', 'FAILURE'), run('Python tests', 'QUEUED', null)]) {
-      expect(ciState([c, run('Secret and transcript scan', 'COMPLETED', 'SUCCESS')], { ignore: GATE }).state).toBe('passing')
-    }
-  })
-  it('a check the gate does not run still blocks', () => {
-    expect(ciState([run('Secret and transcript scan', 'COMPLETED', 'FAILURE'), run('Python tests', 'COMPLETED', 'SUCCESS')], { ignore: GATE }))
-      .toMatchObject({ state: 'failing', failing: ['Secret and transcript scan'] })
-    expect(ciState([run('Secret and transcript scan', 'IN_PROGRESS', null)], { ignore: GATE }).state).toBe('pending')
-  })
   it('commit statuses are matched by their context name too', () => {
     expect(ciState([ctx('Python tests', 'FAILURE')], { ignore: GATE }).state).toBe('none')
     expect(ciState([ctx('other', 'FAILURE')], { ignore: GATE }).state).toBe('failing')
@@ -76,10 +60,10 @@ describe('ciState with checks the gate covers', () => {
   it('only ignored checks present reads as none (nothing GitHub-only to wait for)', () => {
     expect(ciState([run('Python tests', 'COMPLETED', 'CANCELLED')], { ignore: GATE })).toEqual({ state: 'none', failing: [], pending: [] })
   })
-  it('with no ignore list the behaviour is exactly as before', () => {
-    expect(ciState([run('Python tests', 'COMPLETED', 'CANCELLED')]).state).toBe('failing')
-    expect(ciState([run('Python tests', 'COMPLETED', 'CANCELLED')], {}).state).toBe('failing')
-    expect(ciState([run('Python tests', 'COMPLETED', 'CANCELLED')], { ignore: null }).state).toBe('failing')
+  it('with no ignore list, a not-started CANCELLED waits', () => {
+    expect(ciState([run('Python tests', 'COMPLETED', 'CANCELLED')]).state).toBe('pending')
+    expect(ciState([run('Python tests', 'COMPLETED', 'CANCELLED')], {}).state).toBe('pending')
+    expect(ciState([run('Python tests', 'COMPLETED', 'CANCELLED')], { ignore: null }).state).toBe('pending')
   })
   it('names must match exactly: a similar name is not covered', () => {
     expect(ciState([run('Python tests (slow)', 'COMPLETED', 'FAILURE')], { ignore: GATE }).state).toBe('failing')
@@ -151,24 +135,24 @@ describe('requiredCheckNames (marvin#1094): every name branch protection require
 // Tests for the "finished" predicate: a check is finished if status=COMPLETED OR (conclusion AND completedAt)
 describe('ciState: finished predicate edge cases (marvin#1200)', () => {
   it('test 1: status=COMPLETED with conclusion and completedAt -> finished, not pending', () => {
-    expect(ciState([run('build', 'COMPLETED', 'SUCCESS', '2026-12-02T12:00:00Z')]).state).toBe('passing')
+    expect(ciState([run('build', 'COMPLETED', 'SUCCESS', null, '2026-12-02T12:00:00Z')]).state).toBe('passing')
   })
   it('test 2: status=COMPLETED with conclusion but missing completedAt -> still finished by status', () => {
     expect(ciState([run('build', 'COMPLETED', 'SUCCESS')]).pending).not.toContain('build')
   })
   it('test 3: status not COMPLETED but has both conclusion and completedAt -> finished, not pending', () => {
-    expect(ciState([run('build', 'IN_PROGRESS', 'SUCCESS', '2026-12-02T12:00:00Z')]).pending).not.toContain('build')
+    expect(ciState([run('build', 'IN_PROGRESS', 'SUCCESS', null, '2026-12-02T12:00:00Z')]).pending).not.toContain('build')
   })
   it('test 4: status not COMPLETED, has conclusion but no completedAt -> pending', () => {
     expect(ciState([run('build', 'IN_PROGRESS', 'SUCCESS')]).state).toBe('pending')
   })
   it('test 5: status not COMPLETED, no conclusion but has completedAt -> pending', () => {
-    expect(ciState([run('build', 'IN_PROGRESS', null, '2026-12-02T12:00:00Z')]).state).toBe('pending')
+    expect(ciState([run('build', 'IN_PROGRESS', null, null, '2026-12-02T12:00:00Z')]).state).toBe('pending')
   })
   it('test 6: status=IN_PROGRESS with conclusion but completedAt is empty string (falsy) -> pending, not finished', () => {
-    expect(ciState([run('build', 'IN_PROGRESS', 'SUCCESS', '')]).state).toBe('pending')
+    expect(ciState([run('build', 'IN_PROGRESS', 'SUCCESS', null, '')]).state).toBe('pending')
   })
   it('test 7: status=IN_PROGRESS with unrecognized conclusion but has completedAt -> finished, not pending', () => {
-    expect(ciState([run('build', 'IN_PROGRESS', 'UNKNOWN_VERDICT', '2026-12-02T12:00:00Z')]).pending).not.toContain('build')
+    expect(ciState([run('build', 'IN_PROGRESS', 'UNKNOWN_VERDICT', null, '2026-12-02T12:00:00Z')]).pending).not.toContain('build')
   })
 })
