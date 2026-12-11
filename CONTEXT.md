@@ -566,6 +566,7 @@ ever been closed unmerged. Gil approves almost everything; the wait is the cost.
   A verdict is never trusted past its age.
 - **Common cause**: failures that share one root (main is red, so every build fails) fold into one row in "what
   needs you" ("main is red · 15 builds blocked"), with the blocked parts under it. The map still marks each one.
+  See `lib/common_cause.py` (ADR 0084).
 - **Unstable**: a check that keeps flipping between passing and failing. It shows amber as unstable instead of
   blinking, so the map's motion stays truthful.
 - **Stage view**: the map and Vitals as shown to someone else (a demo, a screen share). Names of tickets, files and
