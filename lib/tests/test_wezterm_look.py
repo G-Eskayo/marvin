@@ -489,3 +489,91 @@ assert(config.tab_max_width and config.tab_max_width >= 24, 'tabs cut titles too
 assert(config.use_fancy_tab_bar == false, 'tabs must use the terminal grid and font (retro bar), not the fancy bar')
 """)
     assert "LUA DONE" in out, out
+
+
+# ── orchestrator and module loading (#1069) ────────────────────────────────────────────────────────────────────────
+
+def test_modules_apply_in_order(tmp_path):
+    out = _lua(tmp_path, f"""
+package.path = package.path .. ';{REPO}/config/wezterm/?.lua'
+local M = require('marvin')
+assert(#M.MODULES == 2, 'expected 2 modules, got ' .. #M.MODULES)
+assert(M.MODULES[1].NAME == 'look', 'first module is not look')
+assert(M.MODULES[2].NAME == 'tab_bar', 'second module is not tab_bar')
+""")
+    assert "LUA DONE" in out, out
+
+
+def test_broken_module_logs_and_continues(tmp_path):
+    agents = _copy_agents(tmp_path)
+    (agents / "config" / "wezterm" / "marvin_look.lua").write_text("""
+local M = { NAME = 'broken_look' }
+function M.apply(config) error('simulated failure') end
+return M
+""")
+    cfg = tmp_path / "broken_module_test.lua"
+    cfg.write_text(f"""local wezterm = require 'wezterm'
+local config = wezterm.config_builder()
+package.path = package.path .. ';{agents}/config/wezterm/?.lua'
+require('marvin').apply(config)
+-- If we get here without crashing, the error was contained
+assert(config.use_fancy_tab_bar == false, 'tab_bar module did not apply after look failed')
+wezterm.log_info('BROKEN_CONTAINED OK')
+return config
+""")
+    r = subprocess.run([_wezterm(), "--config-file", str(cfg), "ls-fonts", "--text", "I"],
+                       capture_output=True, text=True, timeout=60)
+    assert "BROKEN_CONTAINED OK" in r.stdout + r.stderr
+    assert "broken_look" in r.stdout + r.stderr, "error was not logged"
+
+
+def test_malformed_module_file_logs_and_continues(tmp_path):
+    agents = _copy_agents(tmp_path)
+    (agents / "config" / "wezterm" / "marvin_tab_bar.lua").write_text("this is not valid lua {{{\n")
+    cfg = tmp_path / "malformed_module_test.lua"
+    cfg.write_text(f"""local wezterm = require 'wezterm'
+local config = wezterm.config_builder()
+package.path = package.path .. ';{agents}/config/wezterm/?.lua'
+require('marvin').apply(config)
+-- Look module should have applied before tab_bar failed
+assert(config.font_size == 25.0, 'look module did not apply')
+wezterm.log_info('MALFORMED_CONTAINED OK')
+return config
+""")
+    r = subprocess.run([_wezterm(), "--config-file", str(cfg), "ls-fonts", "--text", "I"],
+                       capture_output=True, text=True, timeout=60)
+    assert "MALFORMED_CONTAINED OK" in r.stdout + r.stderr
+    assert "marvin_tab_bar" in r.stdout + r.stderr, "error was not logged"
+
+
+def test_independent_modules_both_apply_to_config(tmp_path):
+    out = _lua(tmp_path, f"""
+package.path = package.path .. ';{REPO}/config/wezterm/?.lua'
+local M = require('marvin')
+M.apply(config)
+-- From look module
+assert(config.font_size == 25.0, 'look did not set font_size')
+assert(config.window_decorations:find('INTEGRATED_BUTTONS'), 'look did not set decorations')
+-- From tab_bar module
+assert(config.use_fancy_tab_bar == false, 'tab_bar did not set use_fancy_tab_bar')
+assert(config.tab_max_width == 32, 'tab_bar did not set tab_max_width')
+assert(config.status_update_interval == 250, 'tab_bar did not set status_update_interval')
+""")
+    assert "LUA DONE" in out, out
+
+
+def test_empty_modules_list_does_nothing(tmp_path):
+    out = _lua(tmp_path, f"""
+package.path = package.path .. ';{REPO}/config/wezterm/?.lua'
+local M = require('marvin')
+-- Verify modules were loaded initially
+assert(#M.MODULES == 2, 'modules not loaded initially')
+-- Now empty the list and apply
+M.MODULES = {{}}
+local ok, err = pcall(function() M.apply(config) end)
+assert(ok, 'apply with empty modules failed: ' .. tostring(err))
+-- apply with empty list shouldn't have broken anything
+assert(type(config) == 'table', 'config was destroyed')
+wezterm.log_info('EMPTY_OK')
+""")
+    assert "EMPTY_OK" in out, out
