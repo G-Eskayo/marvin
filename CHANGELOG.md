@@ -1,5 +1,7 @@
 # Changelog
 
+- Splits: helper progress beside its chat, a worktree shell, tests in a split ([#1590](https://github.com/G-Eskayo/marvin/pull/1590))
+
 - Status line: Mac, ticket, chats waiting on you, health, plan usage, session time ([#1588](https://github.com/G-Eskayo/marvin/pull/1588))
 
 - Readability keys: glass/solid toggle and crisp font sizes ([#1587](https://github.com/G-Eskayo/marvin/pull/1587))
