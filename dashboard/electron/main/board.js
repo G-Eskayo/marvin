@@ -94,7 +94,8 @@ export function checklistProgress(body) {
 
 // First match wins; order is the board's meaning. See CONTEXT.md for the rules.
 export function deriveColumn(issue, ctx = {}) {
-  const result = deriveColumnCore(issue, ctx)
+  const { pickupHoldsByNumber = {} } = ctx
+  const result = deriveColumnCore(issue, { ...ctx, pickupHold: pickupHoldsByNumber[issue.number] })
   if (result.column === 'done') return result
   const { heldNumbers = new Set(), notPlannedNumbers = new Set() } = ctx
   const refs = dependencyRefs(issue)
@@ -106,7 +107,7 @@ export function deriveColumn(issue, ctx = {}) {
   return notes.length ? { ...result, reason: `${result.reason} (${notes.join('; ')})` } : result
 }
 
-function deriveColumnCore(issue, { repo = issue.repo || null, prs = [], events = [], isLive = false, openNumbers = new Set(), heldNumbers = new Set(), notPlannedNumbers = new Set(), now = Date.now() } = {}) {
+function deriveColumnCore(issue, { repo = issue.repo || null, prs = [], events = [], isLive = false, openNumbers = new Set(), heldNumbers = new Set(), notPlannedNumbers = new Set(), pickupHold = null, now = Date.now() } = {}) {
   const labels = labelNames(issue)
   const linked = closingPrs(issue, prs, repo)
   const last = events.length ? events[events.length - 1] : null
@@ -130,6 +131,11 @@ function deriveColumnCore(issue, { repo = issue.repo || null, prs = [], events =
   if (labels.includes('blocked')) return { ...base, column: 'blocked', reason: 'Labelled blocked' }
   const deps = openDependencies(issue, openNumbers, new Set([...heldNumbers, ...notPlannedNumbers]))
   if (deps.length) return { ...base, column: 'blocked', reason: `Blocked by ${deps.map((d) => `#${d}`).join(', ')}, still open` }
+  if (pickupHold) {
+    const target = pickupHold.waitsFor
+    const targetLabel = target.pr ? `PR #${target.pr}` : `#${target.ticket}`
+    return { ...base, column: 'blocked', reason: `${pickupHold.reason} (${targetLabel})`, waitsFor: target }
+  }
   if (last && last.status === 'failed' && !isLive) {
     const why = last.detail ? `: ${last.detail}` : ''
     return { ...base, column: 'blocked', reason: `Pipeline failed at ${last.stage}${why}` }
@@ -155,7 +161,7 @@ function deriveColumnCore(issue, { repo = issue.repo || null, prs = [], events =
   return { ...base, column: 'backlog', reason: 'Not yet triaged' }
 }
 
-export function buildBoard({ repo, issues, prs, eventsByNumber = {}, liveNumbers = new Set(), evidenceByNumber = {}, holdComments = {}, now = Date.now() }) {
+export function buildBoard({ repo, issues, prs, eventsByNumber = {}, liveNumbers = new Set(), evidenceByNumber = {}, pickupHoldsByNumber = {}, holdComments = {}, now = Date.now() }) {
   const openNumbers = new Set(issues.filter((i) => i.state === 'OPEN').map((i) => i.number))
   const heldNumbers = new Set(issues.filter((i) => i.state === 'OPEN' && labelNames(i).includes('hold')).map((i) => i.number))
   const notPlannedNumbers = new Set(issues.filter((i) => i.state === 'CLOSED' && i.stateReason === 'NOT_PLANNED').map((i) => i.number))
@@ -167,7 +173,7 @@ export function buildBoard({ repo, issues, prs, eventsByNumber = {}, liveNumbers
 
   for (const issue of issues) {
     const events = eventsByNumber[issue.number] || []
-    const d = deriveColumn(issue, { repo, prs, events, isLive: liveNumbers.has(issue.number), openNumbers, heldNumbers, notPlannedNumbers, now })
+    const d = deriveColumn(issue, { repo, prs, events, isLive: liveNumbers.has(issue.number), openNumbers, heldNumbers, notPlannedNumbers, pickupHoldsByNumber, now })
     const names = labelNames(issue)
     const created = Date.parse(issue.createdAt)
     // Git is what happened, labels are what was said: surface work that already exists (lib/ticket_evidence.py).
@@ -175,6 +181,8 @@ export function buildBoard({ repo, issues, prs, eventsByNumber = {}, liveNumbers
     const evidence = ev ? { verdict: ev.verdict, items: ev.evidence } : null
     const idle = d.column === 'ready' || d.column === 'backlog'
     const reason = ev && idle ? `Work already exists (${ev.verdict === 'in-flight' ? 'in flight' : 'commit mentions it'}: ${ev.evidence[0].ref}) - ${d.reason}` : d.reason
+    const ph = pickupHoldsByNumber[issue.number]
+    const finalReason = ph?.filesUnknown && idle ? `${reason} (files unknown — can't check for conflicts)` : reason
     const isHeld = names.includes('hold')
     const revisit = isHeld ? latestRevisit(holdComments[issue.number] || []) : undefined
     const card = {
@@ -192,7 +200,7 @@ export function buildBoard({ repo, issues, prs, eventsByNumber = {}, liveNumbers
       createdAt: issue.createdAt,
       closedAt: issue.closedAt || null,
       ageDays: Number.isFinite(created) ? Math.floor((now - created) / DAY_MS) : null,
-      reason,
+      reason: finalReason,
       evidence,
       owner: d.owner,
       prs: d.prs,

@@ -2673,3 +2673,173 @@ def test_the_low_priority_wrapper_command_really_runs_with_its_run_id(tmp_path, 
                        env={"PATH": "/usr/bin:/bin:/usr/sbin", "HOME": str(home)})
     assert r.returncode == 0, r.stderr
     assert (home / "dispatch_issue20.log").read_text().strip() == "RUN:abc123:20"
+
+
+# ── pickup holds: skip tickets that conflict with open work (marvin#1677) ──
+
+def _pr_for_feed(number, files=None):
+    """Helper to create a PR dict for the feed cache."""
+    return {
+        "number": number,
+        "headRefName": f"feature-{number}",
+        "files": files or [],
+        "mergeable": "MERGEABLE"
+    }
+
+
+def _feed_with_prs(repo, prs):
+    """Helper to create a feed cache with given PRs."""
+    from datetime import datetime, timezone
+    return {
+        "host": "test-host",
+        "repos": {
+            repo: {
+                "prs": {
+                    "at": int(datetime.now(timezone.utc).timestamp() * 1000),
+                    "value": prs
+                }
+            }
+        }
+    }
+
+
+def test_unclaimed_ready_tickets_skips_held_tickets(monkeypatch, tmp_path):
+    """Integration test 1: _unclaimed_ready_tickets skips tickets held by open PRs."""
+    import json
+    import gh_env
+    import pickup_check as pc
+
+    repo = "G-Eskayo/marvin"
+    feed_file = tmp_path / "feed.json"
+
+    issues = [
+        _issue(10, "2026-01-01T00:00:00Z", labels=["ready-for-agent"], body="## Files\nlib/x.py"),
+        _issue(11, "2026-01-02T00:00:00Z", labels=["ready-for-agent"], body="## Files\nlib/y.py"),
+    ]
+
+    # PR overlaps with ticket 10
+    prs = [_pr_for_feed(100, files=[{"path": "lib/x.py"}])]
+    feed_file.write_text(json.dumps(_feed_with_prs(repo, prs)))
+
+    mock = _mock_github_response(issues)
+    monkeypatch.setattr(tp.subprocess, "run", mock)
+    monkeypatch.setattr(gh_env.subprocess, "run", mock)
+    monkeypatch.setattr(pc, "_cached_open_prs", lambda r, f=None, now=None: prs)
+
+    result = tp._unclaimed_ready_tickets(repo, issues)
+
+    # Ticket 10 is held; ticket 11 should be returned
+    assert [i["number"] for i in result] == [11]
+
+
+def test_unclaimed_ready_tickets_holds_on_claimed_issues(monkeypatch, tmp_path):
+    """Integration test 2: _unclaimed_ready_tickets skips tickets held by claimed issues."""
+    import json
+    import gh_env
+    import pickup_check as pc
+
+    repo = "G-Eskayo/marvin"
+
+    issues = [
+        _issue(10, "2026-01-01T00:00:00Z", labels=["ready-for-agent"], body="## Files\nlib/x.py"),
+        _issue(20, "2026-01-02T00:00:00Z", labels=["claimed:mac-mini"], body="## Files\nlib/x.py"),
+    ]
+
+    mock = _mock_github_response(issues)
+    monkeypatch.setattr(tp.subprocess, "run", mock)
+    monkeypatch.setattr(gh_env.subprocess, "run", mock)
+    monkeypatch.setattr(pc, "_cached_open_prs", lambda r, f=None, now=None: [])
+
+    result = tp._unclaimed_ready_tickets(repo, issues)
+
+    # Ticket 10 is held by claimed ticket 20
+    assert [i["number"] for i in result] == []
+
+
+def test_unclaimed_ready_tickets_continues_on_pickup_failure(monkeypatch, tmp_path, capsys):
+    """Integration test 3: _unclaimed_ready_tickets degrades gracefully if pickup check fails."""
+    import json
+    import gh_env
+    import pickup_check as pc
+
+    repo = "G-Eskayo/marvin"
+
+    issues = [
+        _issue(10, "2026-01-01T00:00:00Z", labels=["ready-for-agent"], body="## Files\nlib/x.py"),
+    ]
+
+    mock = _mock_github_response(issues)
+    monkeypatch.setattr(tp.subprocess, "run", mock)
+    monkeypatch.setattr(gh_env.subprocess, "run", mock)
+
+    # Make pickup_check.held_for raise an exception
+    monkeypatch.setattr(pc, "held_for", lambda *a, **k: 1 / 0)  # ZeroDivisionError
+
+    result = tp._unclaimed_ready_tickets(repo, issues)
+
+    # Should still return the ticket (dispatch as before on failure)
+    assert [i["number"] for i in result] == [10]
+    out = capsys.readouterr()
+    assert "pickup hold check failed" in out.err
+
+
+def test_unclaimed_ready_tickets_logs_held_tickets(monkeypatch, capsys):
+    """Integration test 4: _unclaimed_ready_tickets logs held tickets with reason."""
+    import json
+    import gh_env
+
+    repo = "G-Eskayo/marvin"
+
+    issues = [
+        _issue(10, "2026-01-01T00:00:00Z", labels=["ready-for-agent"], body="## Files\nlib/x.py"),
+        _issue(20, "2026-01-02T00:00:00Z", labels=["claimed:mac-mini"], body="## Files\nlib/x.py"),
+    ]
+
+    mock = _mock_github_response(issues)
+    monkeypatch.setattr(tp.subprocess, "run", mock)
+    monkeypatch.setattr(gh_env.subprocess, "run", mock)
+    import pickup_check as pc
+    monkeypatch.setattr(pc, "_cached_open_prs", lambda r, f=None, now=None: [])
+
+    result = tp._unclaimed_ready_tickets(repo, issues)
+
+    out = capsys.readouterr()
+    assert "skip" in out.err.lower()
+    assert "10" in out.err  # ticket number should be logged
+    assert "ticket #20" in out.err or "touches" in out.err  # hold reason should be logged
+
+
+def test_main_skips_held_tickets_before_dispatching(monkeypatch):
+    """Integration test 5: main() doesn't dispatch held tickets."""
+    import json
+    import gh_env
+    import pickup_check as pc
+
+    repo = "G-Eskayo/marvin"
+
+    issues = [
+        _issue(10, "2026-01-01T00:00:00Z", labels=["ready-for-agent"], body="## Files\nlib/x.py"),
+        _issue(11, "2026-01-02T00:00:00Z", labels=["ready-for-agent"], body="## Files\nlib/y.py"),
+    ]
+
+    mock = _mock_github_response(issues)
+    monkeypatch.setattr(tp.subprocess, "run", mock)
+    monkeypatch.setattr(gh_env.subprocess, "run", mock)
+
+    # Ticket 10 is held by a PR
+    prs = [_pr_for_feed(100, files=[{"path": "lib/x.py"}])]
+    monkeypatch.setattr(pc, "_cached_open_prs", lambda r, f=None, now=None: prs)
+
+    monkeypatch.setattr(tp, "select_machine", lambda target=None, **_: ("mac-mini-1", {"is_self": True}))
+    claim_calls = []
+    monkeypatch.setattr(tp, "_claim", lambda n, l, **kw: claim_calls.append(n) or True)
+    dispatch_calls = []
+    monkeypatch.setattr(tp, "dispatch", lambda *a, **kw: dispatch_calls.append(a) or
+                        SimpleNamespace(ok=True, device_id="mac-mini-1"))
+    monkeypatch.setattr(sys, "argv", ["ticket_pipeline.py"])
+
+    tp.main()
+
+    # Only ticket 11 should be dispatched (ticket 10 is held)
+    assert claim_calls == [11]
+    assert len(dispatch_calls) == 1

@@ -58,6 +58,8 @@ import project_catalog  # noqa: E402
 import ticket_evidence  # noqa: E402
 import project_onboard  # noqa: E402
 import dispatch_concurrency  # noqa: E402
+import pickup_check  # noqa: E402
+import purpose_metrics  # noqa: E402
 from mr_raiser import REVIEW_FINDINGS_LABEL  # noqa: E402
 from sandbox_orchestration import _branch_for  # noqa: E402
 
@@ -277,6 +279,20 @@ def _unclaimed_ready_tickets(repo: str = REPO, issues: list[dict] | None = None)
 
     # Remove dropped tickets from ready list
     ready = [i for i in ready if i["number"] not in review_findings_to_drop]
+
+    # Check for pickup holds: tickets held because they conflict with open work
+    held_numbers = set()
+    try:
+        feed_path = purpose_metrics.FEED_PATH
+        for i in ready:
+            hold = pickup_check.held_for(i, issues, repo, feed_path)
+            if hold:
+                held_numbers.add(i["number"])
+                print(f"{LOG_PREFIX} skip {repo}#{i['number']}: {hold.reason}", file=sys.stderr)
+    except Exception as e:  # noqa: BLE001 — pickup failures don't block dispatch
+        print(f"{LOG_PREFIX} pickup hold check failed (continuing anyway): {e}", file=sys.stderr)
+
+    ready = [i for i in ready if i["number"] not in held_numbers]
 
     ready.sort(key=_order_key)
     return _lanes(ready, issues)

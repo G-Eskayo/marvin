@@ -106,6 +106,17 @@ one job, starting with the history store.
   `ticket_pipeline._claim` re-reads labels after claiming and backs off if another `claimed:*` is present (at most
   one scanner keeps a ticket; a failed re-read keeps the claim).
 
+- **Pickup holds** (marvin#1677, PRD #1676): the ticket pipeline holds ready-for-agent tickets that would
+  conflict with open work, preventing simultaneous changes to the same files. A ticket is held if:
+  - An open PR overlaps its footprint (the PR will conflict when the ticket lands), or
+  - A `claimed:*` issue (another ticket in flight) touches the same files.
+  Held tickets appear in the Activity tab's blocked column with the conflicting PR/ticket as a reason.
+  Checks are based on file footprints: a ticket's `## Files` section or design doc names, plus a PR's changed
+  files. Unknown footprints (no `## Files` section) can't be checked and are marked with "(files unknown —
+  can't check for conflicts)" on ready/backlog tickets. If the GitHub PR cache is stale or missing, holds
+  don't apply (dispatch as before), so a cache failure never blocks the pipeline. Opens hold when a conflicting
+  PR merges; with `claimed:*` holds clear when the other ticket moves to done/archive.
+
 - **Intent-vs-reality audit**: comparing documented intent (docstrings, ADRs, roadmap `[decision]`/
   `[research]` markers, memory) against actual current system state to find gaps nobody's reported
   yet — distinct from `diagnose`, which starts from a *known* symptom and root-causes it. Same

@@ -153,8 +153,12 @@ export async function fetchCompletedData(repo, gh) {
 // a few minutes because it fetches. Any failure means "no evidence", never a broken board.
 const EVIDENCE_TTL_MS = 5 * 60 * 1000
 const evidenceCache = new Map()
+const pickupHoldsCache = new Map()
 const PY = path.join(homedir(), '.agents', 'venv', 'bin', 'python')
 const EVIDENCE_CLI = path.join(homedir(), '.agents', 'lib', 'ticket_evidence.py')
+const PICKUP_CHECK_CLI = path.join(homedir(), '.agents', 'lib', 'pickup_check.py')
+const EVIDENCE_TTL_MS = 60 * 1000  // 1 minute
+const PICKUP_HOLDS_TTL_MS = 60 * 1000  // 1 minute
 
 export function getEvidence(repo, { run = defaultEvidenceRun, now = Date.now() } = {}) {
   const hit = evidenceCache.get(repo)
@@ -172,6 +176,22 @@ function defaultEvidenceRun(repo) {
 
 export function clearEvidenceCache() { evidenceCache.clear() }
 
+export function getPickupHolds(repo, { run = defaultPickupHoldsRun, now = Date.now() } = {}) {
+  const hit = pickupHoldsCache.get(repo)
+  if (hit && now - hit.at < PICKUP_HOLDS_TTL_MS) return hit.promise
+  const promise = run(repo).then((out) => JSON.parse(out)).catch(() => ({}))
+  pickupHoldsCache.set(repo, { at: now, promise })
+  return promise
+}
+
+function defaultPickupHoldsRun(repo) {
+  return new Promise((resolve, reject) =>
+    execFile(PY, [PICKUP_CHECK_CLI, 'report', repo], { timeout: 90000 }, (err, stdout) => (err ? reject(err) : resolve(stdout)))
+  )
+}
+
+export function clearPickupHoldsCache() { pickupHoldsCache.clear() }
+
 // Every other project's open PRs, each tagged with its repo: one read per project (from the same cached board data),
 // so a PR in one repo that closes or is part of a ticket in another moves that ticket's card (marvin#1004).
 // A project that fails to load only loses its own PRs.
@@ -187,7 +207,7 @@ export async function prsOfProjects(repos, getData, except = null) {
   return lists.flat()
 }
 
-export async function loadBoard(repo, { gh, registryRepos = [], stagesFor = defaultStagesFor, liveNumbers, data, evidence = {}, otherPrs = [] } = {}) {
+export async function loadBoard(repo, { gh, registryRepos = [], stagesFor = defaultStagesFor, liveNumbers, data, evidence = {}, pickupHolds = {}, otherPrs = [] } = {}) {
   try {
     const { issues: ownIssues, prs: ownPrs } = data || (await fetchBoardData(repo, gh))
     // This repo's PRs plus every other project's (otherPrs): a ticket's PR can live in any project's repo.
@@ -219,6 +239,7 @@ export async function loadBoard(repo, { gh, registryRepos = [], stagesFor = defa
       eventsByNumber: stagesFor(repo),
       liveNumbers: liveNumbers || defaultLiveNumbers(repo),
       evidenceByNumber: evidence,
+      pickupHoldsByNumber: pickupHolds,
       holdComments
     })
 
