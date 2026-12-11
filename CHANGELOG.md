@@ -1,5 +1,23 @@
 # Changelog
 
+- disk_reclaim --dry-run prompts for each delete and crashes with no terminal ([#1537](https://github.com/G-Eskayo/marvin/pull/1537))
+
+- A ticket's test run makes its Mac unreachable: run builds at low priority, size pytest -n to free cores ([#1533](https://github.com/G-Eskayo/marvin/pull/1533))
+
+- Triage has been propose-only since 10-21: 562 proposals pile up unapplied, so untriaged tickets (e.g. portfolio #17) hide in Waiting ([#1707](https://github.com/G-Eskayo/marvin/pull/1707))
+
+- A failed pipeline run keeps its claim: the dashboard says 'running' for hours and the ticket is never retried ([#1705](https://github.com/G-Eskayo/marvin/pull/1705))
+
+- Shipped tickets come back: a hand-finished pipeline draft merges with "Part of", so its ticket reopens to the queue and is rebuilt ([#1703](https://github.com/G-Eskayo/marvin/pull/1703))
+
+- Dashboard code style enforced on the files each PR changes ([#1697](https://github.com/G-Eskayo/marvin/pull/1697))
+
+- Measure: open PRs that conflict with main, counted daily ([#1695](https://github.com/G-Eskayo/marvin/pull/1695))
+
+- Footprint: a ticket's expected files, a PR's actual files, and one overlap check ([#1696](https://github.com/G-Eskayo/marvin/pull/1696))
+
+- Tests overwrite the real session-start report (~/.agents/var/session-start-report.md) on every suite run ([#1693](https://github.com/G-Eskayo/marvin/pull/1693))
+
 - Health turns red when conflict repair keeps failing ([#1691](https://github.com/G-Eskayo/marvin/pull/1691))
 
 - Voice endpoint: words in, a spoken reply out, in the Thread; actions confirmed on the phone (ADR 0075) ([#1401](https://github.com/G-Eskayo/marvin/pull/1401))

@@ -159,7 +159,7 @@ Pull requests are welcome: new skills (a `SKILL.md` plus a PR), Linux and WSL2 t
 
 ```bash
 ~/.agents/venv/bin/python -m pytest lib/tests -q     # Python (about 4084 tests)
-cd dashboard && npx vitest run                       # dashboard (about 3740 tests)
+cd dashboard && npx vitest run                       # dashboard (about 3740 tests; code style: dashboard/README.md)
 ```
 
 ## AI disclosure
