@@ -1,5 +1,7 @@
 # Changelog
 
+- Real push from GitHub: webhooks to the dashboard (Tailscale Funnel), so changes arrive without asking ([#1572](https://github.com/G-Eskayo/marvin/pull/1572))
+
 - disk_reclaim --dry-run prompts for each delete and crashes with no terminal ([#1537](https://github.com/G-Eskayo/marvin/pull/1537))
 
 - A ticket's test run makes its Mac unreachable: run builds at low priority, size pytest -n to free cores ([#1533](https://github.com/G-Eskayo/marvin/pull/1533))
