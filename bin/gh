@@ -397,7 +397,10 @@ def main(argv: list[str]) -> int:
     prio = priority_of(os.environ)
     caller = _caller()
     cmd = " ".join(a for a in argv[:2] if not a.startswith("-"))
-    now = time.time()
+    try:
+        now = float(os.environ.get("MARVIN_GH_NOW") or 0) or time.time()
+    except ValueError:
+        now = time.time()
     with _State() as st:
         state = dict(st)
     verdict, secs = decide(prio, state, _budget(real, now) if prio == "background" else None, now)

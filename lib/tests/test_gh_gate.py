@@ -9,6 +9,7 @@ import os
 import stat
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -338,7 +339,7 @@ def test_caller_bursting_past_share_emits_one_warning_in_the_log_per_minute(tmp_
     realbin = _fake_gh(tmp_path, stdout="ok")
     # Make 4 calls rapidly with the same caller (share is 2 by default)
     for i in range(4):
-        p = _run(tmp_path, realbin, "api", "users/octocat", env_extra={"XPC_SERVICE_NAME": "com.marvin.test-caller"})
+        p = _run(tmp_path, realbin, "api", "users/octocat", env_extra={"XPC_SERVICE_NAME": "com.marvin.test-caller", "MARVIN_GH_NOW": "1800000000"})
         assert p.returncode == 0
     log = [json.loads(l) for l in (tmp_path / ".claude" / "logs" / "gh-calls.jsonl").read_text().splitlines()]
     # All 4 calls should be from the same caller
@@ -383,3 +384,82 @@ def test_a_gate_with_no_gh_budget_module_still_runs_calls_normally(tmp_path):
     finally:
         if gb_backup.exists() and not gb_path.exists():
             shutil.move(gb_backup, gb_path)
+
+
+# ── clock injection for deterministic budget tests ──────────────────────────
+
+def test_injectable_clock_unset_uses_wall_clock(tmp_path):
+    """When MARVIN_GH_NOW is unset, the gate uses time.time() normally."""
+    realbin = _fake_gh(tmp_path, stdout="ok")
+    before = time.time()
+    p = _run(tmp_path, realbin, "api", "users/octocat", env_extra={"XPC_SERVICE_NAME": "com.marvin.test"})
+    after = time.time()
+    assert p.returncode == 0
+    # Log exists and has a t entry close to the real clock
+    log = [json.loads(l) for l in (tmp_path / ".claude" / "logs" / "gh-calls.jsonl").read_text().splitlines()]
+    logged_t = log[-1]["t"]
+    # Verify it's within the actual execution window and close to now
+    assert before <= logged_t <= after or abs(logged_t - time.time()) < 60
+
+
+def test_injectable_clock_garbage_value_falls_back(tmp_path):
+    """When MARVIN_GH_NOW is garbage, the gate falls back to time.time()."""
+    realbin = _fake_gh(tmp_path, stdout="ok")
+    before = time.time()
+    p = _run(tmp_path, realbin, "api", "users/octocat", env_extra={"MARVIN_GH_NOW": "not-a-number"})
+    after = time.time()
+    assert p.returncode == 0
+    log = [json.loads(l) for l in (tmp_path / ".claude" / "logs" / "gh-calls.jsonl").read_text().splitlines()]
+    logged_t = log[-1]["t"]
+    # Verify it's within the actual execution window and close to now
+    assert before <= logged_t <= after or abs(logged_t - time.time()) < 60
+
+
+def test_injectable_clock_empty_string_uses_wall_clock(tmp_path):
+    """When MARVIN_GH_NOW is empty, the gate uses time.time()."""
+    realbin = _fake_gh(tmp_path, stdout="ok")
+    before = time.time()
+    p = _run(tmp_path, realbin, "api", "users/octocat", env_extra={"MARVIN_GH_NOW": ""})
+    after = time.time()
+    assert p.returncode == 0
+    log = [json.loads(l) for l in (tmp_path / ".claude" / "logs" / "gh-calls.jsonl").read_text().splitlines()]
+    logged_t = log[-1]["t"]
+    # Verify it's within the actual execution window and close to now
+    assert before <= logged_t <= after or abs(logged_t - time.time()) < 60
+
+
+def test_injectable_clock_zero_uses_wall_clock(tmp_path):
+    """When MARVIN_GH_NOW is zero, the gate uses time.time() (zero is falsy)."""
+    realbin = _fake_gh(tmp_path, stdout="ok")
+    before = time.time()
+    p = _run(tmp_path, realbin, "api", "users/octocat", env_extra={"MARVIN_GH_NOW": "0"})
+    after = time.time()
+    assert p.returncode == 0
+    log = [json.loads(l) for l in (tmp_path / ".claude" / "logs" / "gh-calls.jsonl").read_text().splitlines()]
+    logged_t = log[-1]["t"]
+    # Verify it's within the actual execution window and close to now
+    assert before <= logged_t <= after or abs(logged_t - time.time()) < 60
+
+
+def test_injectable_clock_valid_value_is_used(tmp_path):
+    """When MARVIN_GH_NOW is a valid nonzero float, the gate uses that value."""
+    realbin = _fake_gh(tmp_path, stdout="ok")
+    fixed_time = 1_800_000_000.0
+    p = _run(tmp_path, realbin, "api", "users/octocat", env_extra={"MARVIN_GH_NOW": str(fixed_time)})
+    assert p.returncode == 0
+    log = [json.loads(l) for l in (tmp_path / ".claude" / "logs" / "gh-calls.jsonl").read_text().splitlines()]
+    assert log[-1]["t"] == fixed_time
+
+
+def test_injectable_clock_minute_boundary_across_calls(tmp_path):
+    """Multiple calls with MARVIN_GH_NOW stay in the same minute bucket despite subprocess overhead."""
+    realbin = _fake_gh(tmp_path, stdout="ok")
+    fixed_time = 1_800_000_000.0
+    # Make 3 calls, each would be a separate subprocess, but they all use the same injected clock
+    for i in range(3):
+        p = _run(tmp_path, realbin, "api", "users/octocat", env_extra={"MARVIN_GH_NOW": str(fixed_time), "XPC_SERVICE_NAME": "com.marvin.test"})
+        assert p.returncode == 0
+    log = [json.loads(l) for l in (tmp_path / ".claude" / "logs" / "gh-calls.jsonl").read_text().splitlines()]
+    # All 3 calls should have the same t value
+    assert len(log) == 3
+    assert all(e["t"] == fixed_time for e in log)
