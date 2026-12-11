@@ -38,15 +38,18 @@ STATUS_TOLERANCE_S = 20 * 60
 LAUNCHAGENTS_DIR = HOME / "Library" / "LaunchAgents"
 SSH_OPTS = ["-o", "ConnectTimeout=5", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=accept-new"]
 
-RESULT_TEMPLATE = {"id": "", "label": "", "severity": "green", "detail": "", "checked_at": "", "value": None}
+RESULT_TEMPLATE = {"id": "", "label": "", "severity": "green", "detail": "", "reason": None, "fix": None,
+                   "confidence": None, "tolerance_s": None, "machine": None, "checked_at": "", "value": None}
 
 
 def _now() -> datetime:
     return datetime.now(timezone.utc)
 
 
-def _result(id_, label, severity, detail, value=None) -> dict:
-    return {"id": id_, "label": label, "severity": severity, "detail": detail,
+def _result(id_, label, severity, detail, value=None, *, reason=None, fix=None, confidence=None,
+            tolerance_s=None, machine=None) -> dict:
+    return {"id": id_, "label": label, "severity": severity, "detail": detail, "reason": reason,
+            "fix": fix, "confidence": confidence, "tolerance_s": tolerance_s, "machine": machine,
             "checked_at": _now().isoformat(), "value": value}
 
 
@@ -56,7 +59,7 @@ UNKNOWN = "unknown"
 
 
 def _unknown(id_, label, why) -> dict:
-    return {**_result(id_, label, UNKNOWN, f"couldn't measure: {why}"), "measured": False}
+    return _result(id_, label, UNKNOWN, f"couldn't measure: {why}", confidence="couldn't measure")
 
 
 # ── tokens ──────────────────────────────────────────────────────────────
@@ -73,14 +76,17 @@ def check_token_files() -> list[dict]:
         cid = f"token:{name}"
         label = f"Auth token: {name}"
         if not path.exists():
-            results.append(_result(cid, label, "red", f"{path} does not exist"))
+            results.append(_result(cid, label, "red", f"{path} does not exist",
+                                 fix=f"mkdir -p {path.parent}; <paste your {name} here>"))
             continue
         content = path.read_text()
         if re.search(r"\s", content.strip()):
-            results.append(_result(cid, label, "red", f"{path} contains embedded whitespace (corrupted — found live 2026-10-01: a copy-paste line break split a token in two)"))
+            results.append(_result(cid, label, "red", f"{path} contains embedded whitespace (corrupted — found live 2026-10-01: a copy-paste line break split a token in two)",
+                                 fix=f"rewrite {path} with the token on one line, no extra newlines"))
             continue
         if not content.strip():
-            results.append(_result(cid, label, "red", f"{path} is empty"))
+            results.append(_result(cid, label, "red", f"{path} is empty",
+                                 fix=f"write your {name} to {path}"))
             continue
         results.append(_result(cid, label, "green", f"{path} present, {len(content.strip())} chars, no whitespace"))
     return results
@@ -105,8 +111,8 @@ def check_intent_routing_collection() -> dict:
         return _result(cid, label, "red", f"could not query collection: {exc}")
     if count == 0:
         return _result(cid, label, "red",
-                        "0 documents — route.py is silently running on keyword-only fallback. "
-                        "Fix: python3 ~/.agents/lib/intent_classify.py --seed", value=0)
+                        "0 documents — route.py is silently running on keyword-only fallback",
+                        fix="python3 ~/.agents/lib/intent_classify.py --seed", value=0)
     return _result(cid, label, "green", f"{count} reference examples indexed", value=count)
 
 
@@ -438,7 +444,8 @@ def check_sync_stuck_from_text(text: str, now: datetime | None = None, dev: str 
         if sev == "green":
             continue
         results.append(_result(f"sync:stuck:{machine}:{repo}:{action}", f"Code sync ({action}) — {machine} {repo}", sev,
-                               f"{machine} {repo} {action} failing since {streak_start.isoformat()}: {status}"))
+                               f"{machine} {repo} {action} failing since {streak_start.isoformat()}: {status}",
+                               machine=machine, tolerance_s=SYNC_LOG_STUCK_RED_AFTER_HOURS * 3600))
     return results
 
 
@@ -567,11 +574,12 @@ def check_pipeline_breaker(reachability: dict[str, str] | None = None, remote=No
         detail_parts.append(f"{sig} across tickets {tickets} (since {first_seen})")
     counted = [t for t in trips if not t.get("fix")]
     detail = "dispatch paused by the circuit breaker — " + "; ".join(detail_parts)
+    fix_text = "failure_breaker.py clear" if counted else None
     if counted:
-        detail += ". Fix the cause, then `failure_breaker.py clear`"
+        detail += ". Fix the cause, then run the command below"
     else:
         detail += ". Clears by itself once the checkout catches up"
-    return _result(cid, label, "red", detail, value=len(trips))
+    return _result(cid, label, "red", detail, fix=fix_text, value=len(trips))
 
 
 CATALOG_YELLOW_AFTER_HOURS = 3
@@ -641,7 +649,8 @@ def check_catalog_fresh(path: Path | None = None, now: datetime | None = None) -
     age_h = (now - gen).total_seconds() / 3600
     n = len(cat.get("projects", []))
     sev = "green" if age_h <= CATALOG_YELLOW_AFTER_HOURS else "yellow" if age_h <= CATALOG_RED_AFTER_HOURS else "red"
-    return _result(cid, label, sev, f"{n} projects, built {age_h:.1f}h ago", value=round(age_h, 1))
+    return _result(cid, label, sev, f"{n} projects, built {age_h:.1f}h ago",
+                   tolerance_s=CATALOG_RED_AFTER_HOURS * 3600, value=round(age_h, 1))
 
 
 GRAPHIFY_REPO = HOME / ".agents"
@@ -686,7 +695,7 @@ def check_gh_gate(log_path: Path | None = None, state_path: Path | None = None, 
     left = float(st.get("cooldown_until") or 0) - t
     if left > 0:
         return _result(cid, label, "red", f"cooling down for {left / 60:.0f} more min ({st.get('reason', '?')}): background calls wait, "
-                       f"clicks wait up to 20 s. {base}", value=len(rows))
+                       f"clicks wait up to 20 s. {base}", fix="wait for the cooldown to expire, or manually clear the gate", value=len(rows))
     if refused or deferred:
         return _result(cid, label, "yellow", f"{refused} refused by GitHub, {deferred} deferred by the gate. {base}", value=len(rows))
     return _result(cid, label, "green", base, value=len(rows))
@@ -713,12 +722,14 @@ def check_project_tags(path: Path | None = None, now: datetime | None = None) ->
     unclear, pending = d.get("unclear") or [], int(d.get("pending") or 0)
     n = len(unclear) + pending
     if n == 0:
-        return _result(cid, label, "green", "every ticket that names another project is labelled for it", value=0)
+        return _result(cid, label, "green", "every ticket that names another project is labelled for it",
+                     tolerance_s=PROJECT_TAGS_STALE_HOURS * 3600, value=0)
     parts = [f"{u['repo'].split('/')[-1]}#{u['number']} {u.get('title', '')} ({' or '.join(u.get('candidates', []))}?)" for u in unclear[:5]]
     detail = (f"{len(unclear)} to place: " + "; ".join(parts) if unclear else "")
     if pending:
         detail = (detail + ". " if detail else "") + f"{pending} clear one(s) waiting to be labelled"
-    return _result(cid, label, "red" if n >= PROJECT_TAGS_RED_AT else "yellow", detail, value=n)
+    return _result(cid, label, "red" if n >= PROJECT_TAGS_RED_AT else "yellow", detail,
+                 tolerance_s=PROJECT_TAGS_STALE_HOURS * 3600, value=n)
 
 
 HOLD_REVISIT_PATH = Path.home() / ".claude" / "logs" / "hold-revisit.json"
@@ -739,12 +750,13 @@ def check_hold_revisit(path: Path | None = None, now: datetime | None = None) ->
         return _result(cid, label, "yellow", f"the revisit agent last ran {age_h:.0f} hours ago (it runs hourly with the ticket agents)")
     without = d.get("without_revisit") or []
     if not without:
-        return _result(cid, label, "green", "every held ticket has a 'Revisit by:' line", value=0)
+        return _result(cid, label, "green", "every held ticket has a 'Revisit by:' line",
+                     tolerance_s=HOLD_REVISIT_STALE_HOURS * 3600, value=0)
     parts = [f"{w['repo'].split('/')[-1]}#{w['number']} {w.get('title', '')}" for w in without[:5]]
     detail = f"{len(without)} waiting indefinitely: " + "; ".join(parts)
     if len(without) > 5:
         detail += f" (+ {len(without) - 5} more)"
-    return _result(cid, label, "yellow", detail, value=len(without))
+    return _result(cid, label, "yellow", detail, tolerance_s=HOLD_REVISIT_STALE_HOURS * 3600, value=len(without))
 
 
 MAIN_HEALTH_PATH = Path.home() / ".claude" / "logs" / "main-health.json"
@@ -765,17 +777,20 @@ def check_main_health(path: Path | None = None, now: datetime | None = None) -> 
     if not d.get("ok"):
         machine = d.get("machine") or machine_label()
         names = ", ".join(d.get("failed", [])[:3]) or d.get("summary", "failing")
-        return _result(cid, label, "yellow", f"main @ {d.get('sha', '?')} fails only on {machine}: {names}", value=len(d.get("failed", [])))
+        return _result(cid, label, "yellow", f"main @ {d.get('sha', '?')} fails only on {machine}: {names}",
+                     tolerance_s=MAIN_HEALTH_STALE_HOURS * 3600, value=len(d.get("failed", [])))
     if when is None or (now - when).total_seconds() > MAIN_HEALTH_STALE_HOURS * 3600:
-        return _result(cid, label, "yellow", f"last check ({d.get('sha', '?')}) is more than a day old")
+        return _result(cid, label, "yellow", f"last check ({d.get('sha', '?')}) is more than a day old",
+                     tolerance_s=MAIN_HEALTH_STALE_HOURS * 3600)
     outside = d.get("outside") or []
     if outside:     # marvin#1047: main's code passes; state outside it (another repo, a local service) has moved
         from collections import Counter
         by_what = Counter(o.get("what", "?") for o in outside)
         named = "; ".join(f"{w} ({n})" for w, n in by_what.items())
         return _result(cid, label, "yellow", f"main @ {d.get('sha', '?')}: its code passes, but {len(outside)} check(s) "
-                       f"of state outside it fail: {named}", value=len(outside))
-    return _result(cid, label, "green", f"main @ {d.get('sha', '?')}: {d.get('summary', 'passing')}")
+                       f"of state outside it fail: {named}", tolerance_s=MAIN_HEALTH_STALE_HOURS * 3600, value=len(outside))
+    return _result(cid, label, "green", f"main @ {d.get('sha', '?')}: {d.get('summary', 'passing')}",
+                 tolerance_s=MAIN_HEALTH_STALE_HOURS * 3600)
 
 
 def check_site_published(gh=None, git=None) -> dict | None:
@@ -864,7 +879,8 @@ def check_seal_beta_ingest(status_path: Path | None = None, installed: bool | No
         return _result(cid, label, "red", f"can't pick up beta reports: {err.get('detail') or err.get('kind') or 'unknown error'}")
     age_min = (now - at).total_seconds() / 60
     if age_min > SEAL_BETA_STALE_MINUTES:
-        return _result(cid, label, "yellow", f"the beta report job last ran {age_min / 60:.1f} hours ago (it runs every 10 minutes)")
+        return _result(cid, label, "yellow", f"the beta report job last ran {age_min / 60:.1f} hours ago (it runs every 10 minutes)",
+                     tolerance_s=SEAL_BETA_STALE_MINUTES * 60)
     recent_bad = []
     for inv in d.get("invalid") or []:
         try:
@@ -885,8 +901,9 @@ def check_seal_beta_ingest(status_path: Path | None = None, installed: bool | No
         base = "no reports yet"
     if recent_bad:
         names = "; ".join(f"{i.get('file')} ({i.get('reason')})" for i in recent_bad[:3])
-        return _result(cid, label, "yellow", f"{base}. {len(recent_bad)} report file(s) couldn't be read: {names}")
-    return _result(cid, label, "green", base)
+        return _result(cid, label, "yellow", f"{base}. {len(recent_bad)} report file(s) couldn't be read: {names}",
+                     tolerance_s=SEAL_BETA_STALE_MINUTES * 60)
+    return _result(cid, label, "green", base, tolerance_s=SEAL_BETA_STALE_MINUTES * 60)
 
 
 GITHUB_BUDGET_YELLOW_BELOW = 0.20   # fraction of the hourly allowance
@@ -911,7 +928,8 @@ def check_github_budget(query=None) -> dict:
         b = (query or _read_github_budget)()
     except Exception as exc:  # noqa: BLE001
         if "rate limit" in str(exc).lower():  # the budget query itself was refused: that IS the answer
-            return _result(cid, label, "red", "exhausted: GitHub is refusing requests until the hourly window resets", value=0)
+            return _result(cid, label, "red", "exhausted: GitHub is refusing requests until the hourly window resets",
+                         fix="wait for the hourly window to reset, or reduce API call volume", value=0)
         return _result(cid, label, "yellow", f"could not read the budget: {str(exc)[:100]}")
     limit, left = int(b["limit"]), int(b["remaining"])
     frac = left / limit if limit else 1
@@ -1264,7 +1282,8 @@ def check_repo_sync_everywhere(reachability: dict[str, str], runner=_run_repo_st
             # Downgrade stash severity for remote machines: they don't block local sync
             if sev == "red" and reach != "local" and state["stashes"] and not state["conflicts"]:
                 sev = "yellow"
-            results.append(_result(cid, label, sev, detail, value=value))
+            results.append(_result(cid, label, sev, detail, value=value, machine=dev,
+                                 tolerance_s=SYNC_RED_AFTER_HOURS * 3600))
     return results
 
 
@@ -1751,7 +1770,7 @@ def check_machine_state_everywhere(reachability: dict[str, str], runner=_run_mac
         state["_device"] = dev
         for key, sev, detail in evaluate_machine_state(state, _now()):
             # A key with no label yet shows under its own id instead of failing every card of this machine.
-            results.append(_result(f"{key}@{dev}", f"{labels.get(key, key)} -- {dev}", sev, detail))
+            results.append(_result(f"{key}@{dev}", f"{labels.get(key, key)} -- {dev}", sev, detail, machine=dev))
     return results
 
 
@@ -1835,19 +1854,19 @@ def check_machine_reachability() -> list[dict]:
         label = f"Machine: {device_id}"
         host = info.get("tailscale_hostname")
         if not host:
-            results.append(_result(cid, label, "yellow", "no tailscale_hostname registered"))
+            results.append(_result(cid, label, "yellow", "no tailscale_hostname registered", machine=device_id))
             continue
         try:
             proc = subprocess.run(["ssh", *SSH_OPTS, host, "echo ok"],
                                   capture_output=True, text=True, timeout=8)
             if proc.returncode == 0:
-                results.append(_result(cid, label, "green", f"reachable ({host})"))
+                results.append(_result(cid, label, "green", f"reachable ({host})", machine=device_id))
                 continue
             why = proc.stderr.strip()[:200]
         except subprocess.TimeoutExpired:
             why = "timed out"
         severity, detail = classify_unreachable(info.get("kind", "desktop"), _tailscale_peer(host), _now())
-        results.append(_result(cid, label, severity, f"{detail} ({host}: {why})"))
+        results.append(_result(cid, label, severity, f"{detail} ({host}: {why})", machine=device_id))
     return results
 
 
@@ -1878,6 +1897,104 @@ def coverage(results: list[dict]) -> dict:
 CHECK_BUDGET_S = 60
 CROSS_MACHINE_BUDGET_S = 200
 
+# Mapping from check_id prefix to job_name for checks that map 1:1 to a cataloged job (ADR for job_healthy_wiring option A).
+# sync:stuck IDs are dynamically generated as sync:stuck:{machine}:{repo}:{action}, so we match by prefix.
+CHECK_ID_PREFIX_TO_JOB = {
+    "cron:ticket-pipeline": "ticket-pipeline",
+    "cron:dashboard-webhook": "dashboard-webhook",
+    "cron:dispatch-scan": "dispatch-scan",
+    "cron:tidy-agent": "tidy-agent",
+    "seal:beta-ingest": "seal-beta-ingest",
+    "cron:seal-transcriber": "seal-transcriber",
+    "sync:stuck:": "code-sync-push",  # prefix: sync:stuck:{machine}:{repo}:{action}
+    "pipeline:stalled": "ticket-pipeline",
+    "pipeline:breaker": "ticket-pipeline",
+}
+
+
+def _normalize_result(r: dict) -> dict:
+    """Backfill and validate the new schema fields (reason, fix, confidence, tolerance_s, machine) with sane defaults.
+
+    Invalid enum values or types are reported as 'unknown' (same path as 'garbage' handling).
+    Applies "red + fix in (None, '', 'none') → yellow" coercion.
+    Returns the normalized result dict. Any failure during normalization (e.g., disk read, bad data type)
+    becomes an 'unknown' result, never crashes."""
+    if not isinstance(r, dict):
+        return {}
+    r = dict(r)      # never rewrite the caller's row: a cached or module-level dict would gain the prefix again
+
+    try:
+        # Backfill defaults for fields that weren't set
+        if r.get("reason") is None:
+            r["reason"] = r.get("detail", "")
+
+        if r.get("fix") is None:
+            r["fix"] = "none"
+        elif r["fix"] == "" or r["fix"] == None:  # noqa: E712 (handle both None and empty string)
+            r["fix"] = "none"
+
+        if r.get("confidence") is None:
+            r["confidence"] = "measured" if r.get("severity") != UNKNOWN else "couldn't measure"
+
+        if r.get("tolerance_s") is None:
+            r["tolerance_s"] = STATUS_TOLERANCE_S
+
+        if r.get("machine") is None:
+            r["machine"] = machine_profile.registry_id()
+
+        # Validate enum values
+        valid_confidences = {"measured", "inferred", "couldn't measure"}
+        if r["confidence"] not in valid_confidences:
+            # Validation failure: return normalized unknown result
+            unknown_r = _unknown(r.get("id", "?"), r.get("label", "?"),
+                                f"invalid confidence value: {r['confidence']}")
+            return _normalize_result(unknown_r)
+
+        # Validate tolerance_s
+        try:
+            tol = float(r["tolerance_s"])
+            if tol <= 0:
+                unknown_r = _unknown(r.get("id", "?"), r.get("label", "?"),
+                                    f"invalid tolerance_s: {tol} (must be positive)")
+                return _normalize_result(unknown_r)
+            r["tolerance_s"] = int(tol) if tol == int(tol) else tol
+        except (TypeError, ValueError):
+            unknown_r = _unknown(r.get("id", "?"), r.get("label", "?"),
+                                f"invalid tolerance_s type: {type(r['tolerance_s']).__name__}")
+            return _normalize_result(unknown_r)
+
+        # Apply job_healthy_wiring option A: prepend healthy text to reason if mapped
+        check_id = r.get("id", "")
+        for prefix, job_name in CHECK_ID_PREFIX_TO_JOB.items():
+            if check_id.startswith(prefix):
+                try:
+                    healthy_text = _job_catalog.JOBS.get(job_name, {}).get("healthy", "")
+                    prefix_text = f"healthy means: {healthy_text}. "
+                    if healthy_text and not str(r["reason"]).startswith(prefix_text):    # idempotent (tests-first #12)
+                        r["reason"] = f"{prefix_text}{r['reason']}"
+                except Exception:
+                    pass  # job catalog issue; continue without it (NameError if import fails, KeyError/AttributeError/TypeError from catalog data)
+                break
+
+        # Apply "red + fix in (None, '', 'none') → yellow" coercion
+        if r.get("severity") == "red" and r.get("fix") == "none":
+            r["severity"] = "yellow"
+
+        return r
+    except Exception as exc:  # noqa: BLE001 -- any failure during normalization becomes unknown
+        # Return a normalized unknown result for the error
+        try:
+            return _result(r.get("id", "?"), r.get("label", "?"), UNKNOWN,
+                          f"couldn't normalize result: {type(exc).__name__}: {str(exc)[:160]}",
+                          confidence="couldn't measure", machine=machine_profile.registry_id(),
+                          tolerance_s=STATUS_TOLERANCE_S, fix="none")
+        except Exception:
+            # Last-resort fallback if even creating the error result fails
+            return {"id": r.get("id", "?"), "label": r.get("label", "?"), "severity": UNKNOWN,
+                   "detail": "couldn't normalize result", "reason": "couldn't normalize result",
+                   "fix": "none", "confidence": "couldn't measure", "tolerance_s": STATUS_TOLERANCE_S,
+                   "machine": "unknown", "checked_at": "", "value": None}
+
 
 def guarded(check_id: str, label: str, fn, budget_s: float = CHECK_BUDGET_S) -> list[dict]:
     """Run one check so that nothing it does can take the sweep down: an exception, a hang past its budget or a
@@ -1895,17 +2012,17 @@ def guarded(check_id: str, label: str, fn, budget_s: float = CHECK_BUDGET_S) -> 
     t.start()
     t.join(budget_s)
     if t.is_alive():
-        return [_unknown(check_id, label, f"timed out after {budget_s:g} s")]
+        return [_normalize_result(_unknown(check_id, label, f"timed out after {budget_s:g} s"))]
     if "error" in box:
         exc = box["error"]
-        return [_unknown(check_id, label, f"{type(exc).__name__}: {str(exc)[:160]}")]
+        return [_normalize_result(_unknown(check_id, label, f"{type(exc).__name__}: {str(exc)[:160]}"))]
     value = box.get("value")
     if value is None:
         return []
     rows = value if isinstance(value, list) else [value]
     if all(isinstance(r, dict) and r.get("id") and r.get("severity") for r in rows):
-        return rows
-    return [_unknown(check_id, label, f"the check returned something that isn't a result ({type(value).__name__})")]
+        return [_normalize_result(r) for r in rows]
+    return [_normalize_result(_unknown(check_id, label, f"the check returned something that isn't a result ({type(value).__name__})"))]
 
 
 def run_checks(specs) -> list[dict]:
@@ -2021,7 +2138,9 @@ def merge_service_result(machines: list[dict], waiting: int = 0, reachable=merge
     saved = f" {waiting} approval{'s' if waiting != 1 else ''} saved, they merge by themselves when one comes back." if waiting else ""
     if up is None:
         why = " and ".join(f"{name(m)}'s merge service isn't running" if m.get("here") else f"{name(m)} is offline" for m in down)
-        return _result(cid, label, "red", f"No Mac can merge: {why}.{saved}", value=None)
+        return _result(cid, label, "red", f"No Mac can merge: {why}.{saved}",
+                     fix="bring the primary Mac online, or restart its merge service (launchctl kickstart gui/$(id -u)/com.marvin.dashboard-webhook)",
+                     value=None)
     who = name(up)
     who = who[0].upper() + who[1:]
     if down:
