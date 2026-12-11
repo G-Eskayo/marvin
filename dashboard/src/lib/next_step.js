@@ -20,6 +20,7 @@
 // Cost: O(T + P + Q) to build, then a sort per section.
 import { describePrState } from './prState.js'
 import { deriveStageStrip } from './stage_strip.js'
+import { blocksGraph, transitiveUnblocks } from './unblocks.js'
 
 export const SECTIONS = ['stuck', 'yours', 'marvin', 'next', 'waiting']
 // I5: MARVIN's stuck steps restart after 30 min.
@@ -86,7 +87,7 @@ function needsInfoStep(t, step) {
 // One ticket's next step. ctx: { live: Map<key, {machine}>, events: Map<key, events[]>, queued: Map<key, position>, now }
 export function ticketStep(t, ctx = {}) {
   const now = ctx.now ?? Date.now()
-  const labels = new Set(t.labels || [])
+  const labels = new Set((t.labels || []).map((l) => l.name || l))
   const key = keyOf(t.repo, t.number)
   const events = ctx.events?.get(key) || []
   const live = ctx.live?.get(key) || null
@@ -157,7 +158,7 @@ export function prStep(pr, ctx = {}) {
   // (Up next), the next scan (within SCAN_GRACE_MS of the last change). Nothing else -> Stuck, saying what's wrong.
   // PR 1553 sat as "Being fixed" for 3 days while its ticket had been parked to the owner.
   const t = ticketKey ? ctx.tickets?.get(ticketKey) || null : null
-  const tLabels = new Set(t?.labels || [])
+  const tLabels = new Set((t?.labels || []).map((l) => l.name || l))
   const owed = (problem, verb, phase, changedAt = null) => {
     if (live) return mine(verb, phase)
     if (tLabels.has('ready-for-human') || (tLabels.has('needs-info') && /^Pipeline failed/.test(t?.reason || '')))
@@ -253,6 +254,16 @@ export function buildNow(sources = {}, now = Date.now()) {
     if (!queued.has(k) || r.position < queued.get(k)) queued.set(k, r.position)
   }
   const ticketByKey = new Map(tickets.map((t) => [keyOf(t.repo, t.number), t]))
+  // Build one blocksGraph per repo for unblocks data
+  const graphByRepo = new Map()
+  const ticketsByRepo = new Map()
+  for (const t of tickets) {
+    if (!ticketsByRepo.has(t.repo)) ticketsByRepo.set(t.repo, [])
+    ticketsByRepo.get(t.repo).push(t)
+  }
+  for (const [repo, repoTickets] of ticketsByRepo) {
+    graphByRepo.set(repo, blocksGraph(repoTickets, repo))
+  }
   const ctx = { live, events, queued, now, tickets: ticketByKey }
   const items = []
   const covered = new Set()
@@ -301,10 +312,24 @@ export function buildNow(sources = {}, now = Date.now()) {
       priority: null, since: ms(p.added), worker: null, events: [] })
   }
 
+  // Build ticket maps once per repo for O(1) unblocks lookups
+  const ticketMapsByRepo = new Map()
+  for (const [repo, repoTickets] of ticketsByRepo.entries()) {
+    ticketMapsByRepo.set(repo, new Map(repoTickets.map((t) => [t.number, t])))
+  }
+
   for (const item of items) {
     item.step = nextStep(item, ctx)
     item.project = item.repo ? projectChip(item.repo, projects) : null
     item.startedAt = item.step.section === 'marvin' ? runStart(item.events) : null
+    // Attach unblocks data to yours-section tickets only
+    if (item.step.section === 'yours' && item.type === 'ticket' && item.repo && item.number) {
+      const graph = graphByRepo.get(item.repo)
+      const ticketMap = ticketMapsByRepo.get(item.repo)
+      if (graph && ticketMap) {
+        item.unblocks = transitiveUnblocks(item.number, item.repo, graph, ticketMap)
+      }
+    }
   }
 
   const sections = Object.fromEntries(SECTIONS.map((s) => [s, items.filter((i) => i.step.section === s)]))

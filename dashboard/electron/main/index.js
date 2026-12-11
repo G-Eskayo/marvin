@@ -1374,6 +1374,20 @@ function registerShowHandlers() {
     else send()
     return { ok: true }
   })
+  ipcMain.handle('show:openInWorkshop', (event) => {
+    const item = showWindows.itemOf(event.sender)
+    if (!item?.pr?.number) return { ok: false }
+    const target = { repo: item.pr.repo, pr: item.pr.number }
+    if (!mainWindow || mainWindow.isDestroyed()) createWindow()
+    const win = mainWindow
+    if (win.isMinimized()) win.restore()
+    win.show()
+    win.focus()
+    const send = () => { if (!win.isDestroyed()) win.webContents.send('show:openInWorkshop', target) }
+    if (win.webContents.isLoading()) win.webContents.once('did-finish-load', send)
+    else send()
+    return { ok: true }
+  })
   return showWindows
 }
 

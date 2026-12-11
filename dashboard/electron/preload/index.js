@@ -196,6 +196,12 @@ contextBridge.exposeInMainWorld('api', {
       const listener = (_e, target) => callback(target)
       ipcRenderer.on('show:openInDocs', listener)
       return () => ipcRenderer.removeListener('show:openInDocs', listener)
+    },
+    openInWorkshop: () => ipcRenderer.invoke('show:openInWorkshop'),
+    onOpenInWorkshop: (callback) => {
+      const listener = (_e, target) => callback(target)
+      ipcRenderer.on('show:openInWorkshop', listener)
+      return () => ipcRenderer.removeListener('show:openInWorkshop', listener)
     }
   },
   portfolio: {

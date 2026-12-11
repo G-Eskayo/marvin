@@ -180,11 +180,12 @@ describe('the Now view (#862)', () => {
     expect(h).toContain("data-testid")
     expect(h).toContain("as-of")
     expect(h).toMatch(/as of /)
-    expect(h).toContain("Ticket 1")
-    expect(h).not.toContain("Nothing waiting on you.")
-    const none = render({ now: null, failed: ["tickets"], loaded: true, at: null })
-    expect(none).toMatch(/Can(?:&#x27;|’)?t reach GitHub/)
-    expect(none).not.toContain("Nothing waiting")
+    expect(h).toContain('Ticket 1')
+    expect(h).not.toContain('Nothing waiting on you.')
+    // Never read and nothing saved: an error, not an empty list.
+    const none = render({ now: null, failed: ['tickets'], loaded: true, at: null })
+    expect(none).toMatch(/Can.{0,10}t reach GitHub/)
+    expect(none).not.toContain('Nothing waiting')
   })
 
   it('the saved copy round-trips (with events) and survives junk in storage', () => {
