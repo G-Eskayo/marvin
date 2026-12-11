@@ -2099,6 +2099,17 @@ runs no merge or test of its own and its memory is normal).
   in later by the cleanup sweep). When the cold drive is healthy ("green" or "yellow"), temp roots live there; when
   unreachable or unhealthy ("red"), fall back to local SSD. Temp roots are wrapped in unique session names on each use
   and cleaned up unconditionally on exit, so the build-cache directory itself may accumulate them until the next sweep.
+- **Dev clones** (new, cleanup-sweep integration): idle developer clones in `~/Developer` can be moved to the cold drive
+  via `move_dev_clones_to_cold()` in the daily cleanup sweep. A clone is marked for move if it has: no linked
+  worktrees, no uncommitted/untracked work, no unpushed commits, and hasn't been accessed in 30+ days. Each moved clone
+  gets `kind="clone"` and `replacement_cost="disposable"` in the location catalog. When a project profile needs a moved
+  clone, `resolve_clone(..., ensure=True)` calls `Drive.ensure()` to restore it. The moved clone's marker is a
+  `.marvin-cold.json` file at the original path, containing the item's id and drive location for restoration on demand.
+- **Configured caches** (new): system caches (npm, pip, Homebrew, etc.) can be configured in `config/cold_store.json`
+  under a `"caches"` key (list of `{"name", "path", "source_of_truth"}`). The cleanup sweep calls `move_caches_to_cold()`
+  to pack configured caches as `kind="cache"` items, with `replacement_cost="costly"` (they may be large and slow to
+  rebuild). Like dev clones, caches get a marker file and can be restored on-demand via `Drive.ensure()`. Caches not in
+  use and not currently being rebuilt are eligible for cold storage.
 
 ## Stamped copies (marvin#1223, decided with Gil 2026-11-09)
 

@@ -353,7 +353,7 @@ def resolve_clone(profile: dict, catalog: dict | None = None, ensure: bool = Fal
     profile's hints). clone_mode "pipeline": a dedicated clone under ~/.agents-pipeline-clones, never a
     person's working copy and never inside iCloud (a clone of an iCloud-synced folder took minutes and can
     stall; the same repo cloned from GitHub takes under a second). With ensure=True a missing pipeline clone
-    is created; without it, None."""
+    is created; without it, None. If a clone has a cold-storage marker, it is restored on first access."""
     if profile.get("clone_mode") == "pipeline":
         path = pipeline_clone_path(profile)
         if (path / ".git").exists():
@@ -373,6 +373,15 @@ def resolve_clone(profile: dict, catalog: dict | None = None, ensure: bool = Fal
         path = Path(c).expanduser()
         if (path / ".git").exists():
             return path
+        # Check for cold-storage marker and restore if needed
+        if (path / ".marvin-cold.json").is_file() and ensure:
+            try:
+                import cold_store
+                restored = cold_store.ensure_from_marker(path)
+                if restored and (restored / ".git").exists():
+                    return restored
+            except Exception:  # noqa: BLE001 -- cold drive not available, continue checking
+                pass
     return None
 
 
