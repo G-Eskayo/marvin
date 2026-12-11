@@ -1,0 +1,381 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Workshop section transitions: mock-up (marvin#1655)</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<!-- Mock-up only (marvin#1655): section-transition choreography, no DOM building yet.
+     Three motion options (slide, liftAndLand, crossfadeTrace) played back-to-back on the same sample data.
+     Every frame is a pure function of time t (render(t)), so live play, the scrubber and the recorder
+     (record.mjs) all show exactly the same thing. The choreography (timings, phases) is section_motion.js,
+     tested in dashboard/test/section_motion.test.js. -->
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: #0b0c10; color: #d4d4d4; font: 14px/1.4 -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; }
+  body.record { background: transparent; }
+
+  .controls { display: flex; flex-wrap: wrap; gap: 10px 18px; align-items: center; padding: 14px 18px; border-bottom: 1px solid #262626; font-size: 13px; }
+  .controls label { display: flex; gap: 6px; align-items: center; color: #a3a3a3; }
+  .controls select, .controls button { background: #171717; color: #e5e5e5; border: 1px solid #404040; border-radius: 6px; padding: 4px 8px; font: inherit; }
+  .controls button.primary { background: #198fd9; border-color: #198fd9; color: #fff; }
+  .controls input[type=range] { width: 220px; }
+  .caption { padding: 10px 18px 0; color: #a3a3a3; max-width: 1000px; font-size: 12px; }
+  body.record .controls, body.record .caption { display: none; }
+
+  .wrap { padding: 18px; }
+  body.record .wrap { padding: 0; }
+
+  .stage { --bg: #0f1117; --text: #fafafa; --text-2: #d4d4d4; --muted: #737373; --card: #171717; --border: #262626;
+           position: relative; width: 1000px; height: 600px; overflow: hidden; background: var(--bg); color: var(--text-2);
+           border: 1px solid var(--border); border-radius: 10px; }
+  body.record .stage { border: 0; border-radius: 0; }
+
+  .sections-view { position: absolute; inset: 0; padding: 20px; display: flex; flex-direction: column; gap: 12px; overflow-y: auto; }
+
+  .section { background: var(--card); border: 1px solid var(--border); border-radius: 8px; padding: 12px 14px; overflow: hidden; }
+  .section-header { font-weight: 600; font-size: 13px; color: var(--text); margin-bottom: 8px; }
+  .section-items { display: flex; flex-direction: column; gap: 6px; }
+  .item { font-size: 12px; padding: 6px 8px; background: rgba(255, 255, 255, 0.05); border-radius: 4px; color: var(--text-2); }
+
+  .label { position: absolute; right: 10px; bottom: 8px; font: 11px ui-monospace, Menlo, monospace; color: var(--text-2); z-index: 7;
+           background: var(--bg); border: 1px dashed var(--border); border-radius: 5px; padding: 2px 7px; }
+  body.record .label { display: none; }
+
+  .note { position: absolute; top: 10px; right: 10px; font-size: 11px; color: var(--muted); background: var(--card); padding: 4px 8px; border-radius: 4px; border: 1px dashed var(--border); }
+  body.record .note { display: none; }
+</style>
+</head>
+<body>
+<div class="controls">
+  <label>Style <select id="style"><option value="slide">Slide</option><option value="liftAndLand">Lift and Land</option><option value="crossfadeTrace">Crossfade with Trace</option></select></label>
+  <label>Scenario <select id="scenario"></select></label>
+  <label><input type="checkbox" id="reduced"> Reduce Motion</label>
+  <button class="primary" id="play">▶ Play</button>
+  <label><input type="range" id="scrub" min="0" max="1000" value="0"> <span id="tlabel">0 ms</span></label>
+</div>
+<p class="caption" id="caption"></p>
+<div class="wrap"><div class="stage" id="stage"></div></div>
+
+<script src="section_motion_proto.js"></script>
+<script src="sample_data.js"></script>
+<script>
+'use strict'
+const S = globalThis.SectionMotion
+const Data = globalThis.SampleData1655
+
+// Read query params: ?record=1&style=slide&scenario=simultaneous&reduced=0
+const params = new URLSearchParams(window.location.search)
+const recordMode = params.get('record') === '1'
+const initStyle = params.get('style') || 'slide'
+const initScenario = params.get('scenario') || 'simultaneous'
+const initReduced = params.get('reduced') === '1'
+
+// In record mode, hide controls and add class
+if (recordMode) {
+  document.body.classList.add('record')
+}
+
+const scenarios = Object.keys(Data.sections)
+const styleSelect = document.getElementById('style')
+const scenarioSelect = document.getElementById('scenario')
+const reducedCheck = document.getElementById('reduced')
+const playBtn = document.getElementById('play')
+const scrubber = document.getElementById('scrub')
+const timeLabel = document.getElementById('tlabel')
+const caption = document.getElementById('caption')
+const stage = document.getElementById('stage')
+
+let currentStyle = initStyle
+let currentScenario = initScenario
+let currentReduced = initReduced
+let isPlaying = false
+let startTime = 0
+let currentT = 0
+let totalDuration = 0
+let flipAndBackPhase = 0  // 0 = forward, 1 = back
+
+function buildScenarioOptions() {
+  for (const scenario of scenarios) {
+    const opt = document.createElement('option')
+    opt.value = scenario
+    opt.textContent = scenario.replace(/([A-Z])/g, ' $1').trim()
+    scenarioSelect.appendChild(opt)
+  }
+}
+
+function getCurrentFrames(t) {
+  // Build prev and next frames by simulating two consecutive updates
+  const data = Data.sections[currentScenario]
+  const allItems = [...data.prs, ...data.tickets, ...(data.projects || [])]
+
+  // Simple: prev has all items in their starting sections
+  const prevFrame = {}
+  for (const item of allItems) {
+    prevFrame[item.key] = { section: item.section, collapsed: false, key: item.key }
+  }
+
+  // Next: simulate some movements
+  const nextFrame = {}
+  if (currentScenario === 'simultaneous') {
+    // Some items move between sections
+    for (const item of allItems) {
+      let section = item.section
+      if (item.key === 'pr1') section = 'marvin'
+      if (item.key === 'pr2') section = 'next'
+      if (item.key === 'ti1') section = 'yours'
+      nextFrame[item.key] = { section, collapsed: false, key: item.key }
+    }
+  } else if (currentScenario === 'flipAndBack') {
+    // pr201 moves twice: yours → marvin (phase 0), then marvin → yours (phase 1)
+    if (flipAndBackPhase === 0) {
+      // First phase: pr201 moves yours → marvin
+      nextFrame['pr201'] = { section: 'marvin', collapsed: false, key: 'pr201' }
+      nextFrame['pr202'] = { section: 'next', collapsed: false, key: 'pr202' }  // No change
+    } else {
+      // Second phase: pr201 moves marvin → yours (simulated by swapping prev/next interpretation)
+      prevFrame['pr201'] = { section: 'marvin', collapsed: false, key: 'pr201' }
+      nextFrame['pr201'] = { section: 'yours', collapsed: false, key: 'pr201' }
+      nextFrame['pr202'] = { section: 'next', collapsed: false, key: 'pr202' }
+    }
+  } else if (currentScenario === 'noOp') {
+    // No changes
+    for (const item of allItems) {
+      nextFrame[item.key] = { section: item.section, collapsed: false, key: item.key }
+    }
+  } else if (currentScenario === 'collapsedDestination') {
+    // Items in prevFrame with no collapse
+    for (const item of allItems) {
+      prevFrame[item.key] = { section: item.section, collapsed: false, key: item.key }
+    }
+    // In nextFrame, projects collapse
+    for (const item of allItems) {
+      if (item.type === 'project' || item.key.startsWith('proj')) {
+        nextFrame[item.key] = { section: item.section, collapsed: true, key: item.key }
+      } else {
+        nextFrame[item.key] = { section: item.section, collapsed: false, key: item.key }
+      }
+    }
+  } else if (currentScenario === 'midMerge') {
+    // Some items try to move, but they're excluded (locked during merge)
+    // pr501 would move yours → marvin (but locked)
+    // pr502 stays marvin (no move)
+    for (const item of allItems) {
+      if (item.key === 'pr501') {
+        nextFrame[item.key] = { section: 'marvin', collapsed: false, key: item.key }  // Try to move
+      } else {
+        nextFrame[item.key] = { section: item.section, collapsed: false, key: item.key }
+      }
+    }
+    // Exclude pr501 from moves since it's locked in merge
+    const diff = S.diffSections(prevFrame, nextFrame, { excludeKeys: new Set(['pr501']) })
+    const plan = S.planDiff(diff, { reduced: currentReduced, style: currentStyle })
+    return { frames: { prev: prevFrame, next: nextFrame }, plan }
+  }
+
+  const diff = S.diffSections(prevFrame, nextFrame)
+  const plan = S.planDiff(diff, { reduced: currentReduced, style: currentStyle })
+  return { frames: { prev: prevFrame, next: nextFrame }, plan }
+}
+
+function render(t) {
+  stage.innerHTML = ''
+  const { frames, plan } = getCurrentFrames(t)
+  totalDuration = plan.total
+
+  if (!plan.phases.length) {
+    stage.innerHTML = '<div style="padding: 20px; color: #a3a3a3;">No motion for this scenario.</div>'
+    return
+  }
+
+  const sections = {}
+  for (const phase of plan.phases) {
+    const key = phase.key
+    if (!sections[key]) sections[key] = []
+    sections[key].push(phase)
+  }
+
+  const view = document.createElement('div')
+  view.className = 'sections-view'
+
+  // Build a map of section key → list of item keys currently in that section
+  const sectionToItems = {}
+  const sectionOffsets = {}  // Track vertical offset for lift-and-land
+  let currentOffset = 0
+
+  // Get items from nextFrame to show where things end up
+  for (const [key, entry] of Object.entries(frames.next)) {
+    const section = entry.section
+    if (!sectionToItems[section]) sectionToItems[section] = []
+    sectionToItems[section].push(key)
+  }
+
+  // Render sections in a consistent order
+  const sectionOrder = ['yours', 'marvin', 'next', 'waiting']
+  for (const sectionName of sectionOrder) {
+    if (!sectionToItems[sectionName]) continue
+
+    // Check if this section has items that are moving
+    const itemsInSection = sectionToItems[sectionName] || []
+    const isMoving = itemsInSection.some((key) => sections[key])
+
+    const section = document.createElement('div')
+    section.className = 'section'
+
+    // Apply motion styling per item
+    const header = document.createElement('div')
+    header.className = 'section-header'
+    header.textContent = sectionName.charAt(0).toUpperCase() + sectionName.slice(1)
+
+    const itemsDiv = document.createElement('div')
+    itemsDiv.className = 'section-items'
+
+    // Show items in this section, applying per-item motion
+    for (const itemKey of itemsInSection) {
+      if (!sections[itemKey]) continue
+
+      const itemPhases = sections[itemKey]
+      const itemFrame = S.frame(itemPhases, t, currentStyle)
+
+      const item = document.createElement('div')
+      item.className = 'item'
+      item.style.opacity = itemFrame.opacity
+      item.style.transform = `scaleY(${itemFrame.height})`
+      item.style.transformOrigin = 'top'
+
+      // Show the item key and kind (move/enter/leave)
+      const kind = itemPhases.length ? itemPhases[0].kind : 'stationary'
+      let label = itemKey
+      if (currentStyle === 'crossfadeTrace' && itemFrame.trace) {
+        label += ' [👻 destination]'
+      }
+      item.textContent = label
+
+      // Visual indicator for lift-and-land: show lifted items above
+      if (currentStyle === 'liftAndLand' && kind === 'move') {
+        const liftPhase = itemPhases.find((p) => p.name === 'lift')
+        if (liftPhase && t >= liftPhase.start && t < liftPhase.end) {
+          item.style.position = 'relative'
+          const prog = (t - liftPhase.start) / (liftPhase.end - liftPhase.start)
+          item.style.top = `-${prog * 40}px`
+          item.style.background = 'rgba(255, 200, 100, 0.2)'
+        }
+      }
+
+      // Visual style for entering items
+      if (kind === 'enter') {
+        item.style.borderLeft = '3px solid rgba(100, 200, 255, 0.6)'
+      }
+      // Visual style for leaving items
+      if (kind === 'leave') {
+        item.style.borderLeft = '3px solid rgba(255, 100, 100, 0.6)'
+      }
+
+      itemsDiv.appendChild(item)
+    }
+
+    // Show stationary items (not moving)
+    const data = Data.sections[currentScenario]
+    const allStationary = [...(data.prs || []), ...(data.tickets || []), ...(data.projects || [])]
+    for (const item of allStationary) {
+      if (item.section === sectionName && !sections[item.key]) {
+        const statItem = document.createElement('div')
+        statItem.className = 'item'
+        statItem.style.color = 'rgba(212, 212, 212, 0.5)'
+        statItem.textContent = `${item.key} (stationary)`
+        itemsDiv.appendChild(statItem)
+      }
+    }
+
+    section.appendChild(header)
+    section.appendChild(itemsDiv)
+    view.appendChild(section)
+  }
+
+  stage.appendChild(view)
+
+  const label = document.createElement('div')
+  label.className = 'label'
+  label.textContent = `${currentStyle} · ${currentScenario}`
+  stage.appendChild(label)
+
+  const note = document.createElement('div')
+  note.className = 'note'
+  note.textContent = `Dashboard is dark-only today; this mock-up shows the motion only.`
+  stage.appendChild(note)
+
+  timeLabel.textContent = `${Math.round(t)} ms`
+}
+
+function play() {
+  if (isPlaying) {
+    isPlaying = false
+    playBtn.textContent = '▶ Play'
+    return
+  }
+
+  isPlaying = true
+  playBtn.textContent = '⏸ Pause'
+  startTime = performance.now()
+  currentT = 0
+
+  function frame() {
+    if (!isPlaying) return
+    const now = performance.now()
+    currentT = Math.min(totalDuration, now - startTime)
+    scrubber.value = (currentT / totalDuration) * 1000
+    render(currentT)
+
+    if (currentT >= totalDuration) {
+      isPlaying = false
+      playBtn.textContent = '▶ Play'
+      // For flipAndBack, toggle phase after animation completes
+      if (currentScenario === 'flipAndBack') {
+        flipAndBackPhase = 1 - flipAndBackPhase
+      }
+    } else {
+      requestAnimationFrame(frame)
+    }
+  }
+
+  requestAnimationFrame(frame)
+}
+
+styleSelect.addEventListener('change', (e) => {
+  currentStyle = e.target.value
+  currentT = 0
+  render(currentT)
+})
+
+scenarioSelect.addEventListener('change', (e) => {
+  currentScenario = e.target.value
+  currentT = 0
+  render(currentT)
+})
+
+reducedCheck.addEventListener('change', (e) => {
+  currentReduced = e.target.checked
+  currentT = 0
+  render(currentT)
+})
+
+playBtn.addEventListener('click', play)
+
+scrubber.addEventListener('input', (e) => {
+  currentT = (parseFloat(e.target.value) / 1000) * totalDuration
+  render(currentT)
+  isPlaying = false
+  playBtn.textContent = '▶ Play'
+})
+
+buildScenarioOptions()
+render(0)
+
+// Expose for the recorder (record.mjs)
+window.__proto = window.__proto || {}
+window.__proto.ready = true
+window.__proto.getCurrentFrames = getCurrentFrames
+window.__proto.render = render
+</script>
+</body>
+</html>
