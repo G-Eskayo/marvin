@@ -4,7 +4,7 @@ import { readFile } from 'fs/promises'
 import { MOCKUP_SCHEME, MOCKUP_CSP, mimeFor, resolveMockupPath, mockupRequestAllowed } from './mockups.js'
 import { parseShowRequest, checkShowPath, projectFor, viewKind } from './show.js'
 import { pickShowBounds } from './show_bounds.js'
-import { createWebPane, installWebSession, isLocalHost, isWebAddress, SHOW_WEB_PARTITION } from './show_web.js'
+import { createWebPane, installWebSession, installGithubSession, isLocalHost, isWebAddress, SHOW_WEB_PARTITION, GITHUB_PARTITION, partitionFor, isGithubHost } from './show_web.js'
 
 // The `marvin show` windows (G-Eskayo/marvin#715): one small MARVIN window per project, reused. A later show for the
 // same project replaces what that window shows and brings it to the front; another project gets its own window.
@@ -91,7 +91,8 @@ export function createShowWindows({
   WebContentsView = null, // Electron's; without it a web address is only the link card
   webPartition = SHOW_WEB_PARTITION,
   bounds = null, // show_bounds.js createBoundsStore: the last moved show window's place
-  screenAreas = () => [] // the screens' work areas, so a saved place on an unplugged screen isn't used
+  screenAreas = () => [], // the screens' work areas, so a saved place on an unplugged screen isn't used
+  githubOpenExternal = null // (url) => void: handle external links from GitHub pages (defaults to shell.openExternal if not set)
 }) {
   const byProject = new Map() // project id -> { win, item, frameId }
   let past = null // project id -> [{ id, label, kind, at, request }], newest first
@@ -109,6 +110,8 @@ export function createShowWindows({
   const frames = new Map() // frame id -> { read(file) }, the one HTML page each window shows
   let ses = null
   let webSes = null
+  let githubSes = null
+  let githubStatus = { signedIn: false }
   // Local addresses (localhost, the LAN) a shown page may reach: only hosts Gil himself asked to show.
   const localHosts = new Set()
   const csp = showFrameCsp(devOrigin)
@@ -144,6 +147,40 @@ export function createShowWindows({
     return webSes
   }
 
+  function ensureGithubSession() {
+    if (!githubSes) {
+      githubSes = session.fromPartition(GITHUB_PARTITION)
+      installGithubSession(githubSes)
+      // Listen for cookie changes to update sign-in status
+      githubSes.cookies?.on?.('changed', () => {
+        updateGithubStatus()
+      })
+    }
+    return githubSes
+  }
+
+  async function updateGithubStatus() {
+    if (!githubSes) {
+      githubStatus = { signedIn: false }
+      return
+    }
+    try {
+      const cookie = await githubSes.cookies?.get?.({ url: 'https://github.com', name: 'logged_in' })
+      const signedIn = cookie && cookie.length > 0 && cookie[0].value !== 'no'
+      if (githubStatus.signedIn !== signedIn) {
+        githubStatus = { signedIn }
+        // Broadcast to all show windows
+        for (const entry of byProject.values()) {
+          if (alive(entry)) {
+            entry.win.webContents.send('show:github', githubStatus)
+          }
+        }
+      }
+    } catch {
+      githubStatus = { signedIn: false }
+    }
+  }
+
   function closeWeb(entry) {
     if (entry?.web) {
       entry.web.close()
@@ -163,13 +200,16 @@ export function createShowWindows({
     }
     item.web = { state: 'loading', url: item.url }
     // The pane reports its first state while it is being made, before `pane` is set.
+    const panePartition = partitionFor(item.url)
+    const getSessionFn = panePartition === GITHUB_PARTITION ? ensureGithubSession : ensureWebSession
     let pane = null
     pane = createWebPane({
       WebContentsView,
       win: entry.win,
       url: item.url,
-      partition: webPartition,
-      getSession: ensureWebSession,
+      partition: panePartition,
+      getSession: getSessionFn,
+      onExternal: githubOpenExternal || (() => {}),
       onState: (st) => {
         if (entry.item !== item || (pane && entry.web !== pane)) return
         item.web = st
@@ -431,5 +471,31 @@ export function createShowWindows({
     return f.kind === 'image' ? { ok: true, dataUrl: f.dataUrl } : no(f.reason || 'not an image')
   }
 
-  return { show, select, current, read, image, itemOf, setWebBounds, handle, _byProject: byProject, _frames: frames }
+  async function getGithubStatus() {
+    try {
+      ensureGithubSession()
+      await updateGithubStatus()
+      return githubStatus
+    } catch {
+      return { signedIn: false }
+    }
+  }
+
+  async function signOutOfGithub() {
+    if (!githubSes) githubSes = ensureGithubSession()
+    try {
+      await githubSes.clearStorageData?.()
+      githubStatus = { signedIn: false }
+      // Broadcast sign-out to all windows
+      for (const entry of byProject.values()) {
+        if (alive(entry)) {
+          entry.win.webContents.send('show:github', githubStatus)
+        }
+      }
+    } catch {
+      githubStatus = { signedIn: false }
+    }
+  }
+
+  return { show, select, current, read, image, itemOf, setWebBounds, handle, githubStatus: getGithubStatus, githubSignOut: signOutOfGithub, _byProject: byProject, _frames: frames }
 }

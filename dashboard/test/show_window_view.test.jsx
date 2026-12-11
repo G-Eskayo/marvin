@@ -6,7 +6,7 @@ import { readFileSync } from 'fs'
 import { renderToStaticMarkup } from 'react-dom/server'
 import ShowWindow, { ShowBody, HistoryStrip, itemTag } from '../src/components/ShowWindow.jsx'
 
-const api = { current: vi.fn(async () => null), onItem: vi.fn(), onWeb: vi.fn(), read: vi.fn(), image: vi.fn(), openLink: vi.fn(), openInDocs: vi.fn(), setWebBounds: vi.fn() }
+const api = { current: vi.fn(async () => null), onItem: vi.fn(), onWeb: vi.fn(), onGithub: vi.fn(), githubStatus: vi.fn(async () => ({ signedIn: false })), githubSignOut: vi.fn(), read: vi.fn(), image: vi.fn(), openLink: vi.fn(), openInDocs: vi.fn(), setWebBounds: vi.fn() }
 const project = { id: 'seal', name: 'Seal Speak' }
 const win = (item) => renderToStaticMarkup(<ShowWindow project="seal" api={api} initialItem={item} />)
 const body = (item) => renderToStaticMarkup(<ShowBody item={item} api={api} />)
@@ -94,5 +94,30 @@ describe('HistoryStrip', () => {
   })
   it('is hidden with only one item', () => {
     expect(renderToStaticMarkup(<HistoryStrip history={history.slice(0, 1)} currentId="h2" onSelect={() => {}} />)).toBe('')
+  })
+})
+
+describe('GitHub sign-in status', () => {
+  it('the preload exposes githubStatus, githubSignOut, and onGithub on the show namespace', () => {
+    const preload = readFileSync(new URL('../electron/preload/index.js', import.meta.url), 'utf8')
+    expect(preload).toContain("githubStatus: () => ipcRenderer.invoke('show:githubStatus')")
+    expect(preload).toContain("githubSignOut: () => ipcRenderer.invoke('show:githubSignOut')")
+    expect(preload).toContain("onGithub: (callback) =>")
+    expect(preload).toContain("ipcRenderer.on('show:github', listener)")
+  })
+
+  it('the ShowWindow component has GitHub sign-out button in JSX', () => {
+    // Verify the ShowWindow source includes the GitHub button
+    const src = readFileSync(new URL('../src/components/ShowWindow.jsx', import.meta.url), 'utf8')
+    expect(src).toContain('data-show-github-signout')
+    expect(src).toContain('githubSignOut')
+    expect(src).toContain('onGithub')
+    expect(src).toContain('githubStatus')
+    // Verify the conditional button appears when signed in
+    expect(src).toContain('githubStatus.signedIn &&')
+    // Verify the button calls the API
+    const hasOptionalCall = src.includes('api.githubSignOut?.()')
+    const hasDirectCall = src.includes('api.githubSignOut()')
+    expect(hasOptionalCall || hasDirectCall).toBe(true)
   })
 })

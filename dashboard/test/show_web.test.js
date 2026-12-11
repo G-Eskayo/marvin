@@ -2,7 +2,7 @@
 // with the link card as the fallback. Electron's WebContentsView faked; the rules are the real ones.
 import { describe, it, expect, vi } from 'vitest'
 import { EventEmitter } from 'events'
-import { webRequestOk, isLocalHost, isWebAddress, installWebSession, clampViewBounds, createWebPane, SHOW_WEB_PARTITION } from '../electron/main/show_web.js'
+import { webRequestOk, isLocalHost, isWebAddress, installWebSession, clampViewBounds, createWebPane, SHOW_WEB_PARTITION, isGithubHost, githubRequestOk, installGithubSession, GITHUB_PARTITION, partitionFor } from '../electron/main/show_web.js'
 
 function fakeView() {
   const views = []
@@ -255,5 +255,118 @@ describe('createWebPane', () => {
     expect(isWebAddress('http:/x')).toBe(true) // the URL parser makes this http://x/
     expect(isWebAddress('mailto:a@b')).toBe(false)
     expect(isWebAddress(undefined)).toBe(false)
+  })
+})
+
+describe('GitHub host detection', () => {
+  it('isGithubHost: true for github.com and its subdomains', () => {
+    for (const h of ['github.com', 'api.github.com', 'avatars.githubusercontent.com', 'github.githubassets.com', 'gist.github.com', 'docs.github.com']) {
+      expect(isGithubHost(h), h).toBe(true)
+    }
+  })
+
+  it('isGithubHost: false for lookalikes and garbage', () => {
+    for (const h of ['github.com.evil.example', 'githubusercontent.evil', 'notgithub.com', 'evil-githubusercontent.com.attacker.net', undefined, '123', '', 'not a url']) {
+      expect(isGithubHost(h), h).toBe(false)
+    }
+  })
+
+  it('isGithubHost: false for github.io and other user-content hosts (phishing/CSRF risk)', () => {
+    // github.io is GitHub Pages with arbitrary attacker content — no place in a signed-in session
+    // raw.githubusercontent.com and objects.githubusercontent.com are also user content, but lower risk
+    for (const h of ['user.github.io', 'attacker.github.io', 'github.io']) {
+      expect(isGithubHost(h), h).toBe(false)
+    }
+  })
+
+  it('githubRequestOk: true for github.com https URLs and data/blob', () => {
+    for (const u of ['https://github.com/G-Eskayo/marvin/pull/1', 'https://api.github.com/repos/G-Eskayo/marvin', 'wss://github.com/', 'data:image/png;base64,AA', 'blob:https://github.com/1']) {
+      expect(githubRequestOk(u), u).toBe(true)
+    }
+  })
+
+  it('githubRequestOk: false for non-github hosts, non-http schemes, and local addresses', () => {
+    for (const u of ['https://example.com/', 'javascript:alert(1)', 'file:///etc/passwd', 'http://localhost/', 'http://127.0.0.1/', 'ftp://github.com/', 'mailto:a@b', 'not a url']) {
+      expect(githubRequestOk(u), u).toBe(false)
+    }
+  })
+
+  it('partitionFor: github URLs use GITHUB_PARTITION, others use SHOW_WEB_PARTITION', () => {
+    expect(partitionFor('https://github.com/G-Eskayo/marvin')).toBe(GITHUB_PARTITION)
+    expect(partitionFor('https://example.com/')).toBe(SHOW_WEB_PARTITION)
+    expect(partitionFor('file:///bad')).toBe(SHOW_WEB_PARTITION)
+    expect(partitionFor(undefined)).toBe(SHOW_WEB_PARTITION)
+  })
+
+  it('GITHUB_PARTITION persists across app restarts', () => {
+    expect(GITHUB_PARTITION.startsWith('persist:')).toBe(true)
+  })
+
+  it('installGithubSession: refuses non-github requests', () => {
+    const ses = new EventEmitter()
+    ses.webRequest = { onBeforeRequest: (fn) => { ses.filter = fn } }
+    ses.setPermissionRequestHandler = (fn) => { ses.permission = fn }
+    ses.setPermissionCheckHandler = (fn) => { ses.check = fn }
+    installGithubSession(ses)
+    const cb = vi.fn()
+    ses.filter({ url: 'https://github.com/x' }, cb)
+    ses.filter({ url: 'https://example.com/' }, cb)
+    ses.filter({ url: 'http://localhost:5173/' }, cb)
+    expect(cb.mock.calls).toEqual([[{ cancel: false }], [{ cancel: true }], [{ cancel: true }]])
+  })
+})
+
+describe('persistent partition navigation guard', () => {
+  it('a github.com link in a persistent pane stays attached', () => {
+    const external = vi.fn()
+    const { view, win } = pane('https://github.com/G-Eskayo/marvin', { partition: 'persist:marvin-github', onExternal: external })
+    view.webContents.emit('dom-ready')
+    expect(win.children.has(view)).toBe(true)
+    // A link to another GitHub page (in-page navigation, redirect, pop-up)
+    view.webContents.emit('will-navigate', { preventDefault: vi.fn() }, 'https://github.com/G-Eskayo/marvin/pull/1234')
+    view.webContents.emit('will-redirect', { preventDefault: vi.fn() }, 'https://api.github.com/repos/G-Eskayo/marvin')
+    view.openHandler({ url: 'https://gist.github.com/user/abc123' })
+    expect(external).not.toHaveBeenCalled()
+  })
+
+  it('a non-github link from a persistent pane is blocked and routed to onExternal', () => {
+    const external = vi.fn()
+    const { view, win } = pane('https://github.com/G-Eskayo/marvin', { partition: 'persist:marvin-github', onExternal: external })
+    view.webContents.emit('dom-ready')
+    // Non-GitHub link blocked and routed
+    const ev = { preventDefault: vi.fn() }
+    view.webContents.emit('will-navigate', ev, 'https://example.com/doc')
+    expect(ev.preventDefault).toHaveBeenCalled()
+    expect(external).toHaveBeenCalledWith('https://example.com/doc')
+    external.mockClear()
+    // Redirect to non-GitHub host
+    const ev2 = { preventDefault: vi.fn() }
+    view.webContents.emit('will-redirect', ev2, 'https://example.com/')
+    expect(ev2.preventDefault).toHaveBeenCalled()
+    expect(external).toHaveBeenCalledWith('https://example.com/')
+    external.mockClear()
+    // Pop-up to non-GitHub host
+    expect(view.openHandler({ url: 'https://example.com/' })).toEqual({ action: 'deny' })
+    expect(external).toHaveBeenCalledWith('https://example.com/')
+  })
+
+  it('ephemeral pane (non-persist) allows cross-host navigation in-view, unchanged', () => {
+    const external = vi.fn()
+    const { view } = pane('https://example.com/', { partition: 'marvin-show-web', onExternal: external })
+    const ev = { preventDefault: vi.fn() }
+    view.webContents.emit('will-navigate', ev, 'https://other.example.com/')
+    expect(ev.preventDefault).not.toHaveBeenCalled()
+    expect(external).not.toHaveBeenCalled()
+  })
+
+  it('lookalike hosts are blocked in persistent panes (defense in depth)', () => {
+    const external = vi.fn()
+    const { view } = pane('https://github.com/', { partition: 'persist:marvin-github', onExternal: external })
+    for (const url of ['https://github.com.evil.example/', 'https://raw.githubassets.example.com/', 'https://github.io/']) {
+      const ev = { preventDefault: vi.fn() }
+      view.webContents.emit('will-navigate', ev, url)
+      expect(ev.preventDefault, url).toHaveBeenCalled()
+      expect(external, url).toHaveBeenCalledWith(url)
+    }
   })
 })

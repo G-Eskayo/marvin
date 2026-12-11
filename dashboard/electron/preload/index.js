@@ -196,6 +196,13 @@ contextBridge.exposeInMainWorld('api', {
       const listener = (_e, target) => callback(target)
       ipcRenderer.on('show:openInDocs', listener)
       return () => ipcRenderer.removeListener('show:openInDocs', listener)
+    },
+    githubStatus: () => ipcRenderer.invoke('show:githubStatus'),
+    githubSignOut: () => ipcRenderer.invoke('show:githubSignOut'),
+    onGithub: (callback) => {
+      const listener = (_e, status) => callback(status)
+      ipcRenderer.on('show:github', listener)
+      return () => ipcRenderer.removeListener('show:github', listener)
     }
   },
   portfolio: {
