@@ -179,6 +179,7 @@ function M.apply(config)
     pcall(function() window:set_right_status(tick and ' ' or '') end)
   end)
   pcall(function() require('helper_tabs_marvin') end)
+  pcall(function() require('command_palette_marvin') end)   -- command palette actions (marvin#1076)
   return config
 end
 
