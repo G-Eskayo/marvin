@@ -1642,6 +1642,17 @@ A profile can declare `"generated": [{"path", "unless"?, "regenerate"?}]` (`lib/
 - **MR Review:** a CONFLICTING PR shows the reason and its Approve button is disabled; "nothing to do here", it is already being reworked.
 - **Parity alarm:** the board files a ticket under In review from its pipeline stage log (`verifying`/`gate`/`merging`) even before the PR exists, while the PR list comes from a cached GitHub read. Those two can briefly disagree ("filed under In review but has no open PR"). `parity()` now re-reads with fresh data before reporting and shows only what persists.
 
+## Pickup-overlap holds: tickets blocked by overlapping file changes (marvin#1676, 2026-12-11)
+
+- **Purpose:** planning chains sibling tickets that share files (`ticket_footprint` from their `## Files` section), and pickup holds a ticket that has a ready-for-agent label but overlaps open work. This keeps unrelated PRs/tickets from constantly conflicting when they both touch the same widely-used file (e.g., `lib/x.py`).
+- **When it activates:** Every pipeline scan (`_unclaimed_ready_tickets`), after filtering by label and open blockers but before sorting, checks each ready ticket's footprint against:
+  1. Every open PR's file list (from the PR data already available)
+  2. Every live-running ticket's own footprint (from its `## Files` section)
+- **Exemptions:** Tickets labeled `main-red` or `owner-decisions` are never held (kept and eligible anyway); unknown footprints (empty/no section) are logged and kept.
+- **What "overlap" means:** `footprint.overlap()` using the shared ignore list (`config/footprint-ignore.json`) and project-specific generated-file rules, same as the merge gate uses to decide if a rebase conflict needs manual work.
+- **Display:** Workshop's Now view shows held tickets in the "waiting" section with reason "Waits for PR #N (same files)" or "Waits for #N (same files)"; the verb is a link to the blocking PR/ticket.
+- **Recomputed every scan, not persisted:** no lasting memory — if the blocking PR merges or the other ticket finishes before the next scan, the hold goes away and the ticket is ready next time (no special restart needed).
+
 ## Merge queue of one, and machine failures are not code failures (2026-10-05, from clarity #49)
 
 - **Cause of #49:** all app builds shared one `DerivedData` folder (I did that to save disk), so a pipeline build and the merge gate's build collided ("database is locked"), and the failure was filed as "Regression/quality" and the ticket sent back. Fixed: each build gets its own temp build folder (profile command), deleted afterwards.

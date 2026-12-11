@@ -46,6 +46,24 @@ def build_queue(repos, ready, machines) -> list[dict]:
             for i, (repo, t) in enumerate(deduped, 1)]
 
 
+def held_queue(repos, held) -> list[dict]:
+    """Tickets held by overlap from the queue scan, structured like build_queue output for consistency.
+    `held(repo)` returns the list of held tickets for each repo; a project that cannot be read is skipped."""
+    import ticket_pipeline as tp
+    out = []
+    for repo in repos:
+        try:
+            tickets = held(repo)
+        except Exception as exc:  # noqa: BLE001
+            print(f"[ticket-queue] {repo} held read failed: {exc}", file=sys.stderr)
+            continue
+        for i, ticket in enumerate(tickets, 1):
+            out.append({"position": i, "repo": repo, "project": repo.split("/")[-1], "number": ticket["number"],
+                       "title": ticket.get("title", f"#{ticket['number']}"), "waits_for": ticket.get("waits_for", {}),
+                       "createdAt": ticket.get("createdAt")})
+    return out
+
+
 def running_tickets(processes, fetch) -> list[dict]:
     """The tickets being worked on now (live run_ticket processes, see running_tickets.py), each with its title from
     `fetch(repo)` (that project's open issues, injected for tests). A claim label is NOT used: it outlives the run."""
@@ -80,9 +98,16 @@ def current_queue() -> list[dict]:
 
 
 def current() -> dict:
-    """What the dashboard shows: the tickets running now and the queue behind them."""
+    """What the dashboard shows: the tickets running now, the queue behind them, and held tickets."""
+    import project_profile as pp
     import running_tickets as rt
-    return {"running": running_tickets(rt.current(), _fetch_open), "queue": current_queue()}
+    import ticket_pipeline as tp
+    repos = list(dict.fromkeys([tp.REPO, *pp.dispatchable_repos()]))
+    return {
+        "running": running_tickets(rt.current(), _fetch_open),
+        "queue": current_queue(),
+        "held": held_queue(repos, lambda r: tp.held_tickets(r))
+    }
 
 
 if __name__ == "__main__":

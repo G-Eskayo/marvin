@@ -278,6 +278,11 @@ def _unclaimed_ready_tickets(repo: str = REPO, issues: list[dict] | None = None)
     # Remove dropped tickets from ready list
     ready = [i for i in ready if i["number"] not in review_findings_to_drop]
 
+    # Check for pickup-overlap holds: tickets blocked by overlapping PRs/tickets (marvin#1676)
+    live_runs_issues = [i for i in issues if any(n.startswith("claimed:") for n in ticket_policy.label_names(i))]
+    ready, held = _held_by_overlap(repo, ready, issues, live_runs_issues)
+    _LAST_HELD[repo] = held
+
     ready.sort(key=_order_key)
     return _lanes(ready, issues)
 
@@ -285,6 +290,145 @@ def _unclaimed_ready_tickets(repo: str = REPO, issues: list[dict] | None = None)
 # repo -> (evidence facts, open issues) from this process's last ready-list read. Selecting stays read-only (the
 # dashboard's queue strip and rework_status call it); only the scan acts on what it found, in _close_shipped.
 _LAST_FACTS: dict[str, tuple[dict | None, list[dict]]] = {}
+
+# repo -> list of held tickets from the last _unclaimed_ready_tickets scan. Recomputed every scan, not persisted.
+_LAST_HELD: dict[str, list[dict]] = {}
+
+
+def _open_pr_footprints(repo: str) -> tuple[list[dict], str | None]:
+    """Fetch open PRs with their number, title, url, isDraft and files, for overlap checking.
+    Returns (list_of_prs, error_or_None). On failure, returns ([], reason_string)."""
+    try:
+        result = subprocess.run(
+            ["gh", "pr", "list", "--repo", repo, "--state", "open",
+             "--json", "number,title,url,isDraft,files"],
+            capture_output=True, text=True, timeout=60
+        )
+        if result.returncode != 0:
+            return [], result.stderr.strip()[:200]
+        prs = json.loads(result.stdout) if result.stdout else []
+        return prs if isinstance(prs, list) else [], None
+    except (json.JSONDecodeError, subprocess.TimeoutExpired, OSError) as e:
+        return [], f"{type(e).__name__}: {e}"
+
+
+def _held_by_overlap(repo: str, ready: list[dict], issues: list[dict], live_runs: list[dict]) -> tuple[list[dict], list[dict]]:
+    """Check which ready tickets are blocked by overlapping file changes in open PRs or other live runs.
+    Returns (kept_ready, held_tickets) where each held ticket has {number, title, waits_for: {kind, number, title, url?}}.
+
+    Checks:
+    - Tickets labeled main-red or owner-decisions are always kept (not held)
+    - Unknown ticket footprints are logged and kept (not held)
+    - Overlap is computed using footprint.overlap with generated_paths rules
+    - If a PR read fails, we skip it and log why
+    - If another live-run ticket read fails, we skip it and log why
+    """
+    import footprint
+    import generated_paths
+
+    kept, held = [], []
+    try:
+        rules = generated_paths.rules_for(repo)
+    except Exception:  # noqa: BLE001
+        rules = []
+
+    prs, pr_read_err = _open_pr_footprints(repo)
+    if pr_read_err:
+        print(f"{LOG_PREFIX} {repo}: couldn't read open PRs for overlap check: {pr_read_err}", file=sys.stderr)
+
+    # Build a map of live-run footprints
+    live_footprints: dict[int, footprint.Footprint] = {}
+    for ticket in live_runs:
+        try:
+            fp = footprint.ticket_footprint(ticket.get("body", ""), None)
+            if not fp.unknown:
+                live_footprints[ticket["number"]] = fp
+        except Exception:  # noqa: BLE001
+            print(f"{LOG_PREFIX} {repo}#{ticket['number']}: couldn't compute live-run footprint", file=sys.stderr)
+
+    for ticket in ready:
+        labels = set(ticket_policy.label_names(ticket))
+        # Always keep tickets labeled main-red or owner-decisions (not held by overlap)
+        if labels & {"main-red", "owner-decisions"}:
+            kept.append(ticket)
+            continue
+
+        try:
+            tick_fp = footprint.ticket_footprint(ticket.get("body", ""), None)
+        except Exception:  # noqa: BLE001
+            print(f"{LOG_PREFIX} {repo}#{ticket['number']}: couldn't compute ticket footprint", file=sys.stderr)
+            kept.append(ticket)
+            continue
+
+        if tick_fp.unknown:
+            print(f"{LOG_PREFIX} {repo}#{ticket['number']}: unknown footprint, not held", file=sys.stderr)
+            kept.append(ticket)
+            continue
+
+        # Check for overlap with open PRs
+        blocked_by_pr = None
+        for pr in prs:
+            try:
+                # Build PR footprint from files list
+                pr_fp = footprint.Footprint({f["path"] if isinstance(f, dict) else str(f)
+                                            for f in (pr.get("files") or [])
+                                            if (f.get("path") if isinstance(f, dict) else f)})
+                if pr_fp.unknown:
+                    print(f"{LOG_PREFIX} {repo}: PR #{pr['number']} footprint read failed, skipping overlap check", file=sys.stderr)
+                    continue
+
+                overlaps = footprint.overlap(tick_fp, pr_fp, rules)
+                if overlaps:
+                    blocked_by_pr = pr
+                    break
+            except Exception as e:  # noqa: BLE001
+                print(f"{LOG_PREFIX} {repo}: PR #{pr.get('number')} overlap check failed: {e}", file=sys.stderr)
+
+        if blocked_by_pr:
+            held.append({
+                "number": ticket["number"],
+                "title": ticket.get("title", f"#{ticket['number']}"),
+                "waits_for": {
+                    "kind": "pr",
+                    "number": blocked_by_pr["number"],
+                    "title": blocked_by_pr.get("title", f"PR #{blocked_by_pr['number']}"),
+                    "url": blocked_by_pr.get("url")
+                }
+            })
+            continue
+
+        # Check for overlap with other live runs (skip self)
+        blocked_by_ticket = None
+        for live_ticket_num, live_fp in live_footprints.items():
+            if live_ticket_num == ticket["number"]:
+                continue
+            overlaps = footprint.overlap(tick_fp, live_fp, rules)
+            if overlaps:
+                live_ticket = next((t for t in live_runs if t["number"] == live_ticket_num), None)
+                if live_ticket:
+                    blocked_by_ticket = live_ticket
+                    break
+
+        if blocked_by_ticket:
+            held.append({
+                "number": ticket["number"],
+                "title": ticket.get("title", f"#{ticket['number']}"),
+                "waits_for": {
+                    "kind": "ticket",
+                    "number": blocked_by_ticket["number"],
+                    "title": blocked_by_ticket.get("title", f"#{blocked_by_ticket['number']}")
+                }
+            })
+            continue
+
+        kept.append(ticket)
+
+    return kept, held
+
+
+def held_tickets(repo: str = REPO) -> list[dict]:
+    """Return the list of tickets held by overlap from the last scan."""
+    return list(_LAST_HELD.get(repo, []))
 
 
 def _close_shipped(repo: str, run=subprocess.run) -> list[int]:

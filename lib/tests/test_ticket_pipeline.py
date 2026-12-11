@@ -2673,3 +2673,215 @@ def test_the_low_priority_wrapper_command_really_runs_with_its_run_id(tmp_path, 
                        env={"PATH": "/usr/bin:/bin:/usr/sbin", "HOME": str(home)})
     assert r.returncode == 0, r.stderr
     assert (home / "dispatch_issue20.log").read_text().strip() == "RUN:abc123:20"
+
+
+# ── pickup-overlap holds: tickets blocked by overlapping PRs/tickets ─────────
+
+def test_held_tickets_returns_empty_initially():
+    tp._LAST_HELD.clear()
+    assert tp.held_tickets() == []
+
+
+def test_open_pr_footprints_returns_empty_on_no_prs(monkeypatch):
+    monkeypatch.setattr(tp.subprocess, "run", lambda *a, **kw: SimpleNamespace(returncode=0, stdout='[]', stderr=""))
+    prs, err = tp._open_pr_footprints("G-Eskayo/marvin")
+    assert prs == []
+    assert err is None
+
+
+def test_open_pr_footprints_parses_pr_metadata(monkeypatch):
+    pr_data = [{"number": 100, "title": "PR title", "url": "https://github.com/G-Eskayo/marvin/pull/100"}]
+    monkeypatch.setattr(tp.subprocess, "run", lambda *a, **kw: SimpleNamespace(returncode=0, stdout=__import__('json').dumps(pr_data), stderr=""))
+    prs, err = tp._open_pr_footprints("G-Eskayo/marvin")
+    assert len(prs) == 1
+    assert prs[0]["number"] == 100
+    assert err is None
+
+
+def test_open_pr_footprints_handles_gh_failure(monkeypatch):
+    monkeypatch.setattr(tp.subprocess, "run", lambda *a, **kw: SimpleNamespace(returncode=1, stdout="", stderr="rate limited"))
+    prs, err = tp._open_pr_footprints("G-Eskayo/marvin")
+    assert prs == []
+    assert "rate limited" in str(err).lower()
+
+
+def test_held_by_overlap_keeps_tickets_when_no_overlap(monkeypatch):
+    import footprint
+    prs_data = []
+    monkeypatch.setattr(tp.subprocess, "run", lambda *a, **kw: SimpleNamespace(returncode=0, stdout=__import__('json').dumps(prs_data), stderr=""))
+    monkeypatch.setattr(footprint, "ticket_footprint", lambda b, d=None: footprint.Footprint({"lib/x.py"}))
+
+    ready = [{"number": 1, "title": "ticket 1", "body": "## Files\nlib/x.py", "labels": []}]
+    kept, held = tp._held_by_overlap("G-Eskayo/marvin", ready, [], [])
+    assert len(kept) == 1
+    assert len(held) == 0
+
+
+def test_held_by_overlap_holds_on_pr_overlap(monkeypatch):
+    import footprint
+    prs_data = [{"number": 100, "title": "PR 100", "url": "https://github.com/G-Eskayo/marvin/pull/100", "files": [{"path": "lib/x.py"}]}]
+    monkeypatch.setattr(tp.subprocess, "run", lambda *a, **kw: SimpleNamespace(returncode=0, stdout=__import__('json').dumps(prs_data), stderr=""))
+    monkeypatch.setattr(footprint, "ticket_footprint", lambda b, d=None: footprint.Footprint({"lib/x.py"}))
+    monkeypatch.setattr(footprint, "overlap", lambda a, b, rules=None: ["lib/x.py"])
+
+    ready = [{"number": 1, "title": "ticket 1", "body": "## Files\nlib/x.py", "labels": []}]
+    kept, held = tp._held_by_overlap("G-Eskayo/marvin", ready, [], [])
+    assert len(kept) == 0
+    assert len(held) == 1
+    assert held[0]["waits_for"]["kind"] == "pr"
+    assert held[0]["waits_for"]["number"] == 100
+
+
+def test_held_tickets_getter(monkeypatch):
+    tp._LAST_HELD.clear()
+    tp._LAST_HELD["G-Eskayo/marvin"] = [{"number": 5}]
+    assert tp.held_tickets() == [{"number": 5}]
+    assert tp.held_tickets("G-Eskayo/marvin") == [{"number": 5}]
+    assert tp.held_tickets("other/repo") == []
+
+
+# ── pickup-overlap holds: tickets blocked by overlapping PRs/tickets ─────────
+
+def test_held_tickets_returns_empty_initially(monkeypatch):
+    tp._LAST_HELD.clear()
+    assert tp.held_tickets() == []
+
+
+def test_open_pr_footprints_returns_empty_on_no_prs(monkeypatch):
+    def fake_run(cmd, **kw):
+        if "pr" in cmd and "list" in cmd:
+            return SimpleNamespace(returncode=0, stdout='{"number": 123, "title": "test", "isDraft": false, "url": "...", "files": []}')
+        return SimpleNamespace(returncode=0, stdout='[]', stderr="")
+    monkeypatch.setattr(tp.subprocess, "run", fake_run)
+    prs, err = tp._open_pr_footprints("G-Eskayo/marvin")
+    assert prs == []
+    assert err is None
+
+
+def test_open_pr_footprints_parses_pr_metadata(monkeypatch):
+    pr_data = [{"number": 100, "title": "PR title", "isDraft": False, "url": "https://github.com/G-Eskayo/marvin/pull/100", "files": ["lib/x.py", "lib/y.py"]}]
+    def fake_run(cmd, **kw):
+        if "pr" in cmd and "list" in cmd:
+            return SimpleNamespace(returncode=0, stdout=__import__('json').dumps(pr_data), stderr="")
+        return SimpleNamespace(returncode=1, stdout="", stderr="")
+    monkeypatch.setattr(tp.subprocess, "run", fake_run)
+    prs, err = tp._open_pr_footprints("G-Eskayo/marvin")
+    assert len(prs) == 1
+    assert prs[0]["number"] == 100
+    assert prs[0]["url"] == "https://github.com/G-Eskayo/marvin/pull/100"
+    assert err is None
+
+
+def test_open_pr_footprints_handles_gh_failure(monkeypatch):
+    def fake_run(cmd, **kw):
+        return SimpleNamespace(returncode=1, stdout="", stderr="rate limited")
+    monkeypatch.setattr(tp.subprocess, "run", fake_run)
+    prs, err = tp._open_pr_footprints("G-Eskayo/marvin")
+    assert prs == []
+    assert "rate limited" in err.lower()
+
+
+def test_held_by_overlap_returns_all_when_no_overlap(monkeypatch, capsys):
+    import footprint
+    monkeypatch.setattr(footprint, "ticket_footprint", lambda b, d=None: footprint.Footprint({"lib/x.py"}))
+    monkeypatch.setattr(footprint, "overlap", lambda a, b, rules=None: [])
+
+    ready = [{"number": 1, "title": "ticket 1", "body": "## Files\nlib/x.py"}]
+    prs = [{"number": 100, "title": "PR 100", "url": "url", "files": ["lib/y.py"]}]
+    kept, held = tp._held_by_overlap("G-Eskayo/marvin", ready, [], prs)
+    assert kept == ready
+    assert held == []
+
+
+def test_held_by_overlap_holds_ticket_with_overlapping_pr(monkeypatch, capsys):
+    import footprint
+    pr_fp = footprint.Footprint({"lib/x.py"})
+    tick_fp = footprint.Footprint({"lib/x.py"})
+    monkeypatch.setattr(footprint, "ticket_footprint", lambda b, d=None: tick_fp)
+    monkeypatch.setattr(footprint, "overlap", lambda a, b, rules=None: ["lib/x.py"] if (a.paths & b.paths) else [])
+
+    ready = [{"number": 1, "title": "ticket 1", "body": "## Files\nlib/x.py", "labels": []}]
+    prs = [{"number": 100, "title": "PR 100", "url": "https://github.com/G-Eskayo/marvin/pull/100", "files": ["lib/x.py"]}]
+    kept, held = tp._held_by_overlap("G-Eskayo/marvin", ready, [], prs)
+    assert kept == []
+    assert len(held) == 1
+    assert held[0]["number"] == 1
+    assert held[0]["waits_for"]["kind"] == "pr"
+    assert held[0]["waits_for"]["number"] == 100
+
+
+def test_held_by_overlap_skips_main_red_and_owner_decisions_labels(monkeypatch, capsys):
+    import footprint
+    monkeypatch.setattr(footprint, "ticket_footprint", lambda b, d=None: footprint.Footprint({"lib/x.py"}))
+    monkeypatch.setattr(footprint, "overlap", lambda a, b, rules=None: ["lib/x.py"])
+
+    ready = [
+        {"number": 1, "title": "ticket 1", "body": "## Files\nlib/x.py", "labels": [{"name": "main-red"}]},
+        {"number": 2, "title": "ticket 2", "body": "## Files\nlib/x.py", "labels": [{"name": "owner-decisions"}]},
+        {"number": 3, "title": "ticket 3", "body": "## Files\nlib/x.py", "labels": []},
+    ]
+    prs = [{"number": 100, "title": "PR 100", "url": "url", "files": ["lib/x.py"]}]
+    kept, held = tp._held_by_overlap("G-Eskayo/marvin", ready, [], prs)
+    assert [t["number"] for t in kept] == [1, 2]
+    assert [t["number"] for t in held] == [3]
+
+
+def test_held_by_overlap_logs_unknown_footprints(monkeypatch, capsys):
+    import footprint
+    tick_fp = footprint.Footprint(unknown=True)
+    monkeypatch.setattr(footprint, "ticket_footprint", lambda b, d=None: tick_fp)
+
+    ready = [{"number": 1, "title": "ticket 1", "body": "## Files\nno sections", "labels": []}]
+    prs = [{"number": 100, "title": "PR 100", "url": "url", "files": ["lib/x.py"]}]
+    kept, held = tp._held_by_overlap("G-Eskayo/marvin", ready, [], prs)
+    assert [t["number"] for t in kept] == [1]
+    assert len(held) == 0
+    assert "[ticket-pipeline]" in capsys.readouterr().err
+
+
+def test_held_by_overlap_handles_pr_footprint_read_failure(monkeypatch, capsys):
+    import footprint
+    monkeypatch.setattr(footprint, "ticket_footprint", lambda b, d=None: footprint.Footprint({"lib/x.py"}))
+
+    ready = [{"number": 1, "title": "ticket 1", "body": "## Files\nlib/x.py", "labels": []}]
+    prs = [{"number": 100, "title": "PR 100", "url": "url"}]  # No files, will trigger unknown footprint
+    kept, held = tp._held_by_overlap("G-Eskayo/marvin", ready, [], prs)
+    assert [t["number"] for t in kept] == [1]
+    assert len(held) == 0
+    assert "failed" in capsys.readouterr().err.lower()
+
+
+def test_held_by_overlap_checks_against_other_live_runs(monkeypatch, capsys):
+    import footprint
+    tick_fp = footprint.Footprint({"lib/x.py"})
+    monkeypatch.setattr(footprint, "ticket_footprint", lambda b, d=None: tick_fp)
+    monkeypatch.setattr(footprint, "overlap", lambda a, b, rules=None: ["lib/x.py"] if (a.paths & b.paths) else [])
+
+    ready = [{"number": 1, "title": "ticket 1", "body": "## Files\nlib/x.py", "labels": []}]
+    live_runs = [{"number": 2, "title": "ticket 2 running", "body": "## Files\nlib/x.py", "labels": []}]
+    kept, held = tp._held_by_overlap("G-Eskayo/marvin", ready, live_runs, [])
+    assert kept == []
+    assert len(held) == 1
+    assert held[0]["waits_for"]["kind"] == "ticket"
+    assert held[0]["waits_for"]["number"] == 2
+
+
+def test_held_by_overlap_stores_in_last_held(monkeypatch, capsys):
+    import footprint
+    monkeypatch.setattr(footprint, "ticket_footprint", lambda b, d=None: footprint.Footprint({"lib/x.py"}))
+    monkeypatch.setattr(footprint, "overlap", lambda a, b, rules=None: ["lib/x.py"])
+
+    tp._LAST_HELD.clear()
+    ready = [{"number": 1, "title": "ticket 1", "body": "## Files\nlib/x.py", "labels": []}]
+    prs = [{"number": 100, "title": "PR 100", "url": "url", "files": ["lib/x.py"]}]
+    tp._held_by_overlap("G-Eskayo/marvin", ready, [], prs)
+    assert "G-Eskayo/marvin" in tp._LAST_HELD
+    assert len(tp._LAST_HELD["G-Eskayo/marvin"]) > 0
+
+
+def test_held_tickets_getter_returns_last_held(monkeypatch):
+    tp._LAST_HELD.clear()
+    tp._LAST_HELD["G-Eskayo/marvin"] = [{"number": 5, "waits_for": {"kind": "pr", "number": 100}}]
+    assert tp.held_tickets() == [{"number": 5, "waits_for": {"kind": "pr", "number": 100}}]
+    assert tp.held_tickets("G-Eskayo/marvin") == [{"number": 5, "waits_for": {"kind": "pr", "number": 100}}]
+    assert tp.held_tickets("other/repo") == []

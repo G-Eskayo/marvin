@@ -98,6 +98,12 @@ export function ticketStep(t, ctx = {}) {
   // Owner decisions nobody acted on (lib/owner_decisions.py files these once they are already overdue).
   if (labels.has('owner-decisions') && !held) return step('marvin', 'Act on your answers', 'stuck', { stuckSince: ms(t.createdAt) })
   if (held) return step('nobody', 'On hold', 'waiting')
+  // Pickup overlap hold: ticket blocked by overlapping file changes in open PRs or other live runs
+  const waitsFor = ctx.held?.get(key)
+  if (waitsFor) {
+    const waitsForLabel = waitsFor.kind === 'pr' ? `PR #${waitsFor.number}` : `#${waitsFor.number}`
+    return step('nobody', `Waits for ${waitsForLabel} (same files)`, 'waiting', { waitsForUrl: waitsFor.url })
+  }
   if (live || t.column === 'progress') {
     const moved = lastAt(events) ?? ms(t.updatedAt)
     if (moved != null && now - moved > MARVIN_STUCK_MS) return step('marvin', 'No movement', 'stuck', { stuckSince: moved })
@@ -235,10 +241,10 @@ const sortBy = (fns) => (a, b) => {
 }
 const sinceAsc = (a, b) => (a.since ?? Infinity) - (b.since ?? Infinity)
 
-// sources: { prs, tickets, projects, running, queue, proposals, events: Map<key, events[]> }. Any may be missing.
+// sources: { prs, tickets, projects, running, queue, held, proposals, events: Map<key, events[]> }. Any may be missing.
 // Every open ticket is one item, unless an open PR closes it: then the PR's item carries it (`covers`).
 export function buildNow(sources = {}, now = Date.now()) {
-  const { prs = [], tickets = [], projects = [], running = [], queue = [], proposals = [], events = new Map() } = sources
+  const { prs = [], tickets = [], projects = [], running = [], queue = [], held = [], proposals = [], events = new Map() } = sources
   // The worker as the owner reads it: the registry's display name (machine_names.js), else the raw id.
   const names = sources.machines && typeof sources.machines === 'object' ? sources.machines : {}
   const workerOf = (key) => {
@@ -252,8 +258,10 @@ export function buildNow(sources = {}, now = Date.now()) {
     const k = keyOf(r.repo, r.number)
     if (!queued.has(k) || r.position < queued.get(k)) queued.set(k, r.position)
   }
+  // Map held tickets by key for quick lookup
+  const heldByKey = new Map(held.map((h) => [keyOf(h.repo, h.number), h.waits_for]))
   const ticketByKey = new Map(tickets.map((t) => [keyOf(t.repo, t.number), t]))
-  const ctx = { live, events, queued, now, tickets: ticketByKey }
+  const ctx = { live, events, queued, now, tickets: ticketByKey, held: heldByKey }
   const items = []
   const covered = new Set()
 

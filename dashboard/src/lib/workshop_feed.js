@@ -11,7 +11,7 @@ export const NOW_TOPICS = new Set(['activity', 'agents', 'board', 'mr', 'proposa
 // In-motion rows read their ticket's stage events; bounded so a flood of claims can't fan out into hundreds of reads.
 const MAX_TIMELINES = 40
 
-const EMPTY = { prs: [], tickets: [], projects: [], running: [], queue: [], proposals: [], machines: {} }
+const EMPTY = { prs: [], tickets: [], projects: [], running: [], queue: [], held: [], proposals: [], machines: {} }
 
 // marvin#1466: a list read across repos answers what it could and names the repos it couldn't ([{ repo, message }]).
 // Those repos keep their last good rows (unless this read still carried some for them, from the main process's memory).
@@ -58,6 +58,7 @@ export async function readSources(api, prev = EMPTY) {
   if (queue.status === 'fulfilled' && queue.value && !queue.value.error) {
     value.running = queue.value.running || []
     value.queue = queue.value.queue || []
+    value.held = queue.value.held || []
   } else failed.push('the ticket queue')
   if (proposals.status === 'fulfilled' && proposals.value?.ok !== false && Array.isArray(proposals.value?.proposals)) value.proposals = proposals.value.proposals
   else failed.push('proposals')
