@@ -40,6 +40,7 @@ export const ALLOWLIST = {
   'electron/main/queue.js': { ttl: [1, 'read-through cache bound (60 s) on ticket_queue.py; no timer of its own'] },
   'electron/main/relations_service.js': { ttl: [1, 'read-through cache bound (60 s), invalidated by the board/docs triggers'] },
   'electron/main/rework.js': { ttl: [1, 'read-through cache bound (60 s); index.js calls it through github_state with minInterval'] },
+  'electron/main/github_traffic.js': { ttl: [1, 'read-through cache bound (60 s) on a local ledger read; no GitHub, no timer'] },
   'electron/main/usage_report.js': { ttl: [1, 'read-through cache bound (60 s) on a local scan + ssh; no GitHub, no timer'] },
   // Servers.
   'webhook-server/gh_watch.js': { interval: [2, 'THE change-detector (one ETag request per repo per ~20 s, 304 is free) and the check watch beside it (#557)'] },

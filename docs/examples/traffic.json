@@ -1,0 +1,18 @@
+{
+  "repos": [
+    "G-Eskayo/marvin",
+    "owner/repository-name"
+  ],
+  "launch_moments": [
+    {
+      "date": "2026-01-15",
+      "event": "major release",
+      "description": "v1.0.0 released"
+    },
+    {
+      "date": "2026-02-10",
+      "event": "featured on news",
+      "description": "mentioned in tech news"
+    }
+  ]
+}

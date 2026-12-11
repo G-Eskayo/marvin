@@ -3,6 +3,7 @@ import MetricsScorecard from './MetricsScorecard.jsx'
 import ToolsView from './ToolsView.jsx'
 import UsageView from './UsageView.jsx'
 import GithubView from './GithubView.jsx'
+import GithubTrafficCard from './GithubTrafficCard.jsx'
 import { machineFreshness } from '../lib/usage_view.js'
 import { readSaved, writeSaved, ageText } from '../lib/saved_state.js'
 
@@ -10,6 +11,7 @@ const SECTIONS = [
   { id: 'tools', label: 'Tools & skills' },
   { id: 'usage', label: 'Usage' },
   { id: 'github', label: 'GitHub' },
+  { id: 'traffic', label: 'Repository traffic' },
   { id: 'pipeline', label: 'Pipeline results' }
 ]
 
@@ -34,6 +36,7 @@ export default function MetricsPage() {
   // Saved state (marvin#236/#417): the last report draws instantly, and a fresh one replaces it when it arrives.
   const [saved] = useState(() => readSaved(storage(), SAVED_KEY))
   const [data, setData] = useState(() => (saved ? { report: saved.value, error: null } : undefined)) // undefined while the first ever read runs
+  const [trafficData, setTrafficData] = useState(undefined)
   const [updatedAt, setUpdatedAt] = useState(saved?.at ?? null)
   const [loading, setLoading] = useState(false)
   const [, tick] = useState(0)
@@ -52,7 +55,15 @@ export default function MetricsPage() {
       .catch((e) => setData((prev) => ({ report: prev?.report ?? null, error: String(e) })))
       .finally(() => setLoading(false))
   }
+
+  const loadTraffic = () => {
+    window.api.metrics.githubTraffic()
+      .then((d) => setTrafficData(d))
+      .catch((e) => setTrafficData({ report: null, error: String(e) }))
+  }
+
   useEffect(load, [])
+  useEffect(loadTraffic, [])
   useEffect(() => {
     const t = setInterval(() => tick((n) => n + 1), 30_000) // keeps "updated X ago" honest
     return () => clearInterval(t)
@@ -84,6 +95,12 @@ export default function MetricsPage() {
 
       {section === 'pipeline' ? (
         <MetricsScorecard />
+      ) : section === 'traffic' ? (
+        trafficData === undefined ? (
+          <p className="text-neutral-500">Reading repository traffic…</p>
+        ) : (
+          <GithubTrafficCard report={trafficData?.report} error={trafficData?.error} />
+        )
       ) : data === undefined ? (
         <p className="text-neutral-500">Reading the session transcripts on both machines. The first read can take a few seconds…</p>
       ) : (

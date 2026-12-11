@@ -111,6 +111,8 @@ JOBS: dict[str, dict] = {
     "tidy-agent": {"machine": "mini", "goal": "ns3",   # config/jobs/tidy-agent.json (was com.giles.tidy-agent); Mini only: one iCloud Desktop, PR #1129
                    "reporter": "~/.claude/logs/tidy-agent-error.log", "healthy": "last run exit 0",
                    "consumer": "the owner's Downloads and Desktop"},
+    "github-traffic": {"machine": "mini", "goal": "ns1", "reporter": "github-traffic-state.json",
+                       "healthy": "a run in the last day", "consumer": "the Metrics tab's traffic view"},
 }
 
 
