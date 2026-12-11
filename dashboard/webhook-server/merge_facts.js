@@ -47,6 +47,87 @@ export async function fetchMainCiStatus(exec, repo, headSha, { required = requir
   return ciState(rollup)
 }
 
+// Fetch the main CI workflow run for a given head SHA. Returns {id, run_attempt, conclusion, run_started_at, html_url} or throws.
+export async function fetchMainRun(exec, repo, headSha) {
+  if (!headSha) throw new Error("head commit is unknown")
+  const { stdout } = await exec('gh', ['api', `repos/${repo}/actions/runs`, '-f', `head_sha=${headSha}`, '--jq', '.workflow_runs[] | select(.name == "CI") | {id, run_attempt, conclusion, run_started_at, html_url}'], { timeout: 30_000 })
+  const runs = String(stdout || '').split('\n').map((l) => l.trim()).filter(Boolean).map((l) => JSON.parse(l))
+  if (runs.length === 0) throw new Error(`No CI workflow run found for ${headSha}`)
+  return runs[0]  // most recent first
+}
+
+// Fetch jobs from a specific workflow run attempt. Returns array of job objects with {name, conclusion, status, html_url}.
+// Filters to the hardcoded main-red job list (must stay in sync with ci.yml's main-red job needs: list).
+export async function fetchRunJobs(exec, repo, runId, attempt) {
+  const MAIN_RED_JOBS = ["Rules", "Python tests", "Dashboard unit tests"]  // from ci.yml main-red needs
+  const { stdout } = await exec('gh', ['api', `repos/${repo}/actions/runs/${runId}/attempts/${attempt}/jobs`, '--jq', '.jobs[] | {name, conclusion, status, html_url}'], { timeout: 30_000 })
+  const jobs = String(stdout || '').split('\n').map((l) => l.trim()).filter(Boolean).map((l) => JSON.parse(l))
+  return jobs.filter((j) => MAIN_RED_JOBS.includes(j.name))
+}
+
+// Attempt-based rerun detection and dispatch: check if main's CI run needs a rerun, and if so, dispatch one.
+// Returns {rerunning: bool, resolved: null|'flaky'|'red'}.
+export async function maybeRerunMain(exec, repo, headSha, { python = VENV_PYTHON, script = path.join(ROOT, 'lib', 'main_red.py'), log = () => {} } = {}) {
+  if (!headSha || repo !== engineRepo()) return { rerunning: false }
+  try {
+    const run = await fetchMainRun(exec, repo, headSha)
+    const attempt = Number(run.run_attempt || 1)
+
+    // Attempt 1 failing → dispatch a rerun
+    if (attempt === 1) {
+      const jobs = await fetchRunJobs(exec, repo, run.id, attempt)
+      const failed = jobs.filter((j) => j.conclusion === 'FAILURE').map((j) => j.name)
+      if (failed.length > 0) {
+        try {
+          await exec('gh', ['run', 'rerun', String(run.id), '--failed', '--repo', repo], { timeout: 30_000 })
+          log(`[merge-queue] dispatched rerun for ${repo}@${headSha}: ${failed.join(', ')}`)
+        } catch (e) {
+          log(`[merge-queue] could not dispatch rerun: ${String(e?.message || e).slice(0, 200)}`)
+        }
+        return { rerunning: true }
+      }
+    }
+
+    // Attempt ≥ 2: check if still pending
+    if (attempt >= 2 && !run.conclusion) {
+      const startedAt = new Date(run.run_started_at || 0).getTime()
+      const now = Date.now()
+      const elapsed = now - startedAt
+      if (elapsed > MAIN_CI_SILENT_MS) {
+        log(`[merge-queue] rerun deadline passed for ${repo}@${headSha}`)
+        return { rerunning: false }
+      }
+      return { rerunning: true }
+    }
+
+    // Attempt ≥ 2 and concluded
+    if (attempt >= 2 && run.conclusion) {
+      const jobs = await fetchRunJobs(exec, repo, run.id, attempt)
+      const failed = jobs.filter((j) => j.conclusion === 'FAILURE').map((j) => j.name)
+
+      if (failed.length === 0) {
+        const attempt1Url = run.html_url.replace(/\/runs\/\d+/, `/runs/${run.id}/attempts/1`)
+        const attempt2Url = run.html_url
+        try {
+          await exec(python, [script, 'flaky-resolved', '--sha', headSha, '--repo', repo,
+                              '--first-run', attempt1Url, '--second-run', attempt2Url,
+                              '--failed', ''],
+                     { timeout: 90_000 })
+          log(`[merge-queue] resolved as flaky for ${repo}@${headSha}`)
+        } catch (e) {
+          log(`[merge-queue] could not finalize flaky resolution: ${String(e?.message || e).slice(0, 200)}`)
+        }
+        return { rerunning: false, resolved: 'flaky' }
+      } else {
+        return { rerunning: false, resolved: 'red' }
+      }
+    }
+  } catch (e) {
+    log(`[merge-queue] could not check rerun status: ${String(e?.message || e).slice(0, 200)}`)
+  }
+  return { rerunning: false }
+}
+
 // owner_decisions.py rows that are MARVIN's move: the owner answered, nothing replied, and no work commit came after.
 export function unbuiltFrom(rows) {
   return (Array.isArray(rows) ? rows : []).filter((r) => r && r.url && !r.addressed_by && !r.built_since).map((r) => r.url)
@@ -137,19 +218,13 @@ const PR_FIELDS = 'number,title,url,body,baseRefName,headRefName,headRefOid,merg
 // then decides nothing (a queue never merges on a guess).
 export function createQueueLoader({ exec, unbuilt, baseOf, health = readMainHealth, repairs = readRepairFailures, rebase = readRebaseStatus, covers = () => gateCheckNames(), required = () => requiredCheckNames() }) {
   return async (repo) => {
-    const [prsOut, issuesOut] = await Promise.all([
-      exec('gh', ['pr', 'list', '--repo', repo, '--state', 'open', '--limit', '100', '--json', PR_FIELDS]),
-      exec('gh', ['issue', 'list', '--repo', repo, '--state', 'open', '--limit', '500', '--json', 'number,title,labels'])
-    ])
-    const prs = JSON.parse(String(prsOut?.stdout || ''))
-    const issues = JSON.parse(String(issuesOut?.stdout || ''))
-    if (!Array.isArray(prs) || !Array.isArray(issues)) throw new Error('GitHub did not answer with lists')
     const base = await baseOf(repo)
     // main's current commit, so an old local health check can't hold the queue (healthCountsFor). Unreadable: the
     // local check is ignored and CI's main-red ticket alone says red.
     let headSha = null
     let mainCi = null
     let ciSince = null
+    let rerunning = false
     if (repo === engineRepo()) {
       // One read gives the head and its commit date (the silent-CI clock, marvin#1094). Either read failing: GitHub is
       // unreachable, and the queue waits with that reason instead of merging on an unknown main.
@@ -158,13 +233,28 @@ export function createQueueLoader({ exec, unbuilt, baseOf, health = readMainHeal
         headSha = sha || null
         ciSince = date || null
         mainCi = (await fetchMainCiStatus(exec, repo, headSha, { required: required() })).state
+
+        // Check for reruns only if main is not already passing
+        if (mainCi !== 'passing') {
+          const rerunStatus = await maybeRerunMain(exec, repo, headSha)
+          rerunning = rerunStatus.rerunning || false
+        }
       } catch {
         mainCi = 'unreachable'
       }
     }
+
+    const [prsOut, issuesOut] = await Promise.all([
+      exec('gh', ['pr', 'list', '--repo', repo, '--state', 'open', '--limit', '100', '--json', PR_FIELDS]),
+      exec('gh', ['issue', 'list', '--repo', repo, '--state', 'open', '--limit', '500', '--json', 'number,title,labels'])
+    ])
+    const prs = JSON.parse(String(prsOut?.stdout || ''))
+    const issues = JSON.parse(String(issuesOut?.stdout || ''))
+    if (!Array.isArray(prs) || !Array.isArray(issues)) throw new Error('GitHub did not answer with lists')
+
     return {
       openPrs: enrichForOrder(prs.filter((p) => !p.isCrossRepository).map((p) => ({ ...p, repo })), { repo, issues, unbuilt: unbuilt(), repairFailed: repairs(), rebaseStatus: rebase(), gateCovers: repo === engineRepo() ? covers() : null }),
-      mainState: mainStateFrom({ issues, health: repo === engineRepo() ? health() : null, base, headSha, mainCi, ciSince })
+      mainState: mainStateFrom({ issues, health: repo === engineRepo() ? health() : null, base, headSha, mainCi, ciSince, rerunning })
     }
   }
 }

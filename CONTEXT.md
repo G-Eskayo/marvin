@@ -1621,6 +1621,15 @@ Mac has no push channel. Gil applies the hooks on each Mac with `marvin_hooks.py
   detection let a priority bump on ticket #1094 itself hold all 20 open PRs for ~17h on 2026-12-03; the fix removes
   that path rather than scoping it narrower. Only the merge gate and auto-merge now check red-ticket status; the
   automated CI job (`lib/main_red.py`) creates the tickets with the label. Hand-filed tickets must also use the label.
+- **One rerun before red (2026-12-11, marvin#1658):** When main is red, the merge server (`dashboard/webhook-server`) 
+  automatically reruns the failed checks on the same commit. If the rerun passes, the original red is logged as a flaky 
+  test rather than a true failure, a new "Flaky:" ticket is filed, and the main-red ticket is closed. The rerun logic 
+  lives in `merge_facts.js` (`maybeRerunMain`, `fetchMainRun`, `fetchRunJobs`) and is wired into the queue loader's 
+  main-state computation (`createQueueLoader`). While a rerun is in flight, the queue suppresses the ticket-based red 
+  signal so PRs show "main: re-running a failed check" instead of "main is red". The rerun is bounded: attempt 1 fails 
+  → dispatch one rerun; attempt ≥2 pending past a 90-minute deadline → timeout, treat as still red; attempt ≥2 concluded 
+  still-failing → no action, standard red behavior. Flaky tickets are labelled `flaky:<job-slug>` plus `flaky`, and are 
+  deduplicated by job and commit via `lib/main_red.py`'s new `flaky_kind()` factory and `flaky_resolved` subcommand.
 
 ## clarity-captions app-build check is now required (2026-10-05)
 

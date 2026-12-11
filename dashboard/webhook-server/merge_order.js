@@ -66,7 +66,7 @@ export const MAIN_CI_SILENT_MS = 90 * 60 * 1000
 // could not be read, or null when not read (not the engine repo). GitHub CI is the one judge of main: the local health
 // check (healthRed) is display-only, except as the stand-in once CI has been silent past the deadline.
 // ciSince: when the silent-CI clock started for this head (its commit date). now: for tests.
-export function mainStateFrom({ issues = [], health = null, base = 'main', headSha = null, mainCi = null, ciSince = null, now = Date.now() } = {}) {
+export function mainStateFrom({ issues = [], health = null, base = 'main', headSha = null, mainCi = null, ciSince = null, rerunning = false, now = Date.now() } = {}) {
   const open = (issues || []).filter((i) => i && (!i.state || String(i.state).toUpperCase() === 'OPEN'))
   const byNumber = (a, b) => a - b
   const redTickets = open.filter(isRedTicket).map((i) => i.number).sort(byNumber)
@@ -78,8 +78,9 @@ export function mainStateFrom({ issues = [], health = null, base = 'main', headS
   const ciDeadlineAt = silentState && Number.isFinite(since) ? since + MAIN_CI_SILENT_MS : null
   const ciSilent = ciDeadlineAt != null && now >= ciDeadlineAt
   const pending = ci === 'unreachable' || (silentState && !ciSilent)
-  const red = redTickets.length > 0 || ci === 'failing' || (ciSilent && healthRed)
-  return { base, red, pending, redTickets, fixTickets, healthRed, mainCi: ci, ciSilent, ciDeadlineAt: ciSilent ? null : ciDeadlineAt, headSha: headSha || null }
+  // Suppress ticket-based red while a rerun is in flight (but keep ci==='failing' and health-based red logic unchanged)
+  const red = (rerunning ? false : redTickets.length > 0) || ci === 'failing' || (ciSilent && healthRed)
+  return { base, red, pending, redTickets, fixTickets, healthRed, mainCi: ci, ciSilent, ciDeadlineAt: ciSilent ? null : ciDeadlineAt, headSha: headSha || null, rerunning }
 }
 
 // The facts mergeOrder reads off each PR, from what each side already has. One implementation for both.
@@ -262,6 +263,9 @@ export function mergeOrder(openPrs, mainState, queue) {
       const up = parent.get(p.url)
       waitsFor = up.number
       why = failed[up.url] ? { reason: `waits for #${up.number} (it failed: ${short(failed[up.url].reason, 60)})` } : { reason: `waits for #${up.number} (it's built on it)` }
+    }
+    if (!why && main.rerunning) {
+      why = { reason: 'main: re-running a failed check' }
     }
     if (!why && main.pending) {
       const reason = main.mainCi === 'unreachable' ? "can't reach GitHub to check main" : "CI is still checking main"

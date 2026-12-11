@@ -300,3 +300,46 @@ describe('memory pressure hold', () => {
     expect(holdReason(hold)).toContain('memory to free up')
   })
 })
+
+describe('mainStateFrom: flaky rerun handling', () => {
+  it('red is false when a main-red ticket exists but rerunning is true (suppress ticket-based red while rerunning)', () => {
+    const issues = [{ number: 978, title: 'Main is red', state: 'OPEN', labels: [{ name: 'main-red' }] }]
+    const main = mainStateFrom({ issues, rerunning: true })
+    expect(main.red).toBe(false)
+    expect(main.redTickets).toEqual([978])
+    expect(main.rerunning).toBe(true)
+  })
+
+  it('red becomes true again once rerunning goes false with the same ticket open', () => {
+    const issues = [{ number: 978, title: 'Main is red', state: 'OPEN', labels: [{ name: 'main-red' }] }]
+    const main = mainStateFrom({ issues, rerunning: false })
+    expect(main.red).toBe(true)
+  })
+
+  it('red is unaffected by rerunning when the problem is ci===failing with no ticket', () => {
+    const main = mainStateFrom({ mainCi: 'failing', rerunning: true })
+    expect(main.red).toBe(true)  // ci==='failing' makes red regardless of rerunning
+  })
+
+  it('mainStateFrom accepts rerunning parameter', () => {
+    const main = mainStateFrom({ issues: [], rerunning: true })
+    expect(main.rerunning).toBe(true)
+  })
+})
+
+describe('mergeOrder: rerunning main CI', () => {
+  it('when main is rerunning, PRs wait for the rerun rather than main being red', () => {
+    const issues = [{ number: 978, title: 'Main is red', state: 'OPEN', labels: [{ name: 'main-red' }] }]
+    const main = mainStateFrom({ issues, rerunning: true })
+    const out = mergeOrder([pr(1)], main, q(1))
+    expect(line(out, 1).reason).toBe('main: re-running a failed check')
+    expect(out.next).toBeNull()
+  })
+
+  it('rerunning reason ranks before the pending check', () => {
+    const issues = [{ number: 978, title: 'Main is red', state: 'OPEN', labels: [{ name: 'main-red' }] }]
+    const main = mainStateFrom({ issues, mainCi: 'pending', rerunning: true, ciSince: new Date().toISOString() })
+    const out = mergeOrder([pr(1)], main, q(1))
+    expect(line(out, 1).reason).toBe('main: re-running a failed check')
+  })
+})

@@ -31,11 +31,19 @@ class FakeGh:
     def __init__(self, open_tickets=()):
         self.calls: list[list[str]] = []
         self.open = list(open_tickets)
+        self.ticket_bodies = {}  # number -> body
 
     def __call__(self, args: list[str]) -> str:
         self.calls.append(args)
         if args[:2] == ["issue", "list"]:
+            if "--json" in args and "body" in args:
+                # Return full ticket info for _mentions check
+                return json.dumps([{"number": n, "title": f"Main is red ({n})", "body": self.ticket_bodies.get(n, f"Main went red at abc1234")} for n in self.open])
             return json.dumps([{"number": n, "title": f"Main is red ({n})"} for n in self.open])
+        if args[:2] == ["issue", "view"]:
+            # For _mentions check
+            num = int(args[2])
+            return json.dumps({"number": num, "title": f"Main is red ({num})", "body": self.ticket_bodies.get(num, "Main went red at abc1234"), "comments": []})
         if args[:2] == ["issue", "create"]:
             return "https://github.com/o/marvin/issues/901\n"
         return ""
@@ -163,3 +171,69 @@ def test_ci_reports_main_after_every_push_to_it_with_every_checks_result():
     assert job["permissions"] == {"issues": "write", "contents": "read"}
     run = " ".join(s.get("run", "") for s in job["steps"])
     assert "lib/main_red.py report" in run and "toJSON(needs)" in json.dumps(job)
+
+
+# ── Flaky test handling ──────────────────────────────────────────────────────
+
+def test_flaky_kind_factory_creates_a_kind_with_flaky_labels():
+    kind = mr.flaky_kind("Python tests")
+    assert kind.label == "flaky:python-tests"
+    assert "flaky:python-tests" in kind.labels and "flaky" in kind.labels
+    assert kind.once_per_commit is True
+    assert "flaky" in kind.label_help.lower()
+
+
+def test_flaky_ticket_names_both_run_urls():
+    kind = mr.flaky_kind("Python tests")
+    body = kind.body(["https://github.com/o/marvin/actions/runs/1", "https://github.com/o/marvin/actions/runs/2"],
+                     "abc1234def", "https://github.com/o/marvin/actions/runs/2")
+    assert "Attempt 1" in body and "Attempt 2" in body
+    assert "runs/1" in body and "runs/2" in body
+
+
+def test_flaky_resolved_files_a_flaky_ticket_for_each_job():
+    gh = FakeGh(open_tickets=[901])  # Main ticket exists
+    r = mr.flaky_resolved(sha="abc1234def", repo="o/marvin",
+                          first_run="https://github.com/o/marvin/actions/runs/1",
+                          second_run="https://github.com/o/marvin/actions/runs/2",
+                          failed=["Python tests"], gh=gh)
+    assert r["state"] == "flaky"
+    assert "Python tests" in r["tickets"]
+    # Should have attempted to file a flaky ticket
+    creates = gh.made("issue", "create")
+    assert len(creates) > 0
+
+
+def test_flaky_resolved_closes_the_main_ticket_for_the_sha():
+    gh = FakeGh(open_tickets=[901])
+    # Set up gh to remember this sha in the main ticket body so _mentions can find it
+    gh.ticket_bodies[901] = "Main went red at `abc1234` https://github.com/o/marvin/actions/runs/xyz"
+    r = mr.flaky_resolved(sha="abc1234def", repo="o/marvin",
+                          first_run="https://github.com/o/marvin/actions/runs/1",
+                          second_run="https://github.com/o/marvin/actions/runs/2",
+                          failed=["Python tests"], gh=gh)
+    # The close should be attempted
+    closes = gh.made("issue", "close")
+    assert len(closes) > 0
+    assert r["main_closed"] is True
+
+
+def test_flaky_resolved_with_multiple_failed_jobs():
+    gh = FakeGh(open_tickets=[901])
+    r = mr.flaky_resolved(sha="abc1234def", repo="o/marvin",
+                          first_run="https://github.com/o/marvin/actions/runs/1",
+                          second_run="https://github.com/o/marvin/actions/runs/2",
+                          failed=["Python tests", "Dashboard unit tests"], gh=gh)
+    assert r["state"] == "flaky"
+    assert "Python tests" in r["tickets"]
+    assert "Dashboard unit tests" in r["tickets"]
+
+
+def test_flaky_resolved_handles_no_main_ticket_found():
+    gh = FakeGh(open_tickets=[])  # No main ticket
+    r = mr.flaky_resolved(sha="abc1234def", repo="o/marvin",
+                          first_run="https://github.com/o/marvin/actions/runs/1",
+                          second_run="https://github.com/o/marvin/actions/runs/2",
+                          failed=["Python tests"], gh=gh)
+    assert r["state"] == "flaky"
+    assert r["main_closed"] is False
