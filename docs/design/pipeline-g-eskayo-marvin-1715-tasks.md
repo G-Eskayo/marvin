@@ -1,0 +1,7 @@
+1. Add the stub-`PATH` fixtures and the 7 test cases above to `lib/tests/test_required_checks.py` (red first — they exercise retry behavior that doesn't exist yet in `ci.yml`).
+2. Edit `.github/workflows/ci.yml`'s `python-tests` job, "Tools the tests declare" step (`:65-70`): wrap `sudo apt-get update -qq && sudo apt-get install -y -qq ripgrep zsh` in a bounded retry loop (4 attempts, 1s/2s/4s/8s backoff, ADR 0012's schedule), leaving the gitleaks curl/checksum/extract lines unchanged.
+3. Run `~/.agents/venv/bin/python -m pytest lib/tests/test_required_checks.py -v` and confirm all pass, including every pre-existing test in the file.
+4. Run the full Python suite (`run-check.sh python` or equivalent) to confirm nothing else regressed.
+5. Confirm the working tree carries only this fix (already verified clean of any leftover artifacts from the earlier interrupted attempts at this ticket).
+6. Open the PR naming this ticket ("Closes #1715"), stating plainly that no merge caused the red run — verified via the empty `git diff 72b5a487 94a1ee74 -- .github/workflows/ci.yml` and the identical command/image succeeding 25 minutes earlier in run `48621448732` — and that the fix is a bounded, backed-off retry at the exact step that failed, not a revert.
+7. After merge, confirm the next CI push to main is green and that `lib/main_red.py`'s green path (`lib/main_red.py:126`) closes this ticket itself.

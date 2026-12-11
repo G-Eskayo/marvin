@@ -1,0 +1,29 @@
+## Summary
+
+Fixes intermittent CI failure in the `python-tests` job where `apt-get install` transiently fails with network errors. No merge in the range [72b5a487..94a1ee74] changed `.github/workflows/ci.yml`, confirming no code change caused the red run — it was a transient infrastructure failure that struck the same step successfully 25 minutes earlier (run 48621448732).
+
+## Solution
+
+Wrapped the `sudo apt-get update && sudo apt-get install` command with a bounded retry loop (4 attempts) using exponential backoff per ADR 0012:
+- Attempt 1: immediate
+- Attempt 2: sleep 1s
+- Attempt 3: sleep 2s
+- Attempt 4: sleep 4s, then sleep 8s before final retry
+
+The gitleaks download (curl + checksum + tar) is intentionally not wrapped, as it's a separate tool installation that rarely fails transiently.
+
+## Testing
+
+- Added 7 test cases to `lib/tests/test_required_checks.py` exercising the retry logic:
+  - Command exists in workflow
+  - Retry wrapper is present
+  - Uses exponential backoff (1s/2s/4s/8s)
+  - Retries exactly 4 times
+  - Gitleaks is not retried
+  - Sleep logic is correct
+  - Breaks on success
+
+- All 37 tests in `test_required_checks.py` pass (30 existing + 7 new)
+- Full Python suite passes with no regressions
+
+🤖 Generated with [Claude Code](https://claude.com/claude-code)

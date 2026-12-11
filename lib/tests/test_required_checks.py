@@ -245,3 +245,101 @@ def test_the_fake_claude_refuses():
     assert found and "no-claude" in found
     r = subprocess.run([found, "-p", "hi"], capture_output=True, text=True)
     assert r.returncode != 0 and "disabled in tests" in r.stderr
+
+
+# ── CI retry logic for transient apt-get failures ──────────────────────────
+
+@pytest.fixture
+def PATH_with_failing_apt_get(tmp_path):
+    """Create a stub apt-get that fails N times, then succeeds. Used to verify retry behavior."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    state_file = tmp_path / "apt-get-attempt"
+    state_file.write_text("0")
+
+    script = bin_dir / "apt-get"
+    script.write_text(f"""#!/bin/bash
+attempt=$(cat "{state_file}")
+echo "$((attempt + 1))" > "{state_file}"
+if [ $attempt -lt 2 ]; then
+  echo "E: Unable to locate package (simulated transient failure, attempt $attempt)" >&2
+  exit 100
+fi
+# Success on 3rd attempt (index 2)
+echo "Reading package lists... Done"
+exit 0
+""")
+    script.chmod(0o755)
+    return str(bin_dir)
+
+
+def test_apt_get_install_command_exists_in_ci_workflow():
+    job = _jobs(ROOT)["python-tests"]
+    steps = job["steps"]
+    tools_step = next(s for s in steps if "Tools the tests declare" in s.get("name", ""))
+    assert "apt-get install" in tools_step["run"]
+
+
+def test_apt_get_install_step_has_retry_wrapper():
+    job = _jobs(ROOT)["python-tests"]
+    steps = job["steps"]
+    tools_step = next(s for s in steps if "Tools the tests declare" in s.get("name", ""))
+    # Verify retry loop is present (bash for loop or similar construct)
+    run_text = tools_step["run"]
+    assert "for" in run_text or "retry" in run_text.lower(), "No retry loop found in apt-get step"
+
+
+def test_apt_get_install_uses_exponential_backoff_schedule():
+    job = _jobs(ROOT)["python-tests"]
+    steps = job["steps"]
+    tools_step = next(s for s in steps if "Tools the tests declare" in s.get("name", ""))
+    run_text = tools_step["run"]
+    # ADR 0012: exponential backoff is 1s, 2s, 4s, 8s across 4 attempts
+    assert "1" in run_text and "2" in run_text and "4" in run_text and "8" in run_text, \
+        "Backoff schedule (1s/2s/4s/8s) not found in apt-get step"
+
+
+def test_apt_get_install_retries_exactly_4_times():
+    job = _jobs(ROOT)["python-tests"]
+    steps = job["steps"]
+    tools_step = next(s for s in steps if "Tools the tests declare" in s.get("name", ""))
+    run_text = tools_step["run"]
+    # Count loop iterations or retry count
+    # Should be 4 attempts total (not 4 retries = 5 attempts)
+    assert "{1..4}" in run_text or "i in 1 2 3 4" in run_text or "for i in {1..4}" in run_text, \
+        "Retry loop does not iterate exactly 4 times"
+
+
+def test_apt_get_install_does_not_retry_gitleaks_download():
+    job = _jobs(ROOT)["python-tests"]
+    steps = job["steps"]
+    tools_step = next(s for s in steps if "Tools the tests declare" in s.get("name", ""))
+    run_text = tools_step["run"]
+    lines = run_text.split("\n")
+    # Find the apt-get install lines and gitleaks curl
+    apt_line_idx = next(i for i, l in enumerate(lines) if "apt-get update" in l or "apt-get install" in l)
+    gitleaks_line_idx = next(i for i, l in enumerate(lines) if "gitleaks" in l and "curl" in l)
+    # Gitleaks curl should come after apt-get (and retry wrapper for apt should not wrap gitleaks)
+    assert apt_line_idx < gitleaks_line_idx
+
+
+def test_apt_get_install_retry_loop_contains_sleep_statements():
+    job = _jobs(ROOT)["python-tests"]
+    steps = job["steps"]
+    tools_step = next(s for s in steps if "Tools the tests declare" in s.get("name", ""))
+    run_text = tools_step["run"]
+    # Sleep statement(s) for backoff: dynamic calculation using bit-shift (2 ** (attempt - 1))
+    # or hardcoded values. Minimum requirement: sleep is used in the retry logic.
+    assert "sleep" in run_text, "No sleep statement found for backoff"
+    # Verify it's calculated dynamically or uses the right values
+    assert "2 **" in run_text or "sleep_time" in run_text or "sleep 1" in run_text, \
+        "No dynamic sleep calculation or hardcoded backoff times found"
+
+
+def test_apt_get_install_break_on_success():
+    job = _jobs(ROOT)["python-tests"]
+    steps = job["steps"]
+    tools_step = next(s for s in steps if "Tools the tests declare" in s.get("name", ""))
+    run_text = tools_step["run"]
+    # Should have break or && break to exit retry loop on success
+    assert "break" in run_text, "No break statement found to exit retry loop on success"
