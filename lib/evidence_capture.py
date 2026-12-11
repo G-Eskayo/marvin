@@ -250,6 +250,72 @@ def ticket_touches_ui(worktree_path: Path, base_branch: str = "main") -> bool:
     return any(_is_ui_path(f) for f in names)
 
 
+def _start_recording(popen, raw_mov: Path) -> subprocess.Popen:
+    """Start xcrun simctl io booted recordVideo and return the process.
+    Does not block; caller must call _stop_recording to complete the recording."""
+    raw_mov.parent.mkdir(parents=True, exist_ok=True)
+    return popen(
+        ["xcrun", "simctl", "io", "booted", "recordVideo", str(raw_mov)],
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True
+    )
+
+
+def _stop_recording(proc: subprocess.Popen, sleep, raw_mov: Path, seconds: float) -> None:
+    """Sleep for seconds while recording, then SIGINT and wait. Falls back to killing
+    the process group if SIGINT doesn't work. Validates the result."""
+    if seconds <= 0:
+        raise ValueError(f"recording seconds must be positive, got {seconds}")
+    try:
+        sleep(seconds)
+        proc.send_signal(signal.SIGINT)
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            _kill_group(proc)
+            proc.wait()
+    except Exception:
+        _kill_group(proc)
+        raise
+
+    if not _looks_like_a_video(raw_mov):
+        raise RuntimeError(f"simctl recordVideo did not produce a valid MOV file at {raw_mov}")
+
+
+def _convert_recording(run, raw_mov: Path, gif_path: Path, mp4_path: Path) -> None:
+    """Check ffmpeg is on PATH, convert raw MOV to both GIF (palette + paletteuse) and MP4,
+    and enforce size caps. Raises RuntimeError if either conversion fails or file is too large."""
+    # Check ffmpeg is available
+    try:
+        run(["ffmpeg", "-version"], capture_output=True, check=True)
+    except (subprocess.CalledProcessError, FileNotFoundError) as e:
+        raise RuntimeError(f"ffmpeg is not available on PATH") from e
+
+    # Convert to MP4 first (simpler filter, no palette generation)
+    _run_checked(run, [
+        "ffmpeg", "-y", "-loglevel", "error", "-i", str(raw_mov),
+        "-vf", "scale=720:-2:flags=lanczos", "-pix_fmt", "yuv420p",
+        str(mp4_path)
+    ])
+
+    mp4_size = mp4_path.stat().st_size
+    if mp4_size > MAX_MP4_BYTES:
+        mp4_path.unlink(missing_ok=True)
+        raise RuntimeError(f"MP4 output exceeded {MAX_MP4_BYTES} bytes: {mp4_size}")
+
+    # Convert to GIF with palette (from merge_motion_evidence.mjs: palettegen + paletteuse)
+    # Downscale before palette generation to keep output size under MAX_GIF_BYTES
+    _run_checked(run, [
+        "ffmpeg", "-y", "-loglevel", "error", "-i", str(raw_mov),
+        "-filter_complex", "fps=20,scale=720:-2:flags=lanczos,split[a][b];[a]palettegen=max_colors=128:stats_mode=diff[p];[b][p]paletteuse=dither=bayer:bayer_scale=4:diff_mode=rectangle",
+        str(gif_path)
+    ])
+
+    gif_size = gif_path.stat().st_size
+    if gif_size > MAX_GIF_BYTES:
+        gif_path.unlink(missing_ok=True)
+        raise RuntimeError(f"GIF output exceeded {MAX_GIF_BYTES} bytes: {gif_size}")
+
+
 def _default_capture_screenshot(worktree_path: Path) -> str:
     """Real default: builds the dashboard and drives it headlessly via
     dashboard/scripts/capture_screenshot.mjs (launches Electron itself and
@@ -330,7 +396,7 @@ def _with_build_folder(prefix: str, capture):
         shutil.rmtree(derived, ignore_errors=True)
 
 
-def capture_ios_simulator(worktree_path: Path, cfg: dict, run=subprocess.run, sleep=None) -> list[dict]:
+def capture_ios_simulator(worktree_path: Path, cfg: dict, run=subprocess.run, sleep=None, popen=None) -> list[dict]:
     """Builds an iOS app for the simulator (signing off), launches each configured scene (launch arguments, e.g. a
     debug-only demo mode) in light and dark, and screenshots it into the worktree, so the images ride along in the
     pipeline's commit. Proven by hand on the Mac Mini on 2026-10-09. Returns [{path (relative), caption}]. Raises
@@ -338,16 +404,35 @@ def capture_ios_simulator(worktree_path: Path, cfg: dict, run=subprocess.run, sl
     simctl cannot tap or rotate, so scenes are reached through launch arguments only."""
     import time
     sleep = sleep or time.sleep
+    popen = popen or subprocess.Popen
     required = ("project_dir", "project", "scheme", "simulator", "bundle_id")
     if not isinstance(cfg, dict) or any(not cfg.get(k) for k in required) or not cfg.get("scenes"):
         raise ValueError(f"evidence.dev.ios_simulator needs {', '.join(required)} and at least one scene")
+
+    # Validate recordings config if present
+    recordings = cfg.get("recordings", [])
+    if not isinstance(recordings, list):
+        raise ValueError(f"evidence.dev.ios_simulator recordings must be a list, got {type(recordings).__name__}")
+    configured_scene_names = {s["name"] for s in cfg.get("scenes", []) if isinstance(s, dict)}
+    for rec in recordings:
+        if not isinstance(rec, dict) or "scene" not in rec or "seconds" not in rec:
+            raise ValueError(f"each recording must have 'scene' and 'seconds': {rec!r}")
+        scene_name = rec["scene"]
+        seconds = rec["seconds"]
+        if not isinstance(scene_name, str) or not _SCENE_NAME.match(scene_name):
+            raise ValueError(f"recording scene name must be letters, digits, - or _: {scene_name!r}")
+        if scene_name not in configured_scene_names:
+            raise ValueError(f"recording scene '{scene_name}' is not in configured scenes: {sorted(configured_scene_names)}")
+        if not isinstance(seconds, (int, float)) or seconds <= 0:
+            raise ValueError(f"recording seconds must be a positive number, got {seconds!r}")
+
     project_dir = Path(worktree_path) / cfg["project_dir"]
     for cmd in cfg.get("prepare", []):
         _run_checked(run, list(cmd), cwd=project_dir)
-    return _with_build_folder("ios-evidence-", lambda derived: _capture_ios(worktree_path, cfg, project_dir, derived, run, sleep))
+    return _with_build_folder("ios-evidence-", lambda derived: _capture_ios(worktree_path, cfg, project_dir, derived, run, sleep, popen))
 
 
-def _capture_ios(worktree_path: Path, cfg: dict, project_dir: Path, derived: Path, run, sleep) -> list[dict]:
+def _capture_ios(worktree_path: Path, cfg: dict, project_dir: Path, derived: Path, run, sleep, popen) -> list[dict]:
     configuration = cfg.get("configuration", "Debug")
     _run_checked(run, ["xcodebuild", "-project", cfg["project"], "-scheme", cfg["scheme"],
                        "-destination", f"platform=iOS Simulator,name={cfg['simulator']}", "-configuration", configuration,
@@ -364,6 +449,10 @@ def _capture_ios(worktree_path: Path, cfg: dict, project_dir: Path, derived: Pat
     _run_checked(run, ["xcrun", "simctl", "install", "booted", str(apps[0])])
     out_dir = Path("docs") / "evidence" / Path(worktree_path).name
     (Path(worktree_path) / out_dir).mkdir(parents=True, exist_ok=True)
+
+    # Build a map of recording scenes for quick lookup
+    recording_map = {rec["scene"]: rec for rec in cfg.get("recordings", [])}
+
     shots = []
     for appearance in cfg.get("appearances", ["light", "dark"]):
         _run_checked(run, ["xcrun", "simctl", "ui", "booted", "appearance", appearance])
@@ -372,16 +461,62 @@ def _capture_ios(worktree_path: Path, cfg: dict, project_dir: Path, derived: Pat
                 run(["xcrun", "simctl", "terminate", "booted", cfg["bundle_id"]], capture_output=True)
             except Exception:  # noqa: BLE001 -- not running is fine
                 pass
+
+            # Start recording before launch if this scene has recordings configured
+            recording_proc = None
+            raw_mov = None
+            if scene["name"] in recording_map:
+                rec_config = recording_map[scene["name"]]
+                raw_mov = derived / f"{scene['name']}-{appearance}.mov"
+                recording_proc = _start_recording(popen, raw_mov)
+
+            # Launch and wait; recording captures the launch animation
             _run_checked(run, ["xcrun", "simctl", "launch", "booted", cfg["bundle_id"], *scene.get("args", [])])
             sleep(cfg.get("wait_s", 4))
+
             rel = out_dir / f"{scene['name']}-{appearance}.png"
             _run_checked(run, ["xcrun", "simctl", "io", "booted", "screenshot", str(Path(worktree_path) / rel)])
             shots.append({"path": str(rel), "caption": f"{scene['name']}, {appearance}"})
+
+            # Stop and convert recording if one was started
+            if recording_proc is not None:
+                rec_config = recording_map[scene["name"]]
+                gif_path = Path(worktree_path) / out_dir / f"{scene['name']}-{appearance}.gif"
+                mp4_path = Path(worktree_path) / out_dir / f"{scene['name']}-{appearance}.mp4"
+
+                try:
+                    _stop_recording(recording_proc, sleep, raw_mov, rec_config["seconds"])
+                    _convert_recording(run, raw_mov, gif_path, mp4_path)
+                except Exception:
+                    gif_path.unlink(missing_ok=True)
+                    mp4_path.unlink(missing_ok=True)
+                    raise
+                finally:
+                    raw_mov.unlink(missing_ok=True)
+
+                gif_rel = out_dir / f"{scene['name']}-{appearance}.gif"
+                mp4_rel = out_dir / f"{scene['name']}-{appearance}.mp4"
+                shots.append({"path": str(gif_rel), "caption": f"{scene['name']}, {appearance} (GIF)"})
+                shots.append({"path": str(mp4_rel), "caption": f"{scene['name']}, {appearance} (MP4)"})
     return shots
 
 
 _PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
 _SCENE_NAME = re.compile(r"^[A-Za-z0-9_-]+$")
+MAX_GIF_BYTES = 8 * 1024 * 1024  # 8 MB
+MAX_MP4_BYTES = 50 * 1024 * 1024  # 50 MB
+
+
+def _looks_like_a_video(path: Path) -> bool:
+    """Check if a file is a valid MOV/MP4 (starts with file size + 'ftyp' atom)."""
+    try:
+        data = path.read_bytes()
+        if len(data) < 8:
+            return False
+        # MOV/MP4 format: 4-byte file size (big-endian) followed by 'ftyp'
+        return data[4:8] == b"ftyp"
+    except (OSError, ValueError):
+        return False
 
 
 def capture_macos_app(worktree_path: Path, cfg: dict, run=subprocess.run) -> list[dict]:
