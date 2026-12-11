@@ -99,8 +99,26 @@ def submit(loop_name: str | dict, score: float | None = None, label: int | None 
     if why:
         raise ValueError(f"invalid label: {why}")
     with calibrate._locked():
+        # An entry left ticked for the primary (an approved digest it delivers, #1714) is submitted on every run until
+        # the primary takes it: queue it once. A copy already delivered is harmless; the primary ignores it.
+        if row.get("entry_id") and _queued(row["entry_id"]):
+            return
         with _outbox().open("a") as f:
             f.write(json.dumps(row) + "\n")
+
+
+def _queued(eid: str) -> bool:
+    try:
+        lines = _outbox().read_text().splitlines()
+    except FileNotFoundError:
+        return False
+    for line in lines:
+        try:
+            if json.loads(line).get("entry_id") == eid:
+                return True
+        except (ValueError, AttributeError):
+            continue
+    return False
 
 
 def deliver() -> dict:
