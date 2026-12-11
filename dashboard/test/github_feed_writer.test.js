@@ -39,8 +39,8 @@ describe('github feed writer (the Mini side of marvin#954)', () => {
     expect(src.openPrs(REPO)).toEqual([pr(1)])
     expect(src.board(REPO).issues).toEqual([{ number: 9, labels: [] }])
     expect(src.board(REPO).prs).toEqual([{ number: 1, title: 'PR 1', url: `https://github.com/${REPO}/pull/1`, isDraft: false, body: 'b', files: [], state: 'OPEN' }])
-    // the board's PR list came from the full list: one pr list call, not two
-    expect(s.g.calls.filter((c) => c.startsWith('pr list'))).toHaveLength(1)
+    // one open and one merged pr list call: the board's PR list came from the open list
+    expect(s.g.calls.filter((c) => c.startsWith('pr list'))).toHaveLength(2)
   })
 
   it('the file is private (600) and holds only gh output: no token, even one in the environment', async () => {
@@ -70,15 +70,20 @@ describe('github feed writer (the Mini side of marvin#954)', () => {
   it('a burst of change pings costs one running read plus one queued, not one each', async () => {
     const s = setup()
     await Promise.all([s.w.refresh(REPO), s.w.refresh(REPO), s.w.refresh(REPO), s.w.refresh(REPO)])
-    expect(s.g.calls.filter((c) => c.startsWith('pr list'))).toHaveLength(2)
+    // each read now fetches both open and merged PRs: one running (2 calls) plus one queued (2 calls)
+    expect(s.g.calls.filter((c) => c.startsWith('pr list'))).toHaveLength(4)
   })
 
-  it('a check change re-reads only the PR list; a queued full read still reads the board', async () => {
+  it('a check change re-reads only the open PR list (no merged); a queued full read reads merged, board, and issues', async () => {
     const s = setup()
     await s.w.refresh(REPO, { prsOnly: true })
-    expect(s.g.calls.every((c) => c.startsWith('pr list'))).toBe(true)
+    expect(s.g.calls.filter((c) => c.startsWith('pr list'))).toHaveLength(1)
+    expect(s.g.calls[0]).toMatch(/--state open/)
     s.g.calls.length = 0
     await Promise.all([s.w.refresh(REPO, { prsOnly: true }), s.w.refresh(REPO)])
+    // prsOnly call: 1 open pr list; full call: 1 open pr list + 1 merged pr list + 1 board (issues)
+    expect(s.g.calls.filter((c) => c.startsWith('pr list'))).toHaveLength(3)
+    expect(s.g.calls.filter((c) => c.includes('--state merged'))).toHaveLength(1)
     expect(s.g.calls.some((c) => c.startsWith('issue list'))).toBe(true)
   })
 
@@ -127,6 +132,74 @@ describe('github feed writer (the Mini side of marvin#954)', () => {
     const dir = mkdtempSync(join(tmpdir(), 'gh-feed-w-'))
     atomicWrite(join(dir, 'a.json'), '{}')
     expect(readdirSync(dir)).toEqual(['a.json'])
+  })
+
+  it('merged PR fetch failure keeps the last good merged list and continues', async () => {
+    const s = setup()
+    // First refresh succeeds
+    await s.w.refresh(REPO)
+    const before = JSON.parse(readFileSync(s.path, 'utf-8'))
+    expect(before.repos[REPO].merged_prs.value).toHaveLength(1)
+    expect(before.repos[REPO].merged_prs.at).toBeGreaterThan(0)
+    const beforeMergedAt = before.repos[REPO].merged_prs.at
+    s.tick(5000)  // advance time for next refresh
+    s.g.calls.length = 0
+    // Second refresh: open PR list works, merged fails; use same writer and time
+    const { gh: failingGh, calls } = fakeGh({
+      prs: [pr(1)],
+      fail: (args) => args.includes('--state') && args.includes('merged')
+    })
+    const failMerged = createGithubFeedWriter({
+      path: s.path,
+      repos: () => [REPO],
+      gh: failingGh,
+      now: s.now,
+      log: (m) => s.logs.push(m)
+    })
+    await failMerged.refresh(REPO)
+    const after = JSON.parse(readFileSync(s.path, 'utf-8'))
+    // Open PRs refreshed
+    expect(after.repos[REPO].prs.at).toBeGreaterThan(before.repos[REPO].prs.at)
+    // Merged list is kept from before (not set to placeholder)
+    expect(after.repos[REPO].merged_prs.at).toBe(beforeMergedAt)
+    expect(after.repos[REPO].merged_prs.value).toEqual(before.repos[REPO].merged_prs.value)
+    expect(s.logs.at(-1)).toMatch(/could not read merged PRs/)
+  })
+
+  it('merged PR fetch uses minimal fields (number,body,headRefName)', async () => {
+    const s = setup()
+    s.g.calls.length = 0
+    await s.w.refresh(REPO)
+    const mergedCalls = s.g.calls.filter((c) => c.includes('--state merged'))
+    expect(mergedCalls).toHaveLength(1)
+    expect(mergedCalls[0]).toMatch(/number,body,headRefName/)
+    // Verify it doesn't include the heavy fields
+    expect(mergedCalls[0]).not.toMatch(/files|statusCheckRollup|mergeable/)
+  })
+
+  it('merged PR fetch failure on first read leaves merged_prs unset (no placeholder)', async () => {
+    // Test the specific case: no prior merged_prs, merge fetch fails -> leave it unset
+    const dir = mkdtempSync(join(tmpdir(), 'gh-feed-w-'))
+    const path = join(dir, 'github-feed.json')
+    const { gh: failingGh } = fakeGh({
+      prs: [pr(1)],
+      fail: (args) => args.includes('--state') && args.includes('merged')
+    })
+    const logs = []
+    const w = createGithubFeedWriter({
+      path,
+      repos: () => [REPO],
+      gh: failingGh,
+      host: 'mac-mini-1',
+      now: () => 1_800_000_000_000,
+      log: (m) => logs.push(m)
+    })
+    await w.refresh(REPO)
+    const result = JSON.parse(readFileSync(path, 'utf-8'))
+    // merged_prs should not be set when it fails on first read
+    expect(result.repos[REPO].merged_prs).toBeUndefined()
+    // But open prs should be set normally
+    expect(result.repos[REPO].prs.value).toHaveLength(1)
   })
 })
 

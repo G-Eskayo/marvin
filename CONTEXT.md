@@ -2121,6 +2121,14 @@ runs no merge or test of its own and its memory is normal).
   The primary host's own Electron dashboard also reads `github-feed.json` locally (the same file its webhook-server
   writes, marvin#1463) before falling back to a direct `gh` read (5 min stale threshold). The pull-only box still reads
   its local copy (10 min stale threshold).
+- **Shared GitHub state, Python readers** (marvin#1499): `ticket_queue.py` and `rework_status.py` read open issues,
+  open PRs, and merged PRs from the same `github-feed.json` (`lib/shared_github_state.py`), not GitHub. The feed carries
+  three feed kinds: `"open issues"`, `"open PRs"`, and `"merged PRs"`. A standby whose copy is stale fetches the
+  producer's file over ssh once (`brief_fallback.read_remote`; the HTTP copy route caps at 2 MiB) and keeps it as a
+  mirror. When nothing fresh answers (producer offline, repo not in the feed), one direct read per (repo, list) under a
+  flock, logged to `~/.claude/logs/shared-state-reads.jsonl` and written back for 3 min (merged PRs 10 min); a failure
+  is written back for 60 s so the callers behind it don't retry. Unreadable raises `SharedStateError` (a `GhListError`):
+  the queue lists it under `unreadable`, never as empty. The hourly scan's own dispatch still reads GitHub directly.
 
 ## Loops (ADR 0083, marvin#1123, 2026-11-04)
 

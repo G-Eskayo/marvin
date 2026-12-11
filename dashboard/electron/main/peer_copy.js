@@ -10,7 +10,7 @@ import { isPrimaryHost, primaryHostTailscaleName } from './device_identity.js'
 
 export const CACHE_MS = 60_000
 const TIMEOUT_MS = 2000
-const MAX_BYTES = 2 * 1024 * 1024
+const MAX_BYTES = 5 * 1024 * 1024  // headroom for feed size post-merged-PRs (marvin#1499)
 
 export function fetchCopyFrom(host, name, { port = 7878, timeoutMs = TIMEOUT_MS } = {}) {
   return new Promise((resolve) => {
