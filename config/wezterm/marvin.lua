@@ -176,10 +176,13 @@ function M.apply(config)
   config.status_update_interval = 250
   -- The status alternates between '' and an invisible space so every update is a change, which is what makes WezTerm
   -- redraw the tab bar (an unchanged status can be skipped).
+  -- The right status also carries the status line (status_line.lua, marvin#1074): one writer, so the two never fight.
   local tick = false
-  wezterm.on('update-status', function(window)
+  local ok_status, status_line = pcall(require, 'status_line')
+  wezterm.on('update-status', function(window, pane)
     tick = not tick
-    pcall(function() window:set_right_status(tick and ' ' or '') end)
+    local text = (ok_status and pane) and status_line.text(window, pane) or ''
+    pcall(function() window:set_right_status(text .. (tick and ' ' or '')) end)
   end)
   pcall(function() require('helper_tabs_marvin') end)
   pcall(function() require('readability').apply(config, t, {

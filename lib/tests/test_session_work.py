@@ -2,6 +2,7 @@
     ~/.agents/venv/bin/python -m pytest lib/tests/test_session_work.py -v
 """
 from __future__ import annotations
+import pytest
 import json
 import subprocess
 import sys
@@ -403,3 +404,47 @@ def test_broken_state_plus_reachable_remote_never_blocks(tmp_path, monkeypatch):
     monkeypatch.setattr(sw, "STATE_PATH", p)
 
     assert sw.handle("pre", {"session_id": "B", "tool_input": {"file_path": "/x"}}, now=T) is None
+
+
+# ── fetch_remote_chats ──────────────────────────────────────────────────────
+
+
+
+# ── fetch_remote_chats reads the real GET /chats shape (marvin#1064): {"wezterm": bool, "chats": [...]} ──
+
+def _serve(body):
+    import unittest.mock
+    class R:
+        def read(self): return body
+        def __enter__(self): return self
+        def __exit__(self, *a): pass
+    return unittest.mock.patch("urllib.request.urlopen", lambda url, timeout=None: R())
+
+
+def test_fetch_remote_chats_counts_waiting_chats_in_the_real_shape():
+    body = json.dumps({"wezterm": True, "chats": [
+        {"state": "waiting", "pane": 1}, {"state": "your-turn", "pane": 2}, {"state": "waiting", "pane": 3},
+        {"state": "waiting", "pane": 4, "unknown": True}, {"state": "working", "pane": 5}, "junk"]}).encode()
+    with _serve(body):
+        assert sw.fetch_remote_chats("mini") == {"waiting": 2, "wezterm": True}
+
+
+def test_fetch_remote_chats_with_wezterm_closed_has_no_chats():
+    with _serve(b'{"wezterm": false, "chats": []}'):
+        assert sw.fetch_remote_chats("mini") == {"waiting": 0, "wezterm": False}
+
+
+@pytest.mark.parametrize("body", [b"not json", b"[1, 2]", b'"text"', b"null", b'{"chats": []}',
+                                  b'{"wezterm": true}', b'{"wezterm": "yes", "chats": []}', b'{"wezterm": true, "chats": {}}',
+                                  b'{"error": "chat list unavailable"}'])
+def test_fetch_remote_chats_never_raises_and_returns_none_for_any_other_body(body):
+    with _serve(body):
+        assert sw.fetch_remote_chats("mini") is None
+
+
+def test_fetch_remote_chats_returns_none_on_timeout():
+    import socket, unittest.mock
+    def boom(url, timeout=None):
+        raise socket.timeout("timed out")
+    with unittest.mock.patch("urllib.request.urlopen", boom):
+        assert sw.fetch_remote_chats("mini") is None
