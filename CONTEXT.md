@@ -1628,6 +1628,13 @@ Mac has no push channel. Gil applies the hooks on each Mac with `marvin_hooks.py
   detection let a priority bump on ticket #1094 itself hold all 20 open PRs for ~17h on 2026-12-03; the fix removes
   that path rather than scoping it narrower. Only the merge gate and auto-merge now check red-ticket status; the
   automated CI job (`lib/main_red.py`) creates the tickets with the label. Hand-filed tickets must also use the label.
+- **One re-run before red (2026-12-11, marvin#1658):** a failed first attempt of CI on main opens no ticket;
+  `.github/workflows/main-rerun.yml` re-runs its failed jobs once, only while that commit is still main's head. The
+  second attempt decides: red again opens the main-red ticket as before; a pass files "Flaky on main: <check>" (labels
+  `flaky`, `flaky:<check>`, p2: never main-red, so it holds nothing); a re-run cancelled while its commit is still the
+  head counts as red. While the re-run is in flight the queue waits with "main: re-running a failed check". Why: on
+  2026-12-10 an apt mirror hiccup failed "Python tests" before any test ran, and every PR waited ~22 h on a main that
+  was never broken. CI's setup installs apt packages through `.github/apt-install.sh` (retries, says it was apt).
 
 ## clarity-captions app-build check is now required (2026-10-05)
 

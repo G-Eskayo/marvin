@@ -66,7 +66,9 @@ export const MAIN_CI_SILENT_MS = 90 * 60 * 1000
 // could not be read, or null when not read (not the engine repo). GitHub CI is the one judge of main: the local health
 // check (healthRed) is display-only, except as the stand-in once CI has been silent past the deadline.
 // ciSince: when the silent-CI clock started for this head (its commit date). now: for tests.
-export function mainStateFrom({ issues = [], health = null, base = 'main', headSha = null, mainCi = null, ciSince = null, now = Date.now() } = {}) {
+// rerunning (marvin#1658): the pending check is main-rerun.yml's one re-run of a check that failed on this commit. It
+// waits like any pending CI and is never red by itself; it only names why main is pending.
+export function mainStateFrom({ issues = [], health = null, base = 'main', headSha = null, mainCi = null, ciSince = null, rerunning = false, now = Date.now() } = {}) {
   const open = (issues || []).filter((i) => i && (!i.state || String(i.state).toUpperCase() === 'OPEN'))
   const byNumber = (a, b) => a - b
   const redTickets = open.filter(isRedTicket).map((i) => i.number).sort(byNumber)
@@ -79,7 +81,7 @@ export function mainStateFrom({ issues = [], health = null, base = 'main', headS
   const ciSilent = ciDeadlineAt != null && now >= ciDeadlineAt
   const pending = ci === 'unreachable' || (silentState && !ciSilent)
   const red = redTickets.length > 0 || ci === 'failing' || (ciSilent && healthRed)
-  return { base, red, pending, redTickets, fixTickets, healthRed, mainCi: ci, ciSilent, ciDeadlineAt: ciSilent ? null : ciDeadlineAt, headSha: headSha || null }
+  return { base, red, pending, rerunning: !!rerunning && ci === 'pending' && pending, redTickets, fixTickets, healthRed, mainCi: ci, ciSilent, ciDeadlineAt: ciSilent ? null : ciDeadlineAt, headSha: headSha || null }
 }
 
 // The facts mergeOrder reads off each PR, from what each side already has. One implementation for both.
@@ -264,7 +266,7 @@ export function mergeOrder(openPrs, mainState, queue) {
       why = failed[up.url] ? { reason: `waits for #${up.number} (it failed: ${short(failed[up.url].reason, 60)})` } : { reason: `waits for #${up.number} (it's built on it)` }
     }
     if (!why && main.pending) {
-      const reason = main.mainCi === 'unreachable' ? "can't reach GitHub to check main" : "CI is still checking main"
+      const reason = main.mainCi === 'unreachable' ? "can't reach GitHub to check main" : main.rerunning ? 'main: re-running a failed check' : "CI is still checking main"
       why = { reason }
     }
     if (!why && main.red && !isFix(p)) {
