@@ -13,12 +13,14 @@ Mac side
                            (never argv, never a file on the box), waits, settles, labels the PR
   status                   the lane: running builds, why it's down (if it is), the last few results
 Box side
-  vm REF --sha SHA --run-id ID --login NAME [...]   takes the box's one build slot (flock), checks memory and disk
-                           room, sweeps VMs a crash left, runs the VM, prints one MARVIN_BOX_RESULT line
+  vm REF --sha SHA --run-id ID --login NAME [...]   tries to acquire one of BOX_MAX_SLOTS build slots (non-blocking
+                           fcntl.flock), checks memory and disk room, sweeps VMs a crash left, runs the VM, prints
+                           one MARVIN_BOX_RESULT line
 
-Routing (`routes`): the project opted in (`"linux_ok": true` in its profile), the ticket is labelled `linux-ok`, nothing
-about it says macOS, the box accepts `box-build` work (registry), the lane isn't resting after a failure, the box is
-online, the slot is free and this Mac holds both tokens. Anything else: the ticket goes to the Macs as before.
+Routing (`routes`): the project opted in (`"linux_ok": true` in its profile), the ticket passes the auto-linux-safety
+check (or is labelled `linux-ok`), nothing about it says macOS, the box accepts `box-build` work (registry), the lane
+isn't resting after a failure, the box is online, a slot is free and this Mac holds both tokens. Anything else: the
+ticket goes to the Macs as before.
 """
 from __future__ import annotations
 
@@ -72,6 +74,13 @@ REST_S = {"memory": 600, "busy": 0, "disk": 3600, "no-image": 6 * 3600, "no-secr
 # "vitest"), so the box built nothing from 11-21 to 11-30 (owner, 2026-11-30, marvin#1421). A build that does need a
 # Mac comes back env_missing, which gives the claim back with no strike.
 MAC_LABELS = frozenset({"macos", "mac-only", "needs-mac", "ios", "swift", "xcode", "ui", "dashboard", "design"})
+
+# Keywords and file patterns used by auto_linux_reason to detect Mac-only tickets (AC 2, marvin#1276).
+_MAC_KEYWORDS = frozenset({"macos", "xcode", "swift", "launchd", "electron"})
+_MAC_EXTENSIONS = frozenset({".swift", ".m", ".mm", ".h", ".xcodeproj", ".xcworkspace", ".entitlements", ".pbxproj",
+                            ".storyboard", ".xib", ".plist"})
+_MAC_DIRECTORIES = frozenset({"ios/", "macos/", "sources/", "dashboard/electron/", "podfile", "package.swift"})
+_SAFE_EXTENSIONS = frozenset({".py", ".sh", ".md", ".json", ".yml", ".yaml", ".txt", ".cfg", ".ini", ".toml"})
 _REF = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[1-9][0-9]{0,6}$")
 _SHA = re.compile(r"^[0-9a-f]{40}$")
 _RUN_ID = re.compile(r"^[0-9a-f]{6,32}$")
@@ -117,6 +126,65 @@ def macos_reason(ticket: dict) -> str | None:
     if hit:
         return f"labelled {hit[0]}, which needs a Mac"
     return None
+
+
+def auto_linux_reason(ticket: dict) -> str | None:
+    """When an unlabelled (or misslabelled) ticket looks Mac-only from its text, return why; None if it looks linux-safe.
+    Scans title and body for keywords (whole-word, case-insensitive) and planned files (backtick-quoted paths).
+    Never raises; malformed input defaults to "needs a Mac" (conservative). Called only when both LINUX_LABEL and
+    mac-only are absent, so a hand-applied label still wins (marvin#1276, ADR 0069 amendment 2)."""
+    try:
+        text = " ".join(str(v or "") for v in [ticket.get("title"), ticket.get("body")])
+        text_lower = text.lower()
+    except (TypeError, AttributeError):
+        return "ticket text couldn't be read"
+
+    # Check for Mac keywords (whole-word match).
+    for keyword in _MAC_KEYWORDS:
+        pattern = r"\b" + re.escape(keyword) + r"\b"
+        if re.search(pattern, text_lower):
+            return f"mentions '{keyword}' in title or body"
+
+    # Extract backtick-quoted, path-shaped spans as "planned files".
+    planned = set()
+    for m in re.finditer(r"`([^`]+)`", text):
+        span = m.group(1)
+        if "/" in span or "\\" in span or any(span.endswith(ext) for ext in _MAC_EXTENSIONS):
+            planned.add(span)
+
+    # Check planned files and directories.
+    for f in planned:
+        f_lower = f.lower()
+        # Check Mac-specific directories/files by path segment, not substring.
+        for mac_dir in _MAC_DIRECTORIES:
+            mac_dir_lower = mac_dir.lower()
+            if mac_dir_lower.endswith("/"):
+                # For directory entries like "ios/", check if it appears as a path segment
+                dir_name = mac_dir_lower.rstrip("/")
+                # Match: start of path, after /, or exact match
+                if f_lower.startswith(dir_name + "/") or f_lower == dir_name or f_lower.startswith(dir_name + "\\"):
+                    return f"names Mac-specific path: {f}"
+            else:
+                # For file-like entries (podfile, package.swift), match the basename
+                f_basename = f_lower.split("/")[-1].split("\\")[-1]
+                if f_basename == mac_dir_lower:
+                    return f"names Mac-specific path: {f}"
+        # Check Mac-specific extensions.
+        for ext in _MAC_EXTENSIONS:
+            if f.lower().endswith(ext):
+                return f"names Mac-specific file: {f}"
+
+    # If any file was named, check that all are safe (in SAFE_EXTENSIONS).
+    if planned:
+        for f in planned:
+            is_safe = any(f.lower().endswith(ext) for ext in _SAFE_EXTENSIONS)
+            if not is_safe:
+                return f"names unknown file type: {f}"
+        # All named files are safe — it's linux-safe.
+        return None
+
+    # No files named and no Mac keywords: conservative default is "needs a Mac".
+    return "no specific files mentioned; can't auto-decide (conservative default)"
 
 
 def lane_down(now: datetime | None = None, path: Path | None = None) -> str | None:
@@ -185,8 +253,14 @@ def routes(repo: str, ticket: dict, settings: dict, *, load_profile=None, regist
         profile = None
     if not (isinstance(profile, dict) and profile.get("linux_ok") is True):
         return False, f"{repo.split('/')[-1]} hasn't opted in to box builds (linux_ok in its profile)"
-    if LINUX_LABEL not in _label_names(ticket):
-        return False, f"#{ticket.get('number')} isn't labelled {LINUX_LABEL}"
+    labels = _label_names(ticket)
+    if LINUX_LABEL not in labels:
+        # No explicit label: check if the ticket text looks Mac-only. If so, refuse (conservative default).
+        # An explicit label (linux-ok OR mac-only) always wins; this scan only runs when both are absent.
+        why = auto_linux_reason(ticket)
+        if why:
+            return False, f"#{ticket.get('number')} looks Mac-only: {why}"
+        # No Mac signal and no label: treat as linux-safe (safe default for unlabelled tickets).
     why = macos_reason(ticket)
     if why:
         return False, f"#{ticket.get('number')} stays on a Mac: {why}"
@@ -594,6 +668,29 @@ class Sampler:
         self.sample()
 
 
+def _acquire_slot(lock_dir: Path, slots: int) -> tuple[int, int] | None:
+    """Try to acquire one of `slots` non-blocking flock slots in `lock_dir`. Returns (slot_number, file_object)
+    on success (file object has exclusive lock), or None if all are held. Never raises; unwritable dir is treated
+    as "all slots busy". Caller must close the file object (lock is released on close)."""
+    lock_dir = Path(lock_dir)
+    try:
+        lock_dir.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        return None
+    for n in range(slots):
+        lock_file = lock_dir / f"slot-{n}.lock"
+        try:
+            lock = open(lock_file, "a+")
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return n, lock
+            except OSError:
+                lock.close()
+        except OSError:
+            pass
+    return None
+
+
 def _watch_for_hangup(stdin, kill=os.kill) -> threading.Thread:
     """The dispatching Mac holds our stdin open for the whole run; EOF means it is gone. Then SIGTERM ourselves: the
     handler raises SystemExit in the main thread, and vm_run's cleanup destroys the VM."""
@@ -611,10 +708,13 @@ def _watch_for_hangup(stdin, kill=os.kill) -> threading.Thread:
 
 def box_vm(ref: str, sha: str, run_id: str, login: str, *, timeout: float, memory_mb: int, vcpus: int,
            min_disk_gb: float, reserve_mb: int, stdin=None, vm=None, meminfo=_meminfo, disk_free_gb=None,
-           lock_path: Path | None = None, sampler=None, watch_stdin: bool = False) -> dict:
-    """Run one ticket build in a fresh VM on this box. Returns the result `vm` prints. Never raises."""
+           lock_dir: Path | None = None, sampler=None, watch_stdin: bool = False) -> dict:
+    """Run one ticket build in a fresh VM on this box. Returns the result `vm` prints. Never raises.
+    Acquires one of dispatch_concurrency.BOX_MAX_SLOTS slots via non-blocking flock. With multiple slots,
+    memory and disk checks are atomic with VM start to prevent overcommit when multiple builds race."""
     if vm is None:
         import vm_run as vm
+    import dispatch_concurrency
     stdin = stdin or sys.stdin
     gh_token, key = stdin.readline().rstrip("\n"), stdin.readline().rstrip("\n")   # read first: never left in a pipe
     if login not in LOGINS:
@@ -627,47 +727,79 @@ def box_vm(ref: str, sha: str, run_id: str, login: str, *, timeout: float, memor
         return {"refused": "no-secret", "why": "the bot token or the Claude login was missing on stdin"}
     if watch_stdin:
         _watch_for_hangup(stdin)
-    lock_path = lock_path or BOX_LOCK
-    lock_path.parent.mkdir(parents=True, exist_ok=True)
-    lock = open(lock_path, "a+")
+    lock_dir = lock_dir or (Path.home() / ".cache" / "marvin" / "box-build-slots")
+    slot_info = _acquire_slot(lock_dir, dispatch_concurrency.BOX_MAX_SLOTS)
+    if slot_info is None:
+        return {"refused": "busy", "why": f"{BOX} is already building {dispatch_concurrency.BOX_MAX_SLOTS} ticket(s) "
+                                         f"(all slots in use)"}
+    slot_num, lock = slot_info
     try:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError:
-            return {"refused": "busy", "why": f"{BOX} is already building a ticket (one at a time)"}
         swept = vm.sweep()
         if not vm.golden_path(IMAGE).exists():
             return {"refused": "no-image", "why": "no marvin-build image; run config/mac-mini-2012/build-builder-image.sh",
                     "swept": swept}
-        free = disk_free_gb() if disk_free_gb else shutil.disk_usage(vm.RUNS_DIR if vm.RUNS_DIR.exists()
-                                                                     else Path.home()).free / 1e9
-        if free < min_disk_gb:
-            return {"refused": "disk", "why": f"{free:.0f} GB free for VM disks, minimum {min_disk_gb:g}", "swept": swept}
-        avail = meminfo().get("MemAvailable")
-        if avail is not None and avail - memory_mb < reserve_mb:
-            return {"refused": "memory", "why": f"{avail} MB available; a build VM takes {memory_mb} MB and "
-                                                f"{reserve_mb} MB must stay free for the box's own work", "swept": swept}
-        started = time.monotonic()
-        with (sampler or Sampler(meminfo=meminfo)) as smp:
-            r = vm.run(IMAGE, command, timeout=timeout, memory_mb=memory_mb, vcpus=vcpus,
-                       secrets={"GH_TOKEN": gh_token, login: key})
-        out = scrub(r.output or "", [gh_token, key])
-        result = {"vm_ok": r.ok, "vm_error": scrub(r.error or "", [gh_token, key])[:300], "exit_code": r.exit_code,
-                  "vm_wall_s": round(time.monotonic() - started, 1), "host_peak_used_mb": smp.peak_used,
-                  "host_min_available_mb": smp.min_avail, "vm_peak_rss_mb": smp.peak_rss, "swept": swept,
-                  "tail": out[-4000:]}
-        for line in reversed(out.splitlines()):
-            if line.startswith(REFUSED_PREFIX):
-                kind = line[len(REFUSED_PREFIX):].strip()
-                return {**result, "refused": kind if kind in REST_S else "infra", "why": f"in the VM: {kind}"}
-            if line.startswith(OUTCOME_PREFIX):
-                try:
-                    result["outcome"] = json.loads(line[len(OUTCOME_PREFIX):])
-                except ValueError:
-                    pass
-                break
-        return result
+        # With multiple slots, hold an admission lock around memory/disk checks and VM start to prevent
+        # two concurrent builds from both passing checks before either VM starts (breaking overcommit protection).
+        # Single-slot builds don't need this lock.
+        admission_lock = None
+
+        def release_admission():
+            # Idempotent: called when the VM has started (vm.run's on_started) and again on the way out. Holding it
+            # across the whole build made two slots run one build at a time (#1276 review).
+            nonlocal admission_lock
+            if admission_lock is None:
+                return
+            try:
+                fcntl.flock(admission_lock, fcntl.LOCK_UN)
+            except OSError:
+                pass
+            admission_lock.close()
+            admission_lock = None
+
+        if dispatch_concurrency.BOX_MAX_SLOTS > 1:
+            try:
+                admission_lock_path = lock_dir.parent / "admission.lock"
+                admission_lock_path.parent.mkdir(parents=True, exist_ok=True)
+                admission_lock = open(admission_lock_path, "a+")
+                fcntl.flock(admission_lock, fcntl.LOCK_EX)
+            except (OSError, AttributeError):
+                pass
+        try:
+            free = disk_free_gb() if disk_free_gb else shutil.disk_usage(vm.RUNS_DIR if vm.RUNS_DIR.exists()
+                                                                         else Path.home()).free / 1e9
+            if free < min_disk_gb:
+                return {"refused": "disk", "why": f"{free:.0f} GB free for VM disks, minimum {min_disk_gb:g}", "swept": swept}
+            avail = meminfo().get("MemAvailable")
+            if avail is not None and avail - memory_mb < reserve_mb:
+                return {"refused": "memory", "why": f"{avail} MB available; a build VM takes {memory_mb} MB and "
+                                                    f"{reserve_mb} MB must stay free for the box's own work", "swept": swept}
+            started = time.monotonic()
+            with (sampler or Sampler(meminfo=meminfo)) as smp:
+                r = vm.run(IMAGE, command, timeout=timeout, memory_mb=memory_mb, vcpus=vcpus,
+                           secrets={"GH_TOKEN": gh_token, login: key}, on_started=release_admission)
+            out = scrub(r.output or "", [gh_token, key])
+            result = {"vm_ok": r.ok, "vm_error": scrub(r.error or "", [gh_token, key])[:300], "exit_code": r.exit_code,
+                      "vm_wall_s": round(time.monotonic() - started, 1), "host_peak_used_mb": smp.peak_used,
+                      "host_min_available_mb": smp.min_avail, "vm_peak_rss_mb": smp.peak_rss, "swept": swept,
+                      "tail": out[-4000:]}
+            for line in reversed(out.splitlines()):
+                if line.startswith(REFUSED_PREFIX):
+                    kind = line[len(REFUSED_PREFIX):].strip()
+                    return {**result, "refused": kind if kind in REST_S else "infra", "why": f"in the VM: {kind}"}
+                if line.startswith(OUTCOME_PREFIX):
+                    try:
+                        result["outcome"] = json.loads(line[len(OUTCOME_PREFIX):])
+                    except ValueError:
+                        pass
+                    break
+            return result
+        finally:
+            release_admission()
     finally:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_UN)
+        except OSError:
+            pass
         lock.close()
 
 

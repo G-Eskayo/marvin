@@ -923,6 +923,85 @@ def check_github_budget(query=None) -> dict:
     return _result(cid, label, sev, f"{left:,} of {limit:,} left, resets {when}", value=left)
 
 
+def check_box_build_lane() -> dict:
+    """Box lane health: pass/send-back rate, current lane-down reason, and visibility when no eligible tickets block it.
+    Reads box_build.LOG_PATH (box-builds.jsonl) for recent outcomes (raised vs. sent-back vs. infra-excluded) and
+    box_build.lane_down() for current rest state. When nothing is running, names why: idle (no eligible ticket now),
+    or a lane-rest reason. This surfaces the root cause from #1276 / marvin#1242/#1231/#967 (ticket-state labels gate
+    eligibility before box routing is consulted; the gap is visibility, not a routing bug)."""
+    cid, label = "box:lane", "Box build lane"
+    try:
+        import box_build
+    except (ImportError, AttributeError):
+        return _unknown(cid, label, "box_build module not found")
+
+    # Check if lane is resting (box-wide refusal).
+    lane_rest = box_build.lane_down()
+    if lane_rest:
+        return _result(cid, label, "red", lane_rest)
+
+    # Check if anything is currently running.
+    try:
+        in_flight = box_build.running()
+    except Exception:
+        in_flight = []
+
+    # The record of recent outcomes is read whether or not a build runs now (#1276 review: it showed only mid-build).
+    state = f"{len(in_flight)} building now" if in_flight else "idle now (no eligible linux-ok ticket)"
+
+    # Read recent outcomes from the log.
+    try:
+        log_lines = []
+        if box_build.LOG_PATH.exists():
+            for line in box_build.LOG_PATH.read_text().splitlines()[-50:]:
+                try:
+                    log_lines.append(json.loads(line))
+                except (json.JSONDecodeError, ValueError):
+                    pass
+    except (OSError, ValueError):
+        log_lines = []
+
+    if not log_lines:
+        # No builds yet, or log unreadable.
+        return _result(cid, label, "green", f"no box builds yet on this machine; {state}", value=0)
+
+    # Count recent builds by status (exclude infra failures: they're not the ticket's fault).
+    raised = sum(1 for entry in log_lines if entry.get("raised"))
+    sent_back = sum(1 for entry in log_lines if not entry.get("raised") and entry.get("rest") != "infra"
+                   and not entry.get("env_missing"))
+    infra_issues = sum(1 for entry in log_lines if entry.get("rest") == "infra" or entry.get("env_missing"))
+    total = len(log_lines)
+
+    if total == 0:
+        return _result(cid, label, "green", "no builds yet", value=0)
+
+    # Build detail string.
+    detail_parts = [f"{raised} passed"]
+    if sent_back:
+        detail_parts.append(f"{sent_back} sent back")
+    if infra_issues:
+        detail_parts.append(f"{infra_issues} infra-excluded")
+    detail = ", ".join(detail_parts) + f" in last {total} builds; {state}"
+
+    # Determine severity based on pass rate.
+    # If only infra issues are present (no actual successes or failures), it's unknown/yellow, not red.
+    if raised + sent_back == 0:
+        # No actual ticket outcomes (all were infra-excluded or env-missing).
+        severity = "yellow"
+        detail = f"all {total} recent builds infra-excluded or env-missing; no ticket outcomes yet; {state}"
+    elif raised == 0 and sent_back > 0:
+        # Only failures, no passes.
+        severity = "red"
+    elif raised / (raised + sent_back) >= 0.9:
+        severity = "green"
+    elif raised / (raised + sent_back) >= 0.7:
+        severity = "yellow"
+    else:
+        severity = "red"
+
+    return _result(cid, label, severity, detail, value={"passed": raised, "sent_back": sent_back, "infra": infra_issues})
+
+
 def check_missing_profiles(snapshot: dict | None = None, repos: list[str] | None = None, gh=None, profiles_dir: Path | None = None) -> list[dict]:
 	"""Projects with ready-for-agent tickets but no execution profile will never dispatch.
 	This check surfaces those projects so profiles can be created and dispatch turned on.
@@ -2158,6 +2237,7 @@ def default_checks(reach: dict[str, str] | None = None, reach_results: list[dict
         ("sync:stuck", "Code sync", lambda: check_sync_stuck(reach), CROSS_MACHINE_BUDGET_S),
         ("sync:union-review", "Code sync: merged lines to check", check_union_merge_review, CHECK_BUDGET_S),
         ("dispatch:parallel", "Parallel dispatch keeping up", check_parallel_dispatch, CHECK_BUDGET_S),
+        ("box:lane", "Box build lane", check_box_build_lane, CHECK_BUDGET_S),
         ("purpose:missed", "Purpose metrics", check_missed_purposes, CHECK_BUDGET_S),
         ("freshness:stale-relay", "Stale claims: caught vs leaked", lambda: check_stale_relay(reach), CROSS_MACHINE_BUDGET_S),
         ("parked:overdue", "Parked choices come back when due", check_parked, CHECK_BUDGET_S),

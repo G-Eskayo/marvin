@@ -1906,6 +1906,85 @@ def test_main_health_old_state_without_machine_names_this_mac(tmp_path):
     assert "fails only on box-1" in hc.check_main_health(path=p)["detail"]
 
 
+# ── Tests for health check visibility (marvin#1276) ──
+
+
+def test_box_lane_health_check_shows_idle_when_nothing_running(tmp_path, monkeypatch):
+    """Fix: check_box_build_lane now shows visibility when the box is idle.
+    When no builds are running and no lane-rest, the check says 'box idle; no eligible ticket'."""
+    import box_build
+    # Mock box_build.running to return empty (no builds in flight)
+    monkeypatch.setattr(box_build, "running", lambda: [])
+    # Mock box_build.lane_down to return None (no lane rest)
+    monkeypatch.setattr(box_build, "lane_down", lambda now=None, path=None: None)
+    # Mock box_build.LOG_PATH to point to temp log
+    log_path = tmp_path / "box-builds.jsonl"
+    monkeypatch.setattr(box_build, "LOG_PATH", log_path)
+
+    result = hc.check_box_build_lane()
+    assert result["severity"] == "green"
+    assert "idle" in result["detail"].lower()
+    assert "no eligible" in result["detail"].lower()
+    assert "slots busy" not in result["detail"]       # busy slots would mean something IS running
+
+
+def test_box_lane_health_check_shows_pass_fail_stats(tmp_path, monkeypatch):
+    """check_box_build_lane counts passed/sent-back/infra-excluded from recent builds."""
+    import box_build
+    # Mock to have one running build (so it doesn't return early with "idle")
+    monkeypatch.setattr(box_build, "running", lambda: [{"pid": 1, "ticket": 1}])
+    monkeypatch.setattr(box_build, "lane_down", lambda now=None, path=None: None)
+
+    log_path = tmp_path / "box-builds.jsonl"
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    # Write test log entries
+    log_path.write_text(
+        json.dumps({"ticket": "#123", "raised": True}) + "\n" +
+        json.dumps({"ticket": "#124", "raised": False, "rest": None}) + "\n" +
+        json.dumps({"ticket": "#125", "raised": False, "rest": "infra"}) + "\n"
+    )
+    monkeypatch.setattr(box_build, "LOG_PATH", log_path)
+
+    result = hc.check_box_build_lane()
+    assert "1 passed" in result["detail"]
+    assert "1 sent back" in result["detail"]
+    assert "1 infra-excluded" in result["detail"]
+
+
+def test_box_lane_health_check_shows_red_while_lane_rests(tmp_path, monkeypatch):
+    """check_box_build_lane shows red and the reason when the lane is resting."""
+    import box_build
+    # Mock lane_down to return a rest reason
+    rest_reason = "disk: 2 GB free for VM disks, minimum 15"
+    monkeypatch.setattr(box_build, "lane_down", lambda now=None, path=None: rest_reason)
+
+    result = hc.check_box_build_lane()
+    assert result["severity"] == "red"
+    assert rest_reason in result["detail"]
+
+
+def test_box_lane_shows_its_record_while_idle_too(tmp_path, monkeypatch):
+    # #1276 review: the pass/send-back rate showed only while a build was running, which is backwards
+    import box_build
+    monkeypatch.setattr(box_build, "running", lambda: [])
+    monkeypatch.setattr(box_build, "lane_down", lambda now=None, path=None: None)
+    log_path = tmp_path / "box-builds.jsonl"
+    log_path.write_text(json.dumps({"raised": True}) + "\n" + json.dumps({"raised": False, "rest": None}) + "\n")
+    monkeypatch.setattr(box_build, "LOG_PATH", log_path)
+    d = hc.check_box_build_lane()["detail"]
+    assert "1 passed" in d and "1 sent back" in d and "idle now" in d
+
+
+def test_box_lane_calls_the_real_running_with_no_arguments(tmp_path, monkeypatch):
+    # #1276 review asked whether running() needs an argument: it doesn't (all its parameters have defaults). Call the
+    # real one against an empty records folder instead of a zero-arg stand-in.
+    import box_build
+    monkeypatch.setattr(box_build, "RECORDS_DIR", tmp_path / "records")
+    monkeypatch.setattr(box_build, "lane_down", lambda now=None, path=None: None)
+    monkeypatch.setattr(box_build, "LOG_PATH", tmp_path / "none.jsonl")
+    assert "idle now" in hc.check_box_build_lane()["detail"]
+
+
 # ── marvin#1556: below the dispatch floor (guards.min_disk_gb, default 15 GB) a Mac silently took no tickets for ~7.5 h
 # on 2026-12-03. Health says so, in dispatch's own units (decimal GB, shutil free / 1e9).
 def _floor_state(free_gb, total_gb=228):

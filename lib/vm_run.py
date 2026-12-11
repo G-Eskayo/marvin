@@ -140,12 +140,16 @@ def _freeze_target_refused(out: Path) -> str | None:
 
 def run(image: str, command: str, repo_dir: Path | None = None, timeout: float = 1800, memory_mb: int = 2048,
         boot_timeout: float = 180, host=_host, secrets: dict[str, str] | None = None, vcpus: int = 2,
-        freeze_to: Path | None = None) -> RunResult:
+        freeze_to: Path | None = None, on_started=None) -> RunResult:
     """`secrets` (e.g. the bot's GitHub token for one ticket run) go in through ssh's stdin, are exported for this one
     command only, and are never written to disk or put in any argv on the box or in the VM.
 
     `freeze_to` (building a golden image): when the command succeeds, the VM is shut down and its disk flattened into a
-    read-only image there. A failed command freezes nothing."""
+    read-only image there. A failed command freezes nothing.
+
+    `on_started` (box builds, #1276): called once the guest has booted and answers ssh, i.e. it holds its memory, before
+    the long command runs. box_vm releases its admission lock there, so a second slot doesn't wait for the whole build.
+    A callback that raises is ignored."""
     if image not in NETWORKS:
         return RunResult(ok=False, error=f"unknown image {image!r}; known: {', '.join(NETWORKS)}")
     if not isinstance(vcpus, int) or isinstance(vcpus, bool) or not 1 <= vcpus <= MAX_VCPUS:
@@ -186,6 +190,11 @@ def run(image: str, command: str, repo_dir: Path | None = None, timeout: float =
         ip = _wait_for_ip(name, host, boot_timeout)
         step = "ssh"
         _wait_for_ssh(ip, opts, host, boot_timeout)
+        if on_started is not None:
+            try:
+                on_started()
+            except Exception:  # noqa: BLE001 -- a caller's bookkeeping must never fail the build
+                pass
         if repo_dir is not None:
             step = "rsync"
             host(["rsync", "-a", "--delete", "--exclude", ".venv", "--exclude", "node_modules",

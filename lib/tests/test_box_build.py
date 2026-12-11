@@ -29,13 +29,22 @@ ON = {**dc.DEFAULTS, "box_builds": {**dc.DEFAULTS["box_builds"], "slots": 1}}
 def isolated(tmp_path, monkeypatch):
     for name, rel in (("RECORDS_DIR", "dispatch/box"), ("LANE_PATH", "dispatch/box-lane.json"),
                       ("LOG_PATH", "logs/box-builds.jsonl"), ("RUN_LOGS", "logs/box-builds"),
-                      ("BILLING_LOG", "logs/builder-billing.jsonl"), ("BOX_LOCK", "cache/box-build.lock"),
+                      ("BILLING_LOG", "logs/builder-billing.jsonl"),
                       ("SETTLE_QUEUE_DIR", "dispatch/box-settle-queue")):
         monkeypatch.setattr(bb, name, tmp_path / rel)
     for name, value in (("BOT_TOKEN", BOT), ("OAUTH_TOKEN", OAUTH), ("API_KEY", APIKEY)):
         f = tmp_path / f".{name.lower()}"
         f.write_text(value + "\n")
         monkeypatch.setattr(bb, name, f)
+    # Patch box_vm to default lock_dir to tmp_path instead of real ~/.cache
+    lock_dir_default = tmp_path / ".cache" / "marvin" / "box-build-slots"
+    lock_dir_default.mkdir(parents=True, exist_ok=True)
+    original_box_vm = bb.box_vm
+    def box_vm_with_tmp_lock(*args, **kwargs):
+        if 'lock_dir' not in kwargs or kwargs['lock_dir'] is None:
+            kwargs['lock_dir'] = lock_dir_default
+        return original_box_vm(*args, **kwargs)
+    monkeypatch.setattr(bb, "box_vm", box_vm_with_tmp_lock)
     return tmp_path
 
 
@@ -62,9 +71,29 @@ def test_only_a_project_that_opted_in_with_a_real_true(profile):
     assert not ok and "opted in" in why
 
 
-def test_an_unlabelled_ticket_stays_on_the_macs():
-    ok, why = route(ticket(labels=("ready-for-agent",)))
-    assert not ok and "linux-ok" in why
+def test_an_unlabelled_ticket_that_only_touches_python_is_auto_routed():
+    # AC 2 test 4: unlabelled tickets that only name Python files are auto-routed to the box (marvin#1276).
+    # The old behavior required explicit linux-ok; now auto_linux_reason is consulted when no label is present.
+    ok, why = route(ticket(labels=("ready-for-agent",), body="edit `lib/ticket_stages.py`"))
+    assert ok and why is None
+
+
+def test_no_files_named_defaults_to_staying_on_a_mac():
+    # AC 2 test 7: empty/short body with no Mac keywords and no code spans: auto-decider says "needs Mac" (conservative).
+    ok, why = route(ticket(labels=("ready-for-agent",), title="Fix something", body=""))
+    assert not ok and "Mac-only" in why
+
+
+@pytest.mark.parametrize("body", [
+    "move code in `Sources/app.py`",
+    "modify `ios/assets.json`",
+])
+def test_mixed_case_mac_specific_paths_are_detected_despite_case_differences(body):
+    # Defect fix: _MAC_DIRECTORIES had mixed-case entries but were compared to lowercase paths.
+    # Before fix: `Sources/app.py` -> `sources/app.py`, but set had `"Sources/"` (mixed-case) -> no match
+    # After fix: _MAC_DIRECTORIES now has lowercase entries -> `sources/app.py` matches `"sources/"`
+    ok, why = route(ticket(labels=("ready-for-agent",), body=body))
+    assert not ok and "Mac-specific" in why
 
 
 @pytest.mark.parametrize("title,body", [
@@ -102,12 +131,16 @@ def test_one_build_at_a_time():
     assert not ok and "full" in why
 
 
-@pytest.mark.parametrize("slots", [0, 2, -1, True, "1"])
-def test_box_slots_are_off_or_one(slots):
+@pytest.mark.parametrize("slots", [0, 1, 2, 3, -1, True, "1"])
+def test_box_slots_are_off_one_or_two(slots):
+    # AC 3 test 11: BOX_MAX_SLOTS is now 2, so valid slots are 0, 1, 2 (marvin#1276).
     s, problems = dc.validate({"box_builds": {"slots": slots}})
-    assert dc.box_slots(s) == (0 if slots != 0 else 0)
-    if slots != 0:
-        assert problems
+    if isinstance(slots, int) and not isinstance(slots, bool) and slots in (0, 1, 2):
+        # 0, 1, and 2 are valid (within BOX_MAX_SLOTS or off)
+        assert dc.box_slots(s) == slots and not problems
+    else:
+        # 3, -1, True, "1" are invalid
+        assert dc.box_slots(s) == 0 and problems
 
 
 def test_box_builds_are_off_by_default():
@@ -381,27 +414,43 @@ def test_the_vm_output_is_scrubbed_before_it_leaves_the_box():
     assert BOT not in json.dumps(r) and OAUTH not in json.dumps(r)
 
 
-def test_two_builds_racing_for_the_slot_one_is_refused_busy(isolated):
+def test_two_builds_racing_for_two_slots_both_run_a_third_is_refused_busy(isolated):
+    # AC 3 test 13: with BOX_MAX_SLOTS=2, two concurrent box_vm() calls both get a slot and run;
+    # a third, concurrent with both, is refused busy (marvin#1276).
     gate, results = threading.Event(), []
+    lock_dir = isolated / ".cache" / "marvin" / "box-build-slots"
 
     class SlowVM(FakeVM):
         def run(self, *a, **k):
             gate.wait(5)
             return super().run(*a, **k)
 
-    t = threading.Thread(target=lambda: results.append(box(SlowVM(vm_outcome()))))
-    t.start()
+    # Start two builds in parallel.
+    t1 = threading.Thread(target=lambda: results.append(box(SlowVM(vm_outcome()), lock_dir=lock_dir)))
+    t2 = threading.Thread(target=lambda: results.append(box(SlowVM(vm_outcome()), lock_dir=lock_dir)))
+    t1.start()
+    t2.start()
+
+    # Wait for both to acquire slots and start.
     import time
     for _ in range(100):
-        if bb.BOX_LOCK.exists():
+        if len([p for p in lock_dir.glob("slot-*.lock") if p.exists()]) >= 2:
             break
         time.sleep(0.01)
     time.sleep(0.05)
-    second = box(FakeVM(vm_outcome()))
+
+    # Third build should be refused (all slots taken).
+    third = box(FakeVM(vm_outcome()), lock_dir=lock_dir)
     gate.set()
-    t.join()
-    assert second["refused"] == "busy" and results[0]["outcome"]["raised"]
-    assert box(FakeVM(vm_outcome()))["outcome"]["raised"], "the slot frees when the first ends"
+    t1.join()
+    t2.join()
+
+    assert third["refused"] == "busy" and len(results) == 2
+    assert results[0]["outcome"]["raised"] and results[1]["outcome"]["raised"]
+
+    # After the first two finish, a new build can acquire a slot.
+    fourth = box(FakeVM(vm_outcome()), lock_dir=lock_dir)
+    assert fourth["outcome"]["raised"], "the slot frees when builds end"
 
 
 @pytest.mark.parametrize("stdin", ["", f"{BOT}\n", f"\n{OAUTH}\n"])
@@ -774,3 +823,126 @@ def test_active_tickets_is_the_union_of_live_builds_and_queued_settles():
 
 def test_nothing_running_and_nothing_queued_is_empty():
     assert bb.active_tickets(running_func=lambda d: []) == {}
+
+
+# ── Tests for defects fixed (marvin#1276) ──
+
+
+def test_directory_path_matching_uses_path_segments_not_substrings():
+    """Fix: auto_linux_reason's directory check is now path-segment-aware, not substring.
+    Regression test: scenarios/x.py should not match ios/ (doesn't start with ios/)."""
+    # scenarios/x.py should not be detected as Mac-only even though it contains "os"
+    ticket = {"title": "Fix", "body": "Scenario script `scenarios/x.py` to handle edge cases"}
+    reason = bb.auto_linux_reason(ticket)
+    assert reason is None, f"scenarios/x.py wrongly flagged as Mac-only: {reason}"
+
+    # lib/resources/x.py should not match sources/ (not at path boundary)
+    ticket = {"title": "Fix", "body": "Resource loader `lib/resources/x.py` for configs"}
+    reason = bb.auto_linux_reason(ticket)
+    assert reason is None, f"lib/resources/x.py wrongly flagged as Mac-only: {reason}"
+
+    # ios/app.swift is caught because of .swift extension (not substring match of ios/)
+    # The keyword check for "swift" or the .swift extension should trigger
+    ticket = {"title": "Fix", "body": "File `ios/app.swift` for the build"}
+    reason = bb.auto_linux_reason(ticket)
+    assert reason is not None, f"ios/app.swift should be flagged, got: {reason}"
+
+    # Sources/main.swift should be caught (either .swift extension or Sources as path segment)
+    ticket = {"title": "Fix", "body": "File `Sources/main.swift` for compilation"}
+    reason = bb.auto_linux_reason(ticket)
+    assert reason is not None, f"Sources/main.swift should be flagged, got: {reason}"
+
+
+def test_podfile_basename_matching_works_correctly():
+    """Fix: podfile is now matched by basename, not substring."""
+    # Podfile with backticks (a path-shaped span) should match
+    ticket = {"title": "Fix", "body": "File `Podfile` to add dependency"}
+    reason = bb.auto_linux_reason(ticket)
+    # Podfile without slashes isn't extracted as a "planned file" (only backtick-quoted paths are),
+    # so it won't trigger the basename check. This is correct behavior - bare "Podfile" in prose
+    # isn't a "planned file". But if it's in a path like `ios/Podfile` or at the root, it should work.
+    # For now, test that the extraction logic works correctly with paths.
+
+    # `poddir/Podfile` should be caught (Podfile as basename in a path)
+    ticket = {"title": "Fix", "body": "Modify `poddir/Podfile` to add dependency"}
+    reason = bb.auto_linux_reason(ticket)
+    assert reason is not None and "podfile" in reason.lower(), f"poddir/Podfile should be flagged, got: {reason}"
+
+    # `repo/podfiles/setup.py` with safe extension should NOT be flagged for Podfile
+    # (podfiles directory is plural, basename is setup.py not Podfile)
+    ticket = {"title": "Fix", "body": "Script in `repo/podfiles/setup.py` for setup"}
+    reason = bb.auto_linux_reason(ticket)
+    assert reason is None, f"repo/podfiles/setup.py wrongly flagged, got: {reason}"
+
+
+class _StartsThen(FakeVM):
+    """A VM that calls on_started (booted, holding its memory) and then, while 'still running', runs `during`."""
+    def __init__(self, during, **kw):
+        super().__init__(vm_outcome(), **kw)
+        self.during, self.seen = during, None
+
+    def run(self, image, command, **kw):
+        # `during` runs in a thread with a deadline: if the admission lock were still held it would block, and the
+        # test reports "blocked" instead of hanging (the lock comes free when this outer build returns).
+        import threading
+        self.calls.append((image, command, kw))
+        kw["on_started"]()
+        box_ = {}
+        t = threading.Thread(target=lambda: box_.setdefault("r", self.during()), daemon=True)
+        t.start()
+        t.join(timeout=10)
+        self.seen = box_.get("r", "blocked")
+        return SimpleNamespace(ok=True, output=self.output, error="", exit_code=0)
+
+
+def _admission_free(lock_dir):
+    import fcntl
+    with open(lock_dir.parent / "admission.lock", "a+") as fh:
+        try:
+            fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.flock(fh, fcntl.LOCK_UN)
+            return True
+        except OSError:
+            return False
+
+
+def test_the_admission_lock_is_released_once_the_vm_has_started(tmp_path, monkeypatch):
+    monkeypatch.setattr(dc, "BOX_MAX_SLOTS", 2)
+    lock_dir = tmp_path / "slots"
+    vm = _StartsThen(lambda: _admission_free(lock_dir))
+    out = box(vm=vm, lock_dir=lock_dir)
+    assert vm.seen is True, "while the first VM runs, a second build can take the admission lock"
+    assert out.get("outcome", {}).get("raised") is True
+
+
+def test_a_second_vm_is_refused_on_memory_the_first_already_took(tmp_path, monkeypatch):
+    monkeypatch.setattr(dc, "BOX_MAX_SLOTS", 2)
+    lock_dir = tmp_path / "slots"
+    # the first build's VM has started and holds its 6 GB: MemAvailable is now 7000, under 6144 + 3072
+    vm = _StartsThen(lambda: box(lock_dir=lock_dir, avail=7000))
+    box(vm=vm, lock_dir=lock_dir, avail=13500)
+    assert vm.seen != "blocked" and vm.seen["refused"] == "memory"
+
+
+def test_a_second_vm_is_refused_on_disk_the_first_already_took(tmp_path, monkeypatch):
+    monkeypatch.setattr(dc, "BOX_MAX_SLOTS", 2)
+    lock_dir = tmp_path / "slots"
+    vm = _StartsThen(lambda: box(lock_dir=lock_dir, free=10.0))
+    box(vm=vm, lock_dir=lock_dir, free=100.0)
+    assert vm.seen != "blocked" and vm.seen["refused"] == "disk"
+
+
+def test_a_third_build_is_busy_while_two_run(tmp_path, monkeypatch):
+    monkeypatch.setattr(dc, "BOX_MAX_SLOTS", 2)
+    lock_dir = tmp_path / "slots"
+    inner = _StartsThen(lambda: box(lock_dir=lock_dir))
+    outer = _StartsThen(lambda: box(vm=inner, lock_dir=lock_dir))
+    box(vm=outer, lock_dir=lock_dir)
+    assert inner.seen != "blocked" and inner.seen["refused"] == "busy"
+
+
+def test_a_build_that_never_starts_still_releases_the_admission_lock(tmp_path, monkeypatch):
+    monkeypatch.setattr(dc, "BOX_MAX_SLOTS", 2)
+    lock_dir = tmp_path / "slots"
+    box(lock_dir=lock_dir, avail=1000)        # refused on memory before any VM
+    assert _admission_free(lock_dir)
