@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import fcntl
 import json
+import os
 import re
 import subprocess
 import sys
@@ -78,7 +79,7 @@ def parallel_args(python: Path = VENV_PY, workers=None) -> list[str]:
     if ok:
         if workers is None:
             import test_slot
-            workers = test_slot.workers
+            workers = lambda: test_slot.workers(background=True, busy=1)
         return ["-n", str(workers())]
     print(f"[main-health] pytest-xdist is not installed in {python}: running the suite serially (slower). "
           f"Fix: {python} -m pip install pytest-xdist", file=sys.stderr)
@@ -92,18 +93,33 @@ def _run_suite() -> tuple[bool, list[str], str, list[dict]]:
 
 
 def _run_suite_in_slot() -> tuple[bool, list[str], str, list[dict]]:
+    from machine_profile import registry_id
     tmp = tempfile.mkdtemp(prefix="main-health-")
+    task_id = str(Path(tmp).name)
+    task_record_path = Path.home() / ".claude" / "dispatch" / "tasks" / f"{task_id}.json"
     try:
+        task_record_path.parent.mkdir(parents=True, exist_ok=True)
+        started_at = datetime.now(timezone.utc).isoformat()
+        # Shaped like dispatch_concurrency's records (#1479 review): a pid, so slots_in_use keeps it while this process
+        # lives and reaps it if it dies, and need "test", so device_status reads the Mac as busy testing.
+        task_record = {"task_id": task_id, "task": "main-health", "machine": registry_id(), "started_at": started_at,
+                       "pid": os.getpid(), "need": "test"}
+        task_record_path.write_text(json.dumps(task_record))
+
         subprocess.run(["git", "worktree", "add", "-q", "--detach", tmp, "origin/main"], cwd=REPO_DIR, check=True, capture_output=True, timeout=120)
         # Niced: a background backstop must not starve the merge gate or Gil's own work (marvin#457).
         import cleanup_sweep
+        import host_os
         with cleanup_sweep.disposable_basetemp() as basetemp_args:
-            p = subprocess.run(["nice", "-n", "10", str(VENV_PY), "-m", "pytest", "lib/tests", "-q", "-p", "no:cacheprovider",
-                                *parallel_args(), *basetemp_args], cwd=tmp, capture_output=True, text=True, timeout=1800)
+            cmd = [str(VENV_PY), "-m", "pytest", "lib/tests", "-q", "-p", "no:cacheprovider",
+                   *parallel_args(), *basetemp_args]
+            cmd = host_os.low_priority_cmd(cmd)
+            p = subprocess.run(cmd, cwd=tmp, capture_output=True, text=True, timeout=1800)
         last = [l for l in p.stdout.strip().splitlines() if l.strip()][-1:] or [""]
         ok, failed, outside = verdict(p.returncode, p.stdout)
         return ok, failed, last[0].strip(" ="), outside
     finally:
+        task_record_path.unlink(missing_ok=True)
         subprocess.run(["git", "worktree", "remove", "--force", tmp], cwd=REPO_DIR, capture_output=True)
 
 
@@ -159,8 +175,20 @@ def _write(state_path: Path, health_record: dict) -> None:
     tmp.replace(state_path)  # Health never reads a half-written answer
 
 
+def ticket_running() -> bool:
+    """Decision `mainhealth` (#1479): is a ticket running on this Mac? Then the after-merge suite waits: it doesn't run
+    beside it, isn't killed, and isn't moved. Unreadable records count as not busy: never stall the backstop for good."""
+    try:
+        import dispatch_concurrency
+        from machine_profile import registry_id
+        return any(r.get("task") != "main-health" for r in dispatch_concurrency.slots_in_use(registry_id()))
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def refresh(state_path: Path = STATE, head=_head, run_suite=_run_suite, now: datetime | None = None,
-            changed=_changed_paths, named_by_a_test=_named_by_a_test) -> dict:
+            changed=_changed_paths, named_by_a_test=_named_by_a_test, busy=None) -> dict:
+    busy = busy or ticket_running     # looked up at call time, so a test can swap it
     Path(state_path).parent.mkdir(parents=True, exist_ok=True)
     again = Path(state_path).with_suffix(".again")
     with open(Path(state_path).with_suffix(".lock"), "a") as lock:
@@ -171,12 +199,12 @@ def refresh(state_path: Path = STATE, head=_head, run_suite=_run_suite, now: dat
             return {"ran": False, "busy": True}
         while True:
             again.unlink(missing_ok=True)
-            res = _refresh_once(state_path, head, run_suite, now or datetime.now(timezone.utc), changed, named_by_a_test)
+            res = _refresh_once(state_path, head, run_suite, now or datetime.now(timezone.utc), changed, named_by_a_test, busy)
             if not again.exists():
                 return res
 
 
-def _refresh_once(state_path, head, run_suite, now, changed, named_by_a_test) -> dict:
+def _refresh_once(state_path, head, run_suite, now, changed, named_by_a_test, busy=lambda: False) -> dict:
     prior = {}
     try:
         prior = json.loads(Path(state_path).read_text())
@@ -191,6 +219,8 @@ def _refresh_once(state_path, head, run_suite, now, changed, named_by_a_test) ->
                "carried": f"only docs or machine data changed since {prior['sha']}", "ran": False}
         _write(state_path, res)
         return res
+    if busy():   # a ticket is running here: wait for the next trigger (each merge and the timer call refresh again)
+        return {**prior, "ran": False, "waiting": "a ticket is running on this Mac"}
     try:
         ok, failed, summary, *rest = run_suite()     # a 4th item: outside-state failures (marvin#1047)
     except subprocess.TimeoutExpired:

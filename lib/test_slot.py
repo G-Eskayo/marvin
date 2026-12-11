@@ -162,6 +162,10 @@ def slot(what: str, merge: bool = False, d: Path | None = None, say=None) -> Ite
 
 # ── workers sized to free memory ─────────────────────────────────────────────────────────────────────────────────
 
+MIN_WORKERS = 2
+CORE_RESERVE = 1
+
+
 def parse_vm_stat(out: str) -> int | None:
     """Bytes macOS can hand out now: free + inactive + speculative + purgeable pages."""
     m = re.search(r"page size of (\d+) bytes", out)
@@ -193,13 +197,25 @@ _RUNNERS = {"pytest": (WORKER_MB_ENV, PER_WORKER), "vitest": (VITEST_WORKER_MB_E
 
 
 def workers(free_bytes: int | None = -1, cores: int | None = None, per_worker: int | None = None,
-            reserve: int = RESERVE, runner: str = "pytest") -> int:
-    """How many `runner` workers fit: (free - reserve) / per worker, at least 1, at most the cores. Each runner has
+            reserve: int = RESERVE, runner: str = "pytest", background: bool = False,
+            efficiency_cores: int | None = None, busy: int | None = None) -> int:
+    """How many `runner` workers fit: (free - reserve) / per worker, at least 1, at most a core cap. Each runner has
     its own per-worker size and override (vitest's workers are ~6x pytest's). Unknown free memory gives a small safe
-    number."""
+    number.
+
+    busy (#1479): how many runs share this Mac. It lowers the core cap: background runs (main_health) get efficiency
+    cores / busy, others (cores - CORE_RESERVE) / busy, never below MIN_WORKERS. The memory fit still applies on top, so
+    a low-memory Mac always wins over the core count (the design's rule), down to 1 worker."""
     if runner not in _RUNNERS:
         raise ValueError(f"unknown test runner {runner!r}: one of {sorted(_RUNNERS)}")
-    cores = cores or os.cpu_count() or 1
+    all_cores = cores or os.cpu_count() or 1
+    cap = all_cores
+    if busy is not None and busy > 0:
+        if background:
+            e = efficiency_cores if efficiency_cores else max(1, all_cores // 2)
+            cap = min(all_cores, max(MIN_WORKERS, e // busy))
+        else:
+            cap = min(all_cores, max(MIN_WORKERS, (all_cores - CORE_RESERVE) // busy))
     if per_worker is None:
         env_name, default = _RUNNERS[runner]
         try:
@@ -210,8 +226,8 @@ def workers(free_bytes: int | None = -1, cores: int | None = None, per_worker: i
             per_worker = default
     free_bytes = free_memory() if free_bytes == -1 else free_bytes
     if free_bytes is None:
-        return min(UNKNOWN_WORKERS, cores)
-    return max(1, min(cores, int((free_bytes - reserve) // per_worker)))
+        return min(UNKNOWN_WORKERS, cap)
+    return max(1, min(cap, int((free_bytes - reserve) // per_worker)))
 
 
 # ── which runs take the slot ─────────────────────────────────────────────────────────────────────────────────────
@@ -242,6 +258,7 @@ def main(argv: list[str] | None = None) -> int:
         sub.add_parser(name)
     w = sub.add_parser("workers")
     w.add_argument("--runner", choices=sorted(_RUNNERS), default="pytest")
+    w.add_argument("--background", action="store_true", help="main-health (after-merge) mode: scale by efficiency cores")
     a = ap.parse_args(argv)
     if a.cmd == "run":
         command = a.command[1:] if a.command[:1] == ["--"] else a.command
@@ -263,7 +280,16 @@ def main(argv: list[str] | None = None) -> int:
             sys.stdin.read()   # until the webhook closes the pipe or dies
         return 0
     if a.cmd == "workers":
-        print(workers(runner=a.runner))
+        busy = None
+        if a.background:      # only background runs are sized by how busy the Mac is; others keep the memory fit alone
+            try:
+                sys.path.insert(0, str(Path(__file__).resolve().parent))
+                from dispatch_concurrency import slots_in_use
+                busy = max(1, len(slots_in_use()))
+            except Exception as e:  # noqa: BLE001
+                print(f"[test_slot] couldn't read dispatch concurrency: {e}; sizing as one run", file=sys.stderr)
+                busy = 1
+        print(workers(runner=a.runner, background=a.background, busy=busy))
         return 0
     print(json.dumps({"holder": holder(), "merge_pending": merge_pending()}))
     return 0

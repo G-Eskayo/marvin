@@ -111,11 +111,14 @@ function M.focus_handler(t, s, call_after)
     local id = tostring(window:window_id())
     local target = window:is_focused() and s.focused or s.unfocused
     local current = (window:get_config_overrides() or {}).window_background_opacity or s.focused
+    -- A window someone made solid (readability.lua's toggle, #1073) stays solid: the fade only moves glass.
+    if current >= 1.0 and s.focused < 1.0 then return end
     if math.abs(current - target) < 0.001 then return end
     gen[id] = (gen[id] or 0) + 1
     local mine = gen[id]
     local function set_glass(alpha)
       local overrides = window:get_config_overrides() or {}
+      if (overrides.window_background_opacity or 0) >= 1.0 and s.focused < 1.0 then return end  -- made solid mid-fade
       overrides.window_background_opacity = alpha
       overrides.colors = M.colors(t, alpha)
       overrides.window_frame = M.frame(t, alpha)
@@ -182,6 +185,10 @@ function M.apply(config)
     pcall(function() window:set_right_status(text .. (tick and ' ' or '')) end)
   end)
   pcall(function() require('helper_tabs_marvin') end)
+  pcall(function() require('readability').apply(config, t, {
+    size_keys = 'B',      -- new dedicated keys (CMD+SHIFT+= and CMD+SHIFT+-)
+    toggle_key = 'A',     -- CMD+SHIFT+G (Glass)
+  }) end)  -- glass/solid + crisp sizes (#1073)
   return config
 end
 

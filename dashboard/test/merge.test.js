@@ -189,11 +189,12 @@ describe('mergePr', () => {
   it('rebases and still merges when behind main but the retest passes', async () => {
     const exec = execWithCodeReviewDefaults(vi.fn().mockResolvedValue({ stdout: '', stderr: '' }))
     const shouldGateMerge = vi.fn().mockResolvedValue({ gate: true, headRefName: 'pipeline/g-eskayo/marvin#5', body: 'Closes G-Eskayo/marvin#5' })
-    const rebaseAndRetestFn = vi.fn().mockResolvedValue({ ok: true })
+    const rebaseAndRetestFn = vi.fn().mockResolvedValue({ ok: true, sha: PUSHED })
     const reengage = vi.fn()
 
     const result = await mergePr(
-      'https://github.com/G-Eskayo/marvin/pull/71', exec, noopRebuild, noopRedispatch, shouldGateMerge, rebaseAndRetestFn, reengage
+      'https://github.com/G-Eskayo/marvin/pull/71', withGreenCi(exec), noopRebuild, noopRedispatch, shouldGateMerge, rebaseAndRetestFn, reengage,
+      undefined, CI_DEPS
     )
 
     // marvin's gate finishes a rebase whose only conflicts are its generated files (#225)
@@ -207,12 +208,12 @@ describe('mergePr', () => {
   it('records a stage timeline for a clean gated merge: gate started/passed, merging, versioning, rebuilding, done', async () => {
     const exec = execWithCodeReviewDefaults(vi.fn().mockResolvedValue({ stdout: '', stderr: '' }))
     const shouldGateMerge = vi.fn().mockResolvedValue({ gate: true, headRefName: 'pipeline/g-eskayo/marvin#5', body: 'Closes G-Eskayo/marvin#5' })
-    const rebaseAndRetestFn = vi.fn().mockResolvedValue({ ok: true })
+    const rebaseAndRetestFn = vi.fn().mockResolvedValue({ ok: true, sha: PUSHED })
     const recordStageFn = vi.fn()
 
     await mergePr(
-      'https://github.com/G-Eskayo/marvin/pull/71', exec, noopRebuild, noopRedispatch,
-      shouldGateMerge, rebaseAndRetestFn, vi.fn(), recordStageFn
+      'https://github.com/G-Eskayo/marvin/pull/71', withGreenCi(exec), noopRebuild, noopRedispatch,
+      shouldGateMerge, rebaseAndRetestFn, vi.fn(), recordStageFn, CI_DEPS
     )
 
     const stages = recordStageFn.mock.calls.map(([, stage, status]) => `${stage}:${status}`)
@@ -486,7 +487,9 @@ describe('rebaseAndRetest with generated-file conflict resolution', () => {
       })
       const runTests = vi.fn().mockResolvedValue(undefined)
       const result = await rebaseAndRetest('feature', realExec, repoDir, runTests, 'main', resolve, null, undefined, plentyOfDisk)
-      expect(result).toEqual({ ok: true })
+      expect(result.ok).toBe(true)
+      expect(result.sha).toBeTruthy()
+      expect(result.preSha).toBeTruthy()
       expect(resolve).toHaveBeenCalledTimes(1)
       expect(runTests).toHaveBeenCalledTimes(1)
       expect(currentRemoteSha(repoDir, 'feature')).not.toBe(before)
@@ -545,7 +548,9 @@ describe('rebaseAndRetest when GitHub fails the push', () => {
       const before = currentRemoteSha(repoDir, 'feature')
       const runTests = vi.fn().mockResolvedValue(undefined)
       const result = await rebaseAndRetest('feature', flakyPush(2), repoDir, runTests, 'main', undefined, async () => {}, undefined, plentyOfDisk)
-      expect(result).toEqual({ ok: true })
+      expect(result.ok).toBe(true)
+      expect(result.sha).toBeTruthy()
+      expect(result.preSha).toBe(before)   // the PR head before the rebase, not main's tip (review finding 1, #1580)
       expect(runTests).toHaveBeenCalledTimes(1)
       expect(currentRemoteSha(repoDir, 'feature')).not.toBe(before)
     } finally { rmSync(root, { recursive: true, force: true }) }
@@ -582,7 +587,9 @@ describe('rebaseAndRetest', () => {
 
       const result = await rebaseAndRetest('feature', realExec, repoDir, runTests, 'main', null, null, undefined, plentyOfDisk)
 
-      expect(result).toEqual({ ok: true })
+      expect(result.ok).toBe(true)
+      expect(result.sha).toBeTruthy()
+      expect(result.preSha).toBeTruthy()
       expect(runTests).toHaveBeenCalledTimes(1)
       const afterSha = currentRemoteSha(repoDir, 'feature')
       expect(afterSha).not.toBe(beforeSha)
@@ -967,7 +974,9 @@ describe('base branches other than main', () => {
       sh('git', ['push', 'origin', 'trunk'], repoDir)
       const runTests = vi.fn().mockResolvedValue(undefined)
       const result = await rebaseAndRetest('feature', realExec, repoDir, runTests, 'trunk', null, null, undefined, plentyOfDisk)
-      expect(result).toEqual({ ok: true })
+      expect(result.ok).toBe(true)
+      expect(result.sha).toBeTruthy()
+      expect(result.preSha).toBeTruthy()
       expect(runTests).toHaveBeenCalledTimes(1)
       sh('git', ['fetch', 'origin', 'feature'], repoDir)
       expect(sh('git', ['merge-base', '--is-ancestor', 'origin/trunk', 'origin/feature'], repoDir)).toBe('')
@@ -1304,6 +1313,17 @@ describe('the gate tells a red main apart from a bad PR', () => {
   })
 })
 
+// The gate's CI wait (#1094) on a pushed commit: GitHub reports that commit with the required checks green. Without a
+// pushed sha the wait now refuses (#1580), so a gated merge test must say which commit it pushed.
+const PUSHED = 'd'.repeat(40)
+const CI_DEPS = { requiredChecks: () => ['Rules'] }
+const withGreenCi = (exec) => vi.fn(async (cmd, args, ...rest) => {
+  if (cmd === 'gh' && args[0] === 'pr' && args[1] === 'view' && args.includes('statusCheckRollup,headRefOid')) {
+    return { stdout: JSON.stringify({ headRefOid: PUSHED, statusCheckRollup: [{ __typename: 'CheckRun', name: 'Rules', status: 'COMPLETED', conclusion: 'SUCCESS', completedAt: '2026-12-10T00:00:00Z' }] }), stderr: '' }
+  }
+  return exec(cmd, args, ...rest)
+})
+
 describe('a gate that never finishes is cut off and says so', () => {
   const PR = 'https://github.com/G-Eskayo/marvin/pull/173'
   const gate = () => vi.fn().mockResolvedValue({ gate: true, headRefName: 'pipeline/x', body: 'Closes G-Eskayo/marvin#147' })
@@ -1319,8 +1339,8 @@ describe('a gate that never finishes is cut off and says so', () => {
   })
 
   it('a gate that finishes in time is untouched', async () => {
-    const ok = vi.fn().mockResolvedValue({ ok: true })
-    const result = await mergePr(PR, exec(), noopRebuild, noopRedispatch, gate(), ok, vi.fn(), vi.fn(), { gateTimeoutMs: 5000 })
+    const ok = vi.fn().mockResolvedValue({ ok: true, sha: PUSHED })
+    const result = await mergePr(PR, withGreenCi(exec()), noopRebuild, noopRedispatch, gate(), ok, vi.fn(), vi.fn(), { gateTimeoutMs: 5000, ...CI_DEPS })
     expect(result.merged).toBe(true)
   })
 })
@@ -1450,11 +1470,68 @@ describe('rebaseAndRetest on a branch whose base PR was squash-merged (#1183)', 
       sh('git', ['merge', '-q', '--no-ff', '-m', 'Merge base', 'base'], repoDir)
       sh('git', ['push', 'origin', 'main'], repoDir)
       const result = await rebaseAndRetest('top', realExec, repoDir, vi.fn().mockResolvedValue(undefined), 'main', null, null, undefined, plentyOfDisk)
-      expect(result).toEqual({ ok: true })
+      expect(result.ok).toBe(true)
+      expect(result.sha).toBeTruthy()
+      expect(result.preSha).toBeTruthy()
       const after = currentRemoteSha(repoDir, 'top')
       expect(sh('git', ['rev-list', '--merges', `origin/main..${after}`], repoDir).trim()).toBe('')
     } finally {
       rmSync(root, { recursive: true, force: true })
     }
+  })
+
+  it('rebaseAndRetest returns sha and preSha after a successful rebase and push', async () => {
+    const { root, repoDir } = squashStack()
+    try {
+      const result = await rebaseAndRetest('top', realExec, repoDir, vi.fn().mockResolvedValue(undefined), 'main', null, null, undefined, plentyOfDisk)
+      expect(result.ok).toBe(true)
+      expect(result.sha).toMatch(/^[0-9a-f]{40}$/)
+      expect(result.preSha).toMatch(/^[0-9a-f]{40}$/)
+      expect(result.sha).not.toBe(result.preSha)
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+})
+
+
+// #1580 review finding 4: once the gate has said "passed", a refusal from the CI wait must still be recorded as the
+// gate failing (stage + failure log), or the ticket reads "gate passed" while nothing merged.
+describe('the CI wait after the gate records its refusals (#1580)', () => {
+  const PR = 'https://github.com/G-Eskayo/marvin/pull/71'
+  const gate = (body) => vi.fn().mockResolvedValue({ gate: true, headRefName: 'pipeline/g-eskayo/marvin#5', body })
+  const ghHead = (headRefOid, conclusion = 'SUCCESS') => vi.fn(async (cmd, args) => {
+    if (cmd === 'gh' && args.includes('statusCheckRollup,headRefOid')) {
+      return { stdout: JSON.stringify({ headRefOid, statusCheckRollup: [{ __typename: 'CheckRun', name: 'Rules', status: 'COMPLETED', conclusion, completedAt: '2026-12-10T00:00:00Z' }] }), stderr: '' }
+    }
+    return { stdout: '', stderr: '' }
+  })
+  const run = async ({ body = 'Closes G-Eskayo/marvin#5', exec, sha = PUSHED, preSha = 'e'.repeat(40) }) => {
+    const recordStageFn = vi.fn()
+    const recordFailureFn = vi.fn()
+    const reengage = vi.fn()
+    const out = await mergePr(PR, execWithCodeReviewDefaults(exec), noopRebuild, noopRedispatch, gate(body),
+      vi.fn().mockResolvedValue({ ok: true, sha, preSha }), reengage, recordStageFn,
+      { ...CI_DEPS, recordFailureFn, sleep: async () => {} }).catch((e) => e)
+    const stages = recordStageFn.mock.calls.map(([, s, st]) => `${s}:${st}`)
+    return { out, stages, recordFailureFn, reengage }
+  }
+
+  it.each([
+    ['HEAD_MOVED', { exec: ghHead('c'.repeat(40)) }],
+    ['CI_UNVERIFIED', { exec: ghHead(PUSHED), sha: null }]
+  ])('%s: gate:failed after gate:passed, the failure logged, nothing merged', async (code, opts) => {
+    const { out, stages, recordFailureFn } = await run(opts)
+    expect(out?.payload?.code).toBe(code)
+    expect(stages.slice(-2)).toEqual(['gate:passed', 'gate:failed'])
+    expect(recordFailureFn).toHaveBeenCalledWith(expect.objectContaining({ code, stage: 'gate', ticket: '5' }))
+    expect(stages).not.toContain('merging:started')
+  })
+
+  it('CI_FAILED on a PR with no ticket is logged against the PR number and refused, not merged', async () => {
+    const { out, recordFailureFn, reengage } = await run({ body: '', exec: ghHead(PUSHED, 'FAILURE') })
+    expect(out?.payload?.code).toBe('CI_FAILED')
+    expect(recordFailureFn).toHaveBeenCalledWith(expect.objectContaining({ code: 'CI_FAILED', stage: 'gate', ticket: 71 }))
+    expect(reengage).not.toHaveBeenCalled()
   })
 })

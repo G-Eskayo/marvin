@@ -194,6 +194,7 @@ def _unclaimed_ready_tickets(repo: str = REPO, issues: list[dict] | None = None)
     ready = [i for i in issues if eligible(i)]
     _score_ready(ready, issues, open_numbers, repo)
     facts = _evidence_facts(repo) if ready else None
+    _LAST_FACTS[repo] = (facts, issues)    # the scan's _close_shipped reuses these: no second read (marvin#1702)
     if facts is not None:  # unreadable evidence must not stall dispatch: fall back to the old behaviour
         kept = []
         for i in ready:
@@ -279,6 +280,39 @@ def _unclaimed_ready_tickets(repo: str = REPO, issues: list[dict] | None = None)
 
     ready.sort(key=_order_key)
     return _lanes(ready, issues)
+
+
+# repo -> (evidence facts, open issues) from this process's last ready-list read. Selecting stays read-only (the
+# dashboard's queue strip and rework_status call it); only the scan acts on what it found, in _close_shipped.
+_LAST_FACTS: dict[str, tuple[dict | None, list[dict]]] = {}
+
+
+def _close_shipped(repo: str, run=subprocess.run) -> list[int]:
+    """Close open tickets that shipped from their own pipeline branch with "Part of" in the PR (marvin#1702).
+
+    Uses the facts and issue list the scan's pickup just read, so it makes no read of its own. Without them (GitHub
+    unreadable, or no ready tickets this scan) it does nothing and the next scan tries again. A refused close is not
+    reported as closed. Claims and ready-for-agent go too, so the board stops showing the ticket as queued."""
+    facts, issues = _LAST_FACTS.get(repo, (None, []))
+    closed = []
+    for n, pr in ticket_evidence.shipped_tickets(issues, facts):
+        issue = next((i for i in issues if i.get("number") == n), {})
+        stale = [l for l in ticket_policy.label_names(issue) if l.startswith("claimed:") or l == "ready-for-agent"]
+        if stale:
+            run(["gh", "issue", "edit", str(n), "--repo", repo, "--remove-label", ",".join(stale)],
+                capture_output=True, text=True, timeout=30)
+        done = run(["gh", "issue", "close", str(n), "--repo", repo, "--reason", "completed", "--comment",
+                    f"Shipped in PR #{pr}: the pipeline's own build of this ticket (branch "
+                    f"`{ticket_evidence._pipeline_branch(repo, n)}`), merged. Its description said \"Part of\", so GitHub "
+                    f"didn't close the ticket. Closed by the ticket scan (marvin#1702)."],
+                   capture_output=True, text=True, timeout=30)
+        if done.returncode == 0:
+            closed.append(n)
+            print(f"{LOG_PREFIX} closed {repo}#{n}: shipped in PR #{pr}", file=sys.stderr)
+        else:
+            print(f"{LOG_PREFIX} {repo}#{n}: shipped in PR #{pr} but closing it failed, next scan tries again: "
+                  f"{(done.stderr or '').strip()[:160]}", file=sys.stderr)
+    return closed
 
 
 def _lanes(ready: list[dict], issues: list[dict]) -> list[dict]:
@@ -830,16 +864,19 @@ def _build_wrapper_command(issue_number: int, repo: str = REPO, run_id: str = ""
     the pre-#95 raw-prompt dispatch this replaced. Another project's ticket is named
     `owner/repo#n` and gets its own log file. run_id is threaded through
     the environment so run_ticket.py can check it on release."""
+    import host_os
     if repo == REPO:
-        return (
+        cmd = (
             f"MARVIN_RUN_ID={run_id} {VENV_PYTHON} {RUN_TICKET_SCRIPT} {issue_number} "
             f"> ~/dispatch_issue{issue_number}.log 2>&1"
         )
-    slug = repo.split("/")[-1].lower()
-    return (
-        f"MARVIN_RUN_ID={run_id} {VENV_PYTHON} {RUN_TICKET_SCRIPT} {repo}#{issue_number} "
-        f"> ~/dispatch_{slug}_issue{issue_number}.log 2>&1"
-    )
+    else:
+        slug = repo.split("/")[-1].lower()
+        cmd = (
+            f"MARVIN_RUN_ID={run_id} {VENV_PYTHON} {RUN_TICKET_SCRIPT} {repo}#{issue_number} "
+            f"> ~/dispatch_{slug}_issue{issue_number}.log 2>&1"
+        )
+    return host_os.low_priority_shell_wrapper(cmd)
 
 
 def _due_for(repo: str) -> dict | None:
@@ -1085,6 +1122,8 @@ def _select_for_profile(profile: dict, settings: dict | None = None, taken: dict
 
 
 def main() -> None:
+    import failure_detail
+    failure_detail.stamp_stderr()      # ticket-pipeline-error.log lines start with when (#240)
     dry_run = "--dry-run" in sys.argv
     if dry_run:  # a preview records nothing
         _scan(lambda *a, **k: None, dry_run=True)
@@ -1202,6 +1241,10 @@ def _scan(run, dry_run: bool) -> str | None:
         ready = _unclaimed_ready_tickets() if r == REPO else _unclaimed_ready_tickets(repo=r)
         if ready:
             pools[r] = list(ready)
+    if not dry_run:
+        shipped = [f"{r.split('/')[-1]}#{n}" for r in repos for n in _close_shipped(r)]
+        if shipped:
+            step("Shipped tickets", "closed (merged from their pipeline branch): " + ", ".join(shipped))
 
     if not repos:
         summary("dispatch paused by the circuit breaker")

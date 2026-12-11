@@ -1482,3 +1482,29 @@ def test_a_refusal_without_a_message_still_has_a_reason(monkeypatch):
     out, _ = rt.build(20)
     assert out["disk_full"] is True
     assert "disk" in out["reason"].lower()
+
+
+def test_a_crash_at_pr_create_releases_the_claim_and_records_gh_s_stderr_not_the_command(monkeypatch):
+    # marvin#240: on #161 the final `gh pr create` failed, the claim stayed for 5 h, and the stage log's detail was
+    # the first 300 characters of the command, cut mid-body, with gh's actual reason nowhere.
+    monkeypatch.setattr(rt, "execute_ticket", lambda *a, **kw: _passing_result())
+    monkeypatch.setattr(rt, "test_command_for", lambda wt: ["pytest", "-q"])
+    monkeypatch.setattr(rt, "capture_test_results", lambda wt, cmd, **kw: {"suite": "pytest", "passed": 1, "failed": 0, "total": 1})
+    monkeypatch.setattr(rt, "ticket_touches_ui", lambda wt: False)
+    monkeypatch.setattr(rt, "capture_dev_evidence", lambda wt, touches_ui: {"na": True, "reason": "no UI"})
+    def boom(*a, **kw):
+        raise rt.subprocess.CalledProcessError(1, ["gh", "pr", "create", "--title", "T", "--body", "B" * 4000],
+                                               stderr="GraphQL: API rate limit already exceeded for user ID 1.\n")
+    monkeypatch.setattr(rt, "raise_mr", boom)
+    monkeypatch.setattr(rt, "_consecutive_failure_streak", lambda *a: 0)
+    monkeypatch.setattr(rt, "_comment_failure", lambda *a, **k: None)
+    released = []
+    monkeypatch.setattr(rt, "_release_claim", lambda issue_number, **kw: released.append(issue_number))
+    monkeypatch.setattr(rt, "_trigger_redispatch", lambda: None)
+
+    outcome = rt.run(161)
+
+    assert released == [161]
+    assert "rate limit already exceeded" in outcome["reason"] and "BBBB" not in outcome["reason"]
+    detail = "".join(f.read_text() for f in ts.STAGES_DIR.rglob("*161*.json"))
+    assert "rate limit already exceeded" in detail and "BBBB" not in detail
