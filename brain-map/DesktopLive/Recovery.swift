@@ -41,6 +41,17 @@ func reconcile(screens: [ScreenInfo], windows: [UInt32: CGRect]) -> WallpaperPla
     return plan
 }
 
+/// Parses a JS bridge response to get the frame count and render state.
+/// Used in renderFrame() to interpret window.framesDrawn results.
+func parseFrameResult(_ result: Any?, error: Error?) -> (frames: Int, state: String) {
+    if let error = error {
+        return (-1, "error: \(error.localizedDescription)")
+    }
+    let frames = (result as? NSNumber)?.intValue ?? -1
+    let state = frames >= 0 ? "ok" : "missing"
+    return (frames, state)
+}
+
 final class Liveness {
     let limit: TimeInterval
     private var lastFrames: [String: Int] = [:]
