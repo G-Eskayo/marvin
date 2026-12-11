@@ -34,11 +34,14 @@ afterEach(() => {
 const PR = 'https://github.com/G-Eskayo/marvin/pull/559'
 const BODY = 'Closes #5'
 const noop = () => {}
+const PUSHED = 'd'.repeat(40)   // the commit the gate pushed: the CI wait refuses without one (#1580)
+const CI = { requiredChecks: () => ['Rules'] }
 // A gh that answers the metadata calls and merges.
 const gh = (overrides = {}) => vi.fn(async (cmd, args) => {
   const key = args.join(' ')
   for (const [k, v] of Object.entries(overrides)) if (key.includes(k)) return typeof v === 'function' ? v() : v
-  if (key.includes('statusCheckRollup')) return { stdout: JSON.stringify({ statusCheckRollup: [] }), stderr: '' }
+  // The gate's CI wait (#1094, #1580) reads the pushed commit's required checks: green here.
+  if (key.includes('statusCheckRollup')) return { stdout: JSON.stringify({ headRefOid: PUSHED, statusCheckRollup: [{ __typename: 'CheckRun', name: 'Rules', status: 'COMPLETED', conclusion: 'SUCCESS', completedAt: '2026-12-10T00:00:00Z' }] }), stderr: '' }
   if (key.includes('mergeable')) return { stdout: JSON.stringify({ mergeable: 'MERGEABLE' }), stderr: '' }
   return { stdout: '{}', stderr: '' }
 })
@@ -56,9 +59,9 @@ describe('the gate reports each stage in order', () => {
       report('rebasing', 'running'); report('rebasing', 'done')
       report('installing', 'running'); report('installing', 'done')
       report('tests', 'running', { detail: 'Python' }); report('tests', 'done')
-      return { ok: true }
+      return { ok: true, sha: PUSHED }
     })
-    const r = await mergePr(PR, gh(), noop, noop, gate(true), retest, vi.fn(), vi.fn(), { progress })
+    const r = await mergePr(PR, gh(), noop, noop, gate(true), retest, vi.fn(), vi.fn(), { progress, ...CI })
     expect(r.merged).toBe(true)
     expect(stagesOf(events)).toEqual(['fetching:running', 'fetching:done', 'rebasing:running', 'rebasing:done', 'installing:running', 'installing:done', 'tests:running', 'tests:done', 'merging:running', 'merging:done', 'after:running', 'after:done'])
   })
@@ -107,13 +110,13 @@ describe('the time limit under load (#559: three GATE_INFRA cut-offs while the M
   const slowGate = (ms, step = 5) => vi.fn(async (h, e, r, rt, b, rc, s, report) => {
     const end = Date.now() + ms
     while (Date.now() < end) { report('tests', 'output'); await new Promise((res) => setTimeout(res, step)) }
-    return { ok: true }
+    return { ok: true, sha: PUSHED }
   })
   const hangs = () => vi.fn(() => new Promise(() => {}))
 
   it('busy machine, tests still printing: the limit is extended once, with the reason, and the merge goes through', async () => {
     const { events, progress } = collect()
-    const r = await mergePr(PR, gh(), noop, noop, gate(true), slowGate(62), vi.fn(), vi.fn(), { gateTimeoutMs: 50, loadNow: () => busy, progress })
+    const r = await mergePr(PR, gh(), noop, noop, gate(true), slowGate(62), vi.fn(), vi.fn(), { gateTimeoutMs: 50, loadNow: () => busy, progress, ...CI })
     expect(r.merged).toBe(true)
     const ext = events.find(([s, st, d]) => s === 'tests' && st === 'running' && /extended/.test(d || ''))
     expect(ext[2]).toBe('Mac mini is busy (load 9.4 on 10 cores, engine test running) and the tests are still making progress, so the time limit was extended by 0 min')
@@ -457,9 +460,9 @@ describe('one clock inside the gate', () => {
 
   it('a test run longer than the old 20-minute per-command kill is bounded only by the gate (the kill is no longer passed)', async () => {
     const seen = []
-    const retest = vi.fn(async (head, exec) => { await exec('pytest', ['-q'], {}); return { ok: true } })
+    const retest = vi.fn(async (head, exec) => { await exec('pytest', ['-q'], {}); return { ok: true, sha: PUSHED } })
     const exec = vi.fn(async (cmd, args, opts, t) => { if (cmd === 'pytest') seen.push(t); return gh()(cmd, args, opts) })
-    const r = await mergePr(PR, exec, noop, noop, gate(true), retest, vi.fn(), vi.fn(), {})
+    const r = await mergePr(PR, exec, noop, noop, gate(true), retest, vi.fn(), vi.fn(), { ...CI })
     expect(r.merged).toBe(true)
     expect(seen).toEqual([Infinity])
   })

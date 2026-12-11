@@ -147,6 +147,103 @@ MEASURES: dict[str, Callable[[], float]] = {
     "failed-headless-runs-per-day": lambda: _failed_headless_runs(),
     "ci-python-tests-minutes": lambda: _ci_python_minutes(),
 }
+# ── open PRs that conflict with main (marvin#1678, PRD #1676) ───────────────
+# Read from the github-feed cache the merge server writes (dashboard/webhook-server/github_feed_writer.js): every
+# registered repo's open PRs with GitHub's `mergeable`, no extra GitHub calls. Only the Mac that produces the feed counts;
+# the others read 0, so the cross-Mac sum is one value. A missing, corrupt or stale cache is no value (it raises), never
+# 0: a partial or old count would read as an improvement. Baseline 2026-12-09: 24 of ~60 open MARVIN PRs conflicting.
+FEED_PATH = Path.home() / ".claude" / "logs" / "github-feed.json"
+FEED_MAX_AGE_H = 26          # the brief runs daily; older than this is stale
+CONFLICT_LOG = Path.home() / ".claude" / "logs" / "open-prs-conflicting.jsonl"
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _here() -> str:
+    import machine_profile
+    return machine_profile.registry_id()
+
+
+def conflicting_prs(feed_path: Path | None = None, now: datetime | None = None, here: str | None = None) -> dict:
+    """{"producer", "conflicting", "unknown", "open", "by_repo": {repo: {...}}} from the cached feed. `unknown` is a PR
+    whose mergeable GitHub hasn't computed (UNKNOWN, missing, anything else): counted apart, never as clean."""
+    path = FEED_PATH if feed_path is None else Path(feed_path)
+    now = now or _now()
+    try:
+        feed = json.loads(path.read_text())
+    except FileNotFoundError as exc:
+        raise OSError(f"no PR cache (github-feed) at {path}: the merge server writes it") from exc
+    except (OSError, ValueError) as exc:
+        raise OSError(f"can't read {path.name}: {exc}") from exc
+    if not isinstance(feed, dict) or not isinstance(feed.get("repos"), dict):
+        raise OSError(f"can't read {path.name}: not a feed")
+    here = _here() if here is None else here
+    out = {"producer": feed.get("host") == here, "conflicting": 0, "unknown": 0, "open": 0, "by_repo": {}}
+    if not out["producer"]:
+        return out
+    cut_ms = (now - timedelta(hours=FEED_MAX_AGE_H)).timestamp() * 1000
+    stale = []
+    for repo, entry in sorted(feed["repos"].items()):
+        prs = entry.get("prs") if isinstance(entry, dict) else None
+        if not isinstance(prs, dict) or not isinstance(prs.get("value"), list):
+            continue  # a repo the feed holds no PR list for yet
+        at = prs.get("at")
+        if not isinstance(at, (int, float)) or at < cut_ms:
+            stale.append(repo)
+            continue
+        rows = [p for p in prs["value"] if isinstance(p, dict)]  # a row that isn't a PR at all is no PR
+        conflicting = sum(1 for p in rows if p.get("mergeable") == "CONFLICTING")
+        unknown = sum(1 for p in rows if p.get("mergeable") not in ("CONFLICTING", "MERGEABLE"))
+        rec = {"conflicting": conflicting, "unknown": unknown, "open": len(rows)}
+        out["by_repo"][repo] = rec
+        for k in ("conflicting", "unknown", "open"):
+            out[k] += rec[k]
+    if stale:
+        raise OSError(f"{path.name} is stale for {', '.join(stale)} (older than {FEED_MAX_AGE_H} h)")
+    return out
+
+
+def record_conflicting(feed_path: Path | None = None, log: Path | None = None, now: datetime | None = None,
+                       here: str | None = None) -> dict | None:
+    """Record today's counts once per repo (a second call the same day adds nothing) and return {"today", "previous",
+    "previous_day"} totals for the brief; None on a Mac that doesn't produce the feed. Raises (records nothing) when
+    the cache can't be counted."""
+    log = CONFLICT_LOG if log is None else Path(log)
+    now = now or _now()
+    counts = conflicting_prs(feed_path, now, here)
+    if not counts["producer"]:
+        return None
+    day = now.astimezone().strftime("%Y-%m-%d")
+    rows = []
+    try:
+        for line in log.read_text().splitlines():
+            try:
+                r = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(r, dict) and isinstance(r.get("day"), str) and isinstance(r.get("repo"), str):
+                rows.append(r)
+    except FileNotFoundError:
+        pass
+    if not any(r["day"] == day for r in rows):
+        log.parent.mkdir(parents=True, exist_ok=True)
+        with log.open("a") as f:
+            for repo, rec in counts["by_repo"].items():
+                f.write(json.dumps({"day": day, "repo": repo, **rec}) + "\n")
+    earlier = sorted({r["day"] for r in rows if r["day"] < day})
+
+    def total(d):
+        return {k: sum(int(r.get(k) or 0) for r in rows if r["day"] == d) for k in ("conflicting", "unknown", "open")}
+    today = {k: counts[k] for k in ("conflicting", "unknown", "open")}
+    return {"today": today, "previous": total(earlier[-1]) if earlier else None,
+            "previous_day": earlier[-1] if earlier else None}
+
+
+MEASURES["open-prs-conflicting"] = lambda: float(conflicting_prs(now=_now())["conflicting"])
+
+
 # Not a measure yet: minutes a machine was overloaded. Nothing samples load over time (machine_resources keeps cpu_pct,
 # not the load average, and its collector isn't running on either Mac as of 2026-10-26); run_ticket reads it only live.
 

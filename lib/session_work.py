@@ -125,6 +125,25 @@ def fetch_remote_sessions(host: str, port: int = REMOTE_PORT, timeout: float = R
         return None
 
 
+def fetch_remote_chats(host: str, port: int = REMOTE_PORT, timeout: float = REMOTE_TIMEOUT_S) -> dict | None:
+    """How many chats on a remote Mac wait on the owner, from its webhook's GET /chats (marvin#1064), or None on any failure
+    (never raises). That route returns {"wezterm": bool, "chats": [{state, ...}, ...]}; a chat waits when its state is
+    "waiting" (a permission prompt or a question) and it isn't marked unknown. Returns {"waiting": int, "wezterm": bool}."""
+    try:
+        url = f"http://{host}:{port}/chats"
+        with urllib.request.urlopen(url, timeout=timeout) as resp:
+            data = json.loads(resp.read())
+        if not isinstance(data, dict):
+            return None
+        wezterm, chats = data.get("wezterm"), data.get("chats")
+        if not isinstance(wezterm, bool) or not isinstance(chats, list):
+            return None
+        waiting = sum(1 for c in chats if isinstance(c, dict) and c.get("state") == "waiting" and not c.get("unknown"))
+        return {"waiting": waiting, "wezterm": wezterm}
+    except (OSError, urllib.error.URLError, socket.timeout, socket.gaierror, json.JSONDecodeError, ValueError):
+        return None
+
+
 def remote_sessions(st: dict, now: float, peers: dict | None = None,
                    fetch: callable | None = None) -> dict[str, dict]:
     """Cached remote sessions by device_id, re-fetching at most once per REMOTE_CACHE_S across all callers."""
