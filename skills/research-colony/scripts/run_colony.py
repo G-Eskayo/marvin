@@ -12,6 +12,7 @@ sys.path.insert(0, str(Path.home() / ".agents" / "lib"))
 import brief_fallback  # noqa: E402
 
 import source_monitor
+import model_watch
 import correlate
 import research_digest
 
@@ -28,6 +29,12 @@ def main() -> int:
 
     print("[colony] === source monitor ===", file=sys.stderr)
     source_monitor.main()
+
+    print("[colony] === model watch ===", file=sys.stderr)
+    try:
+        model_watch.main()
+    except Exception as exc:
+        print(f"[colony] model_watch error: {exc} — continuing", file=sys.stderr)
 
     print("[colony] === correlation engine ===", file=sys.stderr)
     correlated = correlate.correlate()
