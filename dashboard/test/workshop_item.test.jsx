@@ -217,7 +217,7 @@ describe('WorkshopItem: the old controls, moved, with their rules', () => {
     expect(failing).toContain('GitHub checks failed')
     expect(approveButtons(failing)).toBe(0)
     const conflict = page({ repo: REPO, pr: 5 }, feedOf({ prs: [pr(5, { conflicts: true })] }))
-    expect(conflict).toContain('Conflicts with main')
+    expect(conflict).toContain('Held: conflicts with main')
     expect(approveButtons(conflict)).toBe(0)
   })
   it('a refused Approve (#678) shows the refusal; the PR\'s card decides Approve again', () => {

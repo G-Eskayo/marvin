@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { mkdtempSync, rmSync, readFileSync, writeFileSync } from 'fs'
 import { tmpdir } from 'os'
 import path from 'path'
@@ -175,7 +175,7 @@ describe('merge queue runner', () => {
     await queue.approve(REPO, url(973))
     expect(w.merged).toEqual([973])
     expect(store.forRepo(REPO).items.map((i) => i.number)).toEqual([972])
-    expect(queue.view(REPO).entries[url(972)].reason).toBe('conflicts with main after #973 · MARVIN is fixing it')
+    expect(queue.view(REPO).entries[url(972)].reason).toBe('Held: conflicts with main after #973 · MARVIN is fixing it')
     expect(resolver).toContain('sha972')
     w.prs.get(972).headRefOid = 'resolved'                  // the resolver's push
     await queue.kick(REPO)
@@ -548,6 +548,55 @@ describe('a conflict held too long is told once (#1183)', () => {
     now += DAY + 1
     await queue.approve(REPO, url(2))
     expect(w.merged).toEqual([2])
+  })
+
+  it('test #11: the real stuck notifier (index.js wires this one) tells the owner and the PR the same message, once', async () => {
+    const { conflictStuckComment, makeConflictStuckNotifier } = await import('../webhook-server/merge_queue.js')
+    expect(conflictStuckComment(2)).toBe('2 days in the merge queue on a conflict: the hourly automatic resolution couldn\'t fix it. The conflict needs main merged in by hand, or the PR rebased.')
+
+    const DAY = 24 * 60 * 60 * 1000
+    let now = 1000
+    const w = world([{ number: 942 }])
+    w.outcome = () => ({ body: { code: 'NOT_MERGEABLE', message: 'conflicts with main' } })
+    const notified = []
+    const commented = []
+    const onStuck = makeConflictStuckNotifier({
+      now: () => now,
+      notify: (title, message, link) => notified.push({ title, message, link }),
+      comment: async (prUrl, body) => { commented.push({ prUrl, body }) }
+    })
+    const { queue } = make(w, { clock: () => now, onStuck })
+
+    await queue.approve(REPO, url(942))
+    now += 2 * DAY + 1
+    await queue.kick(REPO)
+    await queue.kick(REPO)                           // still stuck: told once, not every pass
+
+    const message = conflictStuckComment(2)
+    expect(notified).toEqual([{ title: '#942 is stuck on a conflict', message, link: url(942) }])
+    expect(commented).toEqual([{ prUrl: url(942), body: message }])
+  })
+
+  it('the stuck notifier: a refused comment or a broken notifier never throws into the queue', async () => {
+    const { makeConflictStuckNotifier } = await import('../webhook-server/merge_queue.js')
+    const log = vi.fn()
+    const onStuck = makeConflictStuckNotifier({
+      now: () => 10 * 86_400_000,
+      notify: () => { throw new Error('no notifier') },
+      comment: async () => { throw new Error('GitHub down') },
+      log
+    })
+    expect(() => onStuck(REPO, { number: 7, url: url(7) }, { since: 0 })).not.toThrow()
+    await new Promise((r) => setTimeout(r, 0))
+    expect(log).toHaveBeenCalledWith(expect.stringContaining('#7'))
+  })
+
+  it.each([[0, 1], [0.4, 1], [1.6, 2], [10, 10]])('the stuck notifier counts %s days stuck as %s day(s)', async (stuckDays, shown) => {
+    const { makeConflictStuckNotifier, conflictStuckComment } = await import('../webhook-server/merge_queue.js')
+    const seen = []
+    const onStuck = makeConflictStuckNotifier({ now: () => stuckDays * 86_400_000, notify: (t, m) => seen.push(m), comment: async () => {} })
+    onStuck(REPO, { number: 1, url: url(1) }, { since: 0 })
+    expect(seen).toEqual([conflictStuckComment(shown)])
   })
 })
 
