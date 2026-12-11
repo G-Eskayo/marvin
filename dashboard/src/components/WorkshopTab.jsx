@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { buildNow, durationText, stripFor } from '../lib/next_step.js'
 import { itemTarget, targetKey } from '../lib/workshop_item.js'
 import WorkshopItem from './WorkshopItem.jsx'
-import { NOW_TOPICS, SHOWN_ROWS, loadSaved, readEvents, patchSectionState, readSectionState, readSources, save, shownRows, writeSectionState } from '../lib/workshop_feed.js'
+import { NOW_TOPICS, SHOWN_ROWS, loadSaved, readEvents, patchSectionState, readSectionState, readSources, save, shownRows, writeSectionState, filterSections, readLastLooked, writeLastLooked, newSinceLastLooked, lastLookedSession } from '../lib/workshop_feed.js'
 import { ApproveDenyActions } from './MrReview.jsx'
 
 // Workshop (ADR 0080, #862): the merge of Activity and MR Review. Only its Now view is built; Projects, Shipped and
@@ -251,12 +251,45 @@ function Empty({ children }) {
   return <p className="px-4 py-3 text-sm text-neutral-500">{children}</p>
 }
 
+// What a key press does to the Now view's search box (#1202): "focus" for / or ⌘F when you aren't already typing
+// somewhere (so "app/" can be typed), "clear" for Escape inside the box, otherwise nothing.
+export function searchKeyAction(e, { typing = false, inSearch = false } = {}) {
+  if (!e) return null
+  if (e.key === 'Escape') return inSearch ? 'clear' : null
+  if (typing) return null
+  if (e.key === '/' || (e.metaKey && (e.key === 'f' || e.key === 'F'))) return 'focus'
+  return null
+}
+
 const storageOf = () => {
   try { return globalThis.localStorage } catch { return null }
 }
 
-export function WorkshopNow({ feed, onOpen, now = Date.now(), store = storageOf() }) {
+export function WorkshopNow({ feed, onOpen, now = Date.now(), store = storageOf(), defaultQuery = '' }) {
   const [sectionState, setSectionState] = useState(() => readSectionState(store))
+  const [query, setQuery] = useState(defaultQuery)
+  const inputRef = useRef(null)
+  const matchCountRef = useRef(null)
+  // The time of the previous visit, read once per mount and before this visit is recorded (review finding, PR #1593).
+  const [looked] = useState(() => lastLookedSession(store))
+
+  // Record this visit once the list is on screen (never on the Loading render), at the time it was first shown.
+  const hasData = !!(feed.now || feed.value)
+  useEffect(() => { if (hasData) looked.markLooked(now) }, [hasData])
+
+  // Global / and ⌘F focus listener
+  useEffect(() => {
+    const handleKeyDown = (e) => {
+      const t = e.target
+      const typing = t instanceof HTMLInputElement || t instanceof HTMLTextAreaElement || t?.isContentEditable === true
+      const action = searchKeyAction(e, { typing, inSearch: !!inputRef.current && inputRef.current === document.activeElement })
+      if (action === 'focus' && inputRef.current) { e.preventDefault(); inputRef.current.focus() }
+      if (action === 'clear') setQuery('')
+    }
+    window.addEventListener('keydown', handleKeyDown)
+    return () => window.removeEventListener('keydown', handleKeyDown)
+  }, [])
+
   const ui = {
     state: sectionState,
     set: (id, patch) => setSectionState((s) => {
@@ -272,7 +305,14 @@ export function WorkshopNow({ feed, onOpen, now = Date.now(), store = storageOf(
       ? <p className="mt-6 text-sm text-red-400">Can’t reach GitHub yet ({[...(feed.failed || []), ...(feed.causes || [])].join(', ')}), and nothing is saved from an earlier read.</p>
       : <p className="mt-6 text-sm text-neutral-500">Loading…</p>
   }
-  const { stuck, yours, marvin, next, waiting } = data.sections
+
+  // Apply query filter or use original sections
+  const active = query.trim() !== ''      // one flag for "searching": a whitespace-only query is no query
+  const filteredSections = (active && filterSections(data.sections, query)) || data.sections
+  const { stuck, yours, marvin, next, waiting } = filteredSections
+  const totalMatches = Object.values(filteredSections).reduce((s, arr) => s + arr.length, 0)
+  const noMatches = active && totalMatches === 0
+
   const asOf = feed.at ? new Date(feed.at).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false }) : null
   const rows = (list, section) => list.map((item) => <Row key={item.key} item={item} section={section} onOpen={onOpen} reload={feed.reload} now={now} />)
   const long = (list, section) => (
@@ -283,48 +323,142 @@ export function WorkshopNow({ feed, onOpen, now = Date.now(), store = storageOf(
   )
   const nextOpen = !!sectionState.next?.all
   const waitingOpen = sectionState.waiting ? !sectionState.waiting.collapsed : false
+
   return (
     <div>
-      {stale && (
-        <p className="mt-4 rounded-md border border-amber-900/60 bg-amber-950/30 px-3 py-2 text-xs text-amber-300" data-testid="as-of">
-          Can’t read {feed.failed.join(', ')} right now{feed.causes?.length ? ` (${feed.causes.join('; ')})` : ''}: showing the last known list{asOf ? `, as of ${asOf}` : ''}.
-        </p>
-      )}
-      {stuck.length > 0 && (
-        <Section id="stuck" ui={ui} title="Stuck" aside="nobody’s move, or over its limit (I5)" testid="now-stuck">
-          <Box tone="stuck">{long(stuck, 'stuck')}</Box>
-        </Section>
-      )}
-      <Section id="yours" ui={ui} title="Your move" aside={`priority, then oldest wait · ${yours.length}`} testid="now-yours">
-        <Box>{yours.length ? long(yours, 'yours') : <Empty>{stale ? 'Nothing waiting on you in the last known list.' : 'Nothing waiting on you.'}</Empty>}</Box>
-      </Section>
-      <Section id="marvin" ui={ui} title="MARVIN is on it" aside={`all ${marvin.length} · everything in motion`} testid="now-marvin">
-        <Box>{marvin.length ? long(marvin, 'marvin') : <Empty>Nothing in motion.</Empty>}</Box>
-      </Section>
-      <Section id="next" ui={ui} title="Up next" aside="the pipeline’s queue" testid="now-next">
-        <Box>
-          {next.length === 0 && <Empty>Nothing ready.</Empty>}
-          {rows(nextOpen ? next : next.slice(0, 1), 'next')}
-          {next.length > 1 && (
-            <button onClick={() => ui.set('next', { all: !nextOpen })} className="w-full px-4 py-3 text-left text-sm text-neutral-400 hover:text-neutral-200">
-              {nextOpen ? '▾ Show fewer' : `▸ ${next.length - 1} more ready`}
+      {/* Search input and match count */}
+      <div className="mb-4 flex items-center gap-2">
+        <div className="relative flex-1">
+          <input
+            ref={inputRef}
+            type="text"
+            placeholder="Search: ticket #, title, project, label, priority..."
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            className="w-full rounded-md border border-neutral-700 bg-neutral-900 px-3 py-2 text-sm text-neutral-100 placeholder-neutral-500 focus:border-neutral-500 focus:outline-none"
+            aria-label="Search Workshop items"
+          />
+          {query && (
+            <button
+              onClick={() => setQuery('')}
+              className="absolute right-2 top-1/2 -translate-y-1/2 text-neutral-500 hover:text-neutral-300"
+              aria-label="Clear search"
+            >
+              X
             </button>
           )}
-        </Box>
-      </Section>
-      {waiting.length > 0 && (
-        // Held, blocked and untriaged: nobody's move yet, so one closed line (owner, PR #1030).
-        <section className="mt-4" data-testid="now-waiting" data-collapsed={waitingOpen ? 'no' : 'yes'}>
-          <Box>
-            <button onClick={() => ui.set('waiting', { collapsed: waitingOpen })} aria-expanded={waitingOpen}
-              className="w-full px-4 py-3 text-left text-sm text-neutral-400 hover:text-neutral-200">
-              {waitingOpen ? '▾' : '▸'} {waiting.length} waiting on something else
-            </button>
-            {waitingOpen && long(waiting, 'waiting')}
-          </Box>
-        </section>
+        </div>
+      </div>
+
+      {/* Match count region */}
+      <div
+        ref={matchCountRef}
+        className="text-xs text-neutral-500 mb-2"
+        aria-live="polite"
+        aria-atomic="true"
+      >
+        {active && !noMatches && `Showing ${totalMatches} match${totalMatches === 1 ? '' : 'es'}`}
+        {active && noMatches && <span className="text-neutral-400">No items match your search.</span>}
+      </div>
+
+      {/* Zero matches message */}
+      {noMatches && (
+        <div className="mt-6 text-center">
+          <p className="text-sm text-neutral-400">No items match "{query}".</p>
+          <p className="mt-2 text-xs text-neutral-500">Try a different search term.</p>
+        </div>
       )}
-      <p className="mt-3 text-xs text-neutral-500">Machines, helpers’ health and the parallel toggle: Health.</p>
+
+      {/* Normal view when no query or when there are matches */}
+      {!noMatches && (
+        <>
+          {stale && (
+            <p className="mt-4 rounded-md border border-amber-900/60 bg-amber-950/30 px-3 py-2 text-xs text-amber-300" data-testid="as-of">
+              Can’t read {feed.failed.join(', ')} right now{feed.causes?.length ? ` (${feed.causes.join('; ')})` : ''}: showing the last known list{asOf ? `, as of ${asOf}` : ''}.
+            </p>
+          )}
+
+          {/* New since last looked group */}
+          {!active && (() => {
+            const lastLooked = looked.seen
+            if (!lastLooked) return null
+            const allSections = { stuck: data.sections.stuck, yours: data.sections.yours, marvin: data.sections.marvin, next: data.sections.next, waiting: data.sections.waiting }
+            const allItems = []
+            for (const [sectionId, items] of Object.entries(allSections)) {
+              for (const item of items) {
+                allItems.push({ ...item, section: sectionId })
+              }
+            }
+            const newer = newSinceLastLooked(allItems, lastLooked)
+            return newer.length > 0 ? (
+              <section className="mt-6" data-testid="now-new">
+                <h2 className="mb-2 text-xs font-semibold uppercase tracking-[0.12em] text-neutral-400">
+                  <span className="mr-1.5 inline-block w-2">●</span>New since you last looked
+                </h2>
+                <Box>
+                  {newer.map((item) => <Row key={item.key} item={item} section={item.section} onOpen={onOpen} reload={feed.reload} now={now} />)}
+                </Box>
+              </section>
+            ) : null
+          })()}
+
+          {stuck.length > 0 && (
+            <Section id="stuck" ui={ui} title={active ? 'Stuck (filtered)' : 'Stuck'} aside="nobody’s move, or over its limit (I5)" testid="now-stuck">
+              <Box tone="stuck">{active ? rows(stuck, 'stuck') : long(stuck, 'stuck')}</Box>
+            </Section>
+          )}
+          {yours.length > 0 && (
+            <Section id="yours" ui={ui} title={active ? 'Your move (filtered)' : 'Your move'} aside={`priority, then oldest wait · ${yours.length}`} testid="now-yours">
+              <Box>{active ? rows(yours, 'yours') : long(yours, 'yours')}</Box>
+            </Section>
+          )}
+          {!active && yours.length === 0 && (
+            <Section id="yours" ui={ui} title="Your move" aside={`priority, then oldest wait · 0`} testid="now-yours">
+              <Box><Empty>{stale ? 'Nothing waiting on you in the last known list.' : 'Nothing waiting on you.'}</Empty></Box>
+            </Section>
+          )}
+          {marvin.length > 0 && (
+            <Section id="marvin" ui={ui} title={active ? 'MARVIN is on it (filtered)' : 'MARVIN is on it'} aside={`all ${marvin.length} · everything in motion`} testid="now-marvin">
+              <Box>{active ? rows(marvin, 'marvin') : long(marvin, 'marvin')}</Box>
+            </Section>
+          )}
+          {!active && marvin.length === 0 && (
+            <Section id="marvin" ui={ui} title="MARVIN is on it" aside={`all 0 · everything in motion`} testid="now-marvin">
+              <Box><Empty>Nothing in motion.</Empty></Box>
+            </Section>
+          )}
+          {next.length > 0 && (
+            <Section id="next" ui={ui} title={active ? 'Up next (filtered)' : 'Up next'} aside="the pipeline’s queue" testid="now-next">
+              <Box>
+                {rows(active || nextOpen ? next : next.slice(0, 1), 'next')}
+                {!active && next.length > 1 && (
+                  <button onClick={() => ui.set('next', { all: !nextOpen })} className="w-full px-4 py-3 text-left text-sm text-neutral-400 hover:text-neutral-200">
+                    {nextOpen ? '▾ Show fewer' : `▸ ${next.length - 1} more ready`}
+                  </button>
+                )}
+              </Box>
+            </Section>
+          )}
+          {!active && next.length === 0 && (
+            <Section id="next" ui={ui} title="Up next" aside="the pipeline’s queue" testid="now-next">
+              <Box><Empty>Nothing ready.</Empty></Box>
+            </Section>
+          )}
+          {waiting.length > 0 && (
+            // Held, blocked and untriaged: nobody's move yet, so one closed line (owner, PR #1030).
+            <section className="mt-4" data-testid="now-waiting" data-collapsed={active ? 'no' : (waitingOpen ? 'no' : 'yes')}>
+              <Box>
+                <button onClick={() => !active && ui.set('waiting', { collapsed: waitingOpen })} aria-expanded={active ? true : waitingOpen}
+                  className="w-full px-4 py-3 text-left text-sm text-neutral-400 hover:text-neutral-200">
+                  {active || waitingOpen ? '▾' : '▸'} {waiting.length} waiting on something else
+                </button>
+                {(active || waitingOpen) && rows(waiting, 'waiting')}
+              </Box>
+            </section>
+          )}
+          <p className="mt-3 text-xs text-neutral-500">Machines, helpers’ health and the parallel toggle: Health.</p>
+        </>
+      )}
     </div>
   )
 }
