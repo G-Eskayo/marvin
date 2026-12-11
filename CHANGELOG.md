@@ -1,5 +1,7 @@
 # Changelog
 
+- Readability keys: glass/solid toggle and crisp font sizes ([#1587](https://github.com/G-Eskayo/marvin/pull/1587))
+
 - Vitals: failures with one cause fold into one row ([#1584](https://github.com/G-Eskayo/marvin/pull/1584))
 
 - Merge gate waits for the required checks on the rebased commit before merging (blocks branch protection, part of #826) ([#1580](https://github.com/G-Eskayo/marvin/pull/1580))
