@@ -1,0 +1,8 @@
+1. Shortlist candidates: confirm SWE-bench Verified, Terminal-Bench, Aider polyglot and τ-bench are still active/maintained as of Dec 2026, and search for 1–2 more public agentic-coding/tool-use leaderboards worth including.
+2. For each candidate, gather via primary sources only: current published baseline (model/scaffold + score + date), license (from the repo's actual `LICENSE`), cost to run once (task count × cited $/task or a reproduction report), and how it maps to MARVIN's pitch (per-instance task duration/shape vs. the ~10-minute framing).
+3. Explicitly carve out the MARVIN-niche capabilities the owner named (cross-machine pipeline, memory/recall, ticket-to-merged-PR) as "no published number — needs Run 31's harness," per his comment.
+4. Draft the comparison doc (path per the `where` decision above) with the sourced table, confidence tier per claim (per the `research` skill's epistemic framework), and the niche carve-out.
+5. Draft the Decisions block above in the final doc/PR, in exact `docs/agents/decisions-format.md` syntax.
+6. Validate the Decisions block locally against `lib/decisions_check.py` / `decisions_cli.js` before opening anything, so the gate doesn't refuse it.
+7. Open a doc-only PR referencing #645 (or edit the issue body, per the `where` decision), and show the doc to Gil via `marvin-show` rather than a file card or temp path.
+8. Add a short comment on #645 marking the original `task`/`quality` Decisions as superseded by the owner's 2026-11-11 redirect, pointing to the new PR/doc — don't silently delete them.
