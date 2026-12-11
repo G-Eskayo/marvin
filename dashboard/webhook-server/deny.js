@@ -2,9 +2,10 @@ import { execFile } from 'child_process'
 import { promisify } from 'util'
 
 import { repoFromPrUrl } from '../electron/main/mr_repos.js'
+import { ticketsRepo } from '../electron/main/instance.js'
 
 const execFileAsync = promisify(execFile)
-const REPO = 'G-Eskayo/marvin'
+const REPO = ticketsRepo()
 // The PR's own URL says which project it belongs to; marvin only if it can't be read.
 const repoOf = (prUrl) => repoFromPrUrl(prUrl) || REPO
 const REENGAGEMENT_LABEL = 'needs-reengagement'

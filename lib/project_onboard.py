@@ -25,6 +25,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import board_registry as br
 import project_profile as pp
+import instance  # noqa: E402
 
 
 TIMEOUT = 60
@@ -1323,6 +1324,7 @@ def apply(repo: str, facts: dict | None = None, *, profiles_dir: Path | None = N
 
 def main():
     """CLI entry point: project_onboard.py plan|apply|prove <owner/repo> [--local|--pr]"""
+    instance.require_configured()
     if len(sys.argv) < 3:
         sys.exit("usage: project_onboard.py plan <owner/repo> | apply <owner/repo> --local|--pr | prove <owner/repo>")
 

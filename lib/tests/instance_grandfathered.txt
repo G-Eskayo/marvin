@@ -8,14 +8,12 @@ brain-map/gif-experiments/capture_brainmap_v5.py
 brain-map/gif-experiments/capture_brainmap_v6.py
 brain-map/publish_map.py
 brain-map/scripts/facts.py
-dashboard/electron/main/activity.js
 dashboard/electron/main/boards.js
 dashboard/electron/main/deliverables.js
 dashboard/electron/main/docs.js
 dashboard/electron/main/docs_local.js
 dashboard/electron/main/docs_search.js
 dashboard/electron/main/docs_service.js
-dashboard/electron/main/mr_repos.js
 dashboard/electron/main/ticket_input.js
 dashboard/scripts/chat_helpers_evidence.mjs
 dashboard/scripts/check_progress_evidence.mjs
@@ -31,10 +29,6 @@ dashboard/src/components/MrReview.jsx
 dashboard/src/components/PortfolioHub.jsx
 dashboard/src/components/ProjectBoard.jsx
 dashboard/src/components/ProposalsSection.jsx
-dashboard/webhook-server/changelog.js
-dashboard/webhook-server/deny.js
-dashboard/webhook-server/rebuild_check.js
-dashboard/webhook-server/ticket_stages.js
 lib/auto_merge_policy.py
 lib/auto_merge_shadow.py
 lib/board_registry.py
@@ -69,8 +63,6 @@ lib/run_ticket.py
 lib/sandbox_orchestration.py
 lib/session_start_report.py
 lib/ticket_agents.py
-lib/ticket_claim.py
-lib/ticket_pipeline.py
 lib/ticket_promotion.py
 lib/ticket_stages.py
 lib/trust_ramp.py

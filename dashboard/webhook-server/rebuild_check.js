@@ -1,6 +1,7 @@
 import { spawn as nodeSpawn } from 'node:child_process'
 import { homedir } from 'node:os'
 import path from 'node:path'
+import { ticketsRepo } from '../electron/main/instance.js'
 
 // #443: start the installed-app rebuild check when the change watch sees G-Eskayo/marvin change -- so a merge made
 // anywhere (GitHub site or app, the dashboard, another machine) reaches this Mac's app within minutes.
@@ -9,7 +10,7 @@ import path from 'node:path'
 
 const VENV_PYTHON = path.join(homedir(), '.agents', 'venv', 'bin', 'python')
 export const REBUILD_CHECK_ARGS = [path.join(homedir(), '.agents', 'lib', 'dashboard_rebuild.py')]
-const MARVIN_REPO = 'G-Eskayo/marvin'
+const MARVIN_REPO = ticketsRepo()
 
 export function createRebuildCheckTrigger({ spawn = nodeSpawn, now = Date.now, minGapMs = 60_000 } = {}) {
   let last = -Infinity

@@ -73,6 +73,35 @@ export function featureEnabled(name) {
 // The support link (ADR 0073): { role: 'helped' | 'helper' | null, repos } from instance.json's "support" block.
 export const support = () => supportRole(load().config)
 
+export function isConfigured() {
+  // True if origin points anywhere on GitHub or instance.json sets a repo field.
+  // A missing, corrupt, or blank instance.json reads as unconfigured. Used to guard real entry points
+  // (CLIs' main(), IPC handlers) so a fresh clone files tickets against the owner's fork, not G-Eskayo/marvin.
+  if (load().origin) return true
+  for (const key of ['engine_repo', 'owner', 'tickets_repo']) {
+    if (str(key)) return true
+  }
+  return false
+}
+
+export class NotConfiguredError extends Error {
+  constructor(message) {
+    super(message)
+    this.name = 'NotConfiguredError'
+  }
+}
+
+export function requireConfigured() {
+  // Raise NotConfiguredError if the instance is not configured.
+  // A real entry point (not an internal function) should call this once at the top level.
+  if (!isConfigured()) {
+    throw new NotConfiguredError(
+      'MARVIN is not configured. Set up ~/.agents/instance/instance.json with engine_repo, owner, or tickets_repo, ' +
+      'or clone from a fork instead of the upstream G-Eskayo/marvin.'
+    )
+  }
+}
+
 export function reset() {
   cache = null
 }

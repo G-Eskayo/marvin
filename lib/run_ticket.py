@@ -33,9 +33,10 @@ import ticket_stages as ts  # noqa: E402
 import redispatch_trigger  # noqa: E402
 import ticket_policy  # noqa: E402
 import disk_triggers  # noqa: E402
+import instance  # noqa: E402
 from datetime import datetime, timedelta, timezone  # noqa: E402
 
-REPO = "G-Eskayo/marvin"
+REPO = instance.tickets_repo()
 FAILURE_MARKER = "Automated implementation did not pass verification"
 TIMEOUT_MARKER = "Automated verification timed out"
 MODEL_MARKER = "The model service was unavailable"
@@ -608,6 +609,7 @@ def build_only_line(outcome: dict, findings: list[str]) -> str:
 
 
 def main() -> None:
+    instance.require_configured()
     failure_detail.stamp_stderr()      # its dispatch log's lines say when (#240)
     build_only = sys.argv[1:2] == ["--build-only"]
     args = sys.argv[2:] if build_only else sys.argv[1:]

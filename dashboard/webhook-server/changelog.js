@@ -3,6 +3,7 @@ import { execFile } from 'child_process'
 import { mkdtemp, rm, readFile, writeFile } from 'fs/promises'
 import { tmpdir } from 'os'
 import path from 'path'
+import { ticketsRepo } from '../electron/main/instance.js'
 
 const execFileAsync = promisify(execFile)
 
@@ -66,7 +67,7 @@ export async function applyVersionBump(
     }
 
     // Fetch ticket labels and title
-    const { stdout: issueJson } = await exec('gh', ['issue', 'view', String(ticketNumber), '--json', 'labels,title', '--repo', 'G-Eskayo/marvin'])
+    const { stdout: issueJson } = await exec('gh', ['issue', 'view', String(ticketNumber), '--json', 'labels,title', '--repo', ticketsRepo()])
     const issue = JSON.parse(issueJson)
     const { labels, title } = issue
 

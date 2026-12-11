@@ -81,6 +81,39 @@ def feature_enabled(name: str) -> bool:
     return isinstance(features, dict) and features.get(name) is True
 
 
+def is_configured() -> bool:
+    """Is this instance configured? True if origin points anywhere on GitHub or instance.json sets a repo field.
+
+    A missing, corrupt, or blank instance.json reads as unconfigured, never crashes. Used to guard real entry
+    points (CLIs' main(), IPC handlers) so a fresh clone files tickets against the owner's fork, not G-Eskayo/marvin.
+    """
+    if _origin_repo():
+        return True
+    config = _config()
+    for key in ("engine_repo", "owner", "tickets_repo"):
+        if _str(key):
+            return True
+    return False
+
+
+class NotConfiguredError(Exception):
+    """Raised when an entry point is called on an unconfigured instance."""
+    pass
+
+
+def require_configured() -> None:
+    """Raise NotConfiguredError if the instance is not configured.
+
+    A real entry point (not an internal function) should call this once at the top level, never inside
+    a function a unit test calls directly with injected fakes.
+    """
+    if not is_configured():
+        raise NotConfiguredError(
+            "MARVIN is not configured. Set up ~/.agents/instance/instance.json with engine_repo, owner, or tickets_repo, "
+            "or clone from a fork instead of the upstream G-Eskayo/marvin."
+        )
+
+
 def reset() -> None:
     """Forget cached values (tests; a long-running process after the instance changes)."""
     _config.cache_clear()

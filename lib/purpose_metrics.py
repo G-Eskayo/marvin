@@ -43,12 +43,13 @@ from typing import Callable
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import gh_env  # noqa: E402  (mark_background under __main__, marvin#1463)
+import instance  # noqa: E402
 
 LABEL = "purpose-metric"
 MISSED_LABEL = "missed-purpose"
 BUG_LABEL = "bug"
 OUTCOME_HEADING = "## Outcome check"
-REPOS = ("G-Eskayo/marvin",)
+REPOS = (instance.tickets_repo(),)
 SSH_OPTS = ["-o", "ConnectTimeout=5", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=accept-new"]
 
 
@@ -1131,6 +1132,7 @@ def health_findings(missed: list[dict]) -> list[dict]:
 
 
 if __name__ == "__main__":
+    instance.require_configured()
     gh_env.mark_background()  # this run's gh calls are background for the gate unless the caller chose (marvin#1463)
     args = sys.argv[1:]
     days = float(args[args.index("--days") + 1]) if "--days" in args[:-1] else None

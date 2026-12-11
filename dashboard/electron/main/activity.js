@@ -1,5 +1,6 @@
 import { listAllTrackedTickets, readStages } from '../../webhook-server/ticket_stages.js'
 import { readDispatchStatus } from './dispatch_status.js'
+import { ticketsRepo } from './instance.js'
 
 // Activity tab (G-Eskayo/marvin#113-117's scope) -- a per-ticket pipeline
 // timeline, not just live status, per Gil's 2026-10-01 ask: this is meant
@@ -20,7 +21,7 @@ function summarize(events) {
   return { currentStage: last.stage, currentStatus: last.status, costUsd, failed, title }
 }
 
-const MARVIN_REPO = 'G-Eskayo/marvin'
+const MARVIN_REPO = ticketsRepo()
 
 // The dispatch label is `ticket #N: ...` for marvin and `ticket <owner/repo>#N: ...` for any other project, so a
 // bare "#13" appears in both. Match the right form, and not "#130" when asked about #13.

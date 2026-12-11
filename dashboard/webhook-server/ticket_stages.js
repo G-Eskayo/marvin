@@ -2,6 +2,7 @@ import { readFileSync, writeFileSync, mkdirSync, existsSync, readdirSync, rename
 import { homedir } from 'os'
 import path from 'path'
 import { resolveDeviceId } from '../electron/main/device_identity.js'
+import { ticketsRepo, owner } from '../electron/main/instance.js'
 
 // Node-side mirror of ~/.agents/lib/ticket_stages.py -- same file format,
 // same path convention (~/.claude/logs/ticket-stages/<owner>__<repo>-<n>.json), so one
@@ -14,9 +15,9 @@ export const STAGES_DIR = path.join(homedir(), '.claude', 'logs', 'ticket-stages
 const VALID_STAGES = new Set(['claimed', 'planning', 'executing', 'verifying', 'gate', 'mutation', 'merging', 'versioning', 'rebuilding', 'done'])
 const VALID_STATUSES = new Set(['started', 'passed', 'failed'])
 
-const MARVIN_REPO = 'G-Eskayo/marvin'
+const MARVIN_REPO = ticketsRepo()
 // Keys are lowercased, so the owner's real spelling is restored from here when a key is read back.
-const KNOWN_OWNERS = { 'g-eskayo': 'G-Eskayo' }
+const KNOWN_OWNERS = { [owner().toLowerCase()]: owner() }
 
 const isMarvin = (repo) => !repo || repo.toLowerCase() === MARVIN_REPO.toLowerCase()
 

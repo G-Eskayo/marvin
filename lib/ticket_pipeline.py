@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
-"""Ticket pipeline: scans G-Eskayo/marvin for `ready-for-agent` issues with
+"""Ticket pipeline: scans the tickets repo for `ready-for-agent` issues with
 no existing claim, and dispatches the oldest one to an available machine,
-which runs it through run_ticket.py's execute_ticket -> raise_mr flow
-(G-Eskayo/marvin#95). Each ticket gets a real isolated git worktree
+which runs it through run_ticket.py's execute_ticket -> raise_mr flow. Each ticket gets a real isolated git worktree
 (sandbox_orchestration._create_worktree), not the shared ~/.agents
 checkout -- eliminates the collision risk between a dispatched ticket and
 whatever an interactive session happens to be doing in that same checkout
@@ -60,11 +59,12 @@ import project_onboard  # noqa: E402
 import dispatch_concurrency  # noqa: E402
 from mr_raiser import REVIEW_FINDINGS_LABEL  # noqa: E402
 from sandbox_orchestration import _branch_for  # noqa: E402
+import instance  # noqa: E402
 
 VENV_PYTHON = str(Path.home() / ".agents" / "venv" / "bin" / "python")
 RUN_TICKET_SCRIPT = str(Path.home() / ".agents" / "lib" / "run_ticket.py")
 
-REPO = "G-Eskayo/marvin"
+REPO = instance.tickets_repo()
 LOG_PREFIX = "[ticket-pipeline]"
 
 SCAN_LOCK_PATH = Path.home() / ".claude" / "dispatch" / "scan.lock"
@@ -750,7 +750,7 @@ def _live_runs() -> set[tuple[str, int]] | None:
 
 
 def _auto_merge_shadow(step) -> None:
-    """ADR 0064 (#341): what auto-merge would do with each open PR, recorded until Gil switches it on."""
+    """ADR 0064 (#341): what auto-merge would do with each open PR, recorded until it's switched on."""
     try:
         import auto_merge_shadow
         seen = auto_merge_shadow.run()
@@ -1122,6 +1122,7 @@ def _select_for_profile(profile: dict, settings: dict | None = None, taken: dict
 
 
 def main() -> None:
+    instance.require_configured()
     import failure_detail
     failure_detail.stamp_stderr()      # ticket-pipeline-error.log lines start with when (#240)
     dry_run = "--dry-run" in sys.argv
