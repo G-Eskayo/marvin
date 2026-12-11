@@ -36,7 +36,7 @@ export const ALLOWLIST = {
   'electron/main/devices.js': { ttl: [1, 'read-through cache bound (8 s) on an ssh round-trip; no timer, never triggers a read'] },
   'electron/main/github_reads.js': { 'timeout-loop': [1, 'marvin#1466 createFollowUp: one look again 30 s after a burst of change pings (the Mini re-reads a changed repo a few seconds after this Mac hears of it); armed only by a ping, never re-arms itself'] },
   'electron/main/github_state.js': { ttl: [1, 'the cache itself: its 30-min safety lifetime (#557 removed the ttlFor hook)'] },
-  'electron/main/index.js': { interval: [2, `starts ${CHECK_WATCH}; a 5-min backstop resend of mr:refresh for when the webhook-server's relay ping is lost, FALLBACK_STALE_MS (marvin#1463)`] },
+  'electron/main/index.js': { interval: [2, `starts ${CHECK_WATCH}; a 5-min backstop resend of mr:refresh for when the webhook-server's relay ping is lost, FALLBACK_STALE_MS (marvin#1463)`], ttl: [1, 'backgroundThrottling property name: Electron option for hidden capture, not a TTL (false positive on name pattern)'] },
   'electron/main/queue.js': { ttl: [1, 'read-through cache bound (60 s) on ticket_queue.py; no timer of its own'] },
   'electron/main/relations_service.js': { ttl: [1, 'read-through cache bound (60 s), invalidated by the board/docs triggers'] },
   'electron/main/rework.js': { ttl: [1, 'read-through cache bound (60 s); index.js calls it through github_state with minInterval'] },

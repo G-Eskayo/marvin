@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from 'vitest'
 import { EventEmitter } from 'node:events'
-import { isEvidenceCapture, installCaptureGuard } from '../electron/main/capture_mode.js'
+import { isEvidenceCapture, isEvidenceVisible, hiddenCapture, installCaptureGuard } from '../electron/main/capture_mode.js'
 
 describe('isEvidenceCapture', () => {
   it('is true only for MARVIN_EVIDENCE_CAPTURE=1', () => {
@@ -14,6 +14,40 @@ describe('isEvidenceCapture', () => {
     }
     expect(isEvidenceCapture({})).toBe(false)
     expect(isEvidenceCapture(undefined)).toBe(false)
+  })
+})
+
+describe('isEvidenceVisible', () => {
+  it('is true only for MARVIN_EVIDENCE_VISIBLE=1', () => {
+    expect(isEvidenceVisible({ MARVIN_EVIDENCE_VISIBLE: '1' })).toBe(true)
+    expect(isEvidenceVisible({ MARVIN_EVIDENCE_VISIBLE: ' 1 ' })).toBe(true)
+  })
+
+  it('is false when unset, empty, 0, or anything else', () => {
+    for (const v of [undefined, '', '0', 'true', 'yes', '2']) {
+      expect(isEvidenceVisible({ MARVIN_EVIDENCE_VISIBLE: v }), String(v)).toBe(false)
+    }
+    expect(isEvidenceVisible({})).toBe(false)
+    expect(isEvidenceVisible(undefined)).toBe(false)
+  })
+})
+
+describe('hiddenCapture', () => {
+  it('is true only when capture is on and visible is off', () => {
+    expect(hiddenCapture({ MARVIN_EVIDENCE_CAPTURE: '1' })).toBe(true)
+    expect(hiddenCapture({ MARVIN_EVIDENCE_CAPTURE: '1', MARVIN_EVIDENCE_VISIBLE: '0' })).toBe(true)
+    expect(hiddenCapture({ MARVIN_EVIDENCE_CAPTURE: ' 1 ' })).toBe(true)
+  })
+
+  it('is false when capture is off', () => {
+    expect(hiddenCapture({})).toBe(false)
+    expect(hiddenCapture({ MARVIN_EVIDENCE_CAPTURE: '0' })).toBe(false)
+    expect(hiddenCapture({ MARVIN_EVIDENCE_CAPTURE: undefined })).toBe(false)
+  })
+
+  it('is false when visible is explicitly on', () => {
+    expect(hiddenCapture({ MARVIN_EVIDENCE_CAPTURE: '1', MARVIN_EVIDENCE_VISIBLE: '1' })).toBe(false)
+    expect(hiddenCapture({ MARVIN_EVIDENCE_CAPTURE: '1', MARVIN_EVIDENCE_VISIBLE: ' 1 ' })).toBe(false)
   })
 })
 
