@@ -36,6 +36,26 @@ one job, starting with the history store.
   the loader moves its lines into the database, and trims them only once they're stored, backed up and no longer
   read from the file (ADR 0066).
 
+## Value metrics (marvin#1241)
+
+Automated measurements of MARVIN's value (cost, speed, quality) recorded continuously and published to the portfolio
+when they cross an **evidence bar** (marvin#1241).
+
+- **Value metric**: a named measurement of one dimension of MARVIN's value—e.g. `tokens-per-merged-pr`, `send-back-rate`,
+  `cycle-time-days`. Each has a **direction of good** (`up` for higher is better, `down` for lower is better, `band`
+  for a target range). Measured on a schedule (`on-merge` or `nightly`) or manually via CLI. Stored as snapshots in
+  `~/.claude/logs/bench/metrics/value-metrics.<machine>.json` through `metrics_registry.py` (the same append-only store
+  used for all subsystem metrics). Never persisted to git; each machine records its own history independently.
+- **Evidence bar**: the threshold for a metric to become **public-eligible** (safe to show on the portfolio). Built on
+  three dimensions: a **minimum number of snapshots** (5), a **minimum time span** (7 days), and **minimum trigger
+  diversity** (3 distinct events that triggered measurements). All three must be met; a metric below the bar trends
+  privately in the dashboard but never reaches the portfolio. Thresholds are decision A from marvin#1241 (recommended,
+  balanced between responsiveness and robustness). Once a metric crosses the bar, it stays public in future measurements
+  unless the history is manually pruned.
+- **Publishing hand-off**: when an on-merge metric completes measurement, `after_merge()` checks if it's public-eligible;
+  if yes and the value changed (via `metrics_registry.compare()`), it emits one event to the inbox pile `public-metrics`,
+  read by the publishing loop (#1146). The portfolio consumer fetches that inbox and updates its graphs.
+
 ## Code sync (built 2026-07-09/12 — distinct from cross_machine_merge.py's data sync)
 
 - **Code sync**: keeping a git repo identical across MARVIN's known machines via git

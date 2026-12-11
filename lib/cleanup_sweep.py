@@ -1030,7 +1030,7 @@ OUTCOME_CHECK_MACHINE = "mac-mini-1"  # one Mac measures and comments, so the tw
 
 def _default_outcome_check() -> None:
     """Purpose metrics whose check date has passed get measured and recorded on their ticket (marvin#304), and the
-    top pending suggestions go through ticket promotion (marvin#305)."""
+    top pending suggestions go through ticket promotion (marvin#305). Value metrics are measured nightly (marvin#1241)."""
     try:
         import machine_profile
         if machine_profile.registry_id() != OUTCOME_CHECK_MACHINE:
@@ -1039,6 +1039,14 @@ def _default_outcome_check() -> None:
         purpose_metrics.run()
     except Exception as exc:  # noqa: BLE001 -- never let it stop the sweep; retried tomorrow
         print(f"[cleanup-sweep] outcome check failed: {exc}", file=sys.stderr)
+    try:
+        import machine_profile
+        if machine_profile.registry_id() != OUTCOME_CHECK_MACHINE:
+            return
+        import value_metrics
+        value_metrics.run_nightly()
+    except Exception as exc:  # noqa: BLE001 -- never let it stop the sweep; retried tomorrow
+        print(f"[cleanup-sweep] value metrics failed: {exc}", file=sys.stderr)
     try:
         # Ticket promotion: the consumer the analysts' suggestions never had (marvin#305), top few per day.
         import output_contracts

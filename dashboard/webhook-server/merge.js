@@ -33,6 +33,7 @@ const VENV_PYTHON = path.resolve(__dirname, '..', '..', 'venv', 'bin', 'python')
 const PROFILE_SCRIPT = path.resolve(__dirname, '..', '..', 'lib', 'project_profile.py')
 const GENERATED_SCRIPT = path.resolve(__dirname, '..', '..', 'lib', 'generated_paths.py')
 const PURPOSE_METRICS_SCRIPT = path.resolve(__dirname, '..', '..', 'lib', 'purpose_metrics.py')
+const VALUE_METRICS_SCRIPT = path.resolve(__dirname, '..', '..', 'lib', 'value_metrics.py')
 const NODE_MODULES_SEED_SCRIPT = path.resolve(__dirname, '..', '..', 'lib', 'node_modules_seed.py')
 const BOX_RUNNER_SCRIPT = path.resolve(__dirname, '..', '..', 'lib', 'box_runner.py')
 
@@ -1290,10 +1291,14 @@ export function triggerDiskCleanup(spawnFn = spawn) {
   spawnFn(VENV_PYTHON, [DISK_TRIGGERS_SCRIPT, 'after-merge'], { detached: true, stdio: 'ignore' }).unref()
 }
 
-// What a merge starts once the other open PRs are checked: the pipeline scan and the disk cleanup. Each is started on
-// its own, so one failing to spawn never stops the other.
+export function triggerValueMetrics(spawnFn = spawn) {
+  spawnFn(VENV_PYTHON, [VALUE_METRICS_SCRIPT, 'after-merge'], { detached: true, stdio: 'ignore' }).unref()
+}
+
+// What a merge starts once the other open PRs are checked: the pipeline scan, the disk cleanup, and value metrics.
+// Each is started on its own, so one failing to spawn never stops the others.
 export function triggerAfterMerge(spawnFn = spawn) {
-  for (const start of [triggerTicketPipeline, triggerDiskCleanup]) {
+  for (const start of [triggerTicketPipeline, triggerDiskCleanup, triggerValueMetrics]) {
     try { start(spawnFn) } catch (e) { console.error(`[post-merge] ${start.name}: ${String(e?.message || e).slice(0, 200)}`) }
   }
 }
