@@ -564,4 +564,31 @@ describe('a PR names its ticket as Closes or Part of, in any repo (marvin#1004)'
   it('a code block quoting "Closes #1" is not a link', () => {
     expect(deriveColumn(issue(), ctx({ prs: [pr({ body: '```\nCloses #1\n```' })] })).column).toBe('backlog')
   })
+
+  it('ready ticket blocked by overlap hold: moved to blocked column (test 15)', () => {
+    const r = deriveColumn(
+      issue({ number: 1, labels: labels('ready-for-agent') }),
+      ctx({ overlapByNumber: { 1: { heldBy: { kind: 'open-pr', number: 100, files: ['lib/a.py'] } } } })
+    )
+    expect(r.column).toBe('blocked')
+    expect(r.reason).toContain('Waits for PR')
+    expect(r.reason).toContain('#100')
+  })
+
+  it('buildBoard uses overlapByNumber to hold tickets (test 16)', () => {
+    const issues = [
+      issue({ number: 1, labels: labels('ready-for-agent') }),
+      issue({ number: 2, labels: labels('ready-for-agent') })
+    ]
+    const board = buildBoard({
+      repo: 'o/r',
+      issues,
+      prs: [],
+      eventsByNumber: {},
+      liveNumbers: new Set(),
+      overlapByNumber: { 1: { heldBy: { kind: 'claimed-ticket', number: 2, files: ['lib/x.py'] } } }
+    })
+    const byId = Object.fromEntries(board.columns.map((c) => [c.id, c.cards.map((x) => x.number)]))
+    expect(byId).toMatchObject({ blocked: [1], ready: [2] })
+  })
 })

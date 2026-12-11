@@ -129,7 +129,7 @@ def gather(repo: str, clone: str | None, base: str = "origin/main") -> dict | No
     """Facts for one repo, or None when they can't be read (callers then fall back to dispatching
     as before rather than stalling the whole pipeline on a gh/git hiccup)."""
     prs_raw = _sh(["gh", "pr", "list", "-R", repo, "--state", "open", "--limit", "200",
-                   "--json", "number,body,headRefName"])
+                   "--json", "number,body,headRefName,files"])
     if not prs_raw:
         return None
     merged_raw = _sh(["gh", "pr", "list", "-R", repo, "--state", "merged", "--limit", "200",

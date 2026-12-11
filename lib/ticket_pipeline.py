@@ -58,6 +58,7 @@ import project_catalog  # noqa: E402
 import ticket_evidence  # noqa: E402
 import project_onboard  # noqa: E402
 import dispatch_concurrency  # noqa: E402
+import pickup_overlap  # noqa: E402
 from mr_raiser import REVIEW_FINDINGS_LABEL  # noqa: E402
 from sandbox_orchestration import _branch_for  # noqa: E402
 
@@ -277,6 +278,28 @@ def _unclaimed_ready_tickets(repo: str = REPO, issues: list[dict] | None = None)
 
     # Remove dropped tickets from ready list
     ready = [i for i in ready if i["number"] not in review_findings_to_drop]
+
+    # Check for overlap with open PRs and claimed tickets (pickup_overlap, PRD #1676)
+    if facts is not None and ready:
+        try:
+            import generated_paths
+            rules = generated_paths.rules_for(repo)
+        except Exception:
+            rules = None
+        clone = _clone_for(repo)
+        overlap_holds = pickup_overlap.holds(ready, issues, facts, repo, clone, rules)
+        kept = []
+        for i in ready:
+            n = i["number"]
+            if n in overlap_holds:
+                held = overlap_holds[n].get("heldBy", {})
+                held_by_kind = held.get("kind", "unknown")
+                held_by_num = held.get("number", "?")
+                print(f"{LOG_PREFIX} hold {repo}#{n}: waits for {held_by_kind} #{held_by_num} to finish "
+                      f"(overlap in {', '.join(held.get('files', [])[:2])})", file=sys.stderr)
+            else:
+                kept.append(i)
+        ready = kept
 
     ready.sort(key=_order_key)
     return _lanes(ready, issues)
@@ -629,15 +652,23 @@ def _attempts(repo: str, number: int) -> int:
                and str(e.get("detail", "")).startswith("PR raised"))
 
 
-def _evidence_facts(repo: str):
-    """Git/PR facts for the pre-dispatch guard (ticket_evidence), or None if unreadable."""
+def _clone_for(repo: str) -> str | None:
+    """The local checkout to use for git operations on repo (or None if unavailable)."""
     try:
         if repo == REPO:
-            clone = str(Path.home() / ".agents")
+            return str(Path.home() / ".agents")
         else:
             prof = pp.load_profile(repo)
             c = pp.resolve_clone(prof) if prof else None
-            clone = str(c) if c else None
+            return str(c) if c else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _evidence_facts(repo: str):
+    """Git/PR facts for the pre-dispatch guard (ticket_evidence), or None if unreadable."""
+    try:
+        clone = _clone_for(repo)
         return ticket_evidence.gather(repo, clone)
     except Exception as e:  # noqa: BLE001
         print(f"{LOG_PREFIX} evidence check failed for {repo}: {e}", file=sys.stderr)

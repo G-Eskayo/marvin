@@ -94,7 +94,7 @@ export function checklistProgress(body) {
 
 // First match wins; order is the board's meaning. See CONTEXT.md for the rules.
 export function deriveColumn(issue, ctx = {}) {
-  const result = deriveColumnCore(issue, ctx)
+  const result = deriveColumnCore(issue, { ...ctx, overlapByNumber: ctx.overlapByNumber || {} })
   if (result.column === 'done') return result
   const { heldNumbers = new Set(), notPlannedNumbers = new Set() } = ctx
   const refs = dependencyRefs(issue)
@@ -106,7 +106,7 @@ export function deriveColumn(issue, ctx = {}) {
   return notes.length ? { ...result, reason: `${result.reason} (${notes.join('; ')})` } : result
 }
 
-function deriveColumnCore(issue, { repo = issue.repo || null, prs = [], events = [], isLive = false, openNumbers = new Set(), heldNumbers = new Set(), notPlannedNumbers = new Set(), now = Date.now() } = {}) {
+function deriveColumnCore(issue, { repo = issue.repo || null, prs = [], events = [], isLive = false, openNumbers = new Set(), heldNumbers = new Set(), notPlannedNumbers = new Set(), overlapByNumber = {}, now = Date.now() } = {}) {
   const labels = labelNames(issue)
   const linked = closingPrs(issue, prs, repo)
   const last = events.length ? events[events.length - 1] : null
@@ -147,6 +147,15 @@ function deriveColumnCore(issue, { repo = issue.repo || null, prs = [], events =
     return { ...base, column: 'progress', reason: claim ? `Claimed by ${claim.slice('claimed:'.length)}` : 'Running now' }
   }
 
+  // Pickup overlap hold (PRD #1676): ready ticket overlaps open work
+  const overlap = overlapByNumber[issue.number]
+  if (overlap?.heldBy) {
+    const held = overlap.heldBy
+    const kind = held.kind === 'open-pr' ? 'PR' : held.kind === 'claimed-ticket' ? 'ticket' : 'work'
+    const files = held.files?.slice(0, 2).join(', ') || 'shared files'
+    return { ...base, column: 'blocked', reason: `Waits for ${kind} #${held.number} to finish (overlap in ${files})` }
+  }
+
   if (labels.includes('ready-for-agent')) return { ...base, column: 'ready', reason: 'Waiting for an agent', owner: 'agent' }
   if (labels.includes('ready-for-human')) return { ...base, column: 'ready', reason: 'Needs a human', owner: 'human' }
 
@@ -155,7 +164,7 @@ function deriveColumnCore(issue, { repo = issue.repo || null, prs = [], events =
   return { ...base, column: 'backlog', reason: 'Not yet triaged' }
 }
 
-export function buildBoard({ repo, issues, prs, eventsByNumber = {}, liveNumbers = new Set(), evidenceByNumber = {}, holdComments = {}, now = Date.now() }) {
+export function buildBoard({ repo, issues, prs, eventsByNumber = {}, liveNumbers = new Set(), evidenceByNumber = {}, overlapByNumber = {}, holdComments = {}, now = Date.now() }) {
   const openNumbers = new Set(issues.filter((i) => i.state === 'OPEN').map((i) => i.number))
   const heldNumbers = new Set(issues.filter((i) => i.state === 'OPEN' && labelNames(i).includes('hold')).map((i) => i.number))
   const notPlannedNumbers = new Set(issues.filter((i) => i.state === 'CLOSED' && i.stateReason === 'NOT_PLANNED').map((i) => i.number))
@@ -167,7 +176,7 @@ export function buildBoard({ repo, issues, prs, eventsByNumber = {}, liveNumbers
 
   for (const issue of issues) {
     const events = eventsByNumber[issue.number] || []
-    const d = deriveColumn(issue, { repo, prs, events, isLive: liveNumbers.has(issue.number), openNumbers, heldNumbers, notPlannedNumbers, now })
+    const d = deriveColumn(issue, { repo, prs, events, isLive: liveNumbers.has(issue.number), openNumbers, heldNumbers, notPlannedNumbers, overlapByNumber, now })
     const names = labelNames(issue)
     const created = Date.parse(issue.createdAt)
     // Git is what happened, labels are what was said: surface work that already exists (lib/ticket_evidence.py).

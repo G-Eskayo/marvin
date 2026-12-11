@@ -2673,3 +2673,38 @@ def test_the_low_priority_wrapper_command_really_runs_with_its_run_id(tmp_path, 
                        env={"PATH": "/usr/bin:/bin:/usr/sbin", "HOME": str(home)})
     assert r.returncode == 0, r.stderr
     assert (home / "dispatch_issue20.log").read_text().strip() == "RUN:abc123:20"
+
+
+# ── test 6, 13: _clone_for and pickup_overlap integration ─────────────────────
+
+def test_6_clone_for_marvin_returns_agents_checkout(monkeypatch):
+    """_clone_for(REPO) returns ~/.agents."""
+    result = tp._clone_for(tp.REPO)
+    assert result
+    assert ".agents" in result
+
+
+def test_13_overlap_held_tickets_excluded_from_ready(monkeypatch):
+    """When a ready ticket overlaps an open PR, it's held and logged (PRD #1676)."""
+    import json
+    import gh_env
+    issues = [
+        _issue(1, "2026-01-01T00:00:00Z", labels=["ready-for-agent"]),
+        _issue(2, "2026-01-02T00:00:00Z", labels=["ready-for-agent"]),
+    ]
+    mock = _mock_github_response(issues)
+    monkeypatch.setattr(tp.subprocess, "run", mock)
+    monkeypatch.setattr(gh_env.subprocess, "run", mock)
+    monkeypatch.setattr(tp, "_evidence_facts", lambda repo: {
+        "repo": repo,
+        "prs": [{"number": 100, "headRefName": "feature-100", "files": [{"path": "lib/a.py"}]}],
+        "merged": [],
+        "branches": [],
+        "rescue": [],
+        "commits": []
+    })
+    monkeypatch.setattr(tp.pickup_overlap, "holds", lambda ready, issues, facts, repo, clone, rules: {
+        1: {"heldBy": {"kind": "open-pr", "number": 100, "files": ["lib/a.py"]}}
+    })
+    result = tp._unclaimed_ready_tickets()
+    assert [i["number"] for i in result] == [2]

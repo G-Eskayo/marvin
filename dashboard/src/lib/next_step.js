@@ -107,6 +107,8 @@ export function ticketStep(t, ctx = {}) {
   const pos = ctx.queued?.get(key)
   if (pos != null) return step('marvin', pos === 1 ? 'Next' : 'Ready', 'next')
   if (t.column === 'blocked') {
+    // Waits for another ticket's work to finish (pickup overlap, PRD #1676): ticket + PR overlaps.
+    if (/^Waits for /.test(reason)) return step('nobody', reason.match(/^Waits for [^(]+/) ? reason.match(/^Waits for [^(]+/)[0] : 'Waits for overlap to clear', 'waiting')
     // Parked after failed builds and handed over (needs-info + the parking comment): the owner's move, not Stuck.
     // With a question for the owner it is his move; without one the failed build stays MARVIN's (below).
     if (/^Pipeline failed/.test(reason) && labels.has('needs-info')) {

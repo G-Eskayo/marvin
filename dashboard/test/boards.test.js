@@ -435,3 +435,29 @@ describe('prsOfProjects', () => {
     expect(prs).toEqual([{ number: 1, body: 'Closes o/r#2', repo: 'o/a' }])
   })
 })
+
+describe('getOverlap', () => {
+  it('passes overlap data to loadBoard for held tickets (test 18)', async () => {
+    const calls = []
+    const gh = async (args) => {
+      calls.push(args)
+      if (args[0] === 'issue' && args.includes('closed')) return JSON.stringify([])
+      if (args[0] === 'issue') {
+        return JSON.stringify([
+          { number: 1, title: 'T', state: 'OPEN', labels: [{ name: 'ready-for-agent' }], body: '', url: 'u', createdAt: '2026-10-01T00:00:00Z' }
+        ])
+      }
+      return JSON.stringify([])
+    }
+    const overlap = { 1: { heldBy: { kind: 'open-pr', number: 100 } } }
+    const board = await loadBoard('o/r', {
+      gh,
+      stagesFor: () => ({}),
+      liveNumbers: new Set(),
+      overlap
+    })
+    const blocked = board.columns.find((c) => c.id === 'blocked')
+    expect(blocked.cards).toHaveLength(1)
+    expect(blocked.cards[0].number).toBe(1)
+  })
+})

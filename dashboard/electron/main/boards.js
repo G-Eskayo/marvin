@@ -172,6 +172,27 @@ function defaultEvidenceRun(repo) {
 
 export function clearEvidenceCache() { evidenceCache.clear() }
 
+// Does a ready ticket overlap with open work (pickup_overlap, PRD #1676)? Cached like evidence.
+const OVERLAP_TTL_MS = 5 * 60 * 1000
+const overlapCache = new Map()
+const OVERLAP_CLI = path.join(homedir(), '.agents', 'lib', 'pickup_overlap.py')
+
+export function getOverlap(repo, { run = defaultOverlapRun, now = Date.now() } = {}) {
+  const hit = overlapCache.get(repo)
+  if (hit && now - hit.at < OVERLAP_TTL_MS) return hit.promise
+  const promise = run(repo).then((out) => JSON.parse(out)).catch(() => ({}))
+  overlapCache.set(repo, { at: now, promise })
+  return promise
+}
+
+function defaultOverlapRun(repo) {
+  return new Promise((resolve, reject) =>
+    execFile(PY, [OVERLAP_CLI, 'report', repo], { timeout: 90000 }, (err, stdout) => (err ? reject(err) : resolve(stdout)))
+  )
+}
+
+export function clearOverlapCache() { overlapCache.clear() }
+
 // Every other project's open PRs, each tagged with its repo: one read per project (from the same cached board data),
 // so a PR in one repo that closes or is part of a ticket in another moves that ticket's card (marvin#1004).
 // A project that fails to load only loses its own PRs.
@@ -187,7 +208,7 @@ export async function prsOfProjects(repos, getData, except = null) {
   return lists.flat()
 }
 
-export async function loadBoard(repo, { gh, registryRepos = [], stagesFor = defaultStagesFor, liveNumbers, data, evidence = {}, otherPrs = [] } = {}) {
+export async function loadBoard(repo, { gh, registryRepos = [], stagesFor = defaultStagesFor, liveNumbers, data, evidence = {}, overlap = {}, otherPrs = [] } = {}) {
   try {
     const { issues: ownIssues, prs: ownPrs } = data || (await fetchBoardData(repo, gh))
     // This repo's PRs plus every other project's (otherPrs): a ticket's PR can live in any project's repo.
@@ -219,6 +240,7 @@ export async function loadBoard(repo, { gh, registryRepos = [], stagesFor = defa
       eventsByNumber: stagesFor(repo),
       liveNumbers: liveNumbers || defaultLiveNumbers(repo),
       evidenceByNumber: evidence,
+      overlapByNumber: overlap,
       holdComments
     })
 
