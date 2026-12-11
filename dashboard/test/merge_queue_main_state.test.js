@@ -162,3 +162,70 @@ describe('the queue loader reads main\'s current commit and its CI from GitHub',
     expect(mainState.ciDeadlineAt).toBe(Date.parse(date) + MAIN_CI_SILENT_MS)
   })
 })
+
+// marvin#1658: a failed check on main is re-run once before main counts as red (.github/workflows/main-rerun.yml).
+// While that re-run is in flight the queue waits as for any pending CI, and says why: "main: re-running a failed check".
+// GitHub's default check-runs read gives only each check's latest run; an earlier failed run of a check that is now
+// running again is what marks a re-run, read with ?filter=all only while main is pending.
+describe('a re-run of a failed check on main is shown as such', () => {
+  const run = (name, status, conclusion) => JSON.stringify({ name, status, conclusion, completed_at: conclusion ? '2026-12-11T10:00:00Z' : null })
+  const exec = ({ latest, all }) => vi.fn(async (cmd, args) => {
+    if (String(args[1]).endsWith('?filter=all')) { if (all instanceof Error) throw all; return { stdout: all } }
+    return { stdout: latest }
+  })
+  const pendingNow = run('Python tests', 'in_progress', null)
+  it('pending now, failed earlier on the same commit -> rerunning', async () => {
+    const e = exec({ latest: pendingNow, all: [pendingNow, run('Python tests', 'completed', 'failure')].join('\n') })
+    const out = await fetchMainCiStatus(e, 'o/r', HEAD, { required: ['Python tests'] })
+    expect(out).toMatchObject({ state: 'pending', rerunning: true })
+    expect(e.mock.calls[1][1][1]).toBe(`repos/o/r/commits/${HEAD}/check-runs?filter=all`)
+  })
+  it('pending for the first time -> not a re-run', async () => {
+    const out = await fetchMainCiStatus(exec({ latest: pendingNow, all: pendingNow }), 'o/r', HEAD, { required: [] })
+    expect(out).toMatchObject({ state: 'pending', rerunning: false })
+  })
+  it('an earlier failure of a check that is NOT running again is no re-run', async () => {
+    const all = [pendingNow, run('Rules', 'completed', 'failure')].join('\n')
+    expect((await fetchMainCiStatus(exec({ latest: pendingNow, all }), 'o/r', HEAD, { required: [] })).rerunning).toBe(false)
+  })
+  it('only the required checks count for a re-run too', async () => {
+    const opt = run('Nightly extras', 'in_progress', null)
+    const all = [opt, run('Nightly extras', 'completed', 'failure')].join('\n')
+    const out = await fetchMainCiStatus(exec({ latest: [opt, run('Rules', 'completed', 'success')].join('\n'), all }), 'o/r', HEAD, { required: ['Rules'] })
+    expect(out.rerunning).toBe(false)
+  })
+  it('passing or failing main reads GitHub once: the second read is only for a pending main', async () => {
+    for (const latest of [run('Rules', 'completed', 'success'), run('Rules', 'completed', 'failure')]) {
+      const e = exec({ latest, all: '' })
+      expect((await fetchMainCiStatus(e, 'o/r', HEAD, { required: [] })).rerunning).toBe(false)
+      expect(e).toHaveBeenCalledTimes(1)
+    }
+  })
+  it('the second read failing or garbled: still pending, never a guess either way', async () => {
+    for (const all of [new Error('HTTP 502'), '{"name": "Py']) {
+      const out = await fetchMainCiStatus(exec({ latest: pendingNow, all }), 'o/r', HEAD, { required: [] })
+      expect(out).toMatchObject({ state: 'pending', rerunning: false })
+    }
+  })
+  it('mainStateFrom: a re-run waits like pending CI, never red, and names the re-run', async () => {
+    const { mergeOrder } = await import('../webhook-server/merge_order.js')
+    const main = mainStateFrom({ mainCi: 'pending', rerunning: true, ciSince: new Date().toISOString() })
+    expect(main).toMatchObject({ red: false, pending: true, rerunning: true })
+    const out = mergeOrder([{ url: 'https://github.com/o/r/pull/1', number: 1, headRefOid: 'a', mergeable: 'MERGEABLE', body: '' }], main, { items: [{ url: 'https://github.com/o/r/pull/1', approvedAt: 1 }] })
+    expect(out.entries['https://github.com/o/r/pull/1'].reason).toBe('main: re-running a failed check')
+  })
+  it('rerunning only means anything while main is pending', () => {
+    expect(mainStateFrom({ mainCi: 'failing', rerunning: true }).rerunning).toBe(false)
+    expect(mainStateFrom({ mainCi: 'passing', rerunning: true }).rerunning).toBe(false)
+  })
+  it('the queue loader threads the re-run into main\'s state', async () => {
+    const e = vi.fn(async (cmd, args) => {
+      if (String(args[1]).endsWith('?filter=all')) return { stdout: [run('Rules', 'in_progress', null), run('Rules', 'completed', 'failure')].join('\n') }
+      if (String(args[1]).endsWith('/check-runs')) return { stdout: run('Rules', 'in_progress', null) }
+      if (args[0] === 'api') return { stdout: `${HEAD} ${new Date().toISOString()}\n` }
+      return { stdout: '[]' }
+    })
+    const load = createQueueLoader({ exec: e, unbuilt: () => new Set(), baseOf: async () => 'main', health: () => null, repairs: () => ({}), rebase: () => ({}), required: () => ['Rules'] })
+    expect((await load(engineRepo())).mainState).toMatchObject({ pending: true, red: false, rerunning: true })
+  })
+})

@@ -1,0 +1,36 @@
+name: Main re-run
+
+# One re-run before main counts as red (marvin#1658). When CI's first attempt on a push to main fails, re-run only
+# its failed jobs, once. CI's main-red job is re-run with them and decides on that second attempt: red again opens the
+# fix-forward ticket, a pass files a "Flaky on main" ticket instead (lib/main_red.py). A commit main has moved past is
+# never re-run (it would cancel the newer run), and a re-run GitHub refuses opens the red ticket at once.
+# Once per commit: only attempt 1 qualifies, so a re-run (ours or a person's) never starts another.
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+
+jobs:
+  rerun:
+    name: Re-run a failed main once
+    if: github.event.workflow_run.event == 'push' && github.event.workflow_run.run_attempt == 1 && github.event.workflow_run.conclusion == 'failure'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+      issues: write
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: python -m pip install PyYAML==6.0.3
+      - name: Re-run the failed jobs, or open the red ticket if that can't happen
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          SHA: ${{ github.event.workflow_run.head_sha }}
+          RUN_URL: ${{ github.event.workflow_run.html_url }}
+        run: python lib/main_red.py rerun --sha "$SHA" --run "$RUN_URL" --run-id "$RUN_ID" --repo "$GITHUB_REPOSITORY"
