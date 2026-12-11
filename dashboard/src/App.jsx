@@ -76,8 +76,10 @@ export default function App() {
     const offFocus = window.api.support?.onFocus?.((target) => navigate('support', target)) || (() => {})
     // `marvin show` windows' "Open in Docs" (#715): this window comes forward on the Docs tab at that item.
     const offShow = window.api.show?.onOpenInDocs?.((target) => navigate('docs', target)) || (() => {})
+    // Open a ticket from WezTerm or other sources (#1072)
+    const offTicket = window.api.show?.onOpenTicket?.((target) => openItem(target.repo, target.number, 'ticket')) || (() => {})
     const offTrigger = window.api.triggers.on((t) => t.topic === 'support' && load())
-    return () => { offFocus(); offShow(); offTrigger() }
+    return () => { offFocus(); offShow(); offTicket(); offTrigger() }
   }, [])
 
   // Docs speed budget (#570): pdf.js and the markdown renderer are warmed once, when the app is idle after boot.

@@ -522,3 +522,38 @@ describe('a new window opens where the last one was moved', () => {
     expect(bounds.save).not.toHaveBeenCalled()
   })
 })
+
+describe('tickets via openTicket', () => {
+  it('a ticket opens in the main window only: no show window, no history entry (review finding)', async () => {
+    const openTicket = vi.fn(async () => ({ ok: true }))
+    const { sw, windows } = make({ openTicket })
+    const result = await sw.show({ kind: 'ticket', repo: 'G-Eskayo/marvin', number: 1072, project: 'marvin' })
+    expect(openTicket).toHaveBeenCalledWith('G-Eskayo/marvin', 1072)
+    expect(result).toMatchObject({ ok: true, kind: 'ticket', window: 'main', label: 'G-Eskayo/marvin#1072', project: 'marvin' })
+    expect(windows).toHaveLength(0)
+    expect(sw.history ? sw.history('marvin') : []).toEqual([])
+  })
+
+  it("a ticket keeps the project the CLI sent and never invents 'unknown'", async () => {
+    const { sw } = make({ openTicket: vi.fn(async () => ({ ok: true })) })
+    const sent = await sw.show({ kind: 'ticket', repo: 'G-Eskayo/other', number: 5, project: 'other-proj' })
+    expect(sent.project).toBe('other-proj')
+    const none = await sw.show({ kind: 'ticket', repo: 'G-Eskayo/nowhere', number: 5 })
+    expect(none.ok).toBe(true)
+    expect(none.project ?? null).not.toBe('unknown')
+  })
+
+  it("openTicket's own result object is never changed", async () => {
+    const own = Object.freeze({ ok: true })
+    const { sw } = make({ openTicket: vi.fn(async () => own) })
+    await expect(sw.show({ kind: 'ticket', repo: 'G-Eskayo/marvin', number: 1 })).resolves.toMatchObject({ ok: true })
+  })
+
+  it('openTicket returning {ok: false, reason} is handled as an error', async () => {
+    const { sw } = make({
+      openTicket: vi.fn(async () => ({ ok: false, reason: 'Ticket not found' }))
+    })
+    const result = await sw.show({ kind: 'ticket', repo: 'G-Eskayo/marvin', number: 999999 })
+    expect(result).toMatchObject({ ok: false, reason: 'Ticket not found' })
+  })
+})

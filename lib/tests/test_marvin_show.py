@@ -332,3 +332,50 @@ def test_main_with_here_never_asks_the_other_mac(world, monkeypatch, capsys):
     monkeypatch.setattr(ms, "build_request", lambda t, **kw: ({"kind": "file", "path": t, "project": "marvin"}, t))
     assert ms.main([str(f), "--here", "--outbox-name", "marvin-2026-11-02-a"]) == 0
     assert "Shown on this Mac, in the marvin window" in capsys.readouterr().out
+
+
+# ── build_request validation ────────────────────────────────────────────────────────────────────
+
+def test_ticket_cannot_be_combined_with_file_target(world):
+    """--ticket must not be combined with a file target."""
+    with pytest.raises(ms.Refused, match="cannot be combined"):
+        build(world, "/some/file.md", ticket=123, repo="O/R")
+
+
+def test_ticket_cannot_be_combined_with_pr(world):
+    """--ticket must not be combined with --pr."""
+    with pytest.raises(ms.Refused, match="cannot be combined"):
+        build(world, target=None, ticket=123, pr=456, repo="O/R")
+
+
+def test_ticket_cannot_be_combined_with_line(world):
+    """--ticket must not be combined with --line."""
+    with pytest.raises(ms.Refused, match="cannot be combined"):
+        build(world, target=None, ticket=123, line=42, repo="O/R")
+
+
+def test_the_cwd_flag_resolves_a_relative_target_and_the_project(world, monkeypatch, tmp_path):
+    """main(["--cwd", dir, relative]) resolves the file and its project from dir, not from the process's own cwd
+    (review finding: the old test passed an absolute path to build_request and never touched --cwd)."""
+    (world["agents"] / "notes.md").write_text("x")
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    monkeypatch.chdir(elsewhere)
+    sent = []
+    monkeypatch.setattr(ms, "read_catalog", lambda: world["projects"])
+    monkeypatch.setattr(ms, "prune_inbox", lambda *a, **k: None)
+    monkeypatch.setattr(ms, "deliver", lambda body, port, launch=True: (sent.append(body), (0, {"ok": True}))[1])
+    assert ms.main(["notes.md", "--cwd", str(world["agents"]), "--here", "--json", "--no-launch"]) == 0
+    assert sent[0]["path"] == str(world["agents"] / "notes.md") and sent[0]["project"] == "marvin"
+
+
+def test_without_the_cwd_flag_a_relative_target_resolves_from_the_process_cwd(world, monkeypatch):
+    (world["portfolio"] / "docs" / "a.md").write_text("x")
+    monkeypatch.chdir(world["portfolio"])
+    sent = []
+    monkeypatch.setattr(ms, "read_catalog", lambda: world["projects"])
+    monkeypatch.setattr(ms, "prune_inbox", lambda *a, **k: None)
+    monkeypatch.setattr(ms, "deliver", lambda body, port, launch=True: (sent.append(body), (0, {"ok": True}))[1])
+    assert ms.main(["docs/a.md", "--here", "--json", "--no-launch"]) == 0
+    assert sent[0]["project"] == "portfolio-website-updater"
+

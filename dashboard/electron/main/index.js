@@ -1307,6 +1307,20 @@ function registerMrReviewHandlers() {
 // reached through the local refresh server's POST /show. lib/marvin_show.py is the CLI.
 function registerShowHandlers() {
   const projects = () => readCatalog({ deviceId: deviceId() })?.projects || []
+
+  // Open a ticket in the main window's Workshop tab
+  const openTicket = async (repo, number) => {
+    if (!mainWindow || mainWindow.isDestroyed()) createWindow()
+    const win = mainWindow
+    if (win.isMinimized()) win.restore()
+    win.show()
+    win.focus()
+    const send = () => { if (!win.isDestroyed()) win.webContents.send('show:openTicket', { repo, number }) }
+    if (win.webContents.isLoading()) win.webContents.once('did-finish-load', send)
+    else send()
+    return { ok: true }
+  }
+
   const showWindows = createShowWindows({
     BrowserWindow,
     session,
@@ -1326,6 +1340,7 @@ function registerShowHandlers() {
     },
     readFileForView,
     fileFromBuffer,
+    openTicket,
     focusApp: () => app.focus({ steal: true }),
     devOrigin: process.env['ELECTRON_RENDERER_URL'] || null,
     // Each project's earlier items (the history strip), per machine: ~/.agents/var/show-history.json.
