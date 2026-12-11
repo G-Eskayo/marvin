@@ -3,7 +3,8 @@ import { buildNow, durationText, stripFor } from '../lib/next_step.js'
 import { itemTarget, targetKey } from '../lib/workshop_item.js'
 import WorkshopItem from './WorkshopItem.jsx'
 import { NOW_TOPICS, SHOWN_ROWS, loadSaved, readEvents, patchSectionState, readSectionState, readSources, save, shownRows, writeSectionState } from '../lib/workshop_feed.js'
-import { ApproveDenyActions } from './MrReview.jsx'
+import { helperFor, helperNames } from '../lib/mr_groups.js'
+import { ApproveDenyActions, verdictGlyph } from './MrReview.jsx'
 
 // Workshop (ADR 0080, #862): the merge of Activity and MR Review. Only its Now view is built; Projects, Shipped and
 // Proposals point at today's screens until #864. Built to the approved mock-up (marvin-instance
@@ -18,7 +19,7 @@ const storage = () => {
 export function useWorkshopNow() {
   const [state, setState] = useState(() => {
     const saved = loadSaved(storage())
-    return saved ? { value: saved.value, events: saved.events, at: saved.at, failed: [], loaded: false, saved: true } : { value: null, events: new Map(), at: null, failed: [], loaded: false, saved: false }
+    return saved ? { value: saved.value, events: saved.events, at: saved.at, failed: [], loaded: false, saved: true, projects: null, helperTabs: [] } : { value: null, events: new Map(), at: null, failed: [], loaded: false, saved: false, projects: null, helperTabs: [] }
   })
   const latest = useRef(state)
   latest.current = state
@@ -38,7 +39,17 @@ export function useWorkshopNow() {
         // marvin#1466: GitHub unreachable with nothing read or saved before: no list at all ("can't reach GitHub yet"),
         // never an empty one that reads as "nothing waiting".
         const neverRead = !latest.current.value && failed.some((f) => f === 'pull requests' || f === 'tickets')
-        setState({ value: neverRead ? null : value, events: events.size || !failed.length ? events : latest.current.events, at, failed, causes, loaded: true, saved: latest.current.saved })
+
+        // Fetch projects and helperTabs
+        let projects = null
+        let helperTabs = []
+        try { projects = await api.mr.projects?.() } catch { projects = null }
+        try {
+          const result = await api.mr.helperTabs?.()
+          helperTabs = Array.isArray(result) ? result : []
+        } catch { helperTabs = [] }
+
+        setState({ value: neverRead ? null : value, events: events.size || !failed.length ? events : latest.current.events, at, failed, causes, loaded: true, saved: latest.current.saved, projects, helperTabs })
       } catch {
         setState((s) => ({ ...s, failed: ['everything'], loaded: true }))
       } finally {
@@ -56,7 +67,7 @@ export function useWorkshopNow() {
     return () => { offMr(); offTrigger() }
   }, [load])
 
-  const now = state.value ? buildNow({ ...state.value, events: state.events }) : null
+  const now = state.value ? buildNow({ ...state.value, events: state.events, projects: state.projects }) : null
   return { ...state, now, reload: load }
 }
 
@@ -201,8 +212,10 @@ function rightLabel(item, section, now) {
   return null
 }
 
-function Row({ item, section, onOpen, reload, now }) {
+function Row({ item, section, onOpen, reload, now, projects = [], helperTabs = [] }) {
   const strip = section === 'marvin' ? stripFor(item, now) : []
+  const helper = item.type === 'pr' && item.pr ? helperFor(item.pr, helperNames(projects.find((p) => p.id === item.project)), helperTabs) : null
+  const verdict = item.type === 'pr' && item.pr ? verdictGlyph(item.pr) : null
   const isPrRow = item.type === 'pr' && item.pr
   const Wrapper = isPrRow ? 'div' : 'button'
   const wrapperProps = isPrRow ? {
@@ -228,7 +241,7 @@ function Row({ item, section, onOpen, reload, now }) {
           <span className="block break-words text-sm text-neutral-100 [overflow-wrap:anywhere]">{item.title}</span>
           <span className="mt-0.5 block break-words text-xs text-neutral-500 [overflow-wrap:anywhere]">
             <Chip project={item.project} />
-            {metaFor(item, section, now).join(' · ')}
+            {metaFor(item, section, now).join(' · ')}{verdict ? ` · ${verdict}` : ''}{helper ? ` · ${helper.label}` : ''}
           </span>
           {strip.length > 0 && (
             <span className="mt-1.5 flex gap-1" aria-label="stages">
@@ -265,16 +278,28 @@ export function WorkshopNow({ feed, onOpen, now = Date.now(), store = storageOf(
       return next
     })
   }
+
+  // Mark PR items as seen only when WorkshopNow is actually rendered
+  useEffect(() => {
+    const api = globalThis.window?.api
+    if (feed?.value?.prs && api?.mr?.markSeen) {
+      const prKeys = feed.value.prs.map((pr) => pr.key).filter(Boolean)
+      if (prKeys.length) api.mr.markSeen?.(prKeys).catch(() => {})
+    }
+  }, [feed?.value?.prs])
   const data = feed.now
   const stale = feed.failed?.length > 0
   if (!data) {
+    const failedList = [...(feed.failed || []), ...(feed.causes || [])].join(", ")
     return feed.loaded
-      ? <p className="mt-6 text-sm text-red-400">Can’t reach GitHub yet ({[...(feed.failed || []), ...(feed.causes || [])].join(', ')}), and nothing is saved from an earlier read.</p>
+      ? <p className="mt-6 text-sm text-red-400">{`Can’t reach GitHub yet (${failedList}), and nothing is saved from an earlier read.`}</p>
       : <p className="mt-6 text-sm text-neutral-500">Loading…</p>
   }
   const { stuck, yours, marvin, next, waiting } = data.sections
   const asOf = feed.at ? new Date(feed.at).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false }) : null
-  const rows = (list, section) => list.map((item) => <Row key={item.key} item={item} section={section} onOpen={onOpen} reload={feed.reload} now={now} />)
+  const projects = Array.isArray(feed.projects) ? feed.projects : []
+  const helperTabs = Array.isArray(feed.helperTabs) ? feed.helperTabs : []
+  const rows = (list, section) => list.map((item) => <Row key={item.key} item={item} section={section} onOpen={onOpen} reload={feed.reload} now={now} projects={projects} helperTabs={helperTabs} />)
   const long = (list, section) => (
     <>
       {rows(shownRows(list, !!sectionState[section]?.all), section)}

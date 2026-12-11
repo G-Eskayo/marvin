@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest'
 import {
   projectOfPr, tierOf, sortPrs, groupPrs, allView, needsYouSummary,
   isCollapsed, toggleCollapsed, placeValue, historyItem, diffGroups, helperFor, OTHER, TIERS,
-  openLede, helperNames, tierGroups
+  openLede, helperNames, tierGroups, groupItems
 } from '../src/lib/mr_groups.js'
 
 const PROJECTS = [
@@ -367,4 +367,197 @@ describe('tierGroups: a group cut into its tiers, in order, empty tiers left out
     expect(tierGroups([pr(1)], { statusOf: () => 'approving' })[0].id).toBe('running')
   })
   it('nothing in, nothing out', () => expect(tierGroups([])).toEqual([]))
+})
+
+describe('groupItems: group mixed items (PR, ticket, proposal) by project', () => {
+  const REPO_FOR_ITEMS = 'G-Eskayo/marvin'
+
+  // Flattened items (for testing without wrapper shape) - these are what the existing tests use
+  const ticket = (number, repo = REPO_FOR_ITEMS, labels = [], extra = {}) => ({
+    type: 'ticket', number, repo, key: `${repo}#${number}`, title: `Ticket ${number}`, labels, ...extra
+  })
+  const proposal = (id) => ({ type: 'proposal', id, key: `proposal:${id}`, title: `Proposal ${id}` })
+  const prItem = (number, extra = {}) => ({ type: 'pr', ...pr(number, extra) })
+
+  // Now-feed wrapper items (the real shape from the API)
+  const wrappedPr = (number, extra = {}) => ({ type: 'pr', pr: pr(number, extra), key: pr(number, extra).key, title: pr(number, extra).title })
+  const wrappedTicket = (number, repo = REPO_FOR_ITEMS, labels = [], extra = {}) => {
+    const ticketObj = { number, repo, key: `${repo}#${number}`, title: `Ticket ${number}`, labels, ...extra }
+    return { type: 'ticket', ticket: ticketObj, key: ticketObj.key, title: ticketObj.title }
+  }
+  const wrappedProposal = (id) => ({ type: 'proposal', id, key: `proposal:${id}`, title: `Proposal ${id}` })
+
+  it('empty catalog with no items', () => {
+    expect(groupItems([], [])).toEqual([])
+  })
+
+  it('no-repo item (proposal) goes to OTHER', () => {
+    const items = [proposal('p-1')]
+    const groups = groupItems(items, PROJECTS)
+    expect(groups.map((g) => g.id)).toEqual([OTHER])
+    expect(groups[0].items[0].type).toBe('proposal')
+  })
+
+  it('PR with two labels goes to OTHER with why', () => {
+    const p = prItem(1, { labels: [label('project:marvin'), label('project:marvin-mobile')] })
+    const groups = groupItems([p], PROJECTS)
+    const other = groups.find((g) => g.id === OTHER)
+    expect(other.items[0].groupWhy).toBe('two-labels')
+  })
+
+  it('ticket with project: label goes to that project', () => {
+    const t = ticket(1, REPO_FOR_ITEMS, [label('project:marvin-mobile')])
+    const groups = groupItems([t], PROJECTS)
+    const mobile = groups.find((g) => g.id === 'marvin-mobile')
+    expect(mobile.items.map((i) => i.number)).toContain(1)
+  })
+
+  it('ticket without project label uses its repo', () => {
+    const t = ticket(1, 'G-Eskayo/clarity-captions')
+    const groups = groupItems([t], PROJECTS)
+    const seal = groups.find((g) => g.id === 'clarity-captions')
+    expect(seal.items[0].number).toBe(1)
+  })
+
+  it('PRs in a group are sorted by PR sort order', () => {
+    const items = [
+      prItem(1, { isDraft: true }),
+      prItem(2),
+      prItem(3, { conflicts: true })
+    ]
+    const groups = groupItems(items, PROJECTS)
+    expect(groups[0].items.map((i) => i.number)).toEqual([2, 3, 1])
+  })
+
+  it('300 items', () => {
+    const items = Array.from({ length: 150 }, (_, i) => prItem(i + 1))
+      .concat(Array.from({ length: 100 }, (_, i) => ticket(i + 1000, REPO_FOR_ITEMS)))
+      .concat(Array.from({ length: 50 }, (_, i) => proposal(`p-${i + 1}`)))
+    const groups = groupItems(items, PROJECTS)
+    expect(groups.reduce((s, g) => s + g.count, 0)).toBe(300)
+    expect(groups.reduce((s, g) => s + g.items.length, 0)).toBe(300)
+  })
+
+  it('orders groups by needsYou and size', () => {
+    const items = [
+      prItem(1, { isDraft: true }), // draft, doesn't need you
+      prItem(2), // needs you
+      ticket(1, 'G-Eskayo/clarity-captions', [], { decisions: { pending: ['q1'] } }), // needs you
+      ticket(2, 'G-Eskayo/nourished', [], { decisions: { pending: ['q1'] } }), // needs you
+    ]
+    const groups = groupItems(items, PROJECTS)
+    // Should order by what needs you, then by size, with OTHER last
+    const ids = groups.map((g) => g.id).filter((id) => id !== OTHER)
+    // marvin has 2 items (1 needs you), clarity-captions and nourished each have 1 (1 needs you)
+    // So order by count: marvin first, then by name: 'nourished' before 'Seal Speak' alphabetically
+    expect(ids).toEqual(['marvin', 'nourished', 'clarity-captions'])
+  })
+
+  it('Other always last', () => {
+    const items = [
+      prItem(1, { repo: 'unknown/repo' }),
+      prItem(2)
+    ]
+    const groups = groupItems(items, PROJECTS)
+    expect(groups[groups.length - 1].id).toBe(OTHER)
+  })
+
+  it('mixed types in same group: PRs sorted first, then tickets', () => {
+    const items = [
+      prItem(1),
+      ticket(100, REPO_FOR_ITEMS, [], { decisions: { pending: ['q1'] } }),
+      prItem(2, { isDraft: true })
+    ]
+    const groups = groupItems(items, PROJECTS)
+    const marvin = groups.find((g) => g.id === 'marvin')
+    expect(marvin.items.length).toBe(3)
+    // PRs sorted first, then tickets
+    expect(marvin.items.map((i) => i.type || (i.checks ? 'pr' : 'ticket'))).toEqual(['pr', 'pr', 'ticket'])
+  })
+
+  it('handles raw GitHub items with numeric id (without throwing TypeError)', () => {
+    // Raw GitHub PR has numeric id, not a string starting with 'p-'
+    const items = [
+      { type: 'pr', id: 123456, number: 1, repo: 'G-Eskayo/marvin', checks: {}, labels: [] }
+    ]
+    const groups = groupItems(items, PROJECTS)
+    expect(groups).toBeDefined()
+    expect(groups.length).toBeGreaterThan(0)
+  })
+
+  it('wrapped PR (real Now item shape) goes to its project, not OTHER', () => {
+    const items = [wrappedPr(1, { repo: 'G-Eskayo/clarity-captions' })]
+    const groups = groupItems(items, PROJECTS)
+    const seal = groups.find((g) => g.id === 'clarity-captions')
+    expect(seal).toBeDefined()
+    expect(seal.items[0].pr.number).toBe(1)
+  })
+
+  it('wrapped ticket with project: label goes to that project', () => {
+    const t = wrappedTicket(1, REPO_FOR_ITEMS, [label('project:marvin-mobile')])
+    const groups = groupItems([t], PROJECTS)
+    const mobile = groups.find((g) => g.id === 'marvin-mobile')
+    expect(mobile.items[0].ticket.number).toBe(1)
+  })
+
+  it('wrapped proposal goes to OTHER (no repo)', () => {
+    const items = [wrappedProposal('p-1')]
+    const groups = groupItems(items, PROJECTS)
+    const other = groups.find((g) => g.id === OTHER)
+    expect(other.items[0].id).toBe('p-1')
+  })
+
+  it('wrapped items and unwrapped items mixed work correctly', () => {
+    const items = [
+      wrappedPr(1),
+      prItem(2, { isDraft: true }),
+      wrappedTicket(100, REPO_FOR_ITEMS, [], { decisions: { pending: ['q1'] } })
+    ]
+    const groups = groupItems(items, PROJECTS)
+    const marvin = groups.find((g) => g.id === 'marvin')
+    expect(marvin.count).toBe(3)
+  })
+
+  // PR 1616 review findings: the Now feed wraps each item ({type, pr} / {type, ticket}). The sort and needsYou must read
+  // the wrapped object, not the wrapper (which has no checks, isDraft, conflicts, number or decisions).
+  const nums = (g) => g.items.map((i) => (i.pr || i.ticket || i).number)
+  it('wrapped PRs sort by their own state: ready, then conflict, then draft (any input order)', () => {
+    const a = wrappedPr(1, { isDraft: true }), b = wrappedPr(2), c = wrappedPr(3, { conflicts: true })
+    for (const order of [[a, b, c], [c, a, b], [b, c, a], [a, c, b]]) {
+      expect(nums(groupItems(order, PROJECTS).find((g) => g.id === 'marvin'))).toEqual([2, 3, 1])
+    }
+  })
+  it('wrapped PRs with the same state fall back to PR number, never NaN order', () => {
+    const order = [wrappedPr(30), wrappedPr(10), wrappedPr(20)]
+    expect(nums(groupItems(order, PROJECTS).find((g) => g.id === 'marvin'))).toEqual([10, 20, 30])
+  })
+  it('needsYou counts a wrapped ready PR and a wrapped ticket with pending decisions, not a wrapped draft', () => {
+    const items = [
+      wrappedPr(1),                     // ready: needs you
+      wrappedPr(2, { isDraft: true }),  // draft: doesn't
+      wrappedTicket(100, REPO_FOR_ITEMS, [], { decisions: { pending: ['q1'] } }),  // needs you
+      wrappedTicket(101, REPO_FOR_ITEMS, [], { decisions: { pending: [] } })        // doesn't
+    ]
+    expect(groupItems(items, PROJECTS).find((g) => g.id === 'marvin').needsYou).toBe(2)
+  })
+  it('needsYou: wrapped drafts count 0, a wrapped ticket with a pending decision counts 1', () => {
+    const n = (items) => groupItems(items, PROJECTS).find((g) => g.id === 'marvin').needsYou
+    expect(n([wrappedPr(1, { isDraft: true }), wrappedPr(2, { isDraft: true })])).toBe(0)
+    expect(n([wrappedTicket(100, REPO_FOR_ITEMS, [], { decisions: { pending: ['q'] } })])).toBe(1)
+    expect(n([wrappedPr(3, { conflicts: true })])).toBe(0)
+  })
+  it('wrapped and flat shapes count the same', () => {
+    const flat = [prItem(1), prItem(2, { isDraft: true }), ticket(100, REPO_FOR_ITEMS, [], { decisions: { pending: ['q'] } })]
+    const wrapped = [wrappedPr(1), wrappedPr(2, { isDraft: true }), wrappedTicket(100, REPO_FOR_ITEMS, [], { decisions: { pending: ['q'] } })]
+    const n = (items) => groupItems(items, PROJECTS).find((g) => g.id === 'marvin').needsYou
+    expect(n(wrapped)).toBe(n(flat))
+    expect(n(wrapped)).toBe(2)
+  })
+  it('the wrapped order puts the needing-you group first', () => {
+    const items = [
+      wrappedPr(5, { isDraft: true }), wrappedPr(6, { isDraft: true }),  // marvin: 2 drafts, nothing needs you
+      wrappedTicket(7, 'G-Eskayo/nourished', [], { decisions: { pending: ['q'] } })  // nourished: 1 needs you
+    ]
+    expect(groupItems(items, PROJECTS).map((g) => g.id)[0]).toBe('nourished')
+  })
 })
