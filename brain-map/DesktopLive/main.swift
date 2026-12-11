@@ -299,12 +299,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate {
                 switch label {
                 case "sleep", "screens-sleep", "session-inactive":
                     self.liveness.pause()
+                    self.announcePeerState("sleeping")
                 case "wake", "screens-wake", "session-active":
                     self.liveness.resume(at: Date())
                     self.scheduleReconcile(label)
+                    self.announcePeerState("awake")
                 default: break
                 }
             }
+        }
+        // Peer care: announce shutdown before the system powers off
+        ws.addObserver(forName: NSWorkspace.willPowerOffNotification,
+                       object: nil, queue: .main) { [weak self] _ in
+            guard let self = self else { return }
+            eventLog.write("shutdown-notification", "peer-care")
+            self.announcePeerState("shutting-down")
         }
         NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification,
                                                object: nil, queue: .main) { [weak self] _ in
@@ -335,6 +344,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate {
             let f = w.frame
             return "\(w.screen?.localizedName ?? "offscreen")@\(Int(f.width))x\(Int(f.height))"
         }.joined(separator: ";")
+    }
+
+    // Announce peer state (sleeping, awake, shutting-down) to this machine's watchers (best-effort, non-blocking)
+    func announcePeerState(_ word: String) {
+        let home = NSHomeDirectory()
+        let script = "\(home)/.agents/venv/bin/python"
+        let lib = "\(home)/.agents/lib/peer_care.py"
+        // Run on background queue to avoid blocking the main thread
+        DispatchQueue.global(qos: .background).async {
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: script)
+            process.arguments = [lib, "announce", word]
+            do {
+                try process.run()
+                process.waitUntilExit()
+            } catch {
+                // Best-effort: log but don't crash
+            }
+        }
     }
 
     func applicationWillTerminate(_ notification: Notification) {
