@@ -23,9 +23,9 @@ export async function getQueue({ run = defaultRun, now = Date.now() } = {}) {
   let value
   try {
     const r = JSON.parse(await run())
-    value = { queue: r.queue || [], running: r.running || [], error: null }
+    value = { queue: r.queue || [], running: r.running || [], held: r.held || [], error: null }
   } catch (err) {
-    value = { queue: [], running: [], error: `Could not read the ticket queue: ${err.message}` }
+    value = { queue: [], running: [], held: [], error: `Could not read the ticket queue: ${err.message}` }
   }
   cache = { at: now, value }
   return value

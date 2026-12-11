@@ -69,6 +69,17 @@ def _fetch_open(repo: str) -> list[dict]:
     return gh_etag_cache.cached_issue_list(repo, state="open", limit=200)
 
 
+def current_held(repos) -> list[dict]:
+    """Held tickets from _LAST_HELD (marvin#1682), populated as a side effect of current_queue()'s ready() calls.
+    Returns a list of held tickets with the same schema as build_queue rows, plus reason/waitsFor/files."""
+    import ticket_pipeline as tp
+    out = []
+    for repo in repos:
+        held_rows = tp._LAST_HELD.get(repo, [])
+        out.extend(held_rows)
+    return out
+
+
 def current_queue() -> list[dict]:
     import project_profile as pp
     import ticket_pipeline as tp
@@ -80,9 +91,14 @@ def current_queue() -> list[dict]:
 
 
 def current() -> dict:
-    """What the dashboard shows: the tickets running now and the queue behind them."""
+    """What the dashboard shows: the tickets running now, the queue behind them, and held tickets (marvin#1682)."""
+    import project_profile as pp
     import running_tickets as rt
-    return {"running": running_tickets(rt.current(), _fetch_open), "queue": current_queue()}
+    import ticket_pipeline as tp
+    repos = list(dict.fromkeys([tp.REPO, *pp.dispatchable_repos()]))
+    queue = current_queue()
+    held = current_held(repos)
+    return {"running": running_tickets(rt.current(), _fetch_open), "queue": queue, "held": held}
 
 
 if __name__ == "__main__":

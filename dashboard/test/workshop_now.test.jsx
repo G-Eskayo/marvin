@@ -812,3 +812,75 @@ describe('Approve/Deny actions inline in Workshop Now (#1632)', () => {
     expect(h).not.toMatch(/<button[^>]*data-testid="now-row".*?<\/button>/s)
   })
 })
+
+describe('held tickets (marvin#1682): file overlap detection', () => {
+  const heldExample = () => ({ ...snapshot(),
+    queue: [{ position: 1, repo: REPO, number: 100, title: 'Held ticket', priority: 'p1' }],
+    held: [
+      { repo: REPO, project: 'app', number: 100, title: 'Held ticket', priority: 'p1', score: 1.0,
+        createdAt: ago(60), reason: 'Overlaps pr #50 (same files)',
+        waitsFor: { type: 'pr', number: 50, repo: REPO, files: ['lib/x.py'] },
+        files: ['lib/x.py'] }
+    ]
+  })
+
+  it('test 23: buildNow accepts held field and passes to ticketStep', () => {
+    const src = heldExample()
+    const { items } = buildNow(src, NOW)
+    const heldItem = items.find((i) => i.number === 100)
+    expect(heldItem).toBeDefined()
+    expect(heldItem.step.section).toBe('waiting')
+    expect(heldItem.step.verb).toContain('Waits for #50')
+  })
+
+  it('test 21: ticketStep returns waiting section for file-overlap held tickets', () => {
+    const t = ticket(100, ['ready-for-agent'], { column: 'ready' })
+    const ctx = {
+      heldForFiles: new Map([
+        [`${REPO}#100`, { reason: 'Overlaps pr #50 (same files)', waitsFor: { type: 'pr', number: 50, files: ['lib/x.py'] } }]
+      ]),
+      now: NOW
+    }
+    const step = ticketStep(t, ctx)
+    expect(step.section).toBe('waiting')
+    expect(step.verb).toBe('Waits for #50 (same files)')
+    expect(step.owner).toBe('nobody')
+  })
+
+  it('test 22: label-held takes precedence over file-overlap held', () => {
+    const t = ticket(100, ['held'], { column: 'ready' })
+    const ctx = {
+      heldForFiles: new Map([
+        [`${REPO}#100`, { reason: 'Overlaps pr #50', waitsFor: { type: 'pr', number: 50 } }]
+      ]),
+      now: NOW
+    }
+    const step = ticketStep(t, ctx)
+    expect(step.section).toBe('waiting')
+    expect(step.verb).toBe('On hold')  // label wins
+  })
+
+  it('test 23: buildNow defaults held field when missing (back-compat)', () => {
+    // If sources.held is missing, it should default to [] and not throw
+    const src = snapshot()
+    delete src.held  // explicitly remove held
+    expect(() => buildNow(src, NOW)).not.toThrow()
+    const { sections } = buildNow(src, NOW)
+    expect(sections).toBeDefined()
+  })
+
+  it('a ticket in queue but not held shows as next, not waiting', () => {
+    const src = { ...snapshot(), queue: [{ position: 1, repo: REPO, number: 101, title: 'Ready' }], held: [] }
+    const { sections } = buildNow(src, NOW)
+    expect(sections.next.map((i) => i.number)).toContain(101)
+    expect(sections.waiting.map((i) => i.number)).not.toContain(101)
+  })
+
+  it('a held ticket does not appear in the dispatchable queue list', () => {
+    const src = heldExample()
+    const { sections } = buildNow(src, NOW)
+    // Ticket 100 should be in waiting (held), not in next (queue)
+    expect(sections.waiting.map((i) => i.number)).toContain(100)
+    expect(sections.next.map((i) => i.number)).not.toContain(100)
+  })
+})

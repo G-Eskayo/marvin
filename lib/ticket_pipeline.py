@@ -278,13 +278,182 @@ def _unclaimed_ready_tickets(repo: str = REPO, issues: list[dict] | None = None)
     # Remove dropped tickets from ready list
     ready = [i for i in ready if i["number"] not in review_findings_to_drop]
 
-    ready.sort(key=_order_key)
-    return _lanes(ready, issues)
+    # Split ready tickets into dispatchable and held-for-overlap (marvin#1682)
+    dispatchable, held = _held_for_overlap(repo, ready, issues)
+    _LAST_HELD[repo] = held  # the dashboard's queue reads this
+
+    dispatchable.sort(key=_order_key)
+    return _lanes(dispatchable, issues)
 
 
 # repo -> (evidence facts, open issues) from this process's last ready-list read. Selecting stays read-only (the
 # dashboard's queue strip and rework_status call it); only the scan acts on what it found, in _close_shipped.
 _LAST_FACTS: dict[str, tuple[dict | None, list[dict]]] = {}
+
+# repo -> held tickets from this process's last ready-list read (marvin#1682). Same access pattern as _LAST_FACTS.
+_LAST_HELD: dict[str, list[dict]] = {}
+
+
+def _feed_prs(repo: str) -> list[dict] | None:
+    """Open PRs from the cached feed for a repo (marvin#1678's github-feed.json), or None if unreadable/stale."""
+    try:
+        import purpose_metrics
+        feed_data = purpose_metrics.conflicting_prs()
+        if not feed_data.get("producer"):
+            # Not the producer Mac; the feed on this machine may be stale or missing
+            return None
+        repo_data = feed_data.get("by_repo", {}).get(repo, {})
+        # conflicting_prs() already checked staleness per repo; we can trust the data here
+        # For this call site, we need the full PR rows with `files`, not just the counts
+        # Re-read the feed directly to get the full PR dicts
+        try:
+            feed_path = Path.home() / ".claude" / "logs" / "github-feed.json"
+            feed = json.loads(feed_path.read_text())
+            repos = feed.get("repos", {})
+            if repo in repos and isinstance(repos[repo].get("prs"), dict):
+                prs_data = repos[repo]["prs"]
+                if isinstance(prs_data.get("value"), list):
+                    return prs_data["value"]
+        except (OSError, ValueError, TypeError):
+            pass
+        return None
+    except Exception as e:  # noqa: BLE001 — the feed is a nicety; hold check can proceed without it
+        print(f"{LOG_PREFIX} feed unavailable for overlap check ({type(e).__name__}): {e}", file=sys.stderr)
+        return None
+
+
+def _held_for_overlap(repo: str, candidates: list[dict], issues: list[dict]) -> tuple[list[dict], list[dict]]:
+    """Split candidates into (dispatchable, held) based on file overlap with open PRs and running builds (marvin#1682).
+
+    A ticket is held if:
+    - Its footprint is known (not unknown/empty) AND
+    - NOT labelled main-red or owner-decisions AND
+    - Its files overlap with an open PR (from feed) or a running build (from _live_runs)
+
+    Returns (ready_to_dispatch, held_rows) where held_rows include reason and waitsFor fields."""
+    import footprint
+    import generated_paths
+
+    dispatchable = []
+    held = []
+    live_runs = _live_runs()  # may be None if unreadable
+    prs = _feed_prs(repo)  # may be None if unavailable/stale
+
+    rules = []
+    try:
+        rules = generated_paths.rules_for(repo)
+    except Exception:  # noqa: BLE001 — generated paths is a nicety for the ignore list
+        pass
+
+    # Map (repo, number) -> issues dict for quick lookup
+    issues_by_num = {i["number"]: i for i in issues}
+
+    for candidate in candidates:
+        names = ticket_policy.label_names(candidate)
+
+        # Never hold main-red or owner-decisions tickets
+        if "main-red" in names or "owner-decisions" in names:
+            dispatchable.append(candidate)
+            continue
+
+        # Compute ticket footprint
+        fp = footprint.ticket_footprint(candidate.get("body", ""))
+        if fp.unknown:
+            # Unknown footprint: flag it but don't hold (test 8)
+            candidate["_filesUnknown"] = True
+            dispatchable.append(candidate)
+            continue
+
+        # Check overlap with open PRs
+        held_by_pr = None
+        if prs is not None:
+            # Exclude the ticket's own pipeline branch PR
+            ticket_ref = f"{repo}#{candidate['number']}"
+            own_branch = _branch_for(ticket_ref)
+
+            for pr_dict in prs:
+                if not isinstance(pr_dict, dict):
+                    continue
+                # Skip the ticket's own PR
+                if pr_dict.get("headRefName") == own_branch:
+                    continue
+
+                pr_fp = footprint.pr_footprint(pr_dict)
+                if pr_fp.unknown:
+                    # Don't hold on unknown PR footprint (test 14)
+                    continue
+
+                overlaps = footprint.overlap(fp, pr_fp, rules)
+                if overlaps:
+                    held_by_pr = {
+                        "type": "pr",
+                        "repo": repo,
+                        "number": pr_dict.get("number"),
+                        "files": overlaps
+                    }
+                    break
+
+        # Check overlap with running builds
+        held_by_build = None
+        if held_by_pr is None and live_runs is not None:  # only check builds if not already held by PR
+            for run_repo, run_num in live_runs:
+                if run_repo != repo:
+                    # Different repo: skip (test 10)
+                    continue
+
+                # Get the running ticket's body from issues list
+                run_issue = issues_by_num.get(run_num)
+                if not run_issue:
+                    continue
+
+                run_fp = footprint.ticket_footprint(run_issue.get("body", ""))
+                if run_fp.unknown:
+                    # Don't hold on unknown build footprint
+                    continue
+
+                overlaps = footprint.overlap(fp, run_fp, rules)
+                if overlaps:
+                    held_by_build = {
+                        "type": "build",
+                        "repo": run_repo,
+                        "number": run_num,
+                        "files": overlaps
+                    }
+                    break
+
+        # Decide: held or dispatchable
+        hold_reason = held_by_pr or held_by_build
+        if hold_reason:
+            # Calculate priority: same logic as ticket_queue._priority
+            rank = ticket_policy.priority_rank(candidate)
+            if rank is None:
+                rank = ticket_policy.PRIORITY_LABELS.index(ticket_policy.priority_for(candidate.get("_score", 0.0)))
+            priority_str = None if rank is None else f"p{rank}"
+
+            hold_dict = {
+                "repo": repo,
+                "project": repo.split("/")[-1],
+                "number": candidate["number"],
+                "title": candidate["title"],
+                "priority": priority_str,
+                "score": candidate.get("_score", 0.0),
+                "createdAt": candidate["createdAt"],
+                "reason": f"Overlaps {hold_reason['type']} #{hold_reason['number']} (same files)",
+                "waitsFor": {
+                    "type": hold_reason["type"],
+                    "number": hold_reason["number"],
+                    "repo": hold_reason["repo"],
+                    "files": hold_reason["files"]
+                },
+                "files": hold_reason["files"]
+            }
+            held.append(hold_dict)
+            print(f"{LOG_PREFIX} hold {repo}#{candidate['number']}: {hold_reason['type']} #{hold_reason['number']} "
+                  f"({len(hold_reason['files'])} overlapping file(s))", file=sys.stderr)
+        else:
+            dispatchable.append(candidate)
+
+    return dispatchable, held
 
 
 def _close_shipped(repo: str, run=subprocess.run) -> list[int]:

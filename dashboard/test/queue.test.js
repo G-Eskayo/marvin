@@ -7,14 +7,31 @@ describe('getQueue', () => {
     clearQueueCache()
     let calls = 0
     const run = async () => { calls++; return '{"queue":[{"position":1,"number":5}],"running":[{"number":9,"machine":"mac-mini-1"}]}' }
-    expect(await getQueue({ run, now: 1000 })).toEqual({ queue: [{ position: 1, number: 5 }], running: [{ number: 9, machine: 'mac-mini-1' }], error: null })
+    expect(await getQueue({ run, now: 1000 })).toEqual({ queue: [{ position: 1, number: 5 }], running: [{ number: 9, machine: 'mac-mini-1' }], held: [], error: null })
     await getQueue({ run, now: 20000 })
     expect(calls).toBe(1)
     clearQueueCache()
     const bad = await getQueue({ run: async () => { throw new Error('gh down') }, now: 1000 })
     expect(bad.queue).toEqual([])
     expect(bad.running).toEqual([])
+    expect(bad.held).toEqual([])
     expect(bad.error).toMatch(/gh down/)
+  })
+
+  it('test 23: passes through held field when present in Python output', async () => {
+    clearQueueCache()
+    const withHeld = '{"queue":[{"position":1,"number":5}],"running":[],"held":[{"number":100,"title":"held","repo":"o/a","reason":"Overlaps pr #50","waitsFor":{"type":"pr","number":50}}]}'
+    const result = await getQueue({ run: async () => withHeld, now: 1000 })
+    expect(result.held).toHaveLength(1)
+    expect(result.held[0].number).toBe(100)
+    expect(result.held[0].waitsFor.type).toBe('pr')
+  })
+
+  it('test 23: defaults held to empty array when missing from Python output (back-compat)', async () => {
+    clearQueueCache()
+    const noHeld = '{"queue":[{"position":1,"number":5}],"running":[]}'
+    const result = await getQueue({ run: async () => noHeld, now: 1000 })
+    expect(result.held).toEqual([])
   })
 
   it('malformed output or errors return empty queue with error flag, not throwing', async () => {

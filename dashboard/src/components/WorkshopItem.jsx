@@ -214,6 +214,14 @@ export default function WorkshopItem({ target, feed, onBack, onOpenItem, onOpenD
               <button type="button" data-other-pr={o.number} onClick={() => onOpenItem?.({ repo, pr: o.number })} className="text-sky-400 hover:text-sky-300">also PR #{o.number}</button>
             </span>
           ))}
+          {step?.waitsFor && step.waitsFor > 0 && (
+            <span><span aria-hidden="true">·</span>
+              {step.waitsFor > 0 && (pr?.number === step.waitsFor ?
+                <a href={pr.url} target="_blank" rel="noreferrer" className="text-sky-400 hover:text-sky-300">waiting for PR #{step.waitsFor}</a> :
+                <button type="button" onClick={() => onOpenItem?.({ repo, ticket: step.waitsFor })} className="text-sky-400 hover:text-sky-300">waiting for ticket #{step.waitsFor}</button>
+              )}
+            </span>
+          )}
           {ticketNumber == null && pr && <span>· no ticket</span>}
         </p>
       </div>

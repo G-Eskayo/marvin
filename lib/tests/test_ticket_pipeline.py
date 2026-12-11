@@ -2673,3 +2673,207 @@ def test_the_low_priority_wrapper_command_really_runs_with_its_run_id(tmp_path, 
                        env={"PATH": "/usr/bin:/bin:/usr/sbin", "HOME": str(home)})
     assert r.returncode == 0, r.stderr
     assert (home / "dispatch_issue20.log").read_text().strip() == "RUN:abc123:20"
+
+
+# ── held-for-overlap detection (marvin#1682): stop conflicts at the source ──────────
+
+def _ticket_body_with_files(files_section: str = "", **extra) -> str:
+    """Build a ticket body with an optional Files section for footprint testing."""
+    body = "## Task and purpose\ntest ticket\n"
+    if files_section:
+        body += f"\n## Files\n{files_section}\n"
+    body += "\n## Acceptance criteria\n- [ ] done\n"
+    return body
+
+
+def _feed_entry(pr_number: int, files: list[str], head_ref: str = "pr-head") -> dict:
+    """Build a PR dict for the github-feed.json format."""
+    return {"number": pr_number, "headRefName": head_ref, "files": [{"path": p} for p in files]}
+
+
+def test_ticket_with_unknown_footprint_is_not_held(monkeypatch):
+    """Test 8: a ticket with no Files section is not held even though files overlap (flagged as unknown)."""
+    candidates = [_issue(10, "2026-01-01T00:00:00Z", labels=["ready-for-agent"],
+                         body=_ticket_body_with_files(""))]
+    issues = candidates
+
+    # Mock feed and live_runs
+    monkeypatch.setattr(tp, "_feed_prs", lambda repo: [_feed_entry(1, ["lib/x.py"])])
+    monkeypatch.setattr(tp, "_live_runs", lambda: set())
+
+    dispatchable, held = tp._held_for_overlap("o/r", candidates, issues)
+    assert len(dispatchable) == 1 and len(held) == 0
+    assert dispatchable[0].get("_filesUnknown") == True
+
+
+def test_main_red_ticket_is_never_held(monkeypatch):
+    """Test 4: a main-red ticket is never held even though its files overlap."""
+    candidates = [_issue(10, "2026-01-01T00:00:00Z", labels=["ready-for-agent", "main-red"],
+                         body=_ticket_body_with_files("- lib/x.py"))]
+    issues = candidates
+
+    monkeypatch.setattr(tp, "_feed_prs", lambda repo: [_feed_entry(1, ["lib/x.py"])])
+    monkeypatch.setattr(tp, "_live_runs", lambda: set())
+
+    dispatchable, held = tp._held_for_overlap("o/r", candidates, issues)
+    assert len(dispatchable) == 1 and len(held) == 0
+
+
+def test_owner_decisions_ticket_is_never_held(monkeypatch):
+    """Test 5: an owner-decisions ticket is never held even though its files overlap."""
+    candidates = [_issue(10, "2026-01-01T00:00:00Z", labels=["ready-for-agent", "owner-decisions"],
+                         body=_ticket_body_with_files("- lib/x.py"))]
+    issues = candidates
+
+    monkeypatch.setattr(tp, "_feed_prs", lambda repo: [_feed_entry(1, ["lib/x.py"])])
+    monkeypatch.setattr(tp, "_live_runs", lambda: set())
+
+    dispatchable, held = tp._held_for_overlap("o/r", candidates, issues)
+    assert len(dispatchable) == 1 and len(held) == 0
+
+
+def test_ticket_held_by_overlapping_open_pr(monkeypatch):
+    """Test: a ticket is held by an overlapping open PR, with reason and waitsFor fields."""
+    candidates = [_issue(10, "2026-01-01T00:00:00Z", labels=["ready-for-agent"],
+                         body=_ticket_body_with_files("- lib/x.py"))]
+    issues = candidates
+
+    monkeypatch.setattr(tp, "_feed_prs", lambda repo: [_feed_entry(5, ["lib/x.py"])])
+    monkeypatch.setattr(tp, "_live_runs", lambda: set())
+    monkeypatch.setattr(tp, "_branch_for", lambda ref: f"pipeline/o/r#{ref.split('#')[1]}")
+
+    dispatchable, held = tp._held_for_overlap("o/r", candidates, issues)
+    assert len(dispatchable) == 0 and len(held) == 1
+    h = held[0]
+    assert h["number"] == 10
+    assert h["waitsFor"]["type"] == "pr"
+    assert h["waitsFor"]["number"] == 5
+    assert h["reason"] == "Overlaps pr #5 (same files)"
+
+
+def test_ticket_held_by_overlapping_running_build(monkeypatch):
+    """Test: a ticket is held by an overlapping running build."""
+    running_body = _ticket_body_with_files("- lib/x.py")
+    candidates = [_issue(10, "2026-01-01T00:00:00Z", labels=["ready-for-agent"],
+                         body=_ticket_body_with_files("- lib/x.py"))]
+    issues = [
+        candidates[0],
+        _issue(8, "2026-01-01T00:00:00Z", labels=["ready-for-agent"], body=running_body)
+    ]
+
+    monkeypatch.setattr(tp, "_feed_prs", lambda repo: [])
+    monkeypatch.setattr(tp, "_live_runs", lambda: {("o/r", 8)})
+
+    dispatchable, held = tp._held_for_overlap("o/r", candidates, issues)
+    assert len(dispatchable) == 0 and len(held) == 1
+    h = held[0]
+    assert h["waitsFor"]["type"] == "build"
+    assert h["waitsFor"]["number"] == 8
+
+
+def test_ticket_excludes_its_own_pipeline_branch_pr(monkeypatch):
+    """Test 11: a ticket's own pipeline branch PR is excluded from overlap check."""
+    candidates = [_issue(10, "2026-01-01T00:00:00Z", labels=["ready-for-agent"],
+                         body=_ticket_body_with_files("- lib/x.py"))]
+    issues = candidates
+
+    # Feed has the ticket's own PR branch with overlapping files
+    own_pr = _feed_entry(1, ["lib/x.py"], head_ref="pipeline/o/r#10")
+    other_pr = _feed_entry(2, ["lib/y.py"], head_ref="pipeline/o/r#11")
+    monkeypatch.setattr(tp, "_feed_prs", lambda repo: [own_pr, other_pr])
+    monkeypatch.setattr(tp, "_live_runs", lambda: set())
+    monkeypatch.setattr(tp, "_branch_for", lambda ref: f"pipeline/{ref.split('/')[0].lower()}#{ref.split('#')[1]}")
+
+    dispatchable, held = tp._held_for_overlap("o/r", candidates, issues)
+    # Should not be held because only its own PR overlaps
+    assert len(dispatchable) == 1 and len(held) == 0
+
+
+def test_feed_missing_or_stale_does_not_hold(monkeypatch):
+    """Test 6-7: missing or stale feed file doesn't hold (logs but continues)."""
+    candidates = [_issue(10, "2026-01-01T00:00:00Z", labels=["ready-for-agent"],
+                         body=_ticket_body_with_files("- lib/x.py"))]
+    issues = candidates
+
+    monkeypatch.setattr(tp, "_feed_prs", lambda repo: None)  # feed unavailable
+    monkeypatch.setattr(tp, "_live_runs", lambda: set())
+
+    dispatchable, held = tp._held_for_overlap("o/r", candidates, issues)
+    # Should still dispatch since only PR feed is unavailable, no running builds either
+    assert len(dispatchable) == 1 and len(held) == 0
+
+
+def test_live_runs_unreadable_does_not_hold(monkeypatch):
+    """Test 16: when _live_runs() returns None, running-build check is skipped (no guess)."""
+    candidates = [_issue(10, "2026-01-01T00:00:00Z", labels=["ready-for-agent"],
+                         body=_ticket_body_with_files("- lib/x.py"))]
+    issues = candidates
+
+    monkeypatch.setattr(tp, "_feed_prs", lambda repo: [])  # no PRs
+    monkeypatch.setattr(tp, "_live_runs", lambda: None)  # unreadable
+
+    dispatchable, held = tp._held_for_overlap("o/r", candidates, issues)
+    # Should dispatch since neither feed nor live_runs has info
+    assert len(dispatchable) == 1 and len(held) == 0
+
+
+def test_multiple_candidates_some_held_some_not(monkeypatch):
+    """Test 1 (variant): multiple candidates, some held by PR, some held by build, some dispatchable."""
+    cand1 = _issue(10, "2026-01-01T00:00:00Z", labels=["ready-for-agent"],
+                   body=_ticket_body_with_files("- lib/a.py"))  # overlaps PR #1
+    cand2 = _issue(11, "2026-01-02T00:00:00Z", labels=["ready-for-agent"],
+                   body=_ticket_body_with_files("- lib/b.py"))  # overlaps build #8
+    cand3 = _issue(12, "2026-01-03T00:00:00Z", labels=["ready-for-agent"],
+                   body=_ticket_body_with_files("- lib/c.py"))  # no overlap
+
+    candidates = [cand1, cand2, cand3]
+    build_body = _ticket_body_with_files("- lib/b.py")
+    issues = [
+        cand1, cand2, cand3,
+        _issue(8, "2026-01-01T00:00:00Z", labels=[], body=build_body)
+    ]
+
+    monkeypatch.setattr(tp, "_feed_prs", lambda repo: [_feed_entry(1, ["lib/a.py"])])
+    monkeypatch.setattr(tp, "_live_runs", lambda: {("o/r", 8)})
+
+    dispatchable, held = tp._held_for_overlap("o/r", candidates, issues)
+    assert len(dispatchable) == 1 and len(held) == 2
+    assert dispatchable[0]["number"] == 12
+    held_nums = {h["number"] for h in held}
+    assert held_nums == {10, 11}
+
+
+def test_pr_with_unknown_footprint_does_not_hold(monkeypatch):
+    """Test 14: a PR with unknown footprint (no files) doesn't hold a ticket."""
+    candidates = [_issue(10, "2026-01-01T00:00:00Z", labels=["ready-for-agent"],
+                         body=_ticket_body_with_files("- lib/x.py"))]
+    issues = candidates
+
+    # PR with no files field (unknown)
+    pr_unknown = {"number": 1, "headRefName": "pr-head"}  # no files
+    monkeypatch.setattr(tp, "_feed_prs", lambda repo: [pr_unknown])
+    monkeypatch.setattr(tp, "_live_runs", lambda: set())
+
+    dispatchable, held = tp._held_for_overlap("o/r", candidates, issues)
+    # Should dispatch since PR footprint is unknown
+    assert len(dispatchable) == 1 and len(held) == 0
+
+
+def test_ticket_from_different_repo_running_build_does_not_hold(monkeypatch):
+    """Test 10: a running build on a different repo never causes a hold for a ticket."""
+    candidates = [_issue(10, "2026-01-01T00:00:00Z", labels=["ready-for-agent"],
+                         body=_ticket_body_with_files("- lib/x.py"))]
+    issues = candidates
+
+    build_body = _ticket_body_with_files("- lib/x.py")
+    all_issues = [
+        candidates[0],
+        _issue(8, "2026-01-01T00:00:00Z", labels=[], body=build_body)  # from different repo
+    ]
+
+    monkeypatch.setattr(tp, "_feed_prs", lambda repo: [])
+    monkeypatch.setattr(tp, "_live_runs", lambda: {("other/repo", 8)})  # different repo
+
+    dispatchable, held = tp._held_for_overlap("o/r", candidates, all_issues)
+    # Should dispatch since the running build is on a different repo
+    assert len(dispatchable) == 1 and len(held) == 0

@@ -149,3 +149,71 @@ def test_fetch_open_raises_when_github_cant_be_read_never_returns_empty():
         tq._fetch_open("o/test")
     out = tq.running_tickets([{"repo": "o/test", "number": 5, "machine": "m"}], tq._fetch_open)
     assert out[0]["title"] == "#5"
+
+
+# --- held tickets (marvin#1682) ---
+
+def test_current_held_reads_last_held_state(monkeypatch):
+    """Test 20: held tickets are read from _LAST_HELD and returned with reason/waitsFor fields."""
+    import ticket_pipeline as tp
+
+    held_data = {
+        "o/a": [
+            {"repo": "o/a", "project": "a", "number": 10, "title": "ticket 10", "priority": "p1",
+             "score": 1.0, "createdAt": "2026-01-01T00:00:00Z",
+             "reason": "Overlaps pr #5 (same files)",
+             "waitsFor": {"type": "pr", "number": 5, "repo": "o/a", "files": ["lib/x.py"]},
+             "files": ["lib/x.py"]},
+        ],
+        "o/b": [
+            {"repo": "o/b", "project": "b", "number": 20, "title": "ticket 20", "priority": None,
+             "score": 0.0, "createdAt": "2026-01-02T00:00:00Z",
+             "reason": "Overlaps build #15 (same files)",
+             "waitsFor": {"type": "build", "number": 15, "repo": "o/b", "files": ["lib/y.py"]},
+             "files": ["lib/y.py"]},
+        ]
+    }
+    monkeypatch.setattr(tp, "_LAST_HELD", held_data)
+
+    held = tq.current_held(["o/a", "o/b"])
+    assert len(held) == 2
+    assert held[0]["number"] == 10
+    assert held[0]["waitsFor"]["type"] == "pr"
+    assert held[1]["number"] == 20
+    assert held[1]["waitsFor"]["type"] == "build"
+
+
+def test_current_held_empty_when_no_held_tickets(monkeypatch):
+    """When _LAST_HELD is empty, current_held returns an empty list."""
+    import ticket_pipeline as tp
+    monkeypatch.setattr(tp, "_LAST_HELD", {})
+
+    held = tq.current_held(["o/a", "o/b"])
+    assert held == []
+
+
+def test_current_includes_held_field(monkeypatch):
+    """The current() function includes the held field in its result dict."""
+    import ticket_pipeline as tp
+    import running_tickets as rt
+
+    held_data = {
+        "G-Eskayo/marvin": [
+            {"repo": "G-Eskayo/marvin", "project": "marvin", "number": 100, "title": "held ticket",
+             "priority": "p0", "score": 5.0, "createdAt": "2026-01-01T00:00:00Z",
+             "reason": "Overlaps pr #50 (same files)",
+             "waitsFor": {"type": "pr", "number": 50, "repo": "G-Eskayo/marvin", "files": ["lib/x.py"]},
+             "files": ["lib/x.py"]}
+        ]
+    }
+    monkeypatch.setattr(tp, "_LAST_HELD", held_data)
+    # Mock current_queue to return empty queue
+    monkeypatch.setattr(tq, "current_queue", lambda: [])
+    # Mock running_tickets
+    monkeypatch.setattr(rt, "current", lambda: [])
+
+    result = tq.current()
+    assert "held" in result
+    assert isinstance(result["held"], list)
+    assert len(result["held"]) == 1
+    assert result["held"][0]["number"] == 100
