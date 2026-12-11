@@ -5,15 +5,18 @@ runs one ticket at a time, as before. `can_start_another` answers "may this mach
 now?" with a plain-language reason when not; every reader is injected, so the rules are tested without a
 network or disk. A guard that cannot be read never blocks (an unreadable budget must not stall dispatch).
 
-Partial settings are merged onto the existing config (merge-on-set): passing {"max_total": 5} preserves
-all other fields like `parallel`, `machine_slots`, and `box_builds.slots`. Nested sections are merged per-key
-only when the patch value is itself a dict; None values (at any depth) are skipped, never overwrite.
+Partial settings are merged onto the existing config (merge-on-set, protected by a per-file exclusive lock to prevent
+concurrent corruption): passing {"max_total": 5} preserves all other fields like `parallel`, `machine_slots`,
+and `box_builds.slots`. Nested sections are merged per-key only when the patch value is itself a dict; None
+values (at any depth) are skipped, never overwrite. Unknown top-level keys and unknown nested keys are refused
+with a clear error message; each field must be in the known set or validation fails.
 
 Also tracks running tasks via per-task JSON records in TASKS_DIR, reaping dead processes, and maintains a
 dispatch-state summary for the UI (AC 0193).
 """
 from __future__ import annotations
 
+import fcntl
 import json
 import os
 import subprocess
@@ -44,6 +47,18 @@ BOX_MAX_SLOTS = 1
 # (low, high) for each box_builds number; slots is checked against BOX_MAX_SLOTS.
 _BOX_RANGES = {"memory_mb": (1024, 12288), "vcpus": (1, 8), "timeout_s": (600, 4 * 3600), "reserve_mb": (0, 8192)}
 
+_TOP_LEVEL_KEYS = ("parallel", "max_total", "max_per_project", "machine_slots", "credit_slots", "guards", "box_builds")
+_GUARD_KEYS = {"min_disk_gb": 10_000, "min_github_budget_pct": 100}
+_LOCK_PATH = Path.home() / ".claude" / "dispatch" / "dispatch-set.lock"
+_REPO_CONFIG = PATH   # the synced, git-tracked file as shipped (PATH may be repointed, e.g. by tests)
+
+
+def _lock_path(target: Path) -> Path:
+    """The real config's lock lives outside the repo (~/.claude/dispatch/), never in synced, git-tracked config/
+    (#1440 review). Any other file (a test's tmp copy) is locked by a hidden file beside it."""
+    if target.resolve() == _REPO_CONFIG.resolve():
+        return _LOCK_PATH
+    return target.with_name(f".{target.name}.lock")
 
 _NESTED_SECTIONS = ("machine_slots", "credit_slots", "guards", "box_builds")
 
@@ -75,6 +90,9 @@ def validate(raw: dict) -> tuple[dict, list[str]]:
     raw = raw if isinstance(raw, dict) else {}
     out = json.loads(json.dumps(DEFAULTS))
     problems: list[str] = []
+    for key in raw:
+        if key not in _TOP_LEVEL_KEYS:
+            problems.append(f"{key} is not a known setting")
     if "parallel" in raw:
         if isinstance(raw["parallel"], bool):
             out["parallel"] = raw["parallel"]
@@ -110,7 +128,8 @@ def validate(raw: dict) -> tuple[dict, list[str]]:
     for key, v in (box or {}).items() if isinstance(box, dict) else ():
         lo, hi = (0, BOX_MAX_SLOTS) if key == "slots" else _BOX_RANGES.get(key, (None, None))
         if lo is None:
-            continue   # an unknown key is ignored, like every other section
+            problems.append(f"box_builds.{key} is not a known setting")
+            continue
         if isinstance(v, int) and not isinstance(v, bool) and lo <= v <= hi:
             out["box_builds"][key] = v
         else:
@@ -119,13 +138,15 @@ def validate(raw: dict) -> tuple[dict, list[str]]:
     if guards is not None and not isinstance(guards, dict):
         problems.append("guards must be an object")
     if isinstance(guards, dict):
-        for key, hi in (("min_disk_gb", 10_000), ("min_github_budget_pct", 100)):
-            if key in guards:
-                v = guards[key]
-                if isinstance(v, (int, float)) and not isinstance(v, bool) and 0 <= v <= hi:
-                    out["guards"][key] = v
-                else:
-                    problems.append(f"guards.{key} must be a number from 0 to {hi}")
+        for key, v in guards.items():
+            if key not in _GUARD_KEYS:
+                problems.append(f"guards.{key} is not a known setting")
+                continue
+            hi = _GUARD_KEYS[key]
+            if isinstance(v, (int, float)) and not isinstance(v, bool) and 0 <= v <= hi:
+                out["guards"][key] = v
+            else:
+                problems.append(f"guards.{key} must be a number from 0 to {hi}")
     return out, problems
 
 
@@ -139,24 +160,32 @@ def load(path: Path | None = None) -> dict:
 
 
 def save(settings: dict, path: Path | None = None) -> dict:
-    """Merge partial settings onto the current config and write atomically; invalid ones are refused (ValueError).
-    Non-dict settings argument is rejected immediately. Missing, unreadable, or invalid existing config is treated
-    as DEFAULTS before merging."""
+    """Merge partial settings onto the current config and write atomically, protected by an exclusive file lock
+    to prevent concurrent corruption; invalid ones are refused (ValueError). Non-dict settings argument is
+    rejected immediately (no lock needed). Missing, unreadable, or invalid existing config is treated as DEFAULTS
+    before merging. The real config's lock is outside the repo (_lock_path)."""
     if not isinstance(settings, dict):
         raise ValueError("settings must be an object")
     target = Path(path or PATH)
-    base = load(target)
-    merged = _merge(base, settings)
-    clean, problems = validate(merged)
-    if problems:
-        raise ValueError("; ".join(problems))
-    target.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(dir=target.parent, suffix=".tmp")
-    with os.fdopen(fd, "w") as f:
-        json.dump(clean, f, indent=2)
-        f.write("\n")
-    os.replace(tmp, target)
-    return clean
+    lock_path = _lock_path(target)
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    with open(lock_path, "a+") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            base = load(target)
+            merged = _merge(base, settings)
+            clean, problems = validate(merged)
+            if problems:
+                raise ValueError("; ".join(problems))
+            target.parent.mkdir(parents=True, exist_ok=True)
+            fd, tmp = tempfile.mkstemp(dir=target.parent, suffix=".tmp")
+            with os.fdopen(fd, "w") as f:
+                json.dump(clean, f, indent=2)
+                f.write("\n")
+            os.replace(tmp, target)
+            return clean
+        finally:
+            fcntl.flock(lock, fcntl.LOCK_UN)
 
 
 def effective_limit(settings: dict, machine: str, credit_ready: bool = False) -> int:

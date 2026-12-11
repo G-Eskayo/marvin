@@ -471,3 +471,119 @@ def test_the_shipped_dispatch_config_is_valid_and_turns_box_builds_on():
     clean, problems = dc.validate(raw)
     assert problems == []
     assert dc.box_slots(clean) >= 1
+
+
+# --- unknown field refusal ---
+
+def test_validate_rejects_unknown_top_level_keys():
+    """Unknown top-level keys are flagged as problems and not merged into output."""
+    clean, problems = dc.validate({"parallel": True, "unknown_key": 123, "another_unknown": "value"})
+    assert "unknown_key is not a known setting" in problems
+    assert "another_unknown is not a known setting" in problems
+    assert clean == {**dc.DEFAULTS, "parallel": True}
+
+
+def test_validate_rejects_unknown_box_builds_keys():
+    """Unknown keys in box_builds are flagged as problems."""
+    clean, problems = dc.validate({"box_builds": {"slots": 1, "unknown_box_key": 999}})
+    assert "box_builds.unknown_box_key is not a known setting" in problems
+    # Other box_builds values should still be valid
+    assert clean["box_builds"]["slots"] == 1
+    assert clean["box_builds"]["memory_mb"] == dc.DEFAULTS["box_builds"]["memory_mb"]
+
+
+def test_validate_rejects_unknown_guards_keys():
+    """Unknown keys in guards are flagged as problems."""
+    clean, problems = dc.validate({"guards": {"min_disk_gb": 20, "unknown_guard": 50}})
+    assert "guards.unknown_guard is not a known setting" in problems
+    # Known guards should still be valid
+    assert clean["guards"]["min_disk_gb"] == 20
+    assert clean["guards"]["min_github_budget_pct"] == dc.DEFAULTS["guards"]["min_github_budget_pct"]
+
+
+def test_save_refuses_unknown_top_level_keys(tmp_path):
+    """save() with unknown top-level keys raises ValueError without writing."""
+    p = tmp_path / "d.json"
+    with pytest.raises(ValueError, match="unknown_field is not a known setting"):
+        dc.save({"parallel": True, "unknown_field": 123}, p)
+    assert not p.exists()
+
+
+def test_save_refuses_unknown_box_builds_keys(tmp_path):
+    """save() with unknown box_builds keys raises ValueError without writing."""
+    p = tmp_path / "d.json"
+    with pytest.raises(ValueError, match="box_builds.bad_key is not a known setting"):
+        dc.save({"box_builds": {"slots": 1, "bad_key": 999}}, p)
+    assert not p.exists()
+
+
+def test_save_refuses_unknown_guards_keys(tmp_path):
+    """save() with unknown guards keys raises ValueError without writing."""
+    p = tmp_path / "d.json"
+    with pytest.raises(ValueError, match="guards.bad_guard is not a known setting"):
+        dc.save({"guards": {"min_disk_gb": 20, "bad_guard": 50}}, p)
+    assert not p.exists()
+
+
+# --- lock path injection ---
+
+def test_saving_a_test_copy_locks_beside_it_never_in_the_repo_config(tmp_path, monkeypatch):
+    # #1440 review: the old test never called save(). This one does, and checks where the lock really landed.
+    p = tmp_path / "d.json"
+    dc.save({"max_total": 4}, p)
+    assert (tmp_path / ".d.json.lock").exists()
+    assert not (dc._REPO_CONFIG.parent / "dispatch-set.lock").exists()
+
+
+def test_the_real_config_is_locked_outside_the_repo(tmp_path, monkeypatch):
+    repo_cfg = tmp_path / "repo" / "config" / "dispatch.json"
+    lock = tmp_path / "home" / ".claude" / "dispatch" / "dispatch-set.lock"
+    monkeypatch.setattr(dc, "_REPO_CONFIG", repo_cfg)
+    monkeypatch.setattr(dc, "_LOCK_PATH", lock)
+    dc.save({"max_total": 4}, repo_cfg)
+    assert lock.exists()
+    assert sorted(x.name for x in repo_cfg.parent.iterdir()) == ["dispatch.json"]
+
+
+def test_a_stray_key_on_disk_never_blocks_a_later_set(tmp_path):
+    # the other half of that finding: a key the caller never sent (e.g. from a newer machine) must not refuse every set
+    p = tmp_path / "d.json"
+    p.write_text(json.dumps({**dc.DEFAULTS, "parallel": True, "max_total": 7, "from_the_future": 1}))
+    out = dc.save({"max_total": 4}, p)
+    assert out["parallel"] is True and out["max_total"] == 4
+
+
+def test_save_creates_lock_in_tmp_not_home(tmp_path):
+    """save() with a tmp_path file creates the lock in tmp_path, not in ~/.claude/dispatch/."""
+    p = tmp_path / "d.json"
+    dc.save({"parallel": True}, p)
+    # Lock should be next to the target file in tmp_path
+    expected_lock = tmp_path / ".d.json.lock"
+    assert expected_lock.exists()
+    # Verify the lock was actually created in tmp, not in home
+    assert expected_lock.parent == tmp_path
+    assert str(expected_lock).startswith(str(tmp_path))
+
+
+def test_save_with_monkeypatched_path_uses_local_lock_not_real_home(tmp_path, monkeypatch):
+    """When tests monkeypatch PATH to a tmp file, save() must use a lock in tmp,
+    not in the real ~/.claude/dispatch/ (the bug this fixes)."""
+    test_config = tmp_path / "config" / "dispatch.json"
+    test_config.parent.mkdir(parents=True)
+
+    # Monkeypatch PATH to point to our test config
+    monkeypatch.setattr(dc, "PATH", test_config)
+
+    # Call save() without an explicit path argument (uses monkeypatched PATH)
+    dc.save({"parallel": True}, None)
+
+    # The lock should be in tmp_path, not in the real home directory
+    expected_lock = test_config.parent / ".dispatch.json.lock"
+    assert expected_lock.exists()
+    assert str(expected_lock).startswith(str(tmp_path))
+
+    # Verify we didn't touch the real home directory
+    real_home_lock = Path.home() / ".claude" / "dispatch" / "dispatch-set.lock"
+    # We can't assert it doesn't exist (it might from production), but we verify
+    # our test file is in tmp and not in home
+    assert str(test_config).startswith(str(tmp_path))
