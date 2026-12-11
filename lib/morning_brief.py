@@ -295,6 +295,32 @@ def _revisited(now: datetime) -> list[dict]:
     return out
 
 
+def _hotspots(now: datetime) -> dict | None:
+    """Today's (or last 24h) top conflicting files, ranked by repair failures + open PRs."""
+    try:
+        import conflict_hotspots
+        entry = conflict_hotspots.latest()
+        if entry is None:
+            return None
+        # Only include if freshly computed within the last 24h
+        entry_time = datetime.fromisoformat(entry.get("at", ""))
+        if entry_time < now - timedelta(hours=24):
+            return None
+        return entry
+    except (ImportError, OSError, ValueError, KeyError):
+        return None
+
+
+def _hotspot_line(entry: dict | None) -> str | None:
+    if not entry or not isinstance(entry.get("top"), list):
+        return None
+    top = entry["top"]
+    if not top:
+        return None
+    shown = "; ".join(f"{h['path'][:40]}" for h in top[:3]) + (f"; +{len(top) - 3} more" if len(top) > 3 else "")
+    return f"- Top conflicting files this week: {shown}"
+
+
 def _conflicts(now: datetime) -> dict | None:
     """Today's open PRs conflicting with main, recorded once a day, with the last earlier day's (marvin#1678)."""
     import purpose_metrics
@@ -321,14 +347,15 @@ def default_sources(now: datetime) -> dict[str, Callable]:
             "deadlines": lambda: _deadlines(now), "top_tickets": _top_tickets, "digest_idea": lambda: _digest_idea(now),
             "research_idea": lambda: _research_idea(now), "late_night": lambda: _late_night(now),
             "auto_merge": _auto_merge_report, "regressions": lambda: _regressions(now),
-            "conflicts": lambda: _conflicts(now)}
+            "conflicts": lambda: _conflicts(now), "hotspots": lambda: _hotspots(now)}
 
 
 _SOURCE_NAMES = {"open_prs": "open PRs", "red_checks": "Health", "human_tickets": "tickets waiting on you",
                  "launches": "the launch log", "merged": "merged PRs", "revisited": "the revisit agent",
                  "deadlines": "deadlines", "top_tickets": "top tickets", "digest_idea": "the daily digest",
                  "research_idea": "the research digest", "late_night": "last night's sessions", "auto_merge": "auto-merge's shadow report",
-                 "regressions": "the incident ladder", "conflicts": "the PR cache (open PRs conflicting with main)"}
+                 "regressions": "the incident ladder", "conflicts": "the PR cache (open PRs conflicting with main)",
+                 "hotspots": "conflict hotspots (top conflicting files)"}
 
 
 def gather(now: datetime, sources: dict[str, Callable] | None = None) -> dict:
@@ -388,6 +415,8 @@ def render(brief: dict, now: datetime) -> str:
     today += [f"- {t['priority']}: {_ref(t)}" for t in brief.get("top_tickets") or []]
     conflict = _conflict_line(brief.get("conflicts"))
     today += [conflict] if conflict else []
+    hotspot = _hotspot_line(brief.get("hotspots"))
+    today += [hotspot] if hotspot else []
     lines += ["## Today", "", *(today or ["- No deadlines close and nothing marked p0/p1."]), ""]
 
     ideas = [f"- **Compounding move:** {brief['digest_idea']}"] if brief.get("digest_idea") else []

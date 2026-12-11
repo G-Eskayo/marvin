@@ -1938,3 +1938,48 @@ def test_the_floor_defaults_to_dispatchs_own_setting():
 
 def test_no_disk_reading_means_no_floor_check():
     assert "disk:build-floor" not in dict((k, s) for k, s, _ in hc.evaluate_machine_state(_mstate(), NOW, min_disk_gb=15))
+
+
+# ── conflict hotspots ───────────────────────────────────────────────────────
+
+def test_check_conflict_hotspots_informational_when_not_computed_yet():
+    import tempfile
+    with tempfile.TemporaryDirectory() as tmpdir:
+        log_path = Path(tmpdir) / "conflict-hotspots.jsonl"
+        # Mock conflict_hotspots.latest() to return None when log doesn't exist
+        import unittest.mock as mock
+        with mock.patch("conflict_hotspots.latest", return_value=None):
+            result = hc.check_conflict_hotspots()
+            assert result["severity"] == "informational"
+            assert "not computed yet" in result["detail"]
+
+
+def test_check_conflict_hotspots_green_with_no_conflicts():
+    import unittest.mock as mock
+    with mock.patch("conflict_hotspots.latest", return_value={"at": "2026-01-01T00:00:00+00:00", "top": []}):
+        result = hc.check_conflict_hotspots()
+        assert result["severity"] == "green"
+        assert "no conflicts" in result["detail"].lower()
+
+
+def test_check_conflict_hotspots_green_with_top_files():
+    import unittest.mock as mock
+    entry = {
+        "at": "2026-01-01T00:00:00+00:00",
+        "top": [
+            {"repo": "G-Eskayo/marvin", "path": "lib/file1.py", "repairs": 10, "open_prs": 2},
+            {"repo": "G-Eskayo/marvin", "path": "lib/file2.py", "repairs": 8, "open_prs": 1},
+        ]
+    }
+    with mock.patch("conflict_hotspots.latest", return_value=entry):
+        result = hc.check_conflict_hotspots()
+        assert result["severity"] == "green"
+        assert "top" in result["detail"].lower() or "file1" in result["detail"]
+
+
+def test_check_conflict_hotspots_yellow_on_error():
+    import unittest.mock as mock
+    with mock.patch("conflict_hotspots.latest", side_effect=ValueError("corrupt log")):
+        result = hc.check_conflict_hotspots()
+        assert result["severity"] == "yellow"
+        assert "couldn't measure" in result["detail"].lower()

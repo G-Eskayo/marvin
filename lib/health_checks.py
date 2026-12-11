@@ -302,6 +302,24 @@ def check_conflict_repair(state_path: Path | None = None, now: datetime | None =
         head = f"{len(recent)} failed repairs in the last {window} across {len(prs)} PRs ({shown})"
     return _result(cid, label, "red", f"{head}: {why}{older}", value=len(recent))
 
+
+def check_conflict_hotspots() -> dict:
+    """Green with top N files or "no conflicts" wording; yellow "couldn't measure" on corrupt log;
+    informational "not computed yet" when the log doesn't exist."""
+    cid, label = "pipeline:hotspots", "Conflict hotspots (top conflicting files)"
+    try:
+        import conflict_hotspots
+        entry = conflict_hotspots.latest()
+        if entry is None:
+            return _result(cid, label, "informational", "not computed yet (computed weekly)", value=0)
+        top = entry.get("top", [])
+        if not top:
+            return _result(cid, label, "green", "no conflicts in the last 7 days", value=0)
+        shown = "; ".join(f"{f['path'][:40]}" for f in top[:3]) + (f"; +{len(top) - 3} more" if len(top) > 3 else "")
+        return _result(cid, label, "green", f"top {min(len(top), 5)} conflicting files: {shown}", value=len(top))
+    except (OSError, ValueError, AttributeError) as exc:
+        return _result(cid, label, "yellow", f"couldn't measure: {type(exc).__name__}")
+
 # ── cron jobs (absorbed from cron_health.py -- literally the same
 # check_job() + persistent offset-tracking state, not a reimplementation,
 # per ADR 0033. Reimplementing the log-scan naively (whole-tail regex, no
@@ -2155,6 +2173,7 @@ def default_checks(reach: dict[str, str] | None = None, reach_results: list[dict
         ("pipeline:breaker", "Ticket pipeline circuit breaker", lambda: check_pipeline_breaker(reach), CROSS_MACHINE_BUDGET_S),
         ("pipeline:stalled", "Ticket pipeline is starting work", check_pipeline_stalled, CHECK_BUDGET_S),
         ("pipeline:conflict-repair", "Conflict repair is working", check_conflict_repair, CHECK_BUDGET_S),
+        ("pipeline:hotspots", "Conflict hotspots (top conflicting files)", check_conflict_hotspots, CHECK_BUDGET_S),
         ("sync:stuck", "Code sync", lambda: check_sync_stuck(reach), CROSS_MACHINE_BUDGET_S),
         ("sync:union-review", "Code sync: merged lines to check", check_union_merge_review, CHECK_BUDGET_S),
         ("dispatch:parallel", "Parallel dispatch keeping up", check_parallel_dispatch, CHECK_BUDGET_S),
@@ -2346,6 +2365,20 @@ def react_to_worktree_pileup(checks: list[dict], run=None, stamp_path: Path | No
     return out
 
 
+def react_to_conflict_hotspots() -> None:
+    """Weekly conflict hotspot recording and proposal filing. Runs primary Mac only, once per ~7-day window.
+
+    This is called from _cli() after the health sweep, piggybacked on the same cadence.
+    It records the weekly summary of conflicting files and files a proposal for files in a 2-week streak.
+    """
+    try:
+        import conflict_hotspots
+        conflict_hotspots.record_weekly()
+        conflict_hotspots.file_proposals()
+    except Exception:  # noqa: BLE001 -- reaction failure must not break the health sweep
+        pass
+
+
 def react_to_accounts(sweep=None) -> str:
     """marvin#974: on this sweep's schedule (no timer of its own), check every account MARVIN depends on, on every
     machine, write ~/.claude/logs/accounts-status.json and alert once per state change (lib/accounts.py). A one-line
@@ -2400,6 +2433,8 @@ def _cli() -> None:
 
     for aid in react_to_worktree_pileup(out.get("checks", [])):
         job_events.step("Worktree pileup", f"{aid['device']}: {'ok' if aid['ok'] else 'failed'}, {aid['detail']}")
+
+    react_to_conflict_hotspots()
 
     job_events.step("Accounts", react_to_accounts())
 
