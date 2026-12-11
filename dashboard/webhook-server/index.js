@@ -33,6 +33,7 @@ import { gateCooldownUntil } from '../electron/main/github_state.js'
 import { readRegistry } from '../electron/main/boards.js'
 import { execFile } from 'child_process'
 import { promisify } from 'util'
+import { draftMockupCheck, handleDraftMockupApproval } from './draft_mockup.js'
 import { createPortfolio } from '../electron/main/portfolio.js'
 import { handlePortfolioRequest } from '../electron/main/portfolio_remote.js'
 import { resolveServiceDefaults } from '../electron/main/device_identity.js'
@@ -66,6 +67,7 @@ function readBody(req, limit) {
     req.on('error', reject)
   })
 }
+
 // The Electron app's own tiny local server (electron/main/index.js),
 // separate from this process -- see refresh_relay.js for why the hop
 // exists at all.
@@ -282,6 +284,14 @@ const server = createServer(async (req, res) => {
       const { status, body } = await runMerge(payload?.pr_url, { by: payload?.by, reply })
       reply.result(status, body)
       return
+    }
+
+    // marvin#729: Approve on a draft mock-up PR starts the build on it instead of merging (draft_mockup.js).
+    {
+      const ghExec = promisify(execFile)
+      const check = await draftMockupCheck(prUrl, ghExec)
+      if (check.refuse) { reply.result(check.refuse.status, check.refuse.body); return }
+      if (check.mockup) { await handleDraftMockupApproval(prUrl, payload?.by, reply, { exec: ghExec, trigger: triggerTicketPipeline }); return }
     }
     // marvin#766: a PR this process is already merging is not started again (a retry after a dropped stream).
     if (mergeQueue.isRunning(prUrl)) {

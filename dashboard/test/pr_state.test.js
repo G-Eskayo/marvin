@@ -289,4 +289,56 @@ describe('describePrState: drafts (marvin#848)', () => {
   it('a PR that is not a draft is unchanged', () => {
     expect(state({ isDraft: false })).toMatchObject({ kind: 'ready', approve: 'enabled' })
   })
+
+  it('a draft with mockups and ready underlying state offers to approve the look', () => {
+    const s = state({ isDraft: true, mockups: ['design-01.png'] })
+    expect(s).toMatchObject({ kind: 'draft-mockup', approve: 'enabled', deny: 'enabled' })
+    expect(s.headline).toMatch(/approve.*look|design/i)
+    expect(s.detail).toMatch(/build/i)
+  })
+
+  it('a draft with mockups but not ready (checks pending) keeps the blocking reason', () => {
+    const s = state({ isDraft: true, mockups: ['design-01.png'], checks: { state: 'pending', failing: [], pending: ['test'] } })
+    expect(s.kind).toBe('waiting-checks')
+    expect(s.approve).toBe('hidden')
+  })
+
+  it('a draft with mockups but not ready (decisions pending) keeps the blocking reason', () => {
+    const s = state({ isDraft: true, mockups: ['design-01.png'], decisions: { pending: ['color'], problems: [] } })
+    expect(s.kind).toBe('decisions-pending')
+    expect(s.approve).toBe('hidden')
+  })
+
+  it('a draft with mockups but not ready (conflicts) keeps the blocking reason', () => {
+    const s = state({ isDraft: true, mockups: ['design-01.png'], conflicts: true })
+    expect(s.kind).toBe('conflict')
+    expect(s.approve).toBe('hidden')
+  })
+
+  it('a draft without mockups keeps the original behavior even if the underlying state is ready', () => {
+    const s = state({ isDraft: true, mockups: [] })
+    expect(s.kind).toBe('draft')
+    expect(s.approve).toBe('hidden')
+  })
+
+  it('a draft with mockups but no labels is still draft-mockup', () => {
+    const s = state({ isDraft: true, mockups: ['design-01.png'], labels: [] })
+    expect(s.kind).toBe('draft-mockup')
+    expect(s.approve).toBe('enabled')
+  })
+
+  it('CRITICAL: a draft with mockups and ready underlying state does NOT stay draft-mockup after approval (must check ticket, not PR labels)', () => {
+    // The bug: approved-look label is on the ticket, not the PR. After approval, the PR should NOT show "Approve the look?"
+    // This test catches the case where pr.labels.includes('approved-look') is false (label is on ticket), so the card
+    // incorrectly keeps showing "Approve the look?" even after MARVIN has labeled it.
+
+    // Before approval: draft with mockups, no approved-look label yet, should offer to approve
+    const beforeApproval = state({ isDraft: true, mockups: ['design-01.png'], labels: [] })
+    expect(beforeApproval).toMatchObject({ kind: 'draft-mockup', approve: 'enabled' })
+
+    // After approval: the ticket gets the approved-look label (not the PR), so pr.labels is still []
+    // but we pass ticketLabels with the label included. Should NOT be draft-mockup anymore.
+    const afterApproval = state({ isDraft: true, mockups: ['design-01.png'], labels: [] }, { ticketLabels: ['approved-look'] })
+    expect(afterApproval).toMatchObject({ kind: 'draft', approve: 'hidden' })
+  })
 })
