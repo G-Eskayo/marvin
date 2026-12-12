@@ -29,6 +29,8 @@ from typing import Callable
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from mr_notification import notify_mr_ready as _default_notify_mr_ready  # noqa: E402
 import machine_profile  # noqa: E402
+import test_change_rule  # noqa: E402
+import workflow_scope_guard  # noqa: E402
 
 # Gil authors every pipeline commit and MARVIN co-authors it: the ideas and direction are his, so the history
 # should read as Gil guiding MARVIN, even where MARVIN wrote the code (2026-10-14). Pinned here rather than read
@@ -124,6 +126,9 @@ def _commit_and_push(worktree_path: Path, ticket_ref: str) -> str:
             ["git", "commit", *_author_args(), "-m", _subject(ticket_ref), "-m", CO_AUTHOR],
             cwd=worktree_path, check=True, capture_output=True,
         )
+    base = (os.environ.get("MARVIN_BASE") or "origin/main").removeprefix("origin/")
+    changed = test_change_rule.changes_in(worktree_path, base)
+    workflow_scope_guard.guard([c["path"] for c in changed])
     # A ticket sent back and re-dispatched is rebuilt from the current main under the SAME branch name, while
     # origin still holds the first attempt behind its open PR. That attempt is already preserved under
     # refs/rescue/ (sandbox_orchestration._preserve_prior_attempt), so replacing it is safe, and the lease

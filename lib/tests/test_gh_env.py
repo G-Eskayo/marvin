@@ -112,3 +112,56 @@ def test_a_missing_gh_is_a_plain_error_not_a_crash(tmp_path, monkeypatch, token_
     with pytest.raises(gh_env.GhError) as e:
         gh_env.run(["gh", "pr", "list"])
     assert "gh" in str(e.value)
+
+
+def test_has_workflow_scope_with_workflow_scope(tmp_path, monkeypatch, token_file):
+    """Should return True when workflow scope is present in token scopes."""
+    fake_gh(tmp_path, monkeypatch)
+    token_file.write_text(GOOD)
+    # Mock gh auth status to return scope info
+    class FakeRun:
+        def __call__(self, cmd, **kwargs):
+            class Result:
+                returncode = 0
+                stderr = "Hostname: github.com\nLogged in as: user\nToken scopes: 'repo', 'workflow', 'read:org'"
+                stdout = ""
+            return Result()
+    assert gh_env.has_workflow_scope(run=FakeRun()) is True
+
+
+def test_has_workflow_scope_without_workflow_scope(tmp_path, monkeypatch, token_file):
+    """Should return False when workflow scope is not in token scopes."""
+    class FakeRun:
+        def __call__(self, cmd, **kwargs):
+            class Result:
+                returncode = 0
+                stderr = "Hostname: github.com\nLogged in as: user\nToken scopes: 'repo', 'read:org'"
+                stdout = ""
+            return Result()
+    assert gh_env.has_workflow_scope(run=FakeRun()) is False
+
+
+def test_has_workflow_scope_no_scopes_line(tmp_path, monkeypatch, token_file):
+    """Should return False when Token scopes line is missing."""
+    class FakeRun:
+        def __call__(self, cmd, **kwargs):
+            class Result:
+                returncode = 0
+                stderr = "Hostname: github.com\nLogged in as: user"
+                stdout = ""
+            return Result()
+    assert gh_env.has_workflow_scope(run=FakeRun()) is False
+
+
+def test_has_workflow_scope_given_auth_status():
+    """Should parse provided auth_status directly."""
+    auth_status = "Token scopes: 'workflow', 'repo'"
+    assert gh_env.has_workflow_scope(auth_status=auth_status) is True
+
+
+def test_has_workflow_scope_exception_returns_false():
+    """Should return False on any exception."""
+    class FailingRun:
+        def __call__(self, *a, **k):
+            raise RuntimeError("Test exception")
+    assert gh_env.has_workflow_scope(run=FailingRun()) is False

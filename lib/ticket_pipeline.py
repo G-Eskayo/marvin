@@ -488,6 +488,14 @@ def _still_needs_sending_back(gh, repo: str, pr: dict, red: list) -> bool:
     return cur.get("mergeable") == "CONFLICTING"
 
 
+def _hand_off_needs_workflow_scope(issue_number: int, repo: str, fix: dict, pr_number: int) -> None:
+    """Hand off a PR that needs workflow scope to a person."""
+    import run_ticket
+    reason = f"Conflict repair needs GitHub token workflow scope: {fix.get('reason', '')}"
+    run_ticket._park_stuck_ticket(issue_number, 1, repo=repo, reason=reason,
+                                  headline="**Needs workflow scope**: conflict repair tried but needs token scope")
+
+
 def _requeue_conflicted_prs(repo: str) -> list[int]:
     """A PR that GitHub says CONFLICTS with its base can never be merged as it stands, and the first anyone
     learned was a human clicking Approve (finance-os #9, clarity #48). So the pipeline sends the ticket back
@@ -541,6 +549,9 @@ def _requeue_conflicted_prs(repo: str) -> list[int]:
             if _flagged_before(url, sha):
                 continue
             fix = _try_conflict_repair(repo, pr)
+            if fix["outcome"] == "needs_workflow_scope":
+                _hand_off_needs_workflow_scope(n, repo, fix, pr["number"])
+                continue
             ts.record_stage(n, "gate", "passed" if fix["outcome"] == "repaired" else "failed",
                             detail=fix.get("detail", fix.get("reason", "")),
                             cost_usd=fix.get("cost_usd", 0.0), repo=repo)
@@ -562,6 +573,9 @@ def _requeue_conflicted_prs(repo: str) -> list[int]:
             # claimed). A repair makes the rebuild unnecessary; anything else stays the sent-back loop's business.
             if not red and pr.get("mergeable") == "CONFLICTING":
                 fix = _try_conflict_repair(repo, pr)
+                if fix["outcome"] == "needs_workflow_scope":
+                    _hand_off_needs_workflow_scope(n, repo, fix, pr["number"])
+                    continue
                 ts.record_stage(n, "gate", "passed" if fix["outcome"] == "repaired" else "failed",
                                detail=fix.get("detail", fix.get("reason", "")),
                                cost_usd=fix.get("cost_usd", 0.0), repo=repo)
@@ -576,6 +590,9 @@ def _requeue_conflicted_prs(repo: str) -> list[int]:
         if not red:
             # A conflict: try the cheap fix first (2026-10-09, #314). Most are two PRs appending to the same file.
             fix = _try_conflict_repair(repo, pr)
+            if fix["outcome"] == "needs_workflow_scope":
+                _hand_off_needs_workflow_scope(n, repo, fix, pr["number"])
+                continue
             ts.record_stage(n, "gate", "passed" if fix["outcome"] == "repaired" else "failed",
                            detail=fix.get("detail", fix.get("reason", "")),
                            cost_usd=fix.get("cost_usd", 0.0), repo=repo)
