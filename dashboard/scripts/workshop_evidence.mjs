@@ -91,7 +91,7 @@ const vite = await createServer({
   server: { port: 0, host: '127.0.0.1', hmr: false, fs: { allow: [app, path.dirname(sample), fs.realpathSync(path.join(app, 'node_modules'))] } },
   esbuild: { jsx: 'automatic' },
   resolve: { preserveSymlinks: true, alias: { '@components': path.join(app, 'src', 'components'), '@': path.join(app, 'src') } },  // as electron.vite.config's renderer
-  optimizeDeps: { noDiscovery: true, entries: [] },
+  optimizeDeps: { entries: [], include: ['react', 'react/jsx-runtime', 'react/jsx-dev-runtime', 'react-dom', 'react-dom/client'] },  // no app-wide scan; React pre-bundled
   plugins: [{
     name: 'workshop-evidence',
     resolveId: (id) => (id === ENTRY ? ENTRY : null),
