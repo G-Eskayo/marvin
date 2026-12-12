@@ -76,6 +76,22 @@ _SCHEMA = [
         offset INTEGER NOT NULL,
         fingerprint BLOB NOT NULL,
         PRIMARY KEY(device, path))""",
+    # Vitals flight recorder (#1227): 7-day raw, 90-day hourly, indefinite daily
+    """CREATE TABLE IF NOT EXISTS vitals_samples(
+        id INTEGER PRIMARY KEY,
+        timestamp REAL NOT NULL,
+        sample_data TEXT NOT NULL)""",
+    "CREATE INDEX IF NOT EXISTS vitals_samples_timestamp ON vitals_samples(timestamp)",
+    """CREATE TABLE IF NOT EXISTS vitals_hourly(
+        id INTEGER PRIMARY KEY,
+        hour_timestamp REAL NOT NULL,
+        sample_data TEXT NOT NULL)""",
+    "CREATE UNIQUE INDEX IF NOT EXISTS vitals_hourly_bucket ON vitals_hourly(hour_timestamp)",   # one bucket per hour
+    """CREATE TABLE IF NOT EXISTS vitals_daily(
+        id INTEGER PRIMARY KEY,
+        day_timestamp REAL NOT NULL,
+        sample_data TEXT NOT NULL)""",
+    "CREATE UNIQUE INDEX IF NOT EXISTS vitals_daily_bucket ON vitals_daily(day_timestamp)",      # one bucket per day
 ]
 # A virtual column (computed on read, no extra bytes per row, nothing to backfill or ship) so (ticket) can be indexed.
 # json_valid first: a malformed line is still stored, and json_extract on it would raise.
@@ -590,10 +606,104 @@ def default_sources(stream: str) -> list[tuple[str, str, Callable]]:
     return sources
 
 
+def _vitals_fields(sample: dict) -> dict[str, float]:
+    """The numeric top-level fields of one sample (bools and nested lists like processes don't aggregate)."""
+    return {k: float(v) for k, v in sample.items()
+            if k != "timestamp" and isinstance(v, (int, float)) and not isinstance(v, bool) and v == v}
+
+
+def _merge_bucket(parts: list[dict]) -> dict:
+    """Combine buckets ({count, fields: {name: {min, max, mean}}}) into one; means are weighted by sample count."""
+    count = sum(p["count"] for p in parts)
+    fields: dict[str, dict] = {}
+    weight: dict[str, int] = {}
+    for p in parts:
+        for name, f in p["fields"].items():
+            n = f.get("n", p["count"])
+            cur = fields.get(name)
+            if cur is None:
+                fields[name] = {"min": f["min"], "max": f["max"], "sum": f["mean"] * n}
+                weight[name] = n
+            else:
+                cur["min"], cur["max"] = min(cur["min"], f["min"]), max(cur["max"], f["max"])
+                cur["sum"] += f["mean"] * n
+                weight[name] += n
+    out = {name: {"min": f["min"], "max": f["max"], "mean": round(f["sum"] / weight[name], 6)} for name, f in fields.items()}
+    for name, f in out.items():
+        if weight[name] != count:
+            f["n"] = weight[name]           # the field was missing from some samples: keep its own count for re-merging
+    return {"count": count, "fields": out}
+
+
+def rollup_vitals(conn: sqlite3.Connection, now: float | None = None) -> dict:
+    """Roll raw vitals samples up into hourly and daily buckets, then prune (#1227; rewritten for #1597's review).
+
+    Retention: raw 7 days, hourly 90 days, daily for good. Each bucket is {count, fields: {name: {min, max, mean}}} over
+    every sample in it, recomputed whenever its period has raw (or hourly) rows, so a sample arriving later in an hour
+    already rolled up updates that hour. Order matters: aggregate first, prune after, and prune only whole hours (raw)
+    and whole days (hourly), so a Mac that was off for more than 7 days rolls its old samples up before they go and a
+    bucket is never recomputed from a partly pruned period. Cost: one read of the raw table (7 days) and one of the
+    touched days' hourly rows; writes are one upsert per touched bucket. Returns counts of what it did."""
+    import time
+    import json as _json
+    now = time.time() if now is None else now
+    raw_cutoff = (now - 7 * 86400) // 3600 * 3600              # whole hours
+    hourly_cutoff = (now - 90 * 86400) // 86400 * 86400        # whole days
+
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        hours: dict[float, list[dict]] = {}
+        for ts, data in conn.execute("SELECT timestamp, sample_data FROM vitals_samples"):
+            try:
+                sample = _json.loads(data)
+            except (TypeError, ValueError):
+                continue
+            if not isinstance(sample, dict):
+                continue
+            fields = _vitals_fields(sample)
+            hours.setdefault(float(ts // 3600 * 3600), []).append(
+                {"count": 1, "fields": {k: {"min": v, "max": v, "mean": v} for k, v in fields.items()}})
+        for hour_ts, parts in hours.items():
+            conn.execute("INSERT INTO vitals_hourly(hour_timestamp, sample_data) VALUES (?, ?) "
+                         "ON CONFLICT(hour_timestamp) DO UPDATE SET sample_data = excluded.sample_data",
+                         (hour_ts, _json.dumps(_merge_bucket(parts))))
+
+        days = sorted({h // 86400 * 86400 for h in hours})
+        for day_ts in days:
+            parts = []
+            for (data,) in conn.execute("SELECT sample_data FROM vitals_hourly WHERE hour_timestamp >= ? AND hour_timestamp < ?",
+                                        (day_ts, day_ts + 86400)):
+                try:
+                    b = _json.loads(data)
+                except (TypeError, ValueError):
+                    continue
+                if isinstance(b, dict) and isinstance(b.get("count"), int) and isinstance(b.get("fields"), dict):
+                    parts.append(b)
+            if parts:
+                conn.execute("INSERT INTO vitals_daily(day_timestamp, sample_data) VALUES (?, ?) "
+                             "ON CONFLICT(day_timestamp) DO UPDATE SET sample_data = excluded.sample_data",
+                             (float(day_ts), _json.dumps(_merge_bucket(parts))))
+
+        raw_pruned = conn.execute("DELETE FROM vitals_samples WHERE timestamp < ?", (raw_cutoff,)).rowcount
+        hourly_pruned = conn.execute("DELETE FROM vitals_hourly WHERE hour_timestamp < ?", (hourly_cutoff,)).rowcount
+        conn.execute("COMMIT")
+        return {"raw_pruned": raw_pruned, "hourly_buckets": len(hours), "daily_buckets": len(days),
+                "hourly_pruned": hourly_pruned}
+    except BaseException:
+        conn.execute("ROLLBACK")
+        raise
+
+
 def run(streams: list[str] | None = None, db_path: Path | None = None) -> dict:
     conn = connect(db_path)
     try:
-        return {stream: load_sources(conn, stream, default_sources(stream)) for stream in (streams or DEFAULT_STREAMS)}
+        result = {stream: load_sources(conn, stream, default_sources(stream)) for stream in (streams or DEFAULT_STREAMS)}
+        # Rollup vitals after loading
+        try:
+            result["vitals_rollup"] = rollup_vitals(conn)
+        except Exception as e:
+            result["vitals_rollup"] = {"error": str(e)}
+        return result
     finally:
         conn.close()
 
