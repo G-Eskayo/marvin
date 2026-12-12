@@ -114,7 +114,7 @@ export function AgentCard({ agent, now, onOpenTicket, onOpenMr }) {
   )
 }
 
-export default function AgentsPanel({ agents }) {
+export default function AgentsPanel({ agents, onOpenTicket, onOpenMr }) {
   const [now, setNow] = useState(Date.now())
   const anyRunning = agents?.some((a) => a.status === 'running')
   useEffect(() => {
@@ -134,7 +134,7 @@ export default function AgentsPanel({ agents }) {
       </p>
       <div className="flex flex-col gap-2">
         {agents.map((a) => (
-          <AgentCard key={a.id} agent={a} now={now} />
+          <AgentCard key={a.id} agent={a} now={now} onOpenTicket={onOpenTicket} onOpenMr={onOpenMr} />
         ))}
       </div>
     </div>

@@ -39,7 +39,7 @@ function Row({ p, onChanged }) {
           automatic work: {on ? 'ON' : 'off'}
         </span>
         <span className={`rounded px-1.5 py-0.5 text-[10px] ${p.mergeFromDashboard ? 'bg-sky-950 text-sky-300' : 'bg-neutral-800 text-neutral-500'}`}>
-          {p.mergeFromDashboard ? 'PRs reviewable in MR Review' : 'PRs reviewed on GitHub'}
+          {p.mergeFromDashboard ? 'PRs reviewable in Workshop' : 'PRs reviewed on GitHub'}
         </span>
         <span className="text-[11px] text-neutral-600">runs on {p.machines.join(', ') || 'no machine listed'}</span>
         <div className="ml-auto flex gap-2">

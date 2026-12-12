@@ -12,7 +12,16 @@ import { buildNow } from './next_step.js'
 import { STAGE_LABEL, money } from './stage_strip.js'
 
 const keyOf = (repo, number) => `${repo}#${number}`
-const posInt = (v) => (Number.isInteger(v) && v > 0 ? v : typeof v === 'string' && /^\d+$/.test(v) && Number(v) > 0 ? Number(v) : null)
+export const posInt = (v) => (Number.isInteger(v) && v > 0 ? v : typeof v === 'string' && /^\d+$/.test(v) && Number(v) > 0 ? Number(v) : null)
+
+export function prKeyTarget(prKey) {
+  const m = /^(.+?)#(\d+)$/.exec(String(prKey || ''))
+  if (!m) return null
+  const repo = m[1]
+  const pr = posInt(m[2])
+  if (!/^[^/\s]+\/[^/\s]+$/.test(repo) || pr == null) return null
+  return { repo, pr }
+}
 
 // A link's target: { tab: 'workshop', item: { repo, pr | ticket } }. A repo is "owner/name"; numbers are positive.
 export function itemTarget(nav) {
