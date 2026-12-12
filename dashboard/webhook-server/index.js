@@ -4,6 +4,7 @@ import path from 'path'
 import { createServer } from 'http'
 import { mergePr, baselineFailsOnMain, mergesAhead, execWithGroupTimeout, runDiskFirstAid, memoryGuardCheck, withMergeMark, forgetQueuedMerge, readMergeReady, sweepGateClones, repoJobsDone, repoJobsBusy, triggerTicketPipeline } from './merge.js'
 import { createMergeQueue, createQueueStore } from './merge_queue.js'
+import { runQueued } from './auto_merge_recheck.js'
 import { createUnbuiltCache, createFixTicketsCache, createQueueLoader, createBaseLookup, createFollowUpRequester, readMainHealth, readRepairFailures } from './merge_facts.js'
 import { pendingCheckHeads } from '../electron/main/mr_repos.js'
 import { snapshotExec } from './pr_snapshot.js'
@@ -503,9 +504,10 @@ const queueStore = createQueueStore()
 const mergeQueue = createMergeQueue({
   store: queueStore,
   load: createQueueLoader({ exec: execAsync, unbuilt: () => unbuiltCache.get(), baseOf: createBaseLookup({ exec: execAsync }) }),
-  run: async (url, attach) => {
+  // marvin#343: a PR the auto-merge executor queued is re-checked right before it merges, and recorded as 'auto'.
+  run: async (url, attach, item) => {
     attach?.ran()
-    const { status, body } = await runMerge(url, { by: 'you', reply: attach?.reply || null })
+    const { status, body } = await runQueued(url, item, { merge: (u, by) => runMerge(u, { by, reply: attach?.reply || null }) })
     if (attach) attach.reply.result(status, body)
     return status === 200 ? { result: body } : { body }
   },

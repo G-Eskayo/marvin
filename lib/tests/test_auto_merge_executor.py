@@ -372,3 +372,42 @@ def test_state_file_round_trips_as_json(tmp_path):
     io = FakeIO(tmp_path, [pr(7)])
     ex.run(io, M)
     json.loads(io.state_path.read_text())
+
+
+# ── the glue to the real world ───────────────────────────────────────────────
+
+def test_the_verdict_is_asked_with_the_pr_as_the_policy_reads_it(monkeypatch):
+    import auto_merge_shadow as sh
+    seen = {}
+    monkeypatch.setattr(sh, "verdict", lambda shaped, facts: seen.update(pr=shaped, facts=facts) or {"verdict": "auto"})
+    monkeypatch.setattr(sh, "author_facts", lambda facts, shaped, rules: {**facts, "author": shaped["author"]})
+    io = object.__new__(ex.RealIO)
+    io.rules, io._facts = {}, {"ramp_open": True}
+    p = {**pr(7, author="marvin-box-bot"), "body": None,
+         "files": [{"path": "lib/x.py", "additions": 3, "deletions": 1}]}
+    assert io.verdict(p) == {"verdict": "auto"}
+    assert seen["pr"]["author"] == "marvin-box-bot" and seen["facts"]["author"] == "marvin-box-bot"
+    assert seen["pr"]["repo"] == M and seen["pr"]["body"] == ""
+    assert seen["pr"]["files"] == [{"path": "lib/x.py", "additions": 3, "deletions": 1, "status": "modified", "previous_path": None}]
+    p2 = {**pr(8), "author": None}
+    io.verdict(p2)
+    assert seen["pr"]["author"] == ""                                     # unreadable author: "" (fails closed)
+
+
+def test_a_status_without_a_type_name_is_judged_by_its_state():
+    assert not ex.checks_green([{"context": "ci", "state": "FAILURE"}])
+    assert ex.checks_green([{"context": "ci", "state": "SUCCESS"}])
+
+
+def test_the_cli_runs_recheck_and_status(monkeypatch, tmp_path, capsys):
+    io = FakeIO(tmp_path, [pr(7)])
+    monkeypatch.setattr(ex, "RealIO", lambda: io)
+    assert ex.main(["run"]) == 0
+    assert json.loads(capsys.readouterr().out)["queued"] == pr(7)["url"]
+    assert ex.main(["recheck", pr(7)["url"]]) == 0
+    io.verdicts[7] = "ask"
+    assert ex.main(["recheck", pr(7)["url"]]) == 1
+    monkeypatch.setattr(ex, "STATE_PATH", io.state_path)
+    monkeypatch.setattr(ex.read_state, "__defaults__", (io.state_path,))
+    capsys.readouterr()
+    assert ex.main(["status"]) == 0 and pr(7)["url"] in capsys.readouterr().out

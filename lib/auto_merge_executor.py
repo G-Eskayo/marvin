@@ -70,7 +70,7 @@ def checks_green(rollup) -> bool:
     for c in rollup:
         if not isinstance(c, dict):
             return False
-        if c.get("__typename") == "StatusContext" or ("state" in c and "status" not in c):
+        if "status" not in c:                          # a commit status (StatusContext): state only
             if str(c.get("state") or "").upper() != "SUCCESS":
                 return False
         elif str(c.get("status") or "").upper() != "COMPLETED" or str(c.get("conclusion") or "").upper() not in _GREEN_RUN:
