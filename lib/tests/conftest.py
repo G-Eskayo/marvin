@@ -341,6 +341,17 @@ def _isolate_node_modules_cache(tmp_path_factory, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _isolate_session_report(tmp_path_factory, monkeypatch):
+    # marvin#1675: session_start_report.main() always saves the full report. Three tests called it without moving
+    # FULL_REPORT, so every suite run overwrote the real ~/.agents/var/session-start-report.md the hook points Gil to.
+    # The env var also covers a test that reloads the module (a reload resets FULL_REPORT from it).
+    import session_start_report
+    path = tmp_path_factory.mktemp("session-report") / "session-start-report.md"
+    monkeypatch.setenv("MARVIN_SESSION_REPORT", str(path))
+    monkeypatch.setattr(session_start_report, "FULL_REPORT", path)
+
+
+@pytest.fixture(autouse=True)
 def _isolate_history_store(tmp_path_factory, monkeypatch):
     # #621: a no-argument history_store.connect() opens (and on first use migrates into) this Mac's real
     # ~/.agents/var/marvin.db from ~/.claude/history.db. A test must never open, create or migrate either.
@@ -422,3 +433,13 @@ def _no_real_tmutil(monkeypatch):
     # the stand-in answers every call with "no destinations", so the thin always skips. Tests inject run= instead.
     import cleanup_sweep
     monkeypatch.setattr(cleanup_sweep, "_tmutil", lambda *a: (1, "tests: no Time Machine destination\n"))
+
+
+@pytest.fixture(autouse=True)
+def _isolate_conflict_measure(tmp_path_factory, monkeypatch):
+    # marvin#1678: the morning brief records today's open-PRs-conflicting count. No test may write the real
+    # ~/.claude/logs/open-prs-conflicting.jsonl or count the real github-feed cache.
+    import purpose_metrics
+    d = tmp_path_factory.mktemp("conflict-measure")
+    monkeypatch.setattr(purpose_metrics, "CONFLICT_LOG", d / "open-prs-conflicting.jsonl")
+    monkeypatch.setattr(purpose_metrics, "FEED_PATH", d / "github-feed.json")
