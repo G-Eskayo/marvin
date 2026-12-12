@@ -1,0 +1,8 @@
+1. Reproduce the failure locally: run `lib/tests/test_tool_requirements.py::test_mac_only_tests_use_the_one_marker_not_their_own_platform_skips` and confirm it reports `test_vitals_collector.py` as the sole offender, matching the CI log.
+2. Edit `lib/tests/test_vitals_collector.py:197`: replace `@pytest.mark.skipif(sys.platform != "darwin", reason="reads env with ps -E on macOS")` with `@pytest.mark.macos_only("reads env with ps -E on macOS")`.
+3. Edit `lib/tests/test_vitals_collector.py:325`: replace `@pytest.mark.skipif(sys.platform != "darwin", reason="macOS-specific test")` with `@pytest.mark.macos_only("macOS-specific test")`.
+4. Re-run the guard test and confirm it now passes with `offenders == []`, with the test file (`lib/tests/test_tool_requirements.py`) untouched.
+5. Run `lib/tests/test_vitals_collector.py` in full (both on simulated-Mac and simulated-non-Mac conditions, consistent with the test's own existing patching style) to confirm the two now-decorated tests still execute and pass where they're meant to, and skip with the correct `needs macOS: ...` message where they're not.
+6. Run the full repo test suite (`.github/run-check.sh python` or the project's documented equivalent) locally to confirm no other regressions, and note the pass count against the CI baseline (`8477 passed` previously, now `8478 passed, 0 failed`).
+7. Verify on a clean checkout (not this worktree) per the ticket's break-attempt instructions, to rule out worktree-local state.
+8. Open the PR referencing `Closes #1721`, stating the fix is forward (not a revert) and naming the two lines changed, so main goes green and ticket #1721 self-closes on merge.
