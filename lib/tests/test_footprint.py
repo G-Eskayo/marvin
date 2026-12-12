@@ -203,3 +203,163 @@ def test_the_to_issues_template_has_a_files_section():
     text = (AGENTS / "skills" / "to-issues" / "SKILL.md").read_text()
     template = text.split("<issue-template>", 1)[1].split("</issue-template>", 1)[0]
     assert "## Files" in template
+
+
+# ── chain_plan: merging overlapping same-repo items ──────────────────────────
+
+def test_chain_plan_returns_no_edges_for_a_single_item():
+    items = [(1, "o/r", fp.Footprint({"lib/a.py"}))]
+    edges = fp.chain_plan(items)
+    assert edges == []
+
+
+def test_chain_plan_merges_overlapping_same_repo_items():
+    items = [
+        (1, "o/r", fp.Footprint({"lib/a.py"})),
+        (2, "o/r", fp.Footprint({"lib/a.py", "lib/b.py"})),
+    ]
+    edges = fp.chain_plan(items)
+    assert len(edges) == 1
+    assert edges[0]["id"] == 2
+    assert edges[0]["blocked_by"] == 1
+    assert "lib/a.py" in edges[0]["shared_paths"]
+
+
+def test_chain_plan_does_not_merge_different_repos():
+    items = [
+        (1, "o/r1", fp.Footprint({"lib/a.py"})),
+        (2, "o/r2", fp.Footprint({"lib/a.py"})),
+    ]
+    edges = fp.chain_plan(items)
+    assert edges == []
+
+
+def test_chain_plan_chains_three_overlapping_items():
+    items = [
+        (1, "o/r", fp.Footprint({"lib/a.py"})),
+        (2, "o/r", fp.Footprint({"lib/a.py", "lib/b.py"})),
+        (3, "o/r", fp.Footprint({"lib/b.py", "lib/c.py"})),
+    ]
+    edges = fp.chain_plan(items)
+    assert len(edges) == 2
+    assert edges[0]["id"] == 2
+    assert edges[0]["blocked_by"] == 1
+    assert edges[1]["id"] == 3
+    assert edges[1]["blocked_by"] == 2
+
+
+def test_chain_plan_ignores_already_connected_edges():
+    items = [
+        (1, "o/r", fp.Footprint({"lib/a.py"})),
+        (2, "o/r", fp.Footprint({"lib/a.py"})),
+    ]
+    existing_edges = {(1, 2)}
+    edges = fp.chain_plan(items, existing_edges=existing_edges)
+    assert edges == []
+
+
+def test_chain_plan_respects_per_cluster_tail_pointer():
+    items = [
+        (1, "o/r", fp.Footprint({"lib/a.py"})),
+        (2, "o/r", fp.Footprint({"lib/a.py"})),
+        (3, "o/r", fp.Footprint({"lib/a.py"})),
+    ]
+    edges = fp.chain_plan(items)
+    # Should form a chain: 1 -> 2 -> 3, not all pointing to 1
+    assert edges[0]["id"] == 2
+    assert edges[0]["blocked_by"] == 1
+    assert edges[1]["id"] == 3
+    assert edges[1]["blocked_by"] == 2
+
+
+def test_chain_plan_handles_unknown_footprints():
+    items = [
+        (1, "o/r", fp.Footprint(unknown=True)),
+        (2, "o/r", fp.Footprint({"lib/a.py"})),
+    ]
+    edges = fp.chain_plan(items)
+    # Items with unknown footprints merge with everything
+    assert len(edges) == 1
+
+
+def test_chain_plan_respects_generated_paths_rules():
+    items = [
+        (1, "o/r", fp.Footprint({"out/gen.txt"})),
+        (2, "o/r", fp.Footprint({"out/gen.txt"})),
+    ]
+    rules = [{"path": "out"}]
+    edges = fp.chain_plan(items, rules=rules)
+    # Generated paths are ignored, so no overlap
+    assert edges == []
+
+
+# ── _insert_blocked_by: editing issue body ──────────────────────────────────
+
+def test_insert_blocked_by_creates_section_when_missing():
+    body = "## Task\n\nSome task.\n"
+    result = fp._insert_blocked_by(body, "5", "shared: lib/a.py")
+    assert "## Blocked by" in result
+    assert "#5" in result
+    assert "shared: lib/a.py" in result
+
+
+def test_insert_blocked_by_appends_to_existing_section():
+    body = "## Task\n\nSome task.\n\n## Blocked by\n\n- #3 (reason 1)\n"
+    result = fp._insert_blocked_by(body, "5", "shared: lib/a.py")
+    assert "#3" in result
+    assert "#5" in result
+    assert "shared: lib/a.py" in result
+
+
+def test_insert_blocked_by_replaces_none_placeholder():
+    body = "## Task\n\nSome task.\n\n## Blocked by\n\nNone - can start immediately\n"
+    result = fp._insert_blocked_by(body, "5", "shared: lib/a.py")
+    assert "#5" in result
+    assert "None - can start" not in result
+
+
+def test_insert_blocked_by_does_not_duplicate_existing_ref():
+    body = "## Blocked by\n\n- #5\n"
+    result = fp._insert_blocked_by(body, "5", "shared: lib/a.py")
+    # Should not add #5 twice
+    count = result.count("#5")
+    assert count == 1
+
+
+# ── plan stdin mode ─────────────────────────────────────────────────────────
+
+def test_plan_stdin_reads_json_array(capsys, monkeypatch):
+    monkeypatch.setattr(fp, "_paths_from_lines", lambda text: ({"lib/a.py"}, [], False))
+    input_data = json.dumps([
+        {"id": 1, "repo": "o/r", "files_section": "- lib/a.py\n- lib/b.py"},
+        {"id": 2, "repo": "o/r", "files_section": "- lib/b.py\n- lib/c.py"},
+    ])
+    fp.main(["plan", "stdin", "--repo", "o/r"], input_lines=input_data.splitlines())
+    out = json.loads(capsys.readouterr().out)
+    assert "edges" in out
+    assert len(out["edges"]) >= 1
+
+
+def test_plan_prd_lists_siblings(capsys, monkeypatch):
+    siblings_data = [
+        {"number": 11, "title": "Child 1", "body": "## Blocked by\n\nNone"},
+        {"number": 12, "title": "Child 2", "body": "## Blocked by\n\n- #11"},
+    ]
+    monkeypatch.setattr(fp, "_prd_siblings", lambda repo, n: siblings_data)
+    monkeypatch.setattr(fp, "_issue_body", lambda repo, n: f"## Files\n\n- lib/file{n}.py")
+    fp.main(["plan", "--prd", "1676", "--repo", "o/r"])
+    out = json.loads(capsys.readouterr().out)
+    assert "prd_number" in out
+    assert out["prd_number"] == 1676
+    assert "edges" in out
+
+
+def test_plan_prd_apply_edits_issues(capsys, monkeypatch):
+    siblings_data = [
+        {"number": 11, "title": "Child 1", "body": "## Blocked by\n\nNone"},
+    ]
+    monkeypatch.setattr(fp, "_prd_siblings", lambda repo, n: siblings_data)
+    monkeypatch.setattr(fp, "_issue_body", lambda repo, n: f"## Files\n\n- lib/file{n}.py")
+    monkeypatch.setattr(fp, "_issue_edit", lambda repo, n, body: None)
+    fp.main(["plan", "--prd", "1676", "--apply", "--repo", "o/r"])
+    # Should complete without error when --apply is used

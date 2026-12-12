@@ -26,6 +26,19 @@ Break the plan into **tracer bullet** issues. Each issue is a thin vertical slic
 
 Slices may be 'HITL' or 'AFK'. HITL slices require human interaction, such as an architectural decision or a design review. AFK slices can be implemented and merged without human interaction. Prefer AFK over HITL where possible.
 
+### 3b. Chain slices that touch the same files (optional, recommended)
+
+After drafting, pipe each slice's planned Files section through `lib/footprint.py plan stdin` to automatically detect same-repo overlaps and propose dependency chains. Each proposed edge gets merged into the slice's Blocked-by list with the shared-files reason, labelled distinctly from hand-authored dependencies (e.g., prefixed with `[footprint]`). The goal is to surface coordination points early: if three slices all edit `lib/scheduler.py`, the breakdown shows the natural order to prevent merge conflicts.
+
+```bash
+footprint.py plan stdin --repo owner/repo < <(cat <<EOF
+[{"id": 1, "files_section": "- lib/a.py"}, {"id": 2, "files_section": "- lib/a.py\n- lib/b.py"}]
+EOF
+)
+```
+
+The returned edges carry `blocked_by` (the slice that must land first) and `shared_paths` (which files trigger the dependency). Include these in step 4's breakdown, noting they come from footprint analysis and are advisory — a person still decides which dependencies to enforce.
+
 <vertical-slice-rules>
 - Each slice delivers a narrow but COMPLETE path through every layer (schema, API, UI, tests)
 - A completed slice is demoable or verifiable on its own
@@ -49,13 +62,16 @@ Present the proposed breakdown as a numbered list. For each slice, show:
 
 - **Title**: short descriptive name
 - **Type**: HITL / AFK
-- **Blocked by**: which other slices (if any) must complete first
+- **Blocked by**: which other slices (if any) must complete first. Note which are:
+  - Hand-authored dependencies (from the original plan or design)
+  - Footprint-derived dependencies (from shared-files analysis in step 3b)
 - **User stories covered**: which user stories this addresses (if the source material has them)
+- **Shared files** (if any): files this slice shares with its blockers, automatically detected
 
 Ask the user:
 
 - Does the granularity feel right? (too coarse / too fine)
-- Are the dependency relationships correct?
+- Are the dependency relationships correct? (Do you agree with the footprint chains?)
 - Should any slices be merged or split further?
 - Are the correct slices marked as HITL and AFK?
 
@@ -65,7 +81,7 @@ Iterate until the user approves the breakdown.
 
 For each approved slice, publish a new issue to the issue tracker. Use the issue body template below. These issues are considered ready for AFK agents, so publish them with the correct triage label unless instructed otherwise.
 
-Publish issues in dependency order (blockers first) so you can reference real issue identifiers in the "Blocked by" field.
+Publish issues in dependency order (blockers first) so you can reference real issue identifiers in the "Blocked by" field. Render both hand-authored and footprint-derived dependencies in the final `## Blocked by` section, distinguishing them (e.g., with a marker) so the picker and builder see which were coordination points (footprint) vs. original design decisions (hand-authored).
 
 <issue-template>
 ## Task and purpose

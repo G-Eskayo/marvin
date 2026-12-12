@@ -286,6 +286,14 @@ then) — a real, current fragility, not a hypothetical one.
   `to-prd`/`to-issues`/`triage` skills as-is rather than a new bespoke store — `to-prd`'s User
   Stories section, `to-issues`'s HITL/AFK tracer-bullet breakdown, and `triage`'s state machine
   already cover most of what this pipeline needs; it extends rather than replaces them.
+- **Plan-time chaining** (marvin#1676, `lib/footprint.py plan`): when breaking a PRD or plan into
+  vertical slices via `to-issues`, the new `chain_plan()` function automatically detects same-repo
+  overlaps in the Files sections and proposes dependency chains. Each proposed edge is merged into
+  the slice's Blocked-by list with the shared-files reason, labelled distinctly from hand-authored
+  dependencies. The goal: surface coordination points early so the picker and builder see which
+  slices naturally block each other. Coordination (footprint-derived) vs. original design (hand-
+  authored) stay visually distinct in the ticket. The `--prd <n> [--apply]` mode sweeps a PRD's
+  open child issues and applies proposed chains directly (dry run only without `--apply`).
 - **Sandbox isolation** (tentative default, not explicitly re-confirmed after the conversation moved
   to metrics — revisit if this turns out wrong): git worktree isolation (`EnterWorktree`/
   `ExitWorktree`), not a full VM/container per run. Protects code; does NOT automatically protect
