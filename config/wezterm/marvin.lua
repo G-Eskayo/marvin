@@ -197,6 +197,7 @@ function M.apply(config)
   config.keys = keys
 
   pcall(function() require('helper_tabs_marvin') end)
+  pcall(function() require('command_palette_marvin') end)  -- marvin#1076
   pcall(function() require('readability').apply(config, t, {
     size_keys = 'B',      -- new dedicated keys (CMD+SHIFT+= and CMD+SHIFT+-)
     toggle_key = 'A',     -- CMD+SHIFT+G (Glass)

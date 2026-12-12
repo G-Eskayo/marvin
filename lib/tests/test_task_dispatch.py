@@ -157,6 +157,32 @@ def test_tailscale_subprocess_exception_is_logged(hook_errors_log, monkeypatch):
 	assert "OSError" in logs
 
 
+# ── mini_device_id (pick the desktop Mac for dispatch operations) ────────────────────────────────────
+
+def test_mini_device_id_returns_desktop_device_when_one_exists(monkeypatch):
+	"""When a device with kind='desktop' exists, mini_device_id returns its device_id."""
+	import task_dispatch as td
+	def mock_candidates():
+		return {
+			"mini-1": {"kind": "desktop", "is_self": True},
+			"mbp-1": {"kind": "laptop", "is_self": False},
+		}
+	monkeypatch.setattr(td, "_candidates", mock_candidates)
+	assert td.mini_device_id() == "mini-1"
+
+
+def test_mini_device_id_returns_none_when_no_desktop_exists(monkeypatch):
+	"""When no device has kind='desktop', mini_device_id returns None."""
+	import task_dispatch as td
+	def mock_candidates():
+		return {
+			"mbp-1": {"kind": "laptop", "is_self": True},
+			"mbp-2": {"kind": "laptop", "is_self": False},
+		}
+	monkeypatch.setattr(td, "_candidates", mock_candidates)
+	assert td.mini_device_id() is None
+
+
 def test_tailscale_timeout_exception_is_logged(hook_errors_log, monkeypatch):
 	"""When subprocess times out, the exception is logged and None is returned."""
 	import subprocess as sp

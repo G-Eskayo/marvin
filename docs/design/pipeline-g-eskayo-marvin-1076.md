@@ -1,0 +1,80 @@
+## North-star fit
+
+Reuses, before adding anything: `marvin_session.open_session` (`lib/marvin_session.py:340`) for "open a ticket's session"; `marvin_show.build_request`/`read_catalog`/`deliver` (`lib/marvin_show.py:231,74,334`) for "show this in the dashboard"; `task_dispatch.dispatch`/`select_machine` plus the `kind == "desktop"` scan already in `pick_fallback_mac` (`lib/task_dispatch.py:473,177,275`) for "send to the Mini"; `chat_send.clean`/`DIALOG`/`on_screen_prompt` (`lib/chat_send.py:43,37,67`) for input-cleaning and the one new safety check "hand off" needs; `session_work.list_chats`/`_mac` (`lib/session_work.py:510,349`) and the pane-lookup idiom already duplicated between `marvin_session.find_chat` and `chat_send._find` for matching a WezTerm pane to its chat record; `wezterm_cli.Wezterm` (`lib/wezterm_cli.py:126`) for `get_text`/`send_text`, built with the chat's own recorded `socket` the way `chat_send.send`'s `wezterm_for` does (`lib/chat_send.py:89`) rather than a bare `Wezterm(socket=None)`, so a multi-GUI setup (PRD #1058's own break-it case) still hits the right GUI; and the repo's existing real-WezTerm Lua test harness (`lib/tests/test_wezterm_readability.py:22-48`, `test_wezterm_look.py`) for testing the new Lua file, the same split the repo already uses for other `config/wezterm/*.lua` modules (tested pure Lua functions via a real `wezterm --config-file ... ls-fonts` run, Python logic tested directly). The only new code is a thin `lib/marvin_palette.py` routing a pane id to these existing calls, plus a Lua glue file registering four palette entries — no new dashboard endpoint, no new chat-list mechanism, no new wrapper call.
+
+This is a rebuild of ticket #1076 on current `main`: the two prior PR #1589 commits (e441a3c, c90e4a12) and its design docs are still on `origin/pipeline/g-eskayo/marvin#1076` but this worktree's branch has been reset to `main` after a conflict the pipeline couldn't resolve. `main` has since moved: `marvin_show.build_request`/`deliver`'s signatures changed (now `build_request(target, *, pr, repo, project, topic, label, cwd, projects, ...) -> (dict, str)` and `deliver(body, port, *, launch, post, start, ...) -> (int, dict)`, not the `(ticket, url, projects) -> dict` / `(request) -> {"ok":...}` the old `show_action` called). `task_dispatch.mini_device_id` still doesn't exist on `main` — it's still this ticket's job to add it. So the old code cannot simply be restored; the design below keeps everything the prior attempt's review already validated (the Lua `run_child_process` fix, reading stdout regardless of exit code, routing `open` through `open_session`, no temp file) and fixes three things the old attempt missed: (1) `show_action` must be written against the *current* `build_request`/`deliver` signatures, using the chat record's own `cwd`/`repo` fields `session_project` needs; (2) `handoff_action` must build its `Wezterm` from the chat's own `socket`, not a bare `None`; (3) the Lua glue must actually be tested (via the existing real-WezTerm harness), not just hand-verified — three of the old PR's four must-fix findings were exactly the kind of bug that harness would have caught before review.
+
+It spends one new ~160-line Python module, one new ~75-line Lua file, and a ~10-line addition to `task_dispatch.py`; it saves the keystrokes/menu-hunting the ticket exists to remove. It leaves Gil more capable (one search instead of remembering which script, which flags, which ticket) without taking any judgment away — nothing here decides anything he didn't already decide by invoking the palette entry. It runs wherever the WezTerm pane is (the Mini leg goes through `task_dispatch`'s own ssh path).
+
+## Decisions
+
+```markdown
+## Decisions
+<!-- marvin:decisions -->
+### show-target: What does "show this in the dashboard" show?
+- [x] The ticket's GitHub issue page (always available, one call, no extra lookup)
+- [ ] The ticket's open PR if one exists, falling back to the issue (richer, but needs an extra `gh pr list` call per press and an undefined case when no PR exists yet)
+> Shipping the issue-page default (this is what the prior attempt's reviewed code did); flip if Gil wants the richer PR-aware version.
+```
+
+## Tests (written first)
+
+All against `lib/marvin_palette.py`'s pure functions, with `session_work.list_chats`, `marvin_session.open_session`, `marvin_show.read_catalog`/`build_request`/`deliver`, `task_dispatch.mini_device_id`/`dispatch`, and `wezterm_cli.Wezterm`/`chat_send.on_screen_prompt` all injected as fakes — the real collaborators MARVIN already trusts and tests elsewhere; only *their* boundaries (`gh`, `wezterm cli`, `ssh`, HTTP) are faked, one level down, by those modules' own suites. The Lua glue is tested against a real WezTerm binary (already installed here), not faked.
+
+**Ticket's "How we'll try to break it":**
+1. `test_open_action_session_error_surfaces_as_message` — `open_session` raises `SessionError(...)` → `{"ok": False, "message": ...}`, never a traceback. (command missing on this Mac)
+2. `test_open_action_oserror_is_caught` — `open_session` raises `FileNotFoundError` (e.g. `gh` absent) → clean `ok:false`, never propagates.
+3. `test_open_action_no_chat_for_pane` — no record matches the pane → `ok:false` "no ticket for this tab", `open_session` never called. (no ticket for the current tab)
+4. `test_open_action_chat_found_but_no_ticket_or_repo` — chat matches but `ticket`/`repo` is `None` (plain shell/helper tab) → same refusal, not called.
+5. `test_show_action_no_chat_for_pane` — same shape for show.
+6. `test_show_action_chat_found_but_no_ticket_or_repo` — same shape for show.
+7. `test_dispatch_action_no_mini_registered` — `mini_device_id()` returns `None` → `ok:false` naming the Mini, `dispatch` never called. (Mini unreachable)
+8. `test_dispatch_action_mini_offline_or_busy` — `dispatch` returns `ok=False, error=...` → that exact error surfaces.
+9. `test_handoff_mini_dead_pane_does_not_crash` *(see #16)*
+
+**Misuse the section didn't list:**
+10. `test_show_action_builds_github_issue_url_from_chat_cwd_and_repo` — `build_request` is called with `target=f"https://github.com/{chat['repo']}/issues/{ticket}"`, `cwd=chat["cwd"]`; asserts the exact kwargs (locks in the signature match against current `main`, since this is exactly where the old attempt silently drifted).
+11. `test_show_action_resolves_port_from_env_like_the_cli_does` — `MARVIN_DASHBOARD_REFRESH_PORT` set/unset, mirrors `marvin_show.main`'s own resolution (`lib/marvin_show.py:502-503`).
+12. `test_show_action_deliver_not_ok_surfaces_reason` — `deliver` returns `(2, {"ok": False, "reason": "..."})` → that reason surfaces, not a bare "failed to show".
+13. `test_dispatch_action_rejects_empty_command` — empty/whitespace text → refused via `chat_send.clean`, `dispatch` never called.
+14. `test_dispatch_action_rejects_huge_command` — text over `chat_send.MAX_CHARS` → refused before shelling out.
+15. `test_dispatch_action_rejects_escape_sequences` — reuses `chat_send.clean`'s `ESCAPES` rule.
+16. `test_dispatch_action_rejects_non_string_command` — `None`/int → refused cleanly, not a crash.
+17. `test_dispatch_action_dispatches_with_general_need_and_async_mode` — spy asserts `dispatch(cmd, target=mini, need="general", mode="async")` exactly; never `"test"`/`"bench"`/`"quarantine"` (wrong tag would silently mis-route or trigger a fallback rerun elsewhere).
+18. `test_handoff_refuses_on_screen_permission_prompt` — `get_text` returns a screen whose tail matches `chat_send.DIALOG` → refused, `send_text` never called.
+19. `test_handoff_sends_slash_handoff_then_separate_enter` — spy asserts the exact two calls `send_text(pane, "/handoff", paste=False)` then `send_text(pane, "\r", paste=False)`, in that order (defeats the flip-bool-on-`paste` mutation the prior review's mutation report flagged on an adjacent send call).
+20. `test_handoff_uses_the_chats_own_socket_not_a_bare_none` — chat record has `socket="gui-sock-2"`; asserts the `Wezterm` built for the send carries that socket (regression test for the bug this plan fixes vs. the prior attempt).
+21. `test_handoff_sends_regardless_of_working_state` — unlike `chat_send.send`, "your-turn" is **not** required (local self-interrupt, not a cross-machine dashboard send); asserts it's allowed while the chat is "working".
+22. `test_handoff_dead_pane_does_not_crash` — `wezterm_cli.WeztermError` from `get_text`/`send_text` (pane just closed) → `ok:false`, caught.
+23. `test_handoff_no_chat_for_pane` — no chat record for this pane/mac → `ok:false` "no ticket for this tab" before touching WezTerm at all (handoff still needs the chat record to find the right socket).
+24. `test_chat_for_pane_ignores_other_macs` — a same-pane-id record from a different `mac` never matches.
+25. `test_dispatch_action_rejects_command_starting_with_a_dash` — a command text like `"-rf /tmp"` must still reach `dispatch` unmangled; the Lua side passes it as `--command=<text>` (one argv element) specifically so a leading `-` can't be swallowed as a flag by argparse — test drives `main(["dispatch", "--pane", "1", f"--command={text}"])` and asserts it dispatches, not "unknown option". (a person's/our mistake; new case the prior attempt didn't test, found while re-planning.)
+26. `test_main_cli_bad_pane_argument` — `--pane` missing, non-digit, or negative → clean `ok:false` JSON, exit 1/2, never a traceback.
+27. `test_main_cli_unknown_action` — unrecognised subcommand → usage, not a crash.
+28. `test_main_dispatches_open_to_open_action_only` / `..._show_...` / `..._handoff_...` / `..._dispatch_...` — four spy-based tests, one per action, each asserting *only* its own action function was called and the other three were not (defeats the exact `main()`-branch mutations the prior review's mutation report found live: `show_action is None`/`handoff_action is None` flips, `return 2` instead of the real exit code).
+29. `test_calls_list_chats_fresh_each_time` — two calls (e.g. a branch switch between them) both re-call the injected `list_chats`, never cache.
+30. `test_mini_device_id_returns_desktop_kind` / `test_mini_device_id_returns_none_when_no_desktop_registered` — against `task_dispatch.mini_device_id()`, via the existing `monkeypatch.setattr(td, "_candidates", lambda: {...})` idiom (`lib/tests/test_task_dispatch.py:348`).
+
+**Lua glue (`config/wezterm/command_palette_marvin.lua`), via the real-WezTerm harness in `test_wezterm_readability.py`/`test_wezterm_look.py`'s pattern — skipped only if WezTerm isn't installed, which it is here:**
+31. `test_message_parses_ok_json_and_returns_its_message_text` — `M.message(true, '{"ok":true,"message":"done"}', '')` → `"done"`.
+32. `test_message_falls_back_to_stderr_on_non_json_stdout` — malformed/empty stdout, non-empty stderr → stderr text shown (closes finding #2: a failing run's real reason must show, not a bare "Error: ").
+33. `test_run_passes_a_plain_argv_and_reads_success_stdout_stderr` — a fake `spawn` recording its call returns `(true, '{"ok":true,"message":"x"}', '')`; asserts `spawn` was called with a flat argv table (no `{args=...}` wrapper) and `M.run` returns `"x"` (closes finding #1/#2: `run_child_process`'s real synchronous signature).
+34. `test_entries_table_has_four_marvin_actions` — `M.entries()` has exactly the 4 expected `brief` strings.
+35. `test_dispatch_entry_quotes_command_as_one_argv_element` — the Mini entry's built argv for a command containing `=` and leading `-` is a single `--command=<text>` element, never split into two (regression test for the dash-swallowing bug above, enforced on the Lua side too).
+
+## Task List
+
+1. Add `task_dispatch.mini_device_id() -> str | None` — a small pure function scanning `_candidates()` for `info.get("kind") == "desktop"` (the same condition `pick_fallback_mac` already uses at `lib/task_dispatch.py:275`, left untouched to avoid disturbing its existing mutation coverage). Write its two tests in `lib/tests/test_task_dispatch.py` first (red), then implement.
+2. Write `lib/tests/test_marvin_palette.py` with tests 1–30 above against the not-yet-written module (red).
+3. Write `lib/marvin_palette.py`:
+   - `chat_for_pane(chats, mac, pane) -> dict | None`
+   - `open_action(pane, *, list_chats=session_work.list_chats, mac=session_work._mac, open_session=marvin_session.open_session) -> dict`
+   - `show_action(pane, *, list_chats=..., mac=..., read_catalog=marvin_show.read_catalog, build_request=marvin_show.build_request, deliver=marvin_show.deliver, port=None) -> dict` — builds `target=f"https://github.com/{chat['repo']}/issues/{ticket}"`, calls `build_request(target, pr=None, repo=None, project=None, topic=None, label=None, cwd=chat["cwd"], projects=read_catalog())`, resolves the port the same way `marvin_show.main` does (`MARVIN_DASHBOARD_REFRESH_PORT` env else `marvin_show.DEFAULT_PORT`), then `deliver(body, port)` and reports `answer.get("reason")` on failure.
+   - `dispatch_action(pane, command, *, mini_device_id=task_dispatch.mini_device_id, dispatch=task_dispatch.dispatch) -> dict` — validates with `chat_send.clean`, dispatches with `target=mini, need="general", mode="async"`.
+   - `handoff_action(pane, *, list_chats=..., mac=..., wezterm_for=lambda chat: wezterm_cli.Wezterm(socket=chat.get("socket") or None), on_screen_prompt=chat_send.on_screen_prompt) -> dict` — looks up the chat for the pane first (needs its socket), refuses if none; else refuses on a visible permission/question dialog; else sends `/handoff` then a separate `"\r"`, both `paste=False`.
+   - `main(argv)` — `open|show|handoff --pane N` and `dispatch --pane N --command=TEXT` (single `=`-joined argv element so a leading `-` in the text can't be parsed as a flag), each printing one `{"ok": bool, "message": str}` JSON line, exit 0/1, never a traceback. Run tests until green.
+4. Write `lib/tests/test_command_palette_marvin.py` with tests 31–35 above, following `test_wezterm_readability.py`'s `_wezterm()`/`_run_lua_test()`/`_copy_agents()` helper pattern, against the not-yet-written Lua file (red).
+5. Write `config/wezterm/command_palette_marvin.lua`: `M.message(success, stdout, stderr)` and `M.run(args, spawn)` as pure, injectable functions (spawn defaults to `wezterm.run_child_process`, a plain synchronous call with a flat argv, reading stdout for the JSON message regardless of exit code, falling back to stderr/stdout text only when parsing fails); four `ENTRIES` built once at load (not inside the palette-augment callback) wired to `wezterm.on('augment-command-palette', ...)` — safe to add alongside `readability.lua`'s existing handler for the same event, since WezTerm concatenates results from every registered handler for this event. The Mini entry collects text via `wezterm.action.PromptInputLine`, then runs `marvin_palette.py dispatch --pane N --command=<text>` as one argv element. Each result shows via `window:toast_notification('MARVIN', message, nil, 4000)`. Run tests until green.
+6. Edit `config/wezterm/marvin.lua`'s `apply()` to add `pcall(function() require('command_palette_marvin') end)` next to the existing `helper_tabs_marvin` require (`config/wezterm/marvin.lua:199`), same guarded style, citing marvin#1076.
+7. Manually sanity-check in a real WezTerm session on this Mac (the harness in step 4/5 covers the Lua logic; this is just the end-to-end UX): open the palette in a ticket worktree's chat tab and confirm all four entries toast correctly; open it in a non-ticket tab and confirm "no ticket for this tab"; confirm "Hand off" is refused while a permission prompt is on screen.
+8. Run the full Python test suite (not just the new files) before handing off, per the standing "full suites before a hand-merge" rule. This ticket has twice failed at the commit/merge step, not implementation (a `git commit --author=...` exit-1 twice, then two `config/wezterm/marvin.lua` merge conflicts with `main`) — confirm `git commit` succeeds cleanly and re-check `config/wezterm/marvin.lua`'s current `apply()` body immediately before editing it (step 6), since that exact file is what conflicted both times.

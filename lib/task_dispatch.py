@@ -283,6 +283,14 @@ def pick_fallback_mac() -> tuple[str, dict, float | None] | None:
     return choice, macs[choice], scores[choice]
 
 
+def mini_device_id() -> str | None:
+    """The device ID of the desktop Mac (kind='desktop'), if one exists; None otherwise."""
+    for device_id, info in _candidates().items():
+        if info.get("kind") == "desktop":
+            return device_id
+    return None
+
+
 def _pid_alive(pid: int) -> bool:
     if pid <= 0:
         return False
