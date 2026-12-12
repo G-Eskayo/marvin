@@ -256,6 +256,52 @@ def check_dispatch_lock(state_path: Path | None = None) -> dict:
     return _result(cid, label, "green", f"busy {age_min:.0f}min on '{task}' — normal range", value=age_min)
 
 
+
+# ── conflict repair keeps failing (marvin#1683) ──────────────────────────
+# Until #1670 the repair could not edit and failed 39 times with nothing red, so conflicts piled up for weeks.
+REPAIR_ALARM_FAILURES = 3   # MARVIN_REPAIR_ALARM_FAILURES: this many failed repairs inside the window turns it red
+REPAIR_ALARM_HOURS = 24     # MARVIN_REPAIR_ALARM_HOURS
+
+
+def _positive_env(name: str, default: float) -> float:
+    try:
+        value = float(os.environ.get(name, ""))
+    except ValueError:
+        return default
+    return value if value > 0 else default
+
+
+def check_conflict_repair(state_path: Path | None = None, now: datetime | None = None) -> dict:
+    """Red when conflict repair failed N or more times inside the window (all PRs together): a broken safety net is
+    seen in hours, not weeks. The same reason across PRs is said once, with its count."""
+    cid, label = "pipeline:conflict-repair", "Conflict repair is working"
+    import conflict_repair
+    now = now or _now()
+    limit = int(_positive_env("MARVIN_REPAIR_ALARM_FAILURES", REPAIR_ALARM_FAILURES))
+    hours = _positive_env("MARVIN_REPAIR_ALARM_HOURS", REPAIR_ALARM_HOURS)
+    try:
+        events, undated = conflict_repair.read_failures(state_path)
+    except ValueError as exc:
+        return _result(cid, label, "yellow", f"can't read the conflict-repair log: {exc}")
+    recent = [e for e in events if e["at"] >= now - timedelta(hours=hours)]
+    window = f"{hours:g} h"
+    older = f"; {undated} older failure(s) recorded with no time" if undated else ""
+    if len(recent) < limit:
+        return _result(cid, label, "green", f"{len(recent)} failed repair(s) in the last {window}{older}",
+                       value=len(recent))
+    prs = sorted({e["pr"] for e in recent}, key=lambda p: max(e["at"] for e in recent if e["pr"] == p), reverse=True)
+    reasons: dict[str, int] = {}
+    for e in recent:
+        first = e["reason"].strip().splitlines()[0].rstrip(":").strip()[:100] if e["reason"].strip() else "unknown"
+        reasons[first] = reasons.get(first, 0) + 1
+    why = "; ".join(f"{r} ×{n}" for r, n in sorted(reasons.items(), key=lambda kv: -kv[1]))
+    if len(prs) == 1:
+        head = f"{prs[0]} failed repair {len(recent)} times in the last {window}"
+    else:
+        shown = ", ".join(prs[:4]) + (f", +{len(prs) - 4} more" if len(prs) > 4 else "")
+        head = f"{len(recent)} failed repairs in the last {window} across {len(prs)} PRs ({shown})"
+    return _result(cid, label, "red", f"{head}: {why}{older}", value=len(recent))
+
 # ── cron jobs (absorbed from cron_health.py -- literally the same
 # check_job() + persistent offset-tracking state, not a reimplementation,
 # per ADR 0033. Reimplementing the log-scan naively (whole-tail regex, no
@@ -2108,6 +2154,7 @@ def default_checks(reach: dict[str, str] | None = None, reach_results: list[dict
         ("dispatch:lock-age", "Local dispatch lock", check_dispatch_lock, CHECK_BUDGET_S),
         ("pipeline:breaker", "Ticket pipeline circuit breaker", lambda: check_pipeline_breaker(reach), CROSS_MACHINE_BUDGET_S),
         ("pipeline:stalled", "Ticket pipeline is starting work", check_pipeline_stalled, CHECK_BUDGET_S),
+        ("pipeline:conflict-repair", "Conflict repair is working", check_conflict_repair, CHECK_BUDGET_S),
         ("sync:stuck", "Code sync", lambda: check_sync_stuck(reach), CROSS_MACHINE_BUDGET_S),
         ("sync:union-review", "Code sync: merged lines to check", check_union_merge_review, CHECK_BUDGET_S),
         ("dispatch:parallel", "Parallel dispatch keeping up", check_parallel_dispatch, CHECK_BUDGET_S),

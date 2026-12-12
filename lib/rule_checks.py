@@ -10,6 +10,10 @@ now run as a git pre-commit hook and as CI's required "Rules" check:
               a private match is reported without echoing the string)
   instance    the content rules in test_instance.py and test_instance_move.py (RULE_TESTS): no hard-coded owner,
               account or machine; the engine never tracks the owner's instance state
+  style       the lines a PR adds to dashboard JS/JSX follow the dashboard's code style (marvin#1679): single quotes, no
+              semicolons, double quotes in JSX attributes (dashboard/eslint.style.config.mjs, judged by
+              dashboard/scripts/style_check.mjs). Only added lines count, so no PR reformats a whole file. CI only:
+              it needs a base, and eslint from dashboard/node_modules (installed in CI; a failed install fails the check).
   decisions   a doc with a <!-- marvin:decisions --> block must parse as the dashboard parses it
               (docs/agents/decisions-format.md). Only a real block is judged: an ADR's "## Decision" section
               records a decision, it doesn't ask one.
@@ -145,6 +149,41 @@ def pre_commit(repo: Path, env=os.environ, private: Path = PRIVATE, run_tests=ru
     return not problems, "\n".join(problems) or "rules pass"
 
 
+STYLE_JS = re.compile(r"^dashboard/.*\.(js|jsx|mjs)$")
+STYLE_NEVER = re.compile(r"^dashboard/(src/vendor|dist|out|node_modules|coverage)/")
+
+
+def _run_node(argv: list[str], cwd: Path) -> tuple[int, str]:
+    p = subprocess.run(argv, cwd=cwd, capture_output=True, text=True, timeout=300)
+    return p.returncode, (p.stdout + p.stderr).strip()
+
+
+def style_problems(repo: Path, base: str | None, env=os.environ, run=_run_node) -> list[str]:
+    """The dashboard style on the lines this branch adds since `base`. No base (main, a local run): nothing to judge."""
+    repo = Path(repo)
+    if not base:
+        return []
+    changed = _git(repo, "diff", "--name-only", "--diff-filter=ACMR", f"{base}...HEAD", "--", "dashboard").splitlines()
+    if not [p for p in changed if STYLE_JS.match(p) and not STYLE_NEVER.match(p)]:
+        return []
+    eslint = repo / "dashboard" / "node_modules" / "eslint"
+    if not eslint.exists():
+        why = "style: eslint is not installed in dashboard/node_modules (run `npm ci` in dashboard/)"
+        # CI (GitHub sets CI=true) installs it here, since the Rules job doesn't; the merge gate already installs
+        # dashboard/node_modules for any PR that touches the dashboard. A failed install fails the check, never skips it.
+        if env.get("MARVIN_REQUIRE_TOOLS") != "1" and env.get("CI") != "true":
+            sys.stderr.write(f"{why}; style check skipped here, CI still runs it\n")
+            return []
+        code, out = run(["npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund"], repo / "dashboard")
+        if not eslint.exists():
+            return [f"{why}, and this run requires it (CI or MARVIN_REQUIRE_TOOLS=1); npm ci said:\n{out[-1500:]}"]
+    code, out = run(["node", "dashboard/scripts/style_check.mjs", "--base", base], repo)
+    if code == 0:
+        return []
+    return [f"style: the lines this branch adds to dashboard JS/JSX break the dashboard style "
+            f"(fix with: node dashboard/scripts/style_check.mjs --fix --base {base}):\n{out[-4000:]}"]
+
+
 def ci(repo: Path, base: str | None, run_tests=lambda r: run_rule_tests(r, full=True),
        check_docs=decisions_problems) -> tuple[int, str]:
     repo = Path(repo)
@@ -153,6 +192,7 @@ def ci(repo: Path, base: str | None, run_tests=lambda r: run_rule_tests(r, full=
     else:
         paths = _git(repo, "ls-files").splitlines()
     problems = list(check_docs(repo, [p for p in paths if p.endswith(".md")]))
+    problems += style_problems(repo, base)
     ok, out = run_tests(repo)
     if not ok:
         problems.append(f"rule tests failed:\n{out}")

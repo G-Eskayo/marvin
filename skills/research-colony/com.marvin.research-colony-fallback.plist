@@ -29,6 +29,9 @@
     <dict>
         <key>HOME</key>
         <string>/Users/gileskayo</string>
+        <!-- Local first, hosted budget as the fallback (owner decision on PR #1415, #1422) -->
+        <key>COLONY_SYNTH_BACKEND</key>
+        <string>ollama</string>
         <key>PATH</key>
         <string>/Users/gileskayo/.local/bin:/usr/local/bin:/usr/bin:/bin:/Users/gileskayo/.agents/venv/bin:/opt/homebrew/bin</string>
     </dict>

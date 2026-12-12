@@ -2656,3 +2656,20 @@ def test_the_conflict_resolver_may_actually_edit_in_dont_ask(monkeypatch, tmp_pa
     tp._resolve_hunks_with_model(str(tmp_path), "resolve")
     allowed = {t.strip().split("(")[0] for t in (seen.get("allowed_tools") or "").split(",")}
     assert "Edit" in allowed or seen.get("permission_mode") in (None, "acceptEdits")
+
+
+def test_the_low_priority_wrapper_command_really_runs_with_its_run_id(tmp_path, monkeypatch):
+    # #1479 review: the draft built `nice -n 10 MARVIN_RUN_ID=x python …`; nice can't exec an assignment, so every
+    # dispatched ticket died with 127. Run the real built command with stand-ins for python and the script.
+    import subprocess
+    fake_py = tmp_path / "python"
+    fake_py.write_text('#!/bin/sh\necho "RUN:$MARVIN_RUN_ID:$2"\n')
+    fake_py.chmod(0o755)
+    monkeypatch.setattr(tp, "VENV_PYTHON", str(fake_py))
+    monkeypatch.setattr(tp, "RUN_TICKET_SCRIPT", "run_ticket.py")
+    command = tp._build_wrapper_command(20, run_id="abc123")
+    home = tmp_path / "home"; home.mkdir()
+    r = subprocess.run(["/bin/bash", "-c", command], capture_output=True, text=True, timeout=30,
+                       env={"PATH": "/usr/bin:/bin:/usr/sbin", "HOME": str(home)})
+    assert r.returncode == 0, r.stderr
+    assert (home / "dispatch_issue20.log").read_text().strip() == "RUN:abc123:20"
