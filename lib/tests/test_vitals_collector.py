@@ -194,7 +194,7 @@ def test_a_process_that_exits_between_listing_and_env_read_is_kept_without_a_wor
     assert by_pid[100]["work_unit"] == "ticket:1" and not by_pid[101].get("work_unit")
 
 
-@pytest.mark.skipif(sys.platform != "darwin", reason="reads env with ps -E on macOS")
+@pytest.mark.macos_only("reads env with ps -E on macOS")
 def test_reading_the_env_of_a_pid_that_is_gone_returns_nothing():
     with patch("vitals_processes.subprocess.run", return_value=Mock(returncode=1, stdout="", stderr="")):
         assert vp._read_process_env(999999) == {}
@@ -322,7 +322,7 @@ def test_the_sample_field_is_a_level_not_celsius():
     assert sample["thermal_level"] == 1 and "thermal_c" not in sample
 
 
-@pytest.mark.skipif(sys.platform != "darwin", reason="macOS-specific test")
+@pytest.mark.macos_only("macOS-specific test")
 def test_thermal_returns_none_on_error():
     """Thermal returns None when pmset fails."""
     with tempfile.TemporaryDirectory() as tmp:
