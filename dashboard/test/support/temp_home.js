@@ -14,10 +14,11 @@ export function makeTestHome(real = realHome(), parent = os.tmpdir()) {
   let names = []
   try { names = readdirSync(real) } catch { /* an unreadable home mirrors nothing */ }
   for (const name of names) {
-    if (name.startsWith('.claude')) continue
+    if (name.startsWith('.claude') || name.startsWith('.agents')) continue
     try { symlinkSync(path.join(real, name), path.join(home, name)) } catch { /* skip what cannot be linked */ }
   }
   mkdirSync(path.join(home, '.claude'))
+  mkdirSync(path.join(home, '.agents'))
   return home
 }
 

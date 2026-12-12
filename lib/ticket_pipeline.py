@@ -60,11 +60,12 @@ import project_onboard  # noqa: E402
 import dispatch_concurrency  # noqa: E402
 from mr_raiser import REVIEW_FINDINGS_LABEL  # noqa: E402
 from sandbox_orchestration import _branch_for  # noqa: E402
+import instance  # noqa: E402
 
 VENV_PYTHON = str(Path.home() / ".agents" / "venv" / "bin" / "python")
 RUN_TICKET_SCRIPT = str(Path.home() / ".agents" / "lib" / "run_ticket.py")
 
-REPO = "G-Eskayo/marvin"
+REPO = instance.tickets_repo()
 LOG_PREFIX = "[ticket-pipeline]"
 
 SCAN_LOCK_PATH = Path.home() / ".claude" / "dispatch" / "scan.lock"
@@ -1122,6 +1123,7 @@ def _select_for_profile(profile: dict, settings: dict | None = None, taken: dict
 
 
 def main() -> None:
+    instance.require_configured()
     import failure_detail
     failure_detail.stamp_stderr()      # ticket-pipeline-error.log lines start with when (#240)
     dry_run = "--dry-run" in sys.argv

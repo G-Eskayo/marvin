@@ -143,6 +143,7 @@ contextBridge.exposeInMainWorld('api', {
     renew: (id, machine) => ipcRenderer.invoke('accounts:renew', id, machine)
   },
   instance: {
+    get: () => ipcRenderer.invoke('instance:get'),
     features: () => ipcRenderer.invoke('instance:features'),
     setFeature: (name, value) => ipcRenderer.invoke('instance:setFeature', name, value)
   },

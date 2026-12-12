@@ -482,6 +482,7 @@ function registerSessionHandlers() {
 
 function registerInstanceHandlers() {
   const handlers = createInstanceHandlers()
+  ipcMain.handle('instance:get', handlers.get)
   ipcMain.handle('instance:features', handlers.features)
   ipcMain.handle('instance:setFeature', handlers.setFeature)
 }

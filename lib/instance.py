@@ -81,6 +81,35 @@ def feature_enabled(name: str) -> bool:
     return isinstance(features, dict) and features.get(name) is True
 
 
+def is_configured() -> bool:
+    """True iff a real `origin` resolves, or instance.json sets any of engine_repo/owner/tickets_repo."""
+    return _origin_repo() is not None or bool(_str("engine_repo") or _str("owner") or _str("tickets_repo"))
+
+
+class NotConfiguredError(Exception):
+    """Raised when a critical operation requires a configured instance."""
+    pass
+
+
+def require_configured() -> None:
+    """Raise NotConfiguredError if the instance is not configured."""
+    if not is_configured():
+        raise NotConfiguredError(
+            "MARVIN is not configured. Set up ~/.agents/instance/instance.json with engine_repo, owner, and/or "
+            "tickets_repo, or clone into a fork of G-Eskayo/marvin."
+        )
+
+
+def owner_name() -> str | None:
+    """The display name for the instance owner (read from instance.json 'owner_name'), or None."""
+    return _str("owner_name")
+
+
+def owner_email() -> str | None:
+    """The email address for the instance owner (read from instance.json 'owner_email'), or None."""
+    return _str("owner_email")
+
+
 def reset() -> None:
     """Forget cached values (tests; a long-running process after the instance changes)."""
     _config.cache_clear()

@@ -443,3 +443,33 @@ def _isolate_conflict_measure(tmp_path_factory, monkeypatch):
     d = tmp_path_factory.mktemp("conflict-measure")
     monkeypatch.setattr(purpose_metrics, "CONFLICT_LOG", d / "open-prs-conflicting.jsonl")
     monkeypatch.setattr(purpose_metrics, "FEED_PATH", d / "github-feed.json")
+
+
+@pytest.fixture(autouse=True)
+def _isolate_instance_config(request, tmp_path_factory, monkeypatch):
+    # Every test must have a configured instance (ADR 0071, step 3). The real ~/.agents/instance may be blank or
+    # misconfigured on CI or a friend's machine. Skip this inside test_instance.py itself, which manages its own
+    # per-test instance state via its at() fixture. With this, a test like test_ticket_claim.test_claim_happy_path
+    # gets a pre-configured fake without any special setup, and no test ever silently falls back to the real instance.
+    if request.module.__name__.rsplit(".", 1)[-1] == "test_instance":
+        return
+
+    import json
+    import instance
+
+    # Write a temp instance.json with a configured fake instance.
+    instance_dir = tmp_path_factory.mktemp("instance")
+    (instance_dir / "instance.json").write_text(json.dumps({
+        "owner": "test-owner",
+        "tickets_repo": "test-owner/marvin"
+    }))
+
+    # Point ENGINE_DIR at a non-git temp directory so _origin_repo() returns None and the fake config wins.
+    engine_dir = tmp_path_factory.mktemp("engine-dir")
+
+    monkeypatch.setenv("MARVIN_INSTANCE_DIR", str(instance_dir))
+    monkeypatch.setenv("MARVIN_ENGINE_DIR", str(engine_dir))
+    # Monkeypatch the module-level ENGINE_DIR constant too (used directly in _origin_repo()).
+    monkeypatch.setattr(instance, "ENGINE_DIR", engine_dir)
+
+    instance.reset()

@@ -3,8 +3,9 @@
 // they get Approve/Deny only when their profile opts in (merge_from_dashboard).
 import { ciState } from '../../webhook-server/ci_status.js'
 import { checksDigest, statusesDigest } from '../../webhook-server/gh_watch.js'
+import { ticketsRepo } from './instance.js'
 
-export const MARVIN_REPO = 'G-Eskayo/marvin'
+export const MARVIN_REPO = ticketsRepo()
 
 export const prKey = (repo, number) => `${repo}#${number}`
 // marvin always (its gate is built in); another project only when its profile opted in (profiles.js).

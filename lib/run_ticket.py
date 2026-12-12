@@ -33,9 +33,10 @@ import ticket_stages as ts  # noqa: E402
 import redispatch_trigger  # noqa: E402
 import ticket_policy  # noqa: E402
 import disk_triggers  # noqa: E402
+import instance  # noqa: E402
 from datetime import datetime, timedelta, timezone  # noqa: E402
 
-REPO = "G-Eskayo/marvin"
+REPO = instance.tickets_repo()
 FAILURE_MARKER = "Automated implementation did not pass verification"
 TIMEOUT_MARKER = "Automated verification timed out"
 MODEL_MARKER = "The model service was unavailable"
@@ -292,6 +293,7 @@ def _feed_breaker(issue_number: int, reason: str, repo: str = REPO) -> None:
 
 def run(issue_number: int, repo: str = REPO) -> dict:
     """Build the ticket here, then settle the outcome here: the whole run on a Mac."""
+    instance.require_configured()
     outcome, findings = build(issue_number, repo) if repo != REPO else build(issue_number)
     return settle(issue_number, outcome, findings, repo=repo, run_id=os.environ.get("MARVIN_RUN_ID"))
 

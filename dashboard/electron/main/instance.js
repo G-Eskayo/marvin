@@ -73,6 +73,26 @@ export function featureEnabled(name) {
 // The support link (ADR 0073): { role: 'helped' | 'helper' | null, repos } from instance.json's "support" block.
 export const support = () => supportRole(load().config)
 
+export function isConfigured() {
+  const { origin, config } = load()
+  return origin !== null || !!str('engine_repo') || !!str('owner') || !!str('tickets_repo')
+}
+
+export function requireConfigured() {
+  if (!isConfigured()) {
+    const err = new Error(
+      'MARVIN is not configured. Set up ~/.agents/instance/instance.json with engine_repo, owner, and/or '
+      + 'tickets_repo, or clone into a fork of G-Eskayo/marvin.'
+    )
+    err.code = 'NOT_CONFIGURED'
+    throw err
+  }
+}
+
+export const ownerName = () => str('owner_name')?.trim() || null
+
+export const ownerEmail = () => str('owner_email')?.trim() || null
+
 export function reset() {
   cache = null
 }
@@ -81,6 +101,14 @@ const KNOWN_ADDONS = ['portfolio', 'resume_tailor', 'seal_ingest']
 
 export function createInstanceHandlers() {
   return {
+    get: async () => {
+      return {
+        owner: owner(),
+        engineRepo: engineRepo(),
+        ticketsRepo: ticketsRepo(),
+        configured: isConfigured()
+      }
+    },
     features: async () => {
       const features = load().config.features || {}
       return {
