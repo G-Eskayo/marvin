@@ -1,0 +1,8 @@
+1. Write the 13 tests above in `lib/tests/test_footprint.py` (red).
+2. Add `chain()` to `lib/footprint.py`: nearest-predecessor backward scan, same-repo filter, unknown-conservative rule, transitive cycle guard against `existing`.
+3. Add the `chain --prd <n> [--repo ...]` CLI subcommand to `lib/footprint.py`: fetch open PRD-sibling issues via `gh issue list --search`, filter unstarted (`claimed:*` label absent), build ordered `(number, repo, Footprint)` + `existing` from `ticket_policy.parse_blocked_by`, print proposed edges as JSON, fail closed (raise) on a `gh` failure.
+4. Run tests to green; refactor for clarity without changing behavior (verify: no test should need to change for step 2/3 code to pass).
+5. Update `skills/to-issues/SKILL.md`: insert the plan-time chaining step (3.5) between drafting and quizzing, update step 4's breakdown description to show chains, extend step 5's publish-order sentence, and add the one-off-pass process step with the review-then-apply instruction.
+6. Add `test_the_to_issues_skill_documents_the_one_off_pass` content check (if not already covered in step 1) and confirm it passes against the updated `SKILL.md`.
+7. Add the short `CONTEXT.md` entry (near "Merge queue") documenting the new chaining rule and that `to-issues` now computes "Blocked by" deterministically.
+8. Run the full `lib/tests/` suite (not just `test_footprint.py`) to confirm no regression, per the full-suite-before-hand-merge convention.

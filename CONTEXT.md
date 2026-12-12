@@ -1642,6 +1642,13 @@ A profile can declare `"generated": [{"path", "unless"?, "regenerate"?}]` (`lib/
 - **MR Review:** a CONFLICTING PR shows the reason and its Approve button is disabled; "nothing to do here", it is already being reworked.
 - **Parity alarm:** the board files a ticket under In review from its pipeline stage log (`verifying`/`gate`/`merging`) even before the PR exists, while the PR list comes from a cached GitHub read. Those two can briefly disagree ("filed under In review but has no open PR"). `parity()` now re-reads with fresh data before reporting and shows only what persists.
 
+## Ticket chaining by file overlap (marvin#1681, to-issues skill integration)
+
+- **Chaining rule**: when drafting vertical slices for a PRD, `lib/footprint.py`'s `chain()` function scans each slice's `## Files` section for overlaps with earlier slices. If two slices touch the same files, the later one is blocked by the nearest earlier one (backward scan, stop at first match). Unknown-footprint slices (no `## Files` or only prose) conservatively chain after their nearest predecessor. Same-repo only. This turns 15 mutually-overlapping slices into one 14-edge chain instead of a C(15,2)=105-edge mesh.
+- **To-issues integration** (step 3.5 in `skills/to-issues/SKILL.md`): after drafting all slices, the skill runs `chain()` and writes computed `## Blocked by` edges into each draft (referencing other slice titles; numbers come later at publish time). Step 4's quiz shows these chains; step 5 publishes in topologically-sorted order, rewriting title references to real issue numbers as blockers land.
+- **One-off pass**: for a PRD that already has published slices, `footprint.py chain --prd <n>` finds unstarted siblings (no `claimed:*` label), proposes new file-overlap edges via JSON output, and applies only after review (plain `gh issue edit` appends to `## Blocked by`). Never automatic — the skill documents this as a manual step, run only when new siblings are being added late to an existing PRD.
+- **Cycle guard**: `chain()` checks for transitive reachability via existing edges before adding a new one; if adding would form a cycle (or complete a cycle), the edge is skipped.
+
 ## Merge queue of one, and machine failures are not code failures (2026-10-05, from clarity #49)
 
 - **Cause of #49:** all app builds shared one `DerivedData` folder (I did that to save disk), so a pipeline build and the merge gate's build collided ("database is locked"), and the failure was filed as "Regression/quality" and the ticket sent back. Fixed: each build gets its own temp build folder (profile command), deleted afterwards.

@@ -182,6 +182,105 @@ def overlap(a: Footprint, b: Footprint, rules: list[dict] | None = None) -> list
     return sorted(shared)
 
 
+# ── chaining ────────────────────────────────────────────────────────────────
+
+def _can_reach(start, target, graph: dict) -> bool:
+    """Check if target is reachable from start in the directed graph. DFS."""
+    if start == target:
+        return True
+    visited = set()
+    stack = [start]
+    while stack:
+        node = stack.pop()
+        if node == target:
+            return True
+        if node in visited:
+            continue
+        visited.add(node)
+        for blocker in graph.get(node, set()):
+            if blocker not in visited:
+                stack.append(blocker)
+    return False
+
+
+def chain(items: list[tuple] | None = None,
+          existing: dict | None = None,
+          rules: list[dict] | None = None) -> list[tuple]:
+    """Deterministically chain overlapping items in plan order.
+
+    items: list of (id, repo, Footprint) tuples. Order within each repo is canonical.
+    existing: id -> set of ids it already blocks on (from parse_blocked_by).
+    rules: generated_paths rules for overlap filtering.
+
+    Returns list of new (blocked_id, blocker_id) edges to add.
+
+    Rules:
+    - Only pairs in the same repo are compared.
+    - Each item scans backwards over earlier items (by id within repo); first match stops the scan.
+    - "Match": overlap(i, j) is non-empty, or i.unknown is true (conservative).
+    - Skip if j is already reachable from i via existing edges (cycle guard).
+    - Skip if edge already in existing[i].
+    - Never modifies existing; only returns new edges.
+    """
+    if not items:
+        return []
+    existing = existing or {}
+    edges = []
+
+    # Group items by repo and sort by id within each repo
+    by_repo = {}
+    for i_id, i_repo, i_fp in items:
+        if i_repo not in by_repo:
+            by_repo[i_repo] = []
+        by_repo[i_repo].append((i_id, i_fp))
+
+    # Sort by id within each repo for canonical order
+    for repo in by_repo:
+        by_repo[repo].sort(key=lambda x: x[0])
+
+    # Process in canonical order: repo then id
+    all_items_sorted = []
+    for repo in sorted(by_repo.keys()):
+        for i_id, i_fp in by_repo[repo]:
+            all_items_sorted.append((i_id, repo, i_fp))
+
+    for i_idx, (i_id, i_repo, i_fp) in enumerate(all_items_sorted):
+        # Scan backwards over earlier items in the same repo only
+        for j_idx in range(i_idx - 1, -1, -1):
+            j_id, j_repo, j_fp = all_items_sorted[j_idx]
+
+            # Only same-repo pairs
+            if i_repo != j_repo:
+                continue
+
+            # Check if they interact: overlap or i is unknown
+            interacts = i_fp.unknown or bool(overlap(i_fp, j_fp, rules))
+            if not interacts:
+                continue
+
+            # Skip if already a known blocker
+            if i_id in existing and j_id in existing.get(i_id, set()):
+                continue
+
+            # Cycle guard: check if j is reachable from i (or i from j)
+            # Build a graph from existing edges + our edges so far
+            graph = {eid: eids.copy() for eid, eids in existing.items()}
+            for blocked, blocker in edges:
+                if blocked not in graph:
+                    graph[blocked] = set()
+                graph[blocked].add(blocker)
+
+            if _can_reach(j_id, i_id, graph) or _can_reach(i_id, j_id, graph):
+                # Creating this edge would form a cycle
+                continue
+
+            # Found the nearest blocker; add edge and stop scanning
+            edges.append((i_id, j_id))
+            break
+
+    return edges
+
+
 # ── CLI ─────────────────────────────────────────────────────────────────────
 
 def _gh(*args: str) -> str:
@@ -209,6 +308,33 @@ def _resolve(ref: str, repo: str) -> Footprint:
     return ticket_footprint(_issue_body(repo, n)) if kind == "ticket" else Footprint(set(_pr_files(repo, n)))
 
 
+def _parse_prd_siblings(prd_number: int, repo: str) -> list[tuple[int, str, Footprint, set]]:
+    """Fetch open issues with 'Parent' referencing PRD #N, filter to unstarted, return (number, repo, footprint, existing_blockers)."""
+    import ticket_policy
+    # Search for open issues with "PRD #<n>" in body, same repo
+    search_query = f'repo:{repo} state:open "PRD #{prd_number}" in:body'
+    issues_json = _gh("issue", "list", "-R", repo, "--search", search_query, "--json", "number,body,labels")
+    issues = json.loads(issues_json)
+
+    result = []
+    for issue in issues:
+        number = issue.get("number")
+        body = issue.get("body", "")
+        labels = ticket_policy.label_names(issue)
+
+        # Filter: only unstarted (no claimed:* label)
+        if any(l.startswith("claimed:") for l in labels):
+            continue
+
+        # Build footprint and parse existing blockers
+        fp = ticket_footprint(body)
+        existing_blockers = ticket_policy.parse_blocked_by(body)
+
+        result.append((number, repo, fp, existing_blockers))
+
+    return result
+
+
 def main(argv: list[str] | None = None) -> None:
     p = argparse.ArgumentParser(prog="footprint.py", description=__doc__.split("\n\n")[0])
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -220,6 +346,9 @@ def main(argv: list[str] | None = None) -> None:
     o.add_argument("a")
     o.add_argument("b")
     o.add_argument("--repo", default=None)
+    c = sub.add_parser("chain")
+    c.add_argument("--prd", type=int, required=True)
+    c.add_argument("--repo", default=None)
     args = p.parse_args(argv)
     if not args.repo:
         import instance
@@ -232,6 +361,21 @@ def main(argv: list[str] | None = None) -> None:
         except Exception:  # noqa: BLE001 -- the project profile is a nicety here; the shared list still applies
             rules = []
         print(json.dumps({"a": a.as_dict(), "b": b.as_dict(), "overlap": overlap(a, b, rules)}))
+    elif args.cmd == "chain":
+        siblings = _parse_prd_siblings(args.prd, args.repo)
+        # Build items list: (number, repo, footprint), sorted by number
+        items = [(n, args.repo, fp) for n, _, fp, _ in siblings]
+        # Build existing dict from parse_blocked_by results
+        existing = {n: blockers for n, _, _, blockers in siblings}
+        import generated_paths
+        try:
+            rules = generated_paths.rules_for(args.repo)
+        except Exception:  # noqa: BLE001
+            rules = []
+        edges = chain(items, existing, rules)
+        # Format as JSON: [{"blocked": n, "blocker": m}, ...]
+        output = [{"blocked": blocked, "blocker": blocker} for blocked, blocker in edges]
+        print(json.dumps(output))
     else:
         f = _resolve(f"{args.cmd}:{args.number}", args.repo)
         print(json.dumps(f.as_dict()))

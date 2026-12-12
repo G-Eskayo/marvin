@@ -43,13 +43,17 @@ Split any slice matching one of these before presenting the list in step 4 — d
 
 **AFK slices need acceptance criteria a machine can check.** If "done" is a matter of taste ("human readable", "a lay person could understand it", "visually appealing", "looks right"), no test can pass it. The pipeline keeps building, Gil keeps sending it back, and the loop never ends. marvin #102 "Suggestions tab" failed 119 times this way. Mark such slices HITL and build them interactively, the way the boot sequence was done (#431, #433): show mock-ups and real screenshots, let Gil pick, then lock what he chose into checkable criteria and tests. Or split it: AFK for the data and behaviour, HITL for how it reads and looks.
 
+### 3.5. Chain sibling slices by file overlap
+
+After every slice has a `## Files` entry, run `lib/footprint.py`'s `chain()` over the drafted slices in plan order. Call `chain()` directly on slice titles+bodies (the drafts aren't on GitHub yet), and write the resulting edges into each slice's `## Blocked by` field, referencing the *other slice's title* (no issue number exists yet). This prevents 15 mutually-overlapping slices from forming a mesh of dependencies (C(15,2) = 105 edges) and instead creates a single chain (14 edges), keeping the publish order tractable.
+
 ### 4. Quiz the user
 
 Present the proposed breakdown as a numbered list. For each slice, show:
 
 - **Title**: short descriptive name
 - **Type**: HITL / AFK
-- **Blocked by**: which other slices (if any) must complete first
+- **Blocked by**: which other slices (if any) must complete first (now computed by chaining file overlaps from step 3.5, not guessed)
 - **User stories covered**: which user stories this addresses (if the source material has them)
 
 Ask the user:
@@ -65,7 +69,7 @@ Iterate until the user approves the breakdown.
 
 For each approved slice, publish a new issue to the issue tracker. Use the issue body template below. These issues are considered ready for AFK agents, so publish them with the correct triage label unless instructed otherwise.
 
-Publish issues in dependency order (blockers first) so you can reference real issue identifiers in the "Blocked by" field.
+Publish issues in dependency order (blockers first) so you can reference real issue identifiers in the "Blocked by" field. This order *is* the chain computed in step 3.5, topologically sorted. As each slice publishes, rewrite its `## Blocked by` section from title-references to real issue numbers.
 
 <issue-template>
 ## Task and purpose
@@ -146,3 +150,7 @@ Do NOT close or modify any parent issue.
 ### 6. Make sure the project has a dashboard board
 
 After publishing, run `~/.agents/venv/bin/python ~/.agents/lib/board_registry.py ensure <owner/repo>` (add `--due YYYY-MM-DD --hard` if the project has a fixed deadline). It is idempotent; the Activity tab's per-project board then shows these tickets by column (backlog, ready, blocked, in progress, in review/testing, done) with PR links. Never store tickets in the registry -- the board reads them live from the tracker.
+
+### 7. One-off pass: chain existing PRD siblings (optional)
+
+If a PRD already has published slices and new siblings are being added later, run `lib/footprint.py chain --prd <n>` to find and propose file-overlap dependencies between unstarted siblings. Present the proposed edges (blocked/blocker pairs) for approval, the same way step 4 presents the breakdown. Only on explicit approval, edit each affected ticket's `## Blocked by` section via `gh issue edit --body`, appending the new edges.
