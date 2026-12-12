@@ -1,21 +1,23 @@
-// Screenshot of the Workshop tab's Now view for PR evidence (marvin#1729). Renders `WorkshopNow` from sample data
-// (scripts/workshop_sample.mjs: made-up tickets and PRs, a fixed clock, a memory store, so no real store, GitHub or
-// network is touched), styles it with that checkout's own Tailwind build, and saves a PNG with headless Chromium.
+// Screenshot of the Workshop tab's Now view for PR evidence (marvin#1729). Renders `WorkshopNow` in headless Chromium
+// from sample data (scripts/workshop_sample.mjs: made-up tickets and PRs, a fixed clock, a memory store), with a
+// stand-in `window.api` that answers from the scenario, so no real store, GitHub or network is touched. Styled by
+// that checkout's own index.css (Tailwind), served by Vite from the checkout.
 //
 //   node scripts/workshop_evidence.mjs --out shot.png [--app <dashboard dir>] [--scenario s.json] [--width 1100]
 //
 // --app: the dashboard folder whose code to render (a PR's worktree), default this one. Its node_modules must have
-// vite, react and tailwindcss (a symlink to the main checkout's is fine).
-// --scenario: JSON { "feed": {...extra feed fields}, "query": "search text", "store": {key: value} }.
-// Effects don't run in a server render: parts that fetch on mount show their first, empty state.
+//   vite, react and tailwindcss (a symlink to the main checkout's is fine).
+// --scenario: JSON, every key optional:
+//   "feed":  extra fields for the feed WorkshopNow gets (banners' data in "value", "failed", "helperTabs", ...)
+//   "patch": {"prs": {"150": {...}}, "tickets": {"101": {...}}}: fields merged into sample items by number
+//   "api":   {"health.status": {...}, "activity.helpers": {...}}: what window.api.<path>() resolves to; anything
+//            not listed resolves to undefined. A call's result is also callable, so `off = api.x.on(cb); off()` works.
+//   "query": text typed into the search box; "store": {key: value} for the view's saved state
 import { createServer } from 'vite'
 import { chromium } from 'playwright-core'
-import { execFileSync } from 'node:child_process'
-import { createRequire } from 'node:module'
 import path from 'node:path'
 import fs from 'node:fs'
 import os from 'node:os'
-import { SAMPLE_NOW, sampleFeed, memoryStore } from './workshop_sample.mjs'
 
 function args(argv) {
   const out = {}
@@ -26,39 +28,6 @@ function args(argv) {
   }
   return out
 }
-
-const a = args(process.argv.slice(2))
-if (!a.out) {
-  console.error('usage: node scripts/workshop_evidence.mjs --out <png> [--app <dashboard dir>] [--scenario <json>] [--width 1100]')
-  process.exit(1)
-}
-const app = path.resolve(a.app || path.resolve(import.meta.dirname, '..'))
-const width = Number(a.width || 1100)
-const scenario = a.scenario ? JSON.parse(fs.readFileSync(a.scenario, 'utf-8')) : {}
-
-const vite = await createServer({ root: app, configFile: false, logLevel: 'error', appType: 'custom',
-  server: { middlewareMode: true, hmr: false }, esbuild: { jsx: 'automatic' }, optimizeDeps: { noDiscovery: true },
-  // node_modules may be a symlink to another checkout's: keep the packages to Node, so the view and this script share one React.
-  resolve: { preserveSymlinks: true }, ssr: { external: true } })
-let markup
-try {
-  const req = createRequire(path.join(app, 'package.json'))
-  const { createElement } = req('react')
-  const { renderToStaticMarkup } = req('react-dom/server')
-  const { WorkshopNow } = await vite.ssrLoadModule('/src/components/WorkshopTab.jsx')
-  const { buildNow } = await vite.ssrLoadModule('/src/lib/next_step.js')
-  markup = renderToStaticMarkup(createElement(WorkshopNow, {
-    feed: sampleFeed(buildNow, scenario.feed), onOpen: () => {}, onOpenMr: () => {}, onOpenTicket: () => {},
-    now: SAMPLE_NOW, store: memoryStore(scenario.store), defaultQuery: scenario.query || ''
-  }))
-} finally {
-  await vite.close()
-}
-
-const css = execFileSync(path.join(app, 'node_modules', '.bin', 'tailwindcss'), ['-c', 'tailwind.config.js', '-i', 'src/index.css'],
-  { cwd: app, encoding: 'utf-8', stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 32 * 1024 * 1024 })
-const page = `<!doctype html><html lang="en" class="dark"><head><meta charset="utf-8"><style>${css}</style></head>
-<body class="bg-[#0f1117] text-white antialiased"><div id="shot" style="width:${width}px;padding:24px">${markup}</div></body></html>`
 
 // Playwright's pinned browser build may not be the one downloaded: take $MARVIN_CHROMIUM, else the newest headless
 // shell or Chromium in Playwright's cache, else Playwright's own default.
@@ -76,13 +45,82 @@ function findChromium() {
   return candidates.find((c) => fs.existsSync(c))
 }
 
+const a = args(process.argv.slice(2))
+if (!a.out) {
+  console.error('usage: node scripts/workshop_evidence.mjs --out <png> [--app <dashboard dir>] [--scenario <json>] [--width 1100]')
+  process.exit(1)
+}
+const app = path.resolve(a.app || path.resolve(import.meta.dirname, '..'))
+const width = Number(a.width || 1100)
+const scenario = a.scenario ? JSON.parse(fs.readFileSync(a.scenario, 'utf-8')) : {}
+const sample = path.resolve(import.meta.dirname, 'workshop_sample.mjs')
+
+const ENTRY = '/@workshop-evidence/entry.jsx'
+const entry = `
+import '/src/index.css'
+import { createElement } from 'react'
+import { createRoot } from 'react-dom/client'
+import { WorkshopNow } from '/src/components/WorkshopTab.jsx'
+import { buildNow } from '/src/lib/next_step.js'
+import { SAMPLE_NOW, sampleFeed, memoryStore } from '/@fs${sample}'
+const sc = window.__SCENARIO__ || {}
+const answer = (key) => {
+  const value = (sc.api || {})[key]
+  const f = () => {}
+  f.then = (ok, bad) => Promise.resolve(value).then(ok, bad)
+  f.catch = (bad) => Promise.resolve(value).catch(bad)
+  return f
+}
+const api = (keys) => new Proxy(() => {}, {
+  get: (_, k) => (k === 'then' ? undefined : api([...keys, String(k)])),
+  apply: () => answer(keys.join('.'))
+})
+window.api = api([])
+createRoot(document.getElementById('shot')).render(createElement(WorkshopNow, {
+  feed: sampleFeed(buildNow, sc.feed, sc.patch), onOpen: () => {}, onOpenMr: () => {}, onOpenTicket: () => {},
+  now: SAMPLE_NOW, store: memoryStore(sc.store), defaultQuery: sc.query || ''
+}))
+`
+const page = `<!doctype html><html lang="en" class="dark"><head><meta charset="utf-8"></head>
+<body class="bg-[#0f1117] text-white antialiased"><div id="shot" style="width:${width}px;padding:24px"></div>
+<script>window.__SCENARIO__ = ${JSON.stringify(scenario).replace(/</g, '\\u003c')}</script>
+<script type="module" src="${ENTRY}"></script></body></html>`
+
+const vite = await createServer({
+  root: app, configFile: false, logLevel: 'error', appType: 'custom',
+  server: { port: 0, host: '127.0.0.1', hmr: false, fs: { allow: [app, path.dirname(sample), fs.realpathSync(path.join(app, 'node_modules'))] } },
+  esbuild: { jsx: 'automatic' },
+  resolve: { preserveSymlinks: true, alias: { '@components': path.join(app, 'src', 'components'), '@': path.join(app, 'src') } },  // as electron.vite.config's renderer
+  optimizeDeps: { noDiscovery: true, entries: [] },
+  plugins: [{
+    name: 'workshop-evidence',
+    resolveId: (id) => (id === ENTRY ? ENTRY : null),
+    load: (id) => (id === ENTRY ? entry : null),
+    configureServer(server) {                                   // returns nothing: a returned function is a post-hook
+      server.middlewares.use((req, res, next) => {
+        if (req.url !== '/evidence.html') return next()
+        res.setHeader('Content-Type', 'text/html')
+        res.end(page)
+      })
+    }
+  }]
+})
+await vite.listen()
+const url = `http://127.0.0.1:${vite.httpServer.address().port}/evidence.html`
 const browser = await chromium.launch({ executablePath: findChromium() })
 try {
   const p = await browser.newPage({ viewport: { width: width + 48, height: 900 }, deviceScaleFactor: 2 })
-  await p.setContent(page, { waitUntil: 'load' })
+  const errors = []
+  p.on('pageerror', (e) => errors.push(String(e)))
+  await p.goto(url, { waitUntil: 'networkidle' })
+  await p.waitForSelector('#shot [data-testid]', { timeout: 30_000 }).catch(() => {})
+  await p.waitForTimeout(800)                                     // effects' answers land, then paint
+  if (scenario.query) await p.fill('input[aria-label="Search Workshop items"]', scenario.query).catch(() => {})
+  if (errors.length) throw new Error(`the page failed: ${errors.join('; ').slice(0, 400)}`)
   fs.mkdirSync(path.dirname(path.resolve(a.out)), { recursive: true })
   await p.locator('#shot').screenshot({ path: a.out })
   console.log(`workshop_evidence: ${a.out} (${app})`)
 } finally {
   await browser.close()
+  await vite.close()
 }

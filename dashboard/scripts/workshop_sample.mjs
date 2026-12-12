@@ -45,8 +45,22 @@ export function sampleSource() {
 
 // The feed WorkshopNow takes: the sample sorted by `buildNow`, plus whatever the scenario adds (banners' data in
 // `value`, a stale `failed` list, ...).
-export function sampleFeed(buildNow, extra = {}) {
-  return { now: buildNow(sampleSource(), SAMPLE_NOW), failed: [], loaded: true, at: SAMPLE_NOW, ...extra }
+export function sampleFeed(buildNow, extra = {}, patch = {}) {
+  return { now: buildNow(patched(sampleSource(), patch), SAMPLE_NOW), failed: [], loaded: true, at: SAMPLE_NOW, ...(extra || {}) }
+}
+
+// A scenario's changes to sample items, by number: {"prs": {"150": {...}}, "tickets": {"101": {...}}}. A number the
+// sample doesn't have is an error, so a scenario can't silently show nothing.
+export function patched(src, patch = {}) {
+  const out = { ...src }
+  for (const kind of ['prs', 'tickets']) {
+    const changes = (patch || {})[kind] || {}
+    for (const n of Object.keys(changes)) {
+      if (!src[kind].some((x) => String(x.number) === n)) throw new Error(`workshop sample has no ${kind} #${n}`)
+    }
+    out[kind] = src[kind].map((x) => (changes[x.number] ? { ...x, ...changes[x.number] } : x))
+  }
+  return out
 }
 
 // A storage stand-in, so the view never reads or writes the app's real localStorage.
