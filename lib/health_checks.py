@@ -2143,6 +2143,26 @@ def _mirror_health():
     return mirror_health
 
 
+def check_screen_capture_permission() -> dict:
+    """Verify that Screen Recording permission is granted (macOS only).
+
+    Returns green if the permission is granted, red if denied, and yellow if unable to determine.
+    Uses direct Python call into marvin_capture.py's check function (no subprocess, no exit code)."""
+    cid, label = "screen:capture-permission", "Screen Recording permission"
+    try:
+        import marvin_capture
+        granted, status = marvin_capture.check_screen_recording_permission()
+        if status == "denied":
+            return _result(cid, label, "red",
+                          "Screen Recording permission denied. Grant it in System Settings > Privacy & Security > Screen Recording")
+        elif status in ("granted", "checked"):
+            return _result(cid, label, "green", "Screen Recording permission granted")
+        else:
+            return _result(cid, label, "yellow", f"Could not determine permission status: {status}")
+    except Exception as exc:
+        return _result(cid, label, "yellow", f"Could not check permission: {exc}")
+
+
 def default_checks(reach: dict[str, str] | None = None, reach_results: list[dict] | None = None) -> list[tuple]:
     """Every check the sweep runs, in the order the Health tab shows them. `reach` maps machine:<id> -> severity from
     the reachability check, which runs first; `reach_results` are its rows, listed where they always appeared."""
@@ -2179,6 +2199,7 @@ def default_checks(reach: dict[str, str] | None = None, reach_results: list[dict
         ("profile:parity", "Public profile matches everywhere", check_profile_parity, CHECK_BUDGET_S),
         ("site:published", "The site is published", check_site_published, CHECK_BUDGET_S),
         ("seal:beta-ingest", "Seal Speak beta reports are picked up", check_seal_beta_ingest, CHECK_BUDGET_S),
+        ("screen:capture-permission", "Screen Recording permission", check_screen_capture_permission, CHECK_BUDGET_S),
         ("brief:builder", "Morning brief builder", check_brief_builder, CHECK_BUDGET_S),
         ("merge:service", "Merge service reachable", check_merge_service, CROSS_MACHINE_BUDGET_S),
         ("merge:server-version", "Webhook server code currency", check_merge_server_version, CROSS_MACHINE_BUDGET_S),

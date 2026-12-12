@@ -222,3 +222,54 @@ describe('createRefreshServer: /show', () => {
     expect((await post(port, '{}')).status).toBe(404)
   })
 })
+
+// marvin capture: POST /capture from a local program
+describe('createRefreshServer: /capture', () => {
+  const post = (port, body, headers = { 'content-type': 'application/json' }) =>
+    fetch(`http://127.0.0.1:${port}/capture`, { method: 'POST', headers, body })
+
+  it('hands a JSON body to onCapture and returns its answer', async () => {
+    const onCapture = vi.fn(async (b) => ({ ok: true, path: '/tmp/out.png', bytes: 1024, used: 'app' }))
+    server = createRefreshServer(vi.fn(), { onCapture })
+    const port = await listen(server)
+    const r = await post(port, JSON.stringify({ screen: true, out: '/tmp/out.png' }))
+    expect(r.status).toBe(200)
+    expect(await r.json()).toEqual({ ok: true, path: '/tmp/out.png', bytes: 1024, used: 'app' })
+  })
+
+  it('a refusal is 422 with the reason; a throw is 500, never a crash', async () => {
+    let n = 0
+    const onCapture = async (b) => {
+      n++
+      if (n === 1) return { ok: false, reason: 'Permission denied' }
+      throw new Error('oops')
+    }
+    server = createRefreshServer(vi.fn(), { onCapture })
+    const port = await listen(server)
+    const r1 = await post(port, JSON.stringify({ screen: true, out: '/tmp/out.png' }))
+    const r2 = await post(port, JSON.stringify({ screen: true, out: '/tmp/out.png' }))
+    expect(r1.status).toBe(422)
+    expect(await r1.json()).toEqual({ ok: false, reason: 'Permission denied' })
+    expect(r2.status).toBe(500)
+    expect(await r2.json()).toEqual({ ok: false, reason: 'oops' })
+  })
+
+  it('rejects non-local requests (web pages can't POST JSON to this server)', async () => {
+    const onCapture = vi.fn()
+    server = createRefreshServer(vi.fn(), { onCapture })
+    const port = await listen(server)
+    expect((await post(port, '{"screen":true}', { 'content-type': 'text/plain' })).status).toBe(403)
+    expect((await post(port, '{}', { 'content-type': 'application/json', origin: 'https://evil.example' })).status).toBe(403)
+    expect((await post(port, '{}', { 'content-type': 'application/json', referer: 'https://evil.example/' })).status).toBe(403)
+    expect((await post(port, '{not json')).status).toBe(400)
+    expect((await post(port, JSON.stringify({ pad: 'x'.repeat(100 * 1024) }))).status).toBe(413)
+    expect((await fetch(`http://127.0.0.1:${port}/capture`)).status).toBe(405)
+    expect(onCapture).not.toHaveBeenCalled()
+  })
+
+  it('without onCapture, /capture is a 404', async () => {
+    server = createRefreshServer(vi.fn())
+    const port = await listen(server)
+    expect((await post(port, '{}').catch(() => ({ status: 404 }))).status).toBe(404)
+  })
+})

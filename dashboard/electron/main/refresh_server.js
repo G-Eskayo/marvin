@@ -12,12 +12,19 @@ import { createServer } from 'http'
 // its project's window; the handler's answer goes back as JSON. Only a local program can ask: the body must be JSON
 // (a browser page can't send that cross-site without a preflight, which this server never answers) and a request
 // with an Origin or Referer is refused. Bodies are capped at 64 KB.
+// `onCapture` (marvin capture): POST /capture with a JSON body asks the dashboard to capture a screen/window and
+// write the PNG. Same local-only restrictions as onShow.
 export const MAX_SHOW_BODY = 64 * 1024
+export const MAX_CAPTURE_BODY = 64 * 1024
 
-export function createRefreshServer(onRefresh, { onShow = null, showAllowed = defaultShowAllowed } = {}) {
+export function createRefreshServer(onRefresh, { onShow = null, onCapture = null, showAllowed = defaultShowAllowed } = {}) {
   return createServer((req, res) => {
     if (onShow && req.url === '/show') {
       handleShow(req, res, onShow, showAllowed)
+      return
+    }
+    if (onCapture && req.url === '/capture') {
+      handleCapture(req, res, onCapture, showAllowed)
       return
     }
     if (req.method !== 'POST' || req.url !== '/refresh') {
@@ -84,6 +91,43 @@ function handleShow(req, res, onShow, showAllowed) {
   })
 }
 
+function handleCapture(req, res, onCapture, captureAllowed) {
+  const reply = (status, body) => {
+    if (!res.headersSent) res.writeHead(status, { 'Content-Type': 'application/json' })
+    res.end(JSON.stringify(body))
+  }
+  if (req.method !== 'POST') return reply(405, { ok: false, reason: 'POST only' })
+  if (!captureAllowed(req.headers)) {
+    req.resume()
+    return reply(403, { ok: false, reason: 'Only a local program can request capture' })
+  }
+  let raw = ''
+  let tooBig = false
+  req.on('data', (chunk) => {
+    if (tooBig) return
+    raw += chunk
+    if (raw.length > MAX_CAPTURE_BODY) {
+      tooBig = true
+      raw = ''
+    }
+  })
+  req.on('end', async () => {
+    if (tooBig) return reply(413, { ok: false, reason: 'Request too large' })
+    let body
+    try {
+      body = JSON.parse(raw)
+    } catch {
+      return reply(400, { ok: false, reason: 'The body must be JSON' })
+    }
+    try {
+      const out = await onCapture(body)
+      reply(out?.ok ? 200 : 422, out || { ok: false, reason: 'No answer' })
+    } catch (err) {
+      reply(500, { ok: false, reason: String(err?.message || err) })
+    }
+  })
+}
+
 export const DEFAULT_REFRESH_PORT = 7879
 
 // MARVIN_DASHBOARD_REFRESH_PORT -> a port number. 0 is honoured (ephemeral: the
@@ -102,8 +146,8 @@ export function parseRefreshPort(raw, fallback = DEFAULT_REFRESH_PORT) {
 // uncaught exception and Electron shows a modal error dialog (G-Eskayo/marvin#384).
 // Here it's one log line and this instance just doesn't get live refresh pings
 // (its fallback poll still runs).
-export function startRefreshServer(onRefresh, { port = DEFAULT_REFRESH_PORT, host = '127.0.0.1', log = console.warn, onShow = null } = {}) {
-  const server = createRefreshServer(onRefresh, { onShow })
+export function startRefreshServer(onRefresh, { port = DEFAULT_REFRESH_PORT, host = '127.0.0.1', log = console.warn, onShow = null, onCapture = null } = {}) {
+  const server = createRefreshServer(onRefresh, { onShow, onCapture })
   server.on('error', (err) => {
     const line =
       err?.code === 'EADDRINUSE'
