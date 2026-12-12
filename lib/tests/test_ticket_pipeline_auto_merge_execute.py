@@ -37,3 +37,13 @@ def test_a_failure_to_start_never_breaks_the_scan(monkeypatch, tmp_path, capsys)
 def test_the_scan_calls_it_right_after_the_shadow_step():
     src = Path(ticket_pipeline.__file__).read_text()
     assert "_auto_merge_shadow(step)\n        _auto_merge_execute(step)" in src
+
+
+def test_the_log_goes_to_claude_logs_by_default_and_its_folder_is_made(monkeypatch, tmp_path):
+    monkeypatch.setattr(ticket_pipeline.Path, "home", lambda: tmp_path)
+    monkeypatch.setattr(ticket_pipeline.subprocess, "Popen", lambda args, **kw: None)
+    REAL(lambda *a: None)
+    assert (tmp_path / ".claude" / "logs" / "auto-merge-executor.log").exists()
+    deep = tmp_path / "a" / "b" / "x.log"
+    REAL(lambda *a: None, log_path=deep)
+    assert deep.exists()

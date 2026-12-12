@@ -411,3 +411,13 @@ def test_the_cli_runs_recheck_and_status(monkeypatch, tmp_path, capsys):
     monkeypatch.setattr(ex.read_state, "__defaults__", (io.state_path,))
     capsys.readouterr()
     assert ex.main(["status"]) == 0 and pr(7)["url"] in capsys.readouterr().out
+
+
+def test_open_prs_asks_github_for_every_field_the_rules_read(monkeypatch):
+    io = object.__new__(ex.RealIO)
+    asked = []
+    monkeypatch.setattr(ex.RealIO, "_gh", lambda self, args: asked.append(args) or json.dumps([pr(7)]))
+    assert io.open_prs(M) == [pr(7)]
+    fields = asked[0][asked[0].index("--json") + 1].split(",")
+    for f in ("isCrossRepository", "author", "isDraft", "mergeable", "statusCheckRollup", "headRefOid", "files", "body"):
+        assert f in fields

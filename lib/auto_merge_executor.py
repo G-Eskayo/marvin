@@ -418,7 +418,7 @@ def main(argv) -> int:
         return 0 if ok else 1
     elif argv[:1] == ["status"]:
         try:
-            print(json.dumps(read_state(), indent=1))
+            print(json.dumps(read_state()))
         except StateUnreadable as e:
             print(e)
             return 1
