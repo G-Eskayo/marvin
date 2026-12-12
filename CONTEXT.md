@@ -167,6 +167,10 @@ one job, starting with the history store.
   alive while WezTerm still lists the pane with that tty and its claude process runs; nothing ages it out. Helper
   tabs and one-off `claude -p` runs are not chat tabs. _Avoid_: calling it a "Chat" (the phone's typed surface) or a
   "Session" (the phone backend's rotations, or the Claude Code session id it carries).
+  - **Helper pane splitting** (marvin#1077): When a chat starts a helper, two new panes can split automatically: one
+    to tail the helper's transcript progress (live-rendered status), one to run this repo's test suite. Shell split is
+    Cmd+D; tests split is Cmd+Shift+T (native WezTerm keybindings, in `config/wezterm/marvin.lua`). Both are best-effort
+    (no failure if WezTerm isn't reachable) and silent (never shown as failures).
 - **Session** (in the MARVIN Mobile sense): one underlying Claude Code session behind a stretch of
   the Thread. The backend rotates to a fresh Session on topic shift or length, carrying a short
   summary forward; Gil sees one Thread, never the rotations. Every Session is a normal Claude
@@ -508,7 +512,8 @@ ever been closed unmerged. Gil approves almost everything; the wait is the cost.
 - **Plan first** (billing, Gil 2026-10-30): every build runs on the Claude plan while it has room, however many run
   at once. A run that hits the plan's usage limit retries at once on the API credit, and that Mac stays on the credit
   for an hour before trying the plan again (`dispatch_concurrency.plan_limited`). A spent credit falls back to waiting
-  for the plan. Each switch is a line in `~/.claude/logs/builder-billing.jsonl`.
+  for the plan. A mark also expires as soon as this Mac's plan-usage log shows a newer 5-hour window has opened, not only
+  after the hour. Each switch is a line in `~/.claude/logs/builder-billing.jsonl`.
 - **Fix level**: every fix Vitals offers is one of three. **Auto**: low-risk, reversible, touches only MARVIN's own
   state; MARVIN runs it at once and reports it. **One tap**: a button Gil presses (spends a budget, touches another
   project, or is hard to undo). **Decision**: a real choice with options. An auto fix that fails twice drops to one
@@ -565,6 +570,7 @@ ever been closed unmerged. Gil approves almost everything; the wait is the cost.
   A verdict is never trusted past its age.
 - **Common cause**: failures that share one root (main is red, so every build fails) fold into one row in "what
   needs you" ("main is red · 15 builds blocked"), with the blocked parts under it. The map still marks each one.
+  See `lib/common_cause.py` (ADR 0084).
 - **Unstable**: a check that keeps flipping between passing and failing. It shows amber as unstable instead of
   blinking, so the map's motion stays truthful.
 - **Stage view**: the map and Vitals as shown to someone else (a demo, a screen share). Names of tickets, files and
@@ -883,13 +889,20 @@ unbounded: any chat, either machine, raw `gh`, the GitHub UI). Polling stays onl
 - **Local state** (`ticket-stages/`, `dispatch-state.json`, `boards/registry.json`): the Electron main
   process watches the files and emits a debounced `activity` trigger to the renderer. Catches Python
   and Node writers alike.
-- **GitHub state** (issues, labels, PRs, comments): the webhook-server's change-detector
-  (`webhook-server/gh_watch.js`) sends one conditional request per registered board repo every ~20s
-  against its most-recently-updated issue (304 = free against the rate limit) and, on change, pings the
-  app's `/refresh` port with topics. "Change" is the newest issue's number + `updated_at` from a 200's body,
-  never the ETag alone (marvin#603: GitHub sent a new ETag on every 200 for four hours on 2026-10-22 and every
-  repo "changed" every tick, ~150 gh calls a minute). Real GitHub webhooks were rejected: they need a public URL and the
-  one static ngrok domain belongs to Marlin. The events feed was rejected: it lags by minutes.
+- **GitHub state** (issues, labels, PRs, comments): the webhook-server receives real push notifications
+  from GitHub via Tailscale Funnel (`POST /github-webhook`, ADR 0075) with HMAC-SHA256 verification
+  (zero rate-limit cost, event-driven latency) and relays them to peers (`POST /github-webhook-relay`).
+  The ETag watch (`webhook-server/gh_watch.js`) remains a ~20s backstop, sending one conditional request
+  per registered board repo against its most-recently-updated issue (304 = free against the rate limit)
+  and, on change, pinging the app's `/refresh` port with topics. "Change" is the newest issue's number
+  + `updated_at` from a 200's body, never the ETag alone (marvin#603: GitHub sent a new ETag on every
+  200 for four hours on 2026-10-22 and every repo "changed" every tick, ~150 gh calls a minute). The
+  webhook was rejected in 2026-10-03's decision but became viable in late 2026 when Tailscale Funnel
+  went live for the Mini; setup: `dashboard/webhook-server/scripts/setup_github_funnel.sh`.
+  Real push is now live (implemented 2026-12-04): `github_webhook.js` verifies GitHub's HMAC-SHA256
+  signature with constant-time comparison, deduplicates deliveries by ID across a 24-hour window,
+  and relays to peers via `/github-webhook-relay` using peer-address allowlisting (Tailscale/loopback only).
+  The ETag backstop is kept unslowed and unchanged as a fallback.
 - **GitHub checks** (marvin#555, 2026-10-21; replaces #554's 90 s re-read of the whole PR list): checks
   starting or finishing are not issue updates, so the change-detector never sees them. The **check watch**
   (`createCheckWatcher` in `gh_watch.js`) runs in the dashboard's main process and the mobile backend, which
@@ -1615,6 +1628,11 @@ Mac has no push channel. Gil applies the hooks on each Mac with `marvin_hooks.py
 - **GitHub CI is the one judge of main (2026-12-02, marvin#1094):** "While main is red, only a PR that fixes main goes"
   now means GitHub's check-run status on main's current head is authoritative. The local `main_health.py` suite run
   (nightly and on-demand, display-only) does not hold merges. See ADR 0061, ADR 0064, ADR 0078.
+- **Red tickets: label main-red only (2026-12-04, marvin#1546):** `isRedTicket` and `is_red_ticket` now count only the
+  `main-red` label — removed the bug+p0+title path (`bug` + `priority:p0` + "Main red" in title). The title-based
+  detection let a priority bump on ticket #1094 itself hold all 20 open PRs for ~17h on 2026-12-03; the fix removes
+  that path rather than scoping it narrower. Only the merge gate and auto-merge now check red-ticket status; the
+  automated CI job (`lib/main_red.py`) creates the tickets with the label. Hand-filed tickets must also use the label.
 
 ## clarity-captions app-build check is now required (2026-10-05)
 
@@ -1994,7 +2012,8 @@ MARVIN-as-OS north star).
   credential handed in for that run, which then earns trust under ADR 0064's ramp. `main` is PR-only for everyone
   except the Macs' code sync. The box's only scheduled job is the **mirror** (pull-only code sync,
   every 10 minutes). Its health is checked from the Macs, which already reach every registered device; Mac-only checks
-  skip it. Everything else arrives as dispatched work.
+  skip it. Everything else arrives as dispatched work. Pull-only is tracked as an explicit `pull_only` registry property
+  (not derived from accepted work tags), so a future contributor can't recouple the two concepts.
 - **Bot PRs** (built 2026-10-16, ramp 2026-10-30, #952): PRs by MARVIN-bot-gil wait for Gil until the bot's own
   **author ramp** opens: 5 clean approvals in a row (`ramp_authors` in config/auto_merge.json, `trust_ramp.record_author`).
   A deny, revert or break resets it to 0; the project's ramp must also be open. Trust is by author only: the `from-box`
@@ -2111,7 +2130,9 @@ runs no merge or test of its own and its memory is normal).
   `github_reads.js`): no PR or board list call of its own while the feed is fresh (5 min), one direct `gh` read per repo
   when it is stale or the Mini unreachable, said as such on screen. Memory and the feed are compared by time, newer
   wins, so a `fresh` read after a merge or a local write is never undone by an older feed copy. Writes are unchanged.
-  The pull-only box still reads its local copy (10 min stale threshold).
+  The primary host's own Electron dashboard also reads `github-feed.json` locally (the same file its webhook-server
+  writes, marvin#1463) before falling back to a direct `gh` read (5 min stale threshold). The pull-only box still reads
+  its local copy (10 min stale threshold).
 
 ## Loops (ADR 0083, marvin#1123, 2026-11-04)
 

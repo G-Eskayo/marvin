@@ -79,3 +79,14 @@ describe('checkRuns: one row per check, in GitHub order', () => {
     expect(ciState(rollup)).toEqual({ state: 'pending', failing: [], pending: ['b'] })
   })
 })
+
+describe('checkRuns: finished predicate with conclusion and completedAt', () => {
+  it('test 8: a check with conclusion and completedAt but status not COMPLETED -> done=true (finished)', () => {
+    const rows = checkRuns([{ __typename: 'CheckRun', name: 'build', status: 'IN_PROGRESS', conclusion: 'SUCCESS', completedAt: '2026-12-02T12:00:00Z' }])
+    expect(rows[0]).toMatchObject({ done: true, status: 'passed' })
+  })
+  it('test 9: a check with conclusion FAILURE and completedAt but status IN_PROGRESS -> shows as failed, not running (the finished predicate applies)', () => {
+    const rows = checkRuns([{ __typename: 'CheckRun', name: 'tests', status: 'IN_PROGRESS', conclusion: 'FAILURE', completedAt: '2026-12-02T11:50:00Z', startedAt: '2026-12-02T11:45:00Z' }])
+    expect(rows[0]).toEqual({ name: 'tests', status: 'failed', done: true, startedAt: '2026-12-02T11:45:00Z', completedAt: '2026-12-02T11:50:00Z' })
+  })
+})

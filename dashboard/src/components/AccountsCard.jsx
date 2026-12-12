@@ -1,4 +1,4 @@
-import { accountsSummary, expiryText, STATE_VIEW } from '../lib/accounts_view.js'
+import { accountsSummary, expiryText, STATE_VIEW, effectiveState, demoteReason } from '../lib/accounts_view.js'
 
 // MOCK-UP for Gil's approval (marvin#640): the Vitals Accounts card. Not mounted in any tab yet; the layout and wording
 // choices are the Decisions on its PR. Same palette and card shape as the Health tab's CheckCard (HealthDashboard.jsx).
@@ -29,11 +29,13 @@ function RenewControl({ row, thisMachine, onRenew }) {
 }
 
 function AccountRow({ row, thisMachine, onRenew, now }) {
-  const view = STATE_VIEW[row.state] || STATE_VIEW.unreachable
+  const eff = effectiveState(row, now)
+  const view = STATE_VIEW[eff] || STATE_VIEW.unreachable
   const c = COLOR[view.severity] || COLOR.unmonitored
   const exp = expiryText(row, now)
+  const demote = demoteReason(row, now)
   return (
-    <li data-account={row.id} data-state={row.state} className="flex items-start gap-3 px-3 py-2.5">
+    <li data-account={row.id} data-state={row.state} data-severity={view.severity} className="flex items-start gap-3 px-3 py-2.5">
       <span className={`mt-1.5 h-2.5 w-2.5 shrink-0 rounded-full ${c.dot}`} />
       <div className="min-w-0 flex-1">
         <div className="flex flex-wrap items-baseline gap-x-2">
@@ -41,8 +43,8 @@ function AccountRow({ row, thisMachine, onRenew, now }) {
           <span className={`text-xs ${c.text}`}>{view.word}</span>
           {exp && <span className="text-xs text-neutral-500">· {exp}</span>}
         </div>
-        <p className="text-xs text-neutral-400 [overflow-wrap:anywhere]">{String(row.detail || '').split('; runs out ')[0]}</p>
-        {(row.state === 'failed' || row.state === 'expiring') && (
+        <p className="text-xs text-neutral-400 [overflow-wrap:anywhere]">{String(row.detail || '').split('; runs out ')[0]}{demote ? ` · ${demote}` : ''}</p>
+        {(eff === 'failed' || eff === 'expiring') && (
           <p className="mt-0.5 text-xs text-neutral-500"><span className="text-neutral-400">Blocks:</span> {row.blocks}</p>
         )}
       </div>
@@ -52,7 +54,7 @@ function AccountRow({ row, thisMachine, onRenew, now }) {
 }
 
 export function AccountsCard({ rows, thisMachine, checkedAt = null, onRenew = null, now = Date.now() }) {
-  const s = accountsSummary(rows, { thisMachine })
+  const s = accountsSummary(rows, { thisMachine, now })
   const c = COLOR[s.severity] || COLOR.unmonitored
   return (
     <section data-card="accounts" className={`rounded-lg border ${c.border} bg-neutral-950 p-4`}>

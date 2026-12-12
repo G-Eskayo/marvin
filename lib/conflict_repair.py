@@ -24,6 +24,7 @@ import re
 import subprocess
 import sys
 import tempfile
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -36,6 +37,7 @@ STATE_PATH = HOME / ".claude" / "logs" / "conflict-repair.json"
 VENV_PYTHON = str(HOME / ".agents" / "venv" / "bin" / "python")
 MAX_PER_SCAN = 2
 TEST_TIMEOUT_S = 25 * 60
+HISTORY_MAX = 20  # the times of a PR's last failed repairs, for the Health alarm (marvin#1683)
 
 
 def _git(cwd, *args, check=True, timeout=300):
@@ -281,6 +283,18 @@ class Budget:
         self.left = n
 
 
+# Bumped when the model resolver changes in a way that can turn an old failure into a success. Until #1670 the
+# model could not edit at all, so a model failure remembered without this version is retried, not trusted.
+RESOLVER_VERSION = 2
+_MODEL_REASONS = ("model resolution verification failed", "rebase could not continue after model fix")
+
+
+def _remembered(prev: dict, sha: str) -> bool:
+    if not sha or prev.get("failed_sha") != sha:
+        return False
+    return not (str(prev.get("reason", "")).startswith(_MODEL_REASONS) and prev.get("resolver") != RESOLVER_VERSION)
+
+
 def attempt(repo: str, pr: dict, budget: Budget, state_path: Path | None = None, do_repair=repair) -> dict:
     """One PR: repair it if this commit hasn't already failed a repair and the scan has budget left.
     state_path is read at call time: bound as a default it pinned the real file, so tests could not move it."""
@@ -291,7 +305,7 @@ def attempt(repo: str, pr: dict, budget: Budget, state_path: Path | None = None,
         return {"outcome": "rebuild", "files": [], "reason": "no clone of this project here to repair it in", "cost_usd": 0.0}
     state = _load(state_path)
     key = f"{repo}#{pr.get('number')}"
-    if sha and state.get(key, {}).get("failed_sha") == sha:
+    if _remembered(state.get(key, {}), sha):
         prev = state[key]
         return {"outcome": "rebuild", "files": prev.get("files", []), "reason": prev.get("reason", ""), "cost_usd": 0.0}
     if budget.left <= 0:
@@ -299,6 +313,65 @@ def attempt(repo: str, pr: dict, budget: Budget, state_path: Path | None = None,
     budget.left -= 1
     res = do_repair(repo, head, clone, base, pr=pr)
     if res["outcome"] == "rebuild" and sha:
-        state[key] = {"failed_sha": sha, "files": res.get("files", []), "reason": res.get("reason", "")[:500]}
+        at = _now().isoformat()
+        history = state.get(key, {}).get("history") if isinstance(state.get(key), dict) else None
+        history = [h for h in history if isinstance(h, str)] if isinstance(history, list) else []
+        state[key] = {"failed_sha": sha, "files": res.get("files", []), "reason": res.get("reason", "")[:500],
+                      "resolver": RESOLVER_VERSION, "at": at, "history": (history + [at])[-HISTORY_MAX:]}
         _save(state, state_path)
     return res
+
+
+# ── the failures, with their times (marvin#1683) ────────────────────────────
+# Until #1670 the repair could not edit at all and failed 39 times while nothing turned red. Each failure now carries
+# its time, so Health (health_checks.check_conflict_repair) and the recurrence probe (purpose_metrics PROBES
+# "conflict-repair-failed") can count the failures inside a window. Both read them through read_failures.
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _when(value) -> datetime | None:
+    if not isinstance(value, str):
+        return None
+    try:
+        t = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    return t if t.tzinfo else t.replace(tzinfo=timezone.utc)
+
+
+def read_failures(path: Path | None = None) -> tuple[list[dict], int]:
+    """Every recorded failed repair with a time, as {"pr", "at", "reason"} (one per time in a PR's history), and how
+    many PRs' failures carry no time (recorded before times were kept, or malformed). A missing log is no failures;
+    one that can't be read raises ValueError, so a caller never mistakes it for an empty one."""
+    path = STATE_PATH if path is None else Path(path)
+    try:
+        text = path.read_text()
+    except FileNotFoundError:
+        return [], 0
+    except OSError as exc:
+        raise ValueError(f"can't read {path.name}: {exc}") from exc
+    try:
+        state = json.loads(text)
+    except ValueError as exc:
+        raise ValueError(f"can't read {path.name}: not JSON") from exc
+    if not isinstance(state, dict):
+        raise ValueError(f"can't read {path.name}: not a JSON object")
+    events, undated = [], 0
+    for pr, rec in state.items():
+        if not isinstance(rec, dict):
+            undated += 1
+            continue
+        history = rec.get("history") if isinstance(rec.get("history"), list) else [rec.get("at")]
+        times = [t for t in (_when(h) for h in history) if t is not None]
+        if not times:
+            undated += 1
+            continue
+        reason = str(rec.get("reason") or "unknown reason")
+        events += [{"pr": pr, "at": t, "reason": reason} for t in times]
+    return events, undated
+
+
+def failures_since(since: datetime, path: Path | None = None) -> list[dict]:
+    return [e for e in read_failures(path)[0] if e["at"] >= since]

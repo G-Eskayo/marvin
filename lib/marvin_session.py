@@ -123,6 +123,19 @@ def _windows(wez: "wezterm_cli.Wezterm") -> dict[int, int]:
         return {}
 
 
+def _safe_seen_at(chat: dict) -> int:
+    """Extract seen_at as a numeric value, tolerating malformed data."""
+    seen_at = chat.get("seen_at")
+    if isinstance(seen_at, (int, float)):
+        return int(seen_at)
+    if isinstance(seen_at, str):
+        try:
+            return int(seen_at)
+        except (ValueError, TypeError):
+            pass
+    return 0
+
+
 def _saved_window(state_file: Path, gui: str | None, live: set[int]) -> int | None:
     """The window an earlier press opened, only if the same WezTerm still has it open."""
     if gui is None:
@@ -137,6 +150,25 @@ def _saved_window(state_file: Path, gui: str | None, live: set[int]) -> int | No
     return window
 
 
+def _best_window(windows: dict[int, int], chats: list[dict], focused: set[int]) -> int | None:
+    """A live-chat window with max seen_at → else a focused pane's window → else any open window → else None."""
+    if not windows:
+        return None
+    best_chat = max((c for c in chats if isinstance(c, dict) and isinstance(c.get("pane"), int) and c.get("pane") in windows),
+                    key=_safe_seen_at, default=None)
+    if best_chat is not None:
+        window = windows.get(best_chat.get("pane"))
+        if window is not None:
+            return window
+    for pane in focused:
+        if pane in windows:
+            return windows[pane]
+    all_windows = set(windows.values())
+    if all_windows:
+        return max(all_windows)
+    return None
+
+
 def _try_spawn(wez: "wezterm_cli.Wezterm", directory: Path, program: list[str], **where) -> int | None:
     try:
         return wez.spawn(directory, program, **where)
@@ -146,7 +178,8 @@ def _try_spawn(wez: "wezterm_cli.Wezterm", directory: Path, program: list[str], 
 
 def open_in_wezterm(directory: Path, wezterm: str | None = None, run: Callable = subprocess.run,
                     start: Callable[[list[str]], None] | None = None, state_file: Path = WINDOW_STATE,
-                    identity: Callable[[Callable], str | None] = gui_identity, prompt_file: Path | None = None) -> None:
+                    identity: Callable[[Callable], str | None] = gui_identity, prompt_file: Path | None = None,
+                    chats: Callable[[], list[dict]] | None = None) -> None:
     """A new tab in the window an earlier press opened if it's still open, else a new window in the running
     WezTerm; if no WezTerm GUI answers, start WezTerm with the session (never a hidden mux server: marvin#1059)."""
     wez = wezterm_cli.Wezterm.for_gui(wezterm_cli.main_gui(run=run), binary=wezterm or find_wezterm(), run=run,
@@ -156,7 +189,18 @@ def open_in_wezterm(directory: Path, wezterm: str | None = None, run: Callable =
     with open(state_file.with_suffix(".lock"), "w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)  # two quick presses must not both decide "no window yet"
         gui = identity(run)
-        window = _saved_window(state_file, gui, set(_windows(wez).values()))
+        windows = _windows(wez)
+        window = _saved_window(state_file, gui, set(windows.values()))
+        if window is None and gui is not None:
+            # Try best_window to pick from current live windows (window IDs from current GUI are valid)
+            try:
+                # Pane ids are per GUI and restart at 0: only this GUI's answered chats say where a pane is.
+                chats_list = [c for c in (chats or _live_chats)() if isinstance(c, dict) and wez.socket
+                              and c.get("socket") == wez.socket and not c.get("unknown")]
+                focused_panes = wez.focused_panes()
+                window = _best_window(windows, chats_list, focused_panes)
+            except Exception:
+                window = None
         pane = _try_spawn(wez, directory, program, window_id=window) if window is not None else None
         if pane is None:  # no window yet, or it closed since we looked
             pane = _try_spawn(wez, directory, program, new_window=True)

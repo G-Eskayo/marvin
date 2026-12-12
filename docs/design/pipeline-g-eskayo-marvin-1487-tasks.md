@@ -1,0 +1,7 @@
+1. Cherry-pick `b1e34e3c` (`dashboard/src/index.css`, `dashboard/test/scrollbar_style.test.js`) from `origin/ticket/dashboard-scrollbar` onto this branch (`pipeline/g-eskayo/marvin#1487`, currently clean at `main`@`79cab2d6`). Confirm no conflicts (verified clean by context-line comparison above) and that the result has exactly one scrollbar block, not a duplicate.
+2. Add test #6 above to `dashboard/test/scrollbar_style.test.js` (track/corner never styled under `:hover`/`:active`).
+3. Run `npm test` in `dashboard/` (full vitest suite, not just the new file) — confirm everything passes.
+4. `npm run build` in `dashboard/`, then `node scripts/capture_screenshot.mjs <path> main` to capture a hover-state screenshot of the real built app (selector `main`, the app's one scrollable root).
+5. `marvin-show` the screenshot.
+6. Push the branch and open the PR with `Closes #1487`, following the existing dev-evidence PR body schema, with the screenshot attached/linked.
+7. Note (not a task in this repo): the issue comment flags `instance/docs/plans/terminal-style-redo-2026-12-02.md:65` as prematurely marked "Done." That path doesn't exist anywhere in this (`G-Eskayo/marvin`) checkout — it's in a separate "instance" repo per the engine/instance split (ADR 0071) — so it's out of scope for this worktree/PR. Once this PR merges, that status line becomes true; reconciling the doc itself needs a session in that other repo.

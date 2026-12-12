@@ -27,14 +27,14 @@ const goodFeed = (now, extra = {}) => ({
 
 describe('isPullOnlyNode: the same rule as machine_profile.pull_only()', () => {
   const registry = {
-    'mac-mini-1': { accepts: ['general', 'macos'] },
-    'mac-mini-2012': { accepts: ['security', 'test'] },
+    'mac-mini-1': { os: 'macos' },
+    'mac-mini-2012': { os: 'linux' },
     'old-mac': {}
   }
   it('a registered device that takes no general work is pull-only', () => {
     expect(isPullOnlyNode({ deviceId: 'mac-mini-2012', registry, platform: 'linux', env: {} })).toBe(true)
   })
-  it('a full node is not, and an entry predating `accepts` is a full node', () => {
+  it('a full node is not, and an entry predating `os` defaults to macos', () => {
     expect(isPullOnlyNode({ deviceId: 'mac-mini-1', registry, platform: 'darwin', env: {} })).toBe(false)
     expect(isPullOnlyNode({ deviceId: 'old-mac', registry, platform: 'darwin', env: {} })).toBe(false)
   })
@@ -42,8 +42,8 @@ describe('isPullOnlyNode: the same rule as machine_profile.pull_only()', () => {
     expect(isPullOnlyNode({ deviceId: null, registry, platform: 'linux', env: {} })).toBe(true)
     expect(isPullOnlyNode({ deviceId: null, registry, platform: 'darwin', env: {} })).toBe(false)
   })
-  it('a garbled accepts (not a list) is pull-only, and MARVIN_PULL_ONLY overrides both ways', () => {
-    expect(isPullOnlyNode({ deviceId: 'x', registry: { x: { accepts: 'general' } }, platform: 'darwin', env: {} })).toBe(true)
+  it('a non-boolean pull_only is ignored and falls back to os, and MARVIN_PULL_ONLY overrides both ways', () => {
+    expect(isPullOnlyNode({ deviceId: 'x', registry: { x: { pull_only: 'maybe', os: 'linux' } }, platform: 'darwin', env: {} })).toBe(true)
     expect(isPullOnlyNode({ deviceId: 'mac-mini-1', registry, platform: 'darwin', env: { MARVIN_PULL_ONLY: '1' } })).toBe(true)
     expect(isPullOnlyNode({ deviceId: null, registry, platform: 'linux', env: { MARVIN_PULL_ONLY: '0' } })).toBe(false)
   })
@@ -143,6 +143,24 @@ describe('createFeedSource: the box answers the MR list and boards from the copy
     m = 2
     src.openPrs(REPO)
     expect(reads).toBe(2)
+  })
+  it('new staleMs and from params default correctly and are reflected in status', () => {
+    const src = createFeedSource({ path: feedFile(goodFeed(now), { mtimeMs: now - MIN }), now: () => now })
+    expect(src.status()).toMatchObject({ from: 'mini', state: 'fresh' })
+    const src2 = createFeedSource({ path: feedFile(goodFeed(now), { mtimeMs: now - MIN }), now: () => now, staleMs: 2 * MIN, from: 'local' })
+    expect(src2.status()).toMatchObject({ from: 'local', state: 'fresh' })
+  })
+  it('load and refresh are no-ops on the local feed source', async () => {
+    const src = createFeedSource({ path: feedFile(goodFeed(now)), now: () => now })
+    await expect(src.load()).resolves.toBeUndefined()
+    expect(() => src.refresh()).not.toThrow()
+    expect(src.openPrs(REPO)).toHaveLength(2)
+  })
+  it('custom staleMs changes when status transitions to stale', () => {
+    const src = createFeedSource({ path: feedFile(goodFeed(now), { mtimeMs: now - 90_000 }), now: () => now, staleMs: 2 * MIN })
+    expect(src.status().state).toBe('fresh')
+    const src2 = createFeedSource({ path: feedFile(goodFeed(now), { mtimeMs: now - 90_000 }), now: () => now, staleMs: 60_000 })
+    expect(src2.status().state).toBe('stale')
   })
 })
 

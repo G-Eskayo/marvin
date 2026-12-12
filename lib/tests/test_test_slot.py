@@ -149,6 +149,86 @@ def test_workers_follow_free_memory(free, cores, want):
     assert ts.workers(free_bytes=free, cores=cores, per_worker=GB // 2, reserve=GB) == want
 
 
+PLENTY = 512 * 2**30   # far more memory than any core cap needs, so these tests size by cores alone
+
+
+@pytest.mark.parametrize("busy,cores,efficiency_cores,want", [
+    (1, 10, 5, 5),          # background: 5 E-cores / 1 busy = 5
+    (2, 10, 4, 2),          # background: 4 E-cores / 2 busy = 2 (at minimum)
+    (5, 10, 10, 2),         # background: 10 E-cores / 5 busy = 2 (at minimum)
+])
+def test_workers_background_scales_by_busy(busy, cores, efficiency_cores, want):
+    assert ts.workers(free_bytes=PLENTY, cores=cores, background=True, efficiency_cores=efficiency_cores, busy=busy) == want
+
+
+@pytest.mark.parametrize("busy,cores,want", [
+    (1, 10, 9),             # non-background: (10 - 1) / 1 busy = 9
+    (2, 10, 4),             # non-background: (10 - 1) / 2 busy = 4
+    (5, 10, 2),             # non-background: (10 - 1) / 5 busy = 1, but clamped to MIN_WORKERS=2
+])
+def test_workers_non_background_scales_by_busy(busy, cores, want):
+    assert ts.workers(free_bytes=PLENTY, cores=cores, background=False, busy=busy) == want
+
+
+def test_workers_background_defaults_efficiency_cores_to_half_cores():
+    # If efficiency_cores not specified, defaults to cores // 2
+    assert ts.workers(cores=10, background=True, busy=1) == 5  # 10 // 2 = 5
+
+
+def test_workers_clamped_to_min_and_max():
+    # Result always in [MIN_WORKERS, cores]
+    assert ts.workers(cores=4, background=False, busy=10) == ts.MIN_WORKERS  # (4-1)/10 = 0, clamped to 2
+    assert ts.workers(cores=4, background=False, busy=1) == 3  # (4-1)/1 = 3, within range
+
+
+def test_workers_falls_back_to_free_memory_when_busy_is_none():
+    # When busy is None, use free memory logic (original behavior)
+    want = 4  # (3 GB - 1 GB reserve) / 0.5 GB = 4
+    assert ts.workers(free_bytes=3 * GB, cores=10, per_worker=GB // 2, reserve=GB, busy=None) == want
+
+
+# marvin#1628: on 2026-12-07 the Mini panicked with 22 vitest workers holding ~49 GB (1.5-4.4 GB each). Sized at
+# pytest's 512 MB, ~11 GB free still allowed one vitest worker per core.
+@pytest.mark.parametrize("free,want", [
+    (11 * GB, 3),      # what the Mini had free that night: 3 workers, not 10
+    (4 * GB, 1),       # tight: one
+    (2 * GB, 1),       # under one worker's size: still one, never zero
+    (64 * GB, 10),     # plenty: the cores are the limit
+    (None, 2),         # unknown: the small safe number
+])
+def test_vitest_workers_are_sized_to_vitest_s_real_footprint(free, want, monkeypatch):
+    monkeypatch.delenv(ts.VITEST_WORKER_MB_ENV, raising=False)
+    monkeypatch.delenv(ts.WORKER_MB_ENV, raising=False)
+    assert ts.workers(free_bytes=free, cores=10, runner="vitest") == want
+
+
+def test_pytest_sizing_is_unchanged_by_the_vitest_figure(monkeypatch):
+    monkeypatch.delenv(ts.WORKER_MB_ENV, raising=False)
+    assert ts.workers(free_bytes=11 * GB, cores=10) == 10
+    assert ts.workers(free_bytes=11 * GB, cores=10, runner="pytest") == 10
+
+
+def test_the_vitest_figure_has_its_own_override_and_ignores_pytest_s(monkeypatch):
+    monkeypatch.setenv(ts.WORKER_MB_ENV, "100")          # pytest's override must not shrink vitest's size
+    assert ts.workers(free_bytes=11 * GB, cores=10, runner="vitest") == 3
+    monkeypatch.setenv(ts.VITEST_WORKER_MB_ENV, "5120")
+    assert ts.workers(free_bytes=11 * GB, cores=10, runner="vitest") == 2
+    monkeypatch.setenv(ts.VITEST_WORKER_MB_ENV, "garbage")   # unreadable: the default, not a crash
+    assert ts.workers(free_bytes=11 * GB, cores=10, runner="vitest") == 3
+
+
+def test_an_unknown_runner_is_refused():
+    with pytest.raises(ValueError):
+        ts.workers(free_bytes=11 * GB, cores=10, runner="jest")
+
+
+def test_the_workers_command_sizes_for_vitest(slot_dir):
+    env = {**_env(slot_dir), ts.VITEST_WORKER_MB_ENV: str(10**9)}   # a size nothing fits: must print the floor, 1
+    out = subprocess.run([sys.executable, str(SCRIPT), "workers", "--runner", "vitest"], env=env, capture_output=True,
+                         text=True, timeout=20)
+    assert out.returncode == 0 and out.stdout.strip() == "1"
+
+
 def test_free_memory_from_vm_stat():
     out = ("Mach Virtual Memory Statistics: (page size of 16384 bytes)\n"
            "Pages free:                                5000.\nPages active:                             100000.\n"
@@ -238,3 +318,17 @@ def test_the_tests_slot_is_not_this_machines_real_one():
     d = Path(os.environ[ts.DIR_ENV])
     assert d.resolve() != Path(ts.DEFAULT_DIR).resolve()
     assert not any(p.is_symlink() for p in [d, *d.parents] if p != p.parent and str(p).startswith(str(Path.home())))
+
+
+@pytest.mark.parametrize("background", [False, True])
+def test_low_free_memory_still_wins_over_the_core_cap_when_busy(background):
+    # the design: "low-memory case still wins" (#1479 review); the draft returned the core count and skipped memory
+    tight = ts.RESERVE + 1 * ts.PER_WORKER     # room for exactly one worker
+    assert ts.workers(free_bytes=tight, cores=10, busy=1, background=background) == 1
+
+
+def test_the_workers_command_sizes_by_memory_alone_unless_background(monkeypatch, capsys):
+    seen = []
+    monkeypatch.setattr(ts, "workers", lambda **k: seen.append(k) or 3)
+    ts.main(["workers"])
+    assert seen[-1].get("busy") is None and not seen[-1].get("background")

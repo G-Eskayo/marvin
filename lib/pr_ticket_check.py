@@ -15,8 +15,7 @@ or one we can't tell, passes. The dashboard's parser is dashboard/electron/main/
 in Python (bin/gh must not need node for it), and both run dashboard/test/fixtures/pr_ticket_refs_cases.json.
 MARVIN_NO_TICKET="<reason>" lets one call through, logged. Stdlib only: bin/gh imports it on every call.
 
-marvin#1147: a PR that is part of a red ticket prints a warning (not a refusal). Red tickets: label main-red, or bug+p0
-titled "Main red".
+marvin#1147: a PR that is part of a red ticket prints a warning (not a refusal). Red tickets: label main-red only.
 """
 from __future__ import annotations
 import json
@@ -40,7 +39,6 @@ _URL = re.compile(r"github\.com/([\w.-]+/[\w.-]+)/issues/(\d+)", re.A)
 _CODE = [re.compile(r"```[\s\S]*?```"), re.compile(r"~~~[\s\S]*?~~~"), re.compile(r"`[^`\n]*`")]
 _REMOTE = re.compile(r"github\.com[:/]([\w.-]+/[\w.-]+?)(?:\.git)?/?$", re.A)
 _PR_URL = re.compile(r"github\.com/([\w.-]+/[\w.-]+)/pull/\d+", re.A)
-FIX_TITLE = re.compile(r"\bmain\s+(?:is\s+)?red\b", re.I | re.A)
 
 
 def _strip_code(text: str) -> str:
@@ -75,7 +73,7 @@ def ticket_refs(body: str | None, pr_repo: str | None) -> list[tuple[str | None,
 
 
 def is_red_ticket(issue: dict | None) -> bool:
-    """True when issue says main is red: label main-red, or bug+p0 titled 'Main red'. False if closed."""
+    """True when issue says main is red: label main-red only. False if closed."""
     if not issue or not isinstance(issue, dict):
         return False
     state = (issue.get("state") or "").upper()
@@ -91,12 +89,7 @@ def is_red_ticket(issue: dict | None) -> bool:
                 label_names.add(label.lower())
     else:
         return False
-    if "main-red" in label_names:
-        return True
-    if "bug" in label_names and "priority:p0" in label_names:
-        title = issue.get("title") or ""
-        return bool(FIX_TITLE.search(title))
-    return False
+    return "main-red" in label_names
 
 
 def refusal(body: str | None) -> str | None:

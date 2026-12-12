@@ -6,6 +6,7 @@ const POLL_MS = 15000 // backstop only: a remote machine has no push channel
 
 export function describeDevice(d, now) {
   if (d.state === 'busy') return { label: d.task || 'Busy', tone: 'busy', detail: d.startedAt ? formatElapsed(d.startedAt, now) : null, icon: null }
+  if (d.state === 'paused') return { label: 'Paused', tone: 'paused', detail: null, icon: null }
   if (d.state === 'unreachable') {
     const tone = d.severity === 'asleep' ? 'asleep' : d.severity === 'yellow' ? 'yellow' : 'down'
     const icon = d.severity === 'asleep' ? 'moon' : null
@@ -20,7 +21,7 @@ export function slotsLabel(d) {
   return `${d.slotsUsed} of ${d.slotsTotal} slots`
 }
 
-const DOT = { busy: 'bg-blue-500 animate-pulse', down: 'bg-red-500', idle: 'bg-neutral-600', asleep: 'bg-sky-400', yellow: 'bg-amber-500' }
+const DOT = { busy: 'bg-blue-500 animate-pulse', paused: 'bg-orange-500', down: 'bg-red-500', idle: 'bg-neutral-600', asleep: 'bg-sky-400', yellow: 'bg-amber-500' }
 
 // One column per device in marvin-network.json. This machine's column is the same DispatchStatusBadge
 // that sits in the header (its richer view: every running agent, last finished); the others come from
