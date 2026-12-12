@@ -358,8 +358,9 @@ def test_6_sbir_topic_deadlines_filters_by_matched_and_listed(monkeypatch):
     """_sbir_topic_deadlines() filters by matched=True and listed=True."""
     state = {
         "topic1": {"matched": True, "listed": True, "record": {"code": "N481", "dates": {"opens": "2026-10-15"}}},
-        "topic2": {"matched": False, "listed": True, "record": {}},  # not matched
-        "topic3": {"matched": True, "listed": False, "record": {}},  # not listed
+        # dated, so only the filter keeps them out
+        "topic2": {"matched": False, "listed": True, "record": {"code": "X1", "dates": {"opens": "2026-10-16"}}},
+        "topic3": {"matched": True, "listed": False, "record": {"code": "X2", "dates": {"opens": "2026-10-17"}}},
         "topic4": {"matched": True, "listed": True, "record": {"code": "N482", "dates": {"closes": "2026-10-25"}}},
     }
 
