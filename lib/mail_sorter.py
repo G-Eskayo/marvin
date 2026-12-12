@@ -376,7 +376,9 @@ def catch_up(imap, config: Config, state: State, alert: Callable[[Decision, Mess
         return 0
     last = saved["last_uid"]
     data = _ok(*imap.uid("SEARCH", "UID", f"{last + 1}:*"), what="search")
-    uids = sorted(int(x) for x in b" ".join(data or [b""]).split() if int(x) > last)  # `N:*` returns the max even if < N
+    # `N:*` returns the max even if < N (Gmail). iCloud instead sends a bare `* SEARCH` when nothing is newer, which
+    # imaplib gives as [None]: nothing new, not an error (marvin#1629).
+    uids = sorted(int(x) for x in b" ".join(item for item in (data or []) if item).split() if int(x) > last)
     for uid in uids:
         m = Message(uid, "", "")
         try:
@@ -548,6 +550,7 @@ def run(config_dir: Path, account: str = "gmail", *, once: bool = False, connect
     state = State(STATE_DIR / f"state-{account}.json")
     log_path = STATE_DIR / f"live_moves_{account}.jsonl"
     backoff = BACKOFF_START_S
+    told: set[str] = set()   # kinds of non-network failure already reported this run
     while True:
         conn = None
         try:
@@ -565,12 +568,23 @@ def run(config_dir: Path, account: str = "gmail", *, once: bool = False, connect
             _record(f"{account}: stopped, config problem", exc)
             _tell_once(f"Mail sorter stopped: {exc}")
             return 0   # exit 0 so launchd doesn't restart into the same error
-        except Exception as exc:  # noqa: BLE001 - any connection failure: log, back off, reconnect
+        except Exception as exc:  # noqa: BLE001 - any failure: log, back off, reconnect
             if _is_auth_failure(exc):
                 _record(f"{account}: sign-in refused", exc)
                 _tell_once(f"Mail sorter can't sign in to {account}. The app password may have been revoked.")
                 return 0
-            _record(f"{account}: connection lost, reconnecting in {backoff}s", f"{type(exc).__name__}: {exc}")
+            if _is_transport_error(exc):
+                _record(f"{account}: connection lost, reconnecting in {backoff}s", f"{type(exc).__name__}: {exc}")
+            else:
+                # Not the network: the sorter's own code failing. Retrying hides it (marvin#1629: 534 identical
+                # "connection lost" lines over 3 days, nobody told), so say so once per kind of failure, and keep
+                # retrying so a fix deployed later is picked up without a restart.
+                _record(f"{account}: sorter error, retrying in {backoff}s", f"{type(exc).__name__}: {exc}")
+                kind = type(exc).__name__
+                if kind not in told:
+                    told.add(kind)
+                    _tell_once(f"Mail sorter ({account}) keeps failing with {kind}: {str(exc)[:120]}. "
+                               "It is retrying, but this needs a fix.")
             if once:
                 return 1
             sleep(backoff)
@@ -578,6 +592,12 @@ def run(config_dir: Path, account: str = "gmail", *, once: bool = False, connect
         finally:
             if conn:
                 conn.close()
+
+
+def _is_transport_error(exc: BaseException) -> bool:
+    """The network or the server dropped us (worth a quiet retry), as opposed to the sorter's own code failing.
+    OSError covers sockets, timeouts and TLS; a Keychain read that timed out is transient too."""
+    return isinstance(exc, (OSError, EOFError, imaplib.IMAP4.abort, subprocess.SubprocessError))
 
 
 def _tell_once(message: str) -> None:

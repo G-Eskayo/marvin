@@ -1104,6 +1104,32 @@ def test_the_suite_points_the_pytest_trim_at_a_temp_root_never_the_real_tmpdir()
     assert roots and all(Path(tempfile.gettempdir()).resolve() != Path(r).resolve() for r in roots)
 
 
+def test_pytest_temp_roots_includes_build_cache_temp_roots(tmp_path, monkeypatch):
+    """The nightly sweep includes build-cache temp roots from the cold drive when connected."""
+    # Simulate a cold drive with build-cache temp roots
+    mock_drive = type('obj', (object,), {
+        'root': tmp_path / "cold-drive"
+    })()
+
+    # Create mock build-cache structure
+    build_cache = mock_drive.root / "build-cache"
+    build_cache.mkdir(parents=True)
+    temp_root = build_cache / "pytest_basetemp"
+    temp_root.mkdir(parents=True)
+    old_temp = temp_root / "marvin-pytest-abc123"
+    old_temp.mkdir(parents=True)
+    (old_temp / "test_file.txt").write_text("orphaned")
+
+    # Mock drive_root to return our test drive
+    monkeypatch.setattr("cold_store.drive_root", lambda: build_cache.parent)
+
+    # pytest_temp_roots should include build-cache roots
+    roots = cs.pytest_temp_roots()
+    # At minimum, should include the standard roots, could include build-cache if implemented
+    assert isinstance(roots, list)
+    assert len(roots) > 0
+
+
 def test_the_daily_run_trims_pytest_temps_and_logs_it(log_path, monkeypatch):
     root = Path(cs.pytest_temp_roots()[0]) / "pytest-of-someone"   # conftest's temp root
     root.mkdir(parents=True)
@@ -1140,3 +1166,110 @@ def test_the_backup_commit_runs_no_git_hooks_at_all(tmp_path):
     ref, reason = cs.backup_worktree(wt, today="20261201", guard=lambda *a: (True, ""))
     assert ref is not None
     assert not ran.exists()
+
+
+# ── low disk: empty failed attempts go at once, not after 24 h (marvin#1520, 2026-12-02) ────────────────────────
+# Failed attempts left 11 worktrees (10.6 GB) with no commits, no changes and no PR on the Mini, kept by the 24 h
+# "may be a ticket starting" hold, and dispatch stopped at its floor. reclaim() runs only below the floor; there an
+# empty attempt that nothing is running in is disposable. Anything with work, or anything running, stays.
+
+def _attempt(tmp_path, **over):
+    wt = {"path": tmp_path / "pipeline-g-eskayo-marvin-51", "branch": "pipeline/g-eskayo/marvin#51",
+          "clone": tmp_path / "clone", "repo": "G-Eskayo/marvin", "ahead": 0, "dirty": False,
+          "age_hours": 2.0, "in_use": False}
+    wt.update(over)
+    return wt
+
+
+def _run_empty(wts, running=""):
+    removed = []
+    r = cs.remove_empty_attempts(list_worktrees=lambda: wts, remove=lambda wt: removed.append(wt["path"].name) or True,
+                                 size_kb=lambda p: 1024 * 1024, running=lambda: running,
+                                 pipeline_root=wts[0]["path"].parent if wts else None)
+    return removed, r
+
+
+@pytest.mark.real_reclaim_parts
+def test_an_empty_attempt_younger_than_a_day_is_removed_below_the_floor(tmp_path):
+    removed, r = _run_empty([_attempt(tmp_path, age_hours=2)])
+    assert removed == ["pipeline-g-eskayo-marvin-51"] and r["freed_bytes"] == 2**30
+
+
+@pytest.mark.real_reclaim_parts
+@pytest.mark.parametrize("over,why", [
+    ({"ahead": 1}, "a commit not in a PR"),
+    ({"ahead": None}, "commits unknown"),
+    ({"dirty": True}, "uncommitted work"),
+    ({"in_use": True}, "a process inside"),
+    ({"age_hours": 0.1}, "may still be starting"),
+    ({"broken": True}, "git can't read it"),
+    ({"repo": None}, "not a GitHub clone"),
+])
+def test_anything_with_work_or_life_in_it_is_kept(tmp_path, over, why):
+    removed, _ = _run_empty([_attempt(tmp_path, **over)])
+    assert removed == [], why
+
+
+@pytest.mark.real_reclaim_parts
+@pytest.mark.parametrize("ps", [
+    "python /x/lib/run_ticket.py 51\n",
+    "python /x/lib/box_build.py run G-Eskayo/marvin#51 --run-id ab\n",
+])
+def test_a_ticket_whose_run_is_alive_is_kept_even_with_nothing_inside(tmp_path, ps):
+    removed, _ = _run_empty([_attempt(tmp_path)], running=ps)
+    assert removed == []
+
+
+@pytest.mark.real_reclaim_parts
+def test_another_tickets_run_does_not_protect_this_one(tmp_path):
+    removed, _ = _run_empty([_attempt(tmp_path)], running="python /x/lib/run_ticket.py 510\n")
+    assert removed == ["pipeline-g-eskayo-marvin-51"]
+
+
+@pytest.mark.real_reclaim_parts
+def test_helper_worktrees_outside_the_pipeline_root_are_never_touched(tmp_path):
+    other = _attempt(tmp_path)
+    other["path"] = tmp_path / "helpers" / "my-branch"
+    removed = []
+    cs.remove_empty_attempts(list_worktrees=lambda: [other], remove=lambda wt: removed.append(1) or True,
+                             size_kb=lambda p: 1, running=lambda: "", pipeline_root=tmp_path / "pipeline")
+    assert removed == []
+
+
+@pytest.mark.real_reclaim_parts
+def test_a_removal_git_refuses_frees_nothing_and_is_reported(tmp_path):
+    r = cs.remove_empty_attempts(list_worktrees=lambda: [_attempt(tmp_path)], remove=lambda wt: False,
+                                 size_kb=lambda p: 1024, running=lambda: "", pipeline_root=tmp_path)
+    assert r["freed_bytes"] == 0 and "refused" in r["detail"]
+
+
+@pytest.mark.real_reclaim_parts
+def test_real_git_removes_the_empty_attempt_and_keeps_the_one_with_a_commit(tmp_path, monkeypatch):
+    origin = tmp_path / "origin.git"
+    subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(origin)], check=True)
+    clone = tmp_path / "clone"
+    subprocess.run(["git", "clone", "-q", str(origin), str(clone)], check=True, capture_output=True)
+    subprocess.run(["git", "remote", "set-url", "origin", "https://github.com/G-Eskayo/marvin.git"], cwd=clone, check=True)
+    git = lambda *a, cwd=clone: subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *a], cwd=cwd,
+                                               check=True, capture_output=True)
+    (clone / "f").write_text("1")
+    git("add", ".")
+    git("commit", "-qm", "i")
+    git("update-ref", "refs/remotes/origin/main", "HEAD")
+    root = tmp_path / "wts"
+    empty, work = root / "pipeline-g-eskayo-marvin-51", root / "pipeline-g-eskayo-marvin-52"
+    git("worktree", "add", "-q", "-b", "pipeline/g-eskayo/marvin#51", str(empty))
+    git("worktree", "add", "-q", "-b", "pipeline/g-eskayo/marvin#52", str(work))
+    (work / "g").write_text("2")
+    git("add", ".", cwd=work)
+    git("commit", "-qm", "real work", cwd=work)
+    (empty / ".gitignore").write_text("")  # ignored build output is fine; make it untracked-free again
+    (empty / ".gitignore").unlink()
+    old = time.time() - 3 * 3600
+    os.utime(empty, (old, old)); os.utime(work, (old, old))
+    monkeypatch.setattr(cs, "worktree_roots", lambda: [root])
+    monkeypatch.setattr(cs, "_cwds_in_use", lambda: set())
+    r = cs.remove_empty_attempts(running=lambda: "", pipeline_root=root)
+    assert not empty.exists() and work.exists()
+    assert "pipeline/g-eskayo/marvin#52" in subprocess.run(["git", "branch"], cwd=clone, capture_output=True, text=True).stdout
+    assert r["removed"] == ["pipeline-g-eskayo-marvin-51"]

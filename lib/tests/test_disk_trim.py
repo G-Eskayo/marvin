@@ -203,3 +203,30 @@ def test_a_broken_worktree_is_kept_and_does_not_stop_the_trim(tmp_path, monkeypa
     monkeypatch.setattr(cs, "_default_is_claimed", lambda repo, n: False)
     keep = dt._build_never_trim_worktrees()
     assert broken in keep   # git can't say what's in it: never trim its build output
+
+
+def test_rmtree_failure_raises_instead_of_silent_zero(tmp_path, monkeypatch):
+    """When shutil.rmtree fails to delete a cache, the error is raised, not swallowed."""
+    npm_cache = tmp_path / ".npm" / "_cacache"
+    npm_cache.mkdir(parents=True)
+    (npm_cache / "file1").write_bytes(b"cache")
+
+    # Mock rmtree to raise an error
+    import shutil
+    original_rmtree = shutil.rmtree
+
+    def failing_rmtree(path, *args, **kwargs):
+        raise OSError("Permission denied: cannot delete")
+
+    monkeypatch.setattr(shutil, "rmtree", failing_rmtree)
+    monkeypatch.setattr(dt, "HOME", tmp_path)
+    monkeypatch.setattr(dt, "get_disk_free_pct", lambda: 8)
+    monkeypatch.setattr(cs, "_default_list_worktrees", lambda: [])
+
+    # The trim should catch the error and continue, not crash silently
+    # (the exception handling is at the trimmer level, not globally)
+    with pytest.raises(OSError, match="Permission denied"):
+        dt._trim_npm()
+
+    # Restore for cleanup
+    monkeypatch.setattr(shutil, "rmtree", original_rmtree)

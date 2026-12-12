@@ -265,7 +265,7 @@ export function createMergeQueue({ store, load, run, afterRun = async () => {}, 
             store.fail(repo, url, { reason: `${o.reason} (after ${tries} tries)`, code: o.code })
             log(`[merge-queue] ${repo}: #${prNumber(url)} left the queue after ${tries} tries (${o.code}): ${o.reason}`)
           } else {
-            const notBefore = o.until === 'later' || key == null ? (temporary ? retryAt(o.reason, clock()) : clock() + HOLD_RETRY_MS) : null
+            const notBefore = o.until === 'memory' ? null : o.until === 'later' || key == null ? (temporary ? retryAt(o.reason, clock()) : clock() + HOLD_RETRY_MS) : null
             store.hold(repo, url, { code: o.code, until: o.until, reason: o.reason, key, notBefore, at: clock(), ...(temporary ? { tries } : {}) })
             log(`[merge-queue] ${repo}: #${prNumber(url)} held (${o.code}${temporary ? `, try ${tries} of ${TEMPORARY_TRIES}` : ''}): ${o.reason}`)
           }

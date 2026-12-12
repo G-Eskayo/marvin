@@ -30,7 +30,9 @@ import argparse
 import json
 import os
 import plistlib
+import re
 import shutil
+import subprocess
 import sys
 import time
 from datetime import datetime, timezone
@@ -112,15 +114,48 @@ def load_config() -> dict:
 
 # ── pre-flight ──────────────────────────────────────────────────────────────────────────────────────────────────
 
+_TM_STAMP = re.compile(r"(\d{4}-\d{2}-\d{2}-\d{6})")
+
+
+def thin_backed_up_snapshots(run: Callable = subprocess.run, which: Callable = shutil.which,
+                             free: Callable[[], int | None] | None = None) -> dict:
+    """Time Machine local snapshots that the latest finished backup already covers (marvin#1520, 2026-12-02: 7 hourly
+    snapshots held 12 GB on the Mini after a 10.6 GB cleanup; statvfs counts them as used, so dispatch's floor refused
+    work although every one was on MARVIN-Cold). Deletes only snapshots dated at or before `tmutil latestbackup`;
+    a backup that can't be read (drive away, parse failure) means nothing is deleted. macOS only; a quiet no-op
+    elsewhere. Returns {"changed", "freed_bytes", "detail"}."""
+    free = free or free_bytes
+    if not which("tmutil"):
+        return {"changed": False, "freed_bytes": 0, "detail": "no tmutil"}
+    latest = run(["tmutil", "latestbackup"], capture_output=True, text=True, timeout=60)
+    m = _TM_STAMP.search(latest.stdout or "") if latest.returncode == 0 else None
+    if not m:
+        return {"changed": False, "freed_bytes": 0, "detail": "no finished backup readable; snapshots kept"}
+    covered_until = m.group(1)
+    listed = run(["tmutil", "listlocalsnapshotdates", "/"], capture_output=True, text=True, timeout=60)
+    dates = [d for d in _TM_STAMP.findall(listed.stdout or "") if d <= covered_until]
+    before = free()
+    deleted, refused = 0, 0
+    for d in dates:
+        r = run(["tmutil", "deletelocalsnapshots", d], capture_output=True, text=True, timeout=300)
+        deleted, refused = (deleted + 1, refused) if r.returncode == 0 else (deleted, refused + 1)
+    after = free()
+    freed = max(0, (after or 0) - (before or 0)) if before is not None and after is not None else 0
+    detail = f"{deleted} backed-up snapshot(s) deleted" + (f", {refused} refused" if refused else "")
+    return {"changed": deleted > 0, "freed_bytes": freed, "detail": detail}
+
+
 def reclaim() -> dict:
     """Everything already ruled disposable, in one pass: the sweep's first aid (old aerial videos, disk_trim's
-    allowlisted caches), merged PRs' worktrees on this Mac, old unused pytest temp folders (#866), and the download
-    cache back under its cap. No rule of its own. Each part is independent: one breaking is reported and the others still run."""
+    allowlisted caches), merged PRs' worktrees on this Mac, old unused pytest temp folders (#866), the download
+    cache back under its cap, empty failed attempts and Time Machine snapshots the last backup covers (#1520). No rule of its own. Each part is independent: one breaking is reported and the others still run."""
     import download_cache
     parts = [("rebuildable", cs.clear_rebuildable),
              ("merged worktrees", lambda: clean_merged_worktrees()),
              ("pytest temp", lambda: cs.trim_pytest_temps()),
-             ("download cache", lambda: download_cache.enforce_cap())]
+             ("download cache", lambda: download_cache.enforce_cap()),
+             ("empty attempts", lambda: cs.remove_empty_attempts()),          # #1520: failed runs that hold nothing
+             ("backed-up snapshots", lambda: thin_backed_up_snapshots())]    # #1520: already on the backup drive
     freed, notes = 0, []
     for label, fn in parts:
         try:

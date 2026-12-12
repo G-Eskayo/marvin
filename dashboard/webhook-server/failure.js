@@ -183,7 +183,7 @@ export function summarizeGateFailure(reason, { where } = {}) {
 // A refusal the gate decides itself (not a gh/git error to be pattern-matched): same shape as a
 // classified failure so the HTTP layer and the dashboard treat it identically.
 export function refusal(code, stage, message, remediation, action = 'escalate') {
-  return { code, stage, action, retryable: false, remediation, message, evidence: '' }
+  return { code, stage, action, retryable: action === 'retry', remediation, message, evidence: '' }
 }
 
 export async function withRetry(fn, { classify, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), retries = 3, baseMs = 2000 } = {}) {

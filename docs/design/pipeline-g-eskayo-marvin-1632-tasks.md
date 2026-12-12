@@ -1,0 +1,8 @@
+1. Decide `dep1503` (owner) — determines whether step 2 touches only `WorkshopTab.jsx`/`MrReview.jsx` (option A) or also `mr_groups.js`/`MergeMotion.jsx` (option C).
+2. In `WorkshopTab.jsx`, add a `reload` prop/callback threaded from `WorkshopNow`'s `feed.reload` down through `rows()`/`Row` (mirroring how `onOpen` is already threaded).
+3. In `WorkshopTab.jsx`'s `Row` function: for `item.type === 'pr' && item.pr`, swap the outer `<button>` for a `<div role="button" tabIndex={0} onClick={() => onOpen(item)} onKeyDown={(e) => (e.key === 'Enter' || e.key === ' ') && onOpen(item)}>` (same className, plus `cursor-pointer`); keep the plain `<button>` for every other row type unchanged.
+4. Import `ApproveDenyActions` from `./MrReview.jsx` into `WorkshopTab.jsx`; render it inside the PR row's title block, below title/meta/strip, wrapped in `<div onClick={(e) => e.stopPropagation()}>`, with `onApproved={reload}` and `onDenied={reload}`.
+5. Write the automated tests (T1–T7 above) in `dashboard/test/workshop_now.test.jsx`, reusing its existing `pr()`/`ticket()`/`snapshot()` fixtures.
+6. Run the full pytest + vitest suite (not a subset — per the "full suites before a hand-merge" rule) and fix anything it surfaces.
+7. Manual verification via the `run` skill: M1–M5 above, including the 860 px check.
+8. Open the PR naming `Closes #1632`, carrying the Decisions section's recorded answer (or, if A was already assumed as default per this plan, state that explicitly and let the PR's own Decisions re-ask if the owner wants a different option).

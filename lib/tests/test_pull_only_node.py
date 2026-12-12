@@ -40,17 +40,73 @@ def test_pull_only_follows_adr_0069_general_work_is_for_full_nodes_only(monkeypa
 
 
 def test_a_linux_box_registered_as_a_mac_like_node_is_still_not_trusted_by_os_alone(monkeypatch):
-    # The registry decides for a registered machine: a Linux node that accepts general work is a full node.
-    monkeypatch.setattr(mp, "_load_registry", lambda: {"linux-builder": {"accepts": ["general"], "os": "linux"}})
+    # The registry decides for a registered machine: a Linux node with explicit pull_only: false is a full node.
+    monkeypatch.setattr(mp, "_load_registry", lambda: {"linux-builder": {"pull_only": False, "os": "linux"}})
     monkeypatch.setattr(mp, "registry_id", lambda: "linux-builder")
     monkeypatch.setattr(mp.host_os, "os_name", lambda: "linux")
     assert mp.pull_only() is False
 
 
-def test_a_broken_accepts_field_counts_as_pull_only(monkeypatch):
-    monkeypatch.setattr(mp, "_load_registry", lambda: {"me": {"accepts": "general"}})   # a string, not a list
+def test_a_broken_pull_only_field_is_ignored_falling_back_to_os(monkeypatch):
+    # A non-boolean pull_only field is ignored; the os field is checked instead.
+    monkeypatch.setattr(mp, "_load_registry", lambda: {"me": {"pull_only": "maybe", "os": "linux"}})
+    monkeypatch.setattr(mp, "registry_id", lambda: "me")
+    assert mp.pull_only() is True  # falls back to os: "linux" → pull-only
+
+
+# ── explicit pull_only bool on registry entry ─ tests 7–13 ───────────────────────
+
+def test_explicit_pull_only_true_on_registry_entry(monkeypatch):
+    """An explicit pull_only: true on the registry entry makes pull_only() return True."""
+    monkeypatch.setattr(mp, "_load_registry", lambda: {"me": {"pull_only": True, "os": "macos"}})
     monkeypatch.setattr(mp, "registry_id", lambda: "me")
     assert mp.pull_only() is True
+
+
+def test_explicit_pull_only_false_on_registry_entry(monkeypatch):
+    """An explicit pull_only: false on the registry entry makes pull_only() return False."""
+    monkeypatch.setattr(mp, "_load_registry", lambda: {"me": {"pull_only": False, "os": "linux"}})
+    monkeypatch.setattr(mp, "registry_id", lambda: "me")
+    assert mp.pull_only() is False
+
+
+def test_pull_only_bool_takes_precedence_over_os(monkeypatch):
+    """When both pull_only bool and os field are present, pull_only bool wins."""
+    monkeypatch.setattr(mp, "_load_registry", lambda: {"me": {"pull_only": False, "os": "linux"}})
+    monkeypatch.setattr(mp, "registry_id", lambda: "me")
+    assert mp.pull_only() is False
+
+
+def test_fallback_to_os_field_when_no_explicit_pull_only(monkeypatch):
+    """When pull_only bool is absent, falls back to checking the os field."""
+    monkeypatch.setattr(mp, "_load_registry", lambda: {"me": {"os": "linux"}})
+    monkeypatch.setattr(mp, "registry_id", lambda: "me")
+    monkeypatch.setattr(mp.host_os, "os_name", lambda: "linux")
+    assert mp.pull_only() is True
+
+
+def test_mac_with_no_explicit_pull_only_is_not_pull_only(monkeypatch):
+    """A Mac entry with no explicit pull_only bool and os: macos is not pull-only."""
+    monkeypatch.setattr(mp, "_load_registry", lambda: {"mac": {"os": "macos"}})
+    monkeypatch.setattr(mp, "registry_id", lambda: "mac")
+    monkeypatch.setattr(mp.host_os, "os_name", lambda: "macos")
+    assert mp.pull_only() is False
+
+
+def test_unregistered_linux_is_pull_only_regardless_of_explicit_bool(monkeypatch):
+    """An unregistered machine follows the unregistered-platform rule, not affected by pull_only bool logic."""
+    monkeypatch.setattr(mp, "_load_registry", lambda: {})
+    monkeypatch.setattr(mp, "registry_id", lambda: "unknown")
+    monkeypatch.setattr(mp.host_os, "os_name", lambda: "linux")
+    assert mp.pull_only() is True
+
+
+def test_unregistered_mac_is_not_pull_only(monkeypatch):
+    """An unregistered Mac follows the unregistered-platform rule: not pull-only."""
+    monkeypatch.setattr(mp, "_load_registry", lambda: {})
+    monkeypatch.setattr(mp, "registry_id", lambda: "unknown-mac")
+    monkeypatch.setattr(mp.host_os, "os_name", lambda: "macos")
+    assert mp.pull_only() is False
 
 
 # ── lsof lives in /usr/bin on Linux ────────────────────────────────────

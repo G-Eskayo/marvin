@@ -16,6 +16,22 @@ describe('getQueue', () => {
     expect(bad.running).toEqual([])
     expect(bad.error).toMatch(/gh down/)
   })
+
+  it('malformed output or errors return empty queue with error flag, not throwing', async () => {
+    clearQueueCache()
+    // Malformed JSON: getQueue should not throw, but return error
+    const malformed = await getQueue({ run: async () => 'not valid json', now: 1000 })
+    expect(malformed.queue).toEqual([])
+    expect(malformed.running).toEqual([])
+    expect(malformed.error).toMatch(/Could not read/)
+
+    // Network error: should also not throw
+    clearQueueCache()
+    const networkError = await getQueue({ run: async () => { throw new Error('network timeout') }, now: 1000 })
+    expect(networkError.queue).toEqual([])
+    expect(networkError.running).toEqual([])
+    expect(networkError.error).toMatch(/network timeout/)
+  })
 })
 
 describe('describeQueueRow', () => {

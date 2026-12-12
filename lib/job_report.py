@@ -17,6 +17,7 @@ Complexity: O(output lines), streamed (one thread per stream); memory holds only
 """
 from __future__ import annotations
 
+import os
 import re
 import subprocess
 import sys
@@ -51,9 +52,10 @@ def run(job: str, command: list[str], label: str | None = None, directory: Path 
     out = out or sys.stdout
     with job_events.job_run(job, label or job.replace("-", " ").capitalize(), directory=directory) as rec:
         seen = {"reason": None, "last": ""}
+        env = {**os.environ, "MARVIN_WORK_UNIT": f"job:{job}"}
         try:
             proc = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-                                    errors="replace", bufsize=1)
+                                    errors="replace", bufsize=1, env=env)
         except OSError as exc:
             rec.fail(f"could not start: {exc}"[:300])
             print(f"job_report: could not start {command[0]}: {exc}", file=sys.stderr)

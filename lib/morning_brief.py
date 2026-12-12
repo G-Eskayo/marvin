@@ -30,6 +30,7 @@ from typing import Callable
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 CLAUDE = Path.home() / ".claude"
+_QUARANTINE_MARKER = "_Quarantined by safety-monitor"
 BRIEFS = CLAUDE / "briefs"
 HEALTH_STATUS = CLAUDE / "logs" / "health-status.json"
 OVERRIDES = CLAUDE / "catalog" / "overrides.json"
@@ -140,6 +141,10 @@ def _override_deadlines() -> list[dict]:
     return out
 
 
+# sbir_monitor's date keys, as the brief says them. A key not listed here is shown as it is.
+SBIR_LABELS = {"pre_release": "pre-release", "opens": "opens", "qa_ends": "Q&A ends", "closes": "closes"}
+
+
 def _sbir_topic_deadlines() -> list[dict]:
     """SBIR/STTR topics from DoD monitor: one row per present date for each matched topic."""
     try:
@@ -160,12 +165,12 @@ def _sbir_topic_deadlines() -> list[dict]:
         dates_dict = rec.get("dates")
         if not isinstance(dates_dict, dict):
             continue
-        for label, date in dates_dict.items():
+        for key, date in dates_dict.items():
             if date:
                 try:
                     datetime.fromisoformat(date)
-                    out.append({"project": rec.get("code", "SBIR"), "date": date, "hard": label == "closes",
-                               "milestone": label, "source": "sbir"})
+                    out.append({"project": rec.get("code", "SBIR"), "date": date, "hard": key == "closes",
+                               "milestone": SBIR_LABELS.get(key, key), "source": "sbir"})
                 except (ValueError, TypeError):
                     continue
     return out
@@ -199,6 +204,93 @@ def _top_tickets() -> list[dict]:
     return sorted(out, key=lambda t: t["priority"])[:6]
 
 
+def _is_mini() -> bool:
+    """Check if running on the primary machine (Mini). Wraps scanner_role.is_primary(),
+    catches any exception, returns False."""
+    try:
+        import scanner_role
+        import machine_profile
+        return scanner_role.is_primary(machine_profile.registry_id())
+    except Exception:
+        return False
+
+
+def _read_text(path: Path) -> str | None:
+    """Safe file read: returns file content, or None on missing/OSError/UnicodeDecodeError."""
+    try:
+        return path.read_text()
+    except (OSError, UnicodeDecodeError):
+        return None
+
+
+def _digest_texts(dirpath: Path, day: str) -> list[str]:
+    """Read digest files for the given day: appends local {day}-merged.md, then remote fallback
+    (unless on Mini), then local {day}.md. Skips any text containing the quarantine marker.
+    Returns non-None, non-empty strings only."""
+    import brief_fallback
+    result = []
+
+    merged_path = dirpath / f"{day}-merged.md"
+    merged_text = _read_text(merged_path)
+    if merged_text and merged_text.strip() and _QUARANTINE_MARKER not in merged_text:
+        result.append(merged_text)
+
+    if not _is_mini():
+        remote_path = brief_fallback._infer_remote_path(dirpath / f"{day}.md")
+        remote_text = brief_fallback.read_remote(remote_path)
+        if remote_text and remote_text.strip() and _QUARANTINE_MARKER not in remote_text:
+            result.append(remote_text)
+
+    local_path = dirpath / f"{day}.md"
+    local_text = _read_text(local_path)
+    if local_text and local_text.strip() and _QUARANTINE_MARKER not in local_text:
+        result.append(local_text)
+
+    return result
+
+
+_ITEM_PREFIX_RE = re.compile(r"^(\s*[-*]|\s*\d+\.)\s+")
+_BOLD_ITEM_RE = re.compile(r"^\s*\*\*(.+?)\*\*:?\s*")
+_LOOKS_LIKE_ITEM_RE = re.compile(r"^(\s*[-*]|\s*\d+\.|\s*\*\*)")
+
+
+def _first_item(paragraph: str) -> str | None:
+    """Extract the first item from a paragraph, tolerating bullet/number prefixes and bold titles.
+    Returns the item text without prefix but keeping bold title as plain text, or None if not an item."""
+    if not paragraph or not _LOOKS_LIKE_ITEM_RE.match(paragraph):
+        return None
+
+    text = paragraph.strip()
+
+    text = _ITEM_PREFIX_RE.sub("", text, count=1)
+
+    m = _BOLD_ITEM_RE.match(text)
+    if m:
+        bold_title = m.group(1)
+        rest = text[m.end():].strip()
+        text = (bold_title + ": " + rest) if rest else bold_title
+
+    return text if text else None
+
+
+_RESEARCH_SECTIONS = ("Directly Relevant", "Lateral Finds", "Tools & Repos")
+
+
+def _research_item(text: str) -> str | None:
+    """Find the first research item in text, scanning each research section heading.
+    Looks for items (bullet, number, or bold prefix) in lines/paragraphs under the section headings."""
+    for section in _RESEARCH_SECTIONS:
+        m = re.search(rf"^## {re.escape(section)}\s*$\n+(.+?)(?:\n## |\Z)", text, re.M | re.S)
+        if not m:
+            continue
+        section_body = m.group(1)
+        for paragraph in re.split(r"\n\n+", section_body):
+            for line in paragraph.split("\n"):
+                if item := _first_item(line):
+                    return item
+    return None
+
+
 def _first_paragraph(path: Path, heading: str | None) -> str | None:
     if not path.exists():
         return None
@@ -222,7 +314,10 @@ def _digest_idea(now: datetime) -> str | None:
 
 def _research_idea(now: datetime) -> str | None:
     day = now.astimezone().strftime("%Y-%m-%d")
-    return _first_paragraph(CLAUDE / "research-digest" / f"{day}.md", None)
+    for text in _digest_texts(CLAUDE / "research-digest", day):
+        if item := _research_item(text):
+            return item
+    return None
 
 
 def _late_night(now: datetime) -> str | None:
@@ -277,19 +372,40 @@ def _revisited(now: datetime) -> list[dict]:
     return out
 
 
+def _conflicts(now: datetime) -> dict | None:
+    """Today's open PRs conflicting with main, recorded once a day, with the last earlier day's (marvin#1678)."""
+    import purpose_metrics
+    return purpose_metrics.record_conflicting(now=now)
+
+
+def _conflict_line(c: dict | None) -> str | None:
+    if not c or not isinstance(c.get("today"), dict):
+        return None
+    t, p = c["today"], c.get("previous")
+    line = f"- Open PRs that conflict with main: {t['conflicting']} of {t['open']}"
+    if p:
+        d = t["conflicting"] - p["conflicting"]
+        move = f"↓ {-d}" if d < 0 else f"↑ {d}" if d > 0 else "no change"
+        line += f" ({move} since {c.get('previous_day')}; lower is better)"
+    if t.get("unknown"):
+        line += f"; {t['unknown']} not yet checked by GitHub"
+    return line
+
+
 def default_sources(now: datetime) -> dict[str, Callable]:
     return {"open_prs": _open_prs, "red_checks": _red_checks, "human_tickets": _human_tickets,
             "launches": lambda: _launches(now), "merged": lambda: _merged(now), "revisited": lambda: _revisited(now),
             "deadlines": lambda: _deadlines(now), "top_tickets": _top_tickets, "digest_idea": lambda: _digest_idea(now),
             "research_idea": lambda: _research_idea(now), "late_night": lambda: _late_night(now),
-            "auto_merge": _auto_merge_report, "regressions": lambda: _regressions(now)}
+            "auto_merge": _auto_merge_report, "regressions": lambda: _regressions(now),
+            "conflicts": lambda: _conflicts(now)}
 
 
 _SOURCE_NAMES = {"open_prs": "open PRs", "red_checks": "Health", "human_tickets": "tickets waiting on you",
                  "launches": "the launch log", "merged": "merged PRs", "revisited": "the revisit agent",
                  "deadlines": "deadlines", "top_tickets": "top tickets", "digest_idea": "the daily digest",
                  "research_idea": "the research digest", "late_night": "last night's sessions", "auto_merge": "auto-merge's shadow report",
-                 "regressions": "the incident ladder"}
+                 "regressions": "the incident ladder", "conflicts": "the PR cache (open PRs conflicting with main)"}
 
 
 def gather(now: datetime, sources: dict[str, Callable] | None = None) -> dict:
@@ -349,6 +465,8 @@ def render(brief: dict, now: datetime) -> str:
         label = f"{d['project']} — {milestone}" if milestone else d['project']
         today.append(f"- {label}: {days} days ({d['date']}{', hard deadline' if d['hard'] else ''})")
     today += [f"- {t['priority']}: {_ref(t)}" for t in brief.get("top_tickets") or []]
+    conflict = _conflict_line(brief.get("conflicts"))
+    today += [conflict] if conflict else []
     lines += ["## Today", "", *(today or ["- No deadlines close and nothing marked p0/p1."]), ""]
 
     ideas = [f"- **Compounding move:** {brief['digest_idea']}"] if brief.get("digest_idea") else []
@@ -371,6 +489,22 @@ def _day(now: datetime) -> str:
     return now.astimezone().strftime("%Y-%m-%d")
 
 
+def _push_claude(run: Callable | None = None) -> None:
+    """Push ~/.claude sync state. Runs detached (Popen, no wait) in production. Swallows all exceptions including timeouts."""
+    venv_python = Path.home() / ".agents" / "venv" / "bin" / "python"
+    code_sync = Path.home() / ".agents" / "lib" / "code_sync.py"
+    try:
+        if run is None:
+            # Production: fire and forget with Popen
+            subprocess.Popen([str(venv_python), str(code_sync), "push", str(CLAUDE)],
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        else:
+            # Testing: synchronous for verification
+            run([str(venv_python), str(code_sync), "push", str(CLAUDE)], timeout=60, capture_output=True)
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def write(now: datetime | None = None, sources: dict[str, Callable] | None = None, builder_reason: str = "primary") -> Path:
     now = now or datetime.now(timezone.utc)
     BRIEFS.mkdir(parents=True, exist_ok=True)
@@ -391,7 +525,7 @@ def write(now: datetime | None = None, sources: dict[str, Callable] | None = Non
     return path
 
 
-def build(now: datetime | None = None, sources: dict[str, Callable] | None = None) -> Path:
+def build(now: datetime | None = None, sources: dict[str, Callable] | None = None, run: Callable | None = None) -> Path:
     """Build the morning brief for today. Checks fallback gate before building."""
     import brief_fallback
     now = now or datetime.now(timezone.utc)
@@ -401,15 +535,23 @@ def build(now: datetime | None = None, sources: dict[str, Callable] | None = Non
     if not decision.should_build:
         print(f"[morning-brief] {decision.reason} — skipping", file=sys.stderr)
         return brief_path
-    return write(now, sources, builder_reason=decision.reason)
+    created_brief = not brief_path.exists()
+    result = write(now, sources, builder_reason=decision.reason)
+    if created_brief:
+        _push_claude(run)
+    return result
 
 
-def show_today(now: datetime | None = None) -> str | None:
+def show_today(now: datetime | None = None, run: Callable | None = None) -> str | None:
     now = now or datetime.now(timezone.utc)
     path = BRIEFS / f"{_day(now)}.md"
     if not path.exists():
         return None
-    (BRIEFS / f"{_day(now)}.read").write_text(now.isoformat())
+    read_sidecar = BRIEFS / f"{_day(now)}.read"
+    created_sidecar = not read_sidecar.exists()
+    if created_sidecar:
+        read_sidecar.write_text(now.isoformat())
+        _push_claude(run)
     return path.read_text()
 
 
