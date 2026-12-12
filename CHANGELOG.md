@@ -1,5 +1,7 @@
 # Changelog
 
+- Main is red at b8cfe72: fix forward ([#1722](https://github.com/G-Eskayo/marvin/pull/1722))
+
 - Vitals replaces Activity Monitor and TMOG: every process on every machine, live and recorded, with the menu bar meter ([#1597](https://github.com/G-Eskayo/marvin/pull/1597))
 
 - Splits: helper progress beside its chat, a worktree shell, tests in a split ([#1590](https://github.com/G-Eskayo/marvin/pull/1590))
