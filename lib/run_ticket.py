@@ -28,6 +28,7 @@ from sandbox_orchestration import execute_ticket, _default_executor, TaskListToo
 from cleanup_sweep import drop_build_output  # noqa: E402
 from ticket_pipeline import _label_for_device, _release  # noqa: E402
 import failure_breaker  # noqa: E402
+import failure_detail  # noqa: E402
 import ticket_stages as ts  # noqa: E402
 import redispatch_trigger  # noqa: E402
 import ticket_policy  # noqa: E402
@@ -470,7 +471,7 @@ def build(issue_number: int, repo: str = REPO) -> tuple[dict, list[str]]:
         # crashed the whole process before it ever reached
         # raise_mr/_comment_failure/_release_claim/_trigger_redispatch,
         # leaving both permanently claimed with no way to retry.
-        reason = f"Unhandled exception: {exc}"
+        reason = f"Unhandled exception: {failure_detail.describe(exc)}"   # gh's stderr, not its command line (#240)
         outcome = {"raised": False, "pr_url": None, "reason": reason, "disk_full": failure_breaker.is_disk_full(reason)}
 
     _drop_build_output(worktree_path, profile)
@@ -607,6 +608,7 @@ def build_only_line(outcome: dict, findings: list[str]) -> str:
 
 
 def main() -> None:
+    failure_detail.stamp_stderr()      # its dispatch log's lines say when (#240)
     build_only = sys.argv[1:2] == ["--build-only"]
     args = sys.argv[2:] if build_only else sys.argv[1:]
     if len(args) != 1:

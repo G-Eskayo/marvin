@@ -1,8 +1,8 @@
 import { describe, it, expect } from 'vitest'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { buildNow, nextStep, prStep, ticketStep, SECTIONS, MARVIN_STUCK_MS, SCAN_GRACE_MS, projectChip } from '../src/lib/next_step.js'
-import { readSources, loadSaved, save, SAVED_KEY } from '../src/lib/workshop_feed.js'
-import { WorkshopNow } from '../src/components/WorkshopTab.jsx'
+import { readSources, loadSaved, save, SAVED_KEY, blobOf, searchWorkshop, filterSections, LAST_LOOKED_KEY, readLastLooked, writeLastLooked, newSinceLastLooked, lastLookedSession, SECTION_STATE_KEY, readSectionState, writeSectionState, patchSectionState, shownRows, SHOWN_ROWS } from '../src/lib/workshop_feed.js'
+import { WorkshopNow, searchKeyAction } from '../src/components/WorkshopTab.jsx'
 
 // #862 (ADR 0063: these try to break it). Every open ticket, PR and proposal lands in exactly one section; the Now
 // view survives 0 and 200 items, a 300-character title, a project with no catalog id, GitHub unreachable, and 860 px.
@@ -319,7 +319,6 @@ describe('a PR\'s own blockers in the merge queue\'s order (seen on real data)',
 })
 
 // PR #1030, the owner's answers: show them all, but collapsable; a waiting line; workers by their display names.
-import { readSectionState, writeSectionState, patchSectionState, shownRows, SHOWN_ROWS, SECTION_STATE_KEY } from '../src/lib/workshop_feed.js'
 import { machineNames } from '../electron/main/machine_names.js'
 
 const memStore = (init = {}) => {
@@ -483,6 +482,222 @@ describe('a parked ticket is the owner\'s move, not Stuck (stuck sweep, 2026-11-
   it('a claim gone quiet stays Stuck even with needs-info: the claim is MARVIN\'s to release', () => {
     expect(ticketStep(ticket(26, ['needs-info', 'claimed:x'], { column: 'blocked', reason: 'Claimed by x but no activity for 3 days' })).section).toBe('stuck')
   })
+})
+
+describe('Workshop search and filter (#862, #1198)', () => {
+  describe('blobOf and searchWorkshop (tests 1–12)', () => {
+    it('1. blobOf() creates a searchable blob from an item', () => {
+      const item = { number: 1198, repo: REPO, title: 'Ticket 1198', project: 'app', priority: 'p1', labels: ['needs-info', 'priority:p1'] }
+      const blob = blobOf(item)
+      expect(blob).toContain('1198')
+      expect(blob).toContain('ticket 1198')
+      expect(blob).toContain('app')
+      expect(blob).toContain('p1')
+      expect(blob).toContain('needs-info')
+    })
+    it('2. blobOf() includes PR number, ticket number, repo short name', () => {
+      const prItem = { type: 'pr', number: 1199, repo: REPO, ticketNumber: 1198, title: 'PR title', key: `${REPO}#1199` }
+      const blob = blobOf(prItem)
+      expect(blob).toContain('1199')
+      expect(blob).toContain('#1199')
+      expect(blob).toContain('app#1199')
+      expect(blob).toContain('#1198')
+      expect(blob).toContain('app')
+    })
+    it('3. blobOf() handles items with no project/priority/labels', () => {
+      const minimal = { number: 100, title: 'Minimal' }
+      expect(() => blobOf(minimal)).not.toThrow()
+      const blob = blobOf(minimal)
+      expect(blob).toContain('100')
+      expect(blob).toContain('minimal')
+    })
+    it('4. blobOf() uses WeakMap cache for repeated calls', () => {
+      const item = { number: 1, title: 'Test' }
+      const blob1 = blobOf(item)
+      const blob2 = blobOf(item)
+      expect(blob1).toBe(blob2)
+    })
+    it('5. searchWorkshop() finds by number as you type: "#1" matches #1 and #1x, never #2 or a number merely containing 1', () => {
+      const items = [{ number: 1, title: 'a' }, { number: 12, title: 'b' }, { number: 100, title: 'c' }, { number: 2, title: 'd' }, { number: 21, title: 'e' }]
+      const got = searchWorkshop('#1', items).map((i) => i.number).sort((x, y) => x - y)
+      expect(got).toEqual([1, 12, 100])
+      expect(searchWorkshop('#21', items).map((i) => i.number)).toEqual([21])
+    })
+    it('6. searchWorkshop() finds items by title', () => {
+      const src = snapshot()
+      const items = buildNow(src, NOW).items
+      const results = searchWorkshop('ticket', items)
+      expect(results.length).toBeGreaterThan(0)
+      expect(results.some((i) => i.title.toLowerCase().includes('ticket'))).toBe(true)
+    })
+    it('7. searchWorkshop() finds items by project', () => {
+      const src = snapshot()
+      const items = buildNow(src, NOW).items
+      const results = searchWorkshop('app', items)
+      expect(results.length).toBeGreaterThan(0)
+    })
+    it('8. searchWorkshop() finds items by priority and other metadata', () => {
+      const src = snapshot()
+      const items = buildNow(src, NOW).items
+      const results = searchWorkshop('p1', items)
+      expect(results.length).toBeGreaterThan(0)
+    })
+    it('9. searchWorkshop() is case-insensitive', () => {
+      const src = snapshot()
+      const items = buildNow(src, NOW).items
+      const upper = searchWorkshop('TICKET', items)
+      const lower = searchWorkshop('ticket', items)
+      expect(upper.length).toBeGreaterThan(0)
+      expect(upper.length).toBe(lower.length)
+    })
+    it('10. searchWorkshop() with empty query returns all items', () => {
+      const src = snapshot()
+      const items = buildNow(src, NOW).items
+      const all = searchWorkshop('', items)
+      expect(all.length).toBe(items.length)
+    })
+    it('11. searchWorkshop() with no matches returns empty array', () => {
+      const src = snapshot()
+      const items = buildNow(src, NOW).items
+      const none = searchWorkshop('xyznonexistent999', items)
+      expect(none).toEqual([])
+    })
+    it('12. searchWorkshop() finds by #number syntax', () => {
+      const src = snapshot()
+      const items = buildNow(src, NOW).items
+      const results = searchWorkshop('#1', items)
+      expect(results.some((i) => i.number === 1)).toBe(true)
+    })
+  })
+
+  describe('filterSections (tests 13–17)', () => {
+    it('13. filterSections() with no query returns null (preserve normal behavior)', () => {
+      const src = snapshot()
+      const { sections } = buildNow(src, NOW)
+      const result = filterSections(sections, '')
+      expect(result).toBeNull()
+    })
+    it('14. filterSections() with query returns filtered sections', () => {
+      const src = snapshot()
+      const { sections } = buildNow(src, NOW)
+      const result = filterSections(sections, '1')
+      expect(result).not.toBeNull()
+      expect(result).toHaveProperty('stuck')
+      expect(result).toHaveProperty('yours')
+    })
+    it('15. filterSections() returns empty when no items match', () => {
+      const src = snapshot()
+      const { sections } = buildNow(src, NOW)
+      const result = filterSections(sections, 'xyznonexistent')
+      expect(result).not.toBeNull()
+      for (const key of ['stuck', 'yours', 'marvin', 'next', 'waiting']) {
+        expect(result[key]).toEqual([])
+      }
+    })
+    it('16. filterSections() preserves section structure', () => {
+      const src = snapshot()
+      const { sections } = buildNow(src, NOW)
+      const result = filterSections(sections, 'ticket')
+      expect(Object.keys(result || {}).sort()).toEqual(['marvin', 'next', 'stuck', 'waiting', 'yours'])
+    })
+    it('17. filterSections() matches across all sections', () => {
+      const src = snapshot()
+      const { sections } = buildNow(src, NOW)
+      const result = filterSections(sections, '1')
+      const count = result ? Object.values(result).reduce((s, arr) => s + arr.length, 0) : 0
+      expect(count).toBeGreaterThan(0)
+    })
+  })
+
+  describe('lastLooked storage (tests 18–19)', () => {
+    it('18. readLastLooked() and writeLastLooked() work correctly', () => {
+      const store = memStore()
+      writeLastLooked(store, NOW)
+      const read = readLastLooked(store)
+      expect(read).toBe(NOW)
+    })
+    it('19. newSinceLastLooked() filters items and returns newest first', () => {
+      const src = snapshot()
+      const items = buildNow(src, NOW).items
+      const older = NOW - 60_000
+      const newer = NOW - 30_000
+      const withSince = items.map((i) => ({ ...i, since: i.since || newer }))
+      const result = newSinceLastLooked(withSince, older)
+      expect(result.length).toBeGreaterThan(0)
+      expect(result[0].since).toBeGreaterThanOrEqual(result[result.length - 1].since)
+    })
+  })
+
+  describe('must-fix defect regressions', () => {
+    it('repo#number search like app#1 finds the ticket by repo+number', () => {
+      const src = snapshot()
+      const items = buildNow(src, NOW).items
+      const results = searchWorkshop('app#1', items)
+      expect(results.length).toBeGreaterThan(0)
+      expect(results.some((i) => i.number === 1 && i.repo === REPO)).toBe(true)
+    })
+    it('repo#number blob includes #number token for direct number search', () => {
+      const item = { number: 42, repo: REPO, title: 'Test' }
+      const blob = blobOf(item)
+      expect(blob).toContain('#42')
+    })
+    // Review findings on PR #1593: these used to round-trip storage or repeat a render; each now exercises the real path.
+    it('lastLooked: the session reads the stored time once, before marking this visit, so the New group survives the write', () => {
+      const store = memStore()
+      writeLastLooked(store, NOW - 100_000)
+      const session = lastLookedSession(store)
+      session.markLooked(NOW)                       // the mount effect (or the Loading render) writes first...
+      expect(session.seen).toBe(NOW - 100_000)       // ...the render still uses the time from before this visit
+      expect(readLastLooked(store)).toBe(NOW)        // and the next visit sees this one
+      expect(lastLookedSession(memStore()).seen).toBeNull()
+    })
+
+    it('/ and ⌘F focus the search box only when you are not already typing; Escape in the box clears it', () => {
+      expect(searchKeyAction({ key: '/' }, { typing: false })).toBe('focus')
+      expect(searchKeyAction({ key: 'f', metaKey: true }, { typing: false })).toBe('focus')
+      expect(searchKeyAction({ key: '/' }, { typing: true })).toBeNull()          // "app/" can be typed
+      expect(searchKeyAction({ key: 'f', metaKey: true }, { typing: true })).toBeNull()
+      expect(searchKeyAction({ key: 'Escape' }, { typing: true, inSearch: true })).toBe('clear')
+      expect(searchKeyAction({ key: 'Escape' }, { typing: true, inSearch: false })).toBeNull()
+      expect(searchKeyAction({ key: 'a' }, { typing: false })).toBeNull()
+    })
+
+    it('the New group lists the items that arrived since the last visit, each with its own section', () => {
+      const store = memStore()
+      writeLastLooked(store, NOW - 90 * 60_000)        // older than the 60-min-old items in the snapshot
+      const h = renderWith(feedOf(snapshot()), store)
+      expect(h).toContain('data-testid="now-new"')
+      const group = h.slice(h.indexOf('data-testid="now-new"'), h.indexOf('data-testid="now-yours"'))
+      expect(group).toMatch(/data-section="(stuck|yours|marvin|next|waiting)"/)
+      expect(renderWith(feedOf(snapshot()), memStore())).not.toContain('data-testid="now-new"')   // first visit: no group
+    })
+
+    it('a query with no match hides the sections and says so; a query that matches shows only the sections it hits', () => {
+      const limited = { tickets: [ticket(1, ['needs-info']), ticket(3, ['ready-for-agent', 'priority:p1'], { column: 'ready' })], prs: [], proposals: [], running: [], queue: [{ position: 1, repo: REPO, number: 3, title: 'Ticket 3' }], projects }
+      const none = renderToStaticMarkup(<WorkshopNow feed={feedOf(limited)} onOpen={() => {}} now={NOW} store={memStore()} defaultQuery="xyz-nothing" />)
+      expect(none).toContain('No items match')
+      expect(none).not.toContain('data-testid="now-yours"')
+      const hit = renderToStaticMarkup(<WorkshopNow feed={feedOf(limited)} onOpen={() => {}} now={NOW} store={memStore()} defaultQuery="Ticket 1" />)
+      expect(hit).toContain('Your move (filtered)')
+      expect(hit).not.toContain('data-testid="now-next"')
+      expect(hit).toContain('Showing 1 match')
+    })
+
+    it('a whitespace-only query is no query: normal sections, no "(filtered)", no match count', () => {
+      const h = renderToStaticMarkup(<WorkshopNow feed={feedOf(snapshot())} onOpen={() => {}} now={NOW} store={memStore()} defaultQuery="   " />)
+      expect(h).not.toContain('(filtered)')
+      expect(h).not.toContain('Showing ')
+      expect(h).toContain('data-testid="now-marvin"')
+      expect(h).toContain('more ready')               // Up next still folded to one row, as without a query
+    })
+
+    it('rows age with the live clock, not the time the tab was mounted', () => {
+      const h1 = renderWith(feedOf(snapshot()), memStore())
+      const later = renderToStaticMarkup(<WorkshopNow feed={feedOf(snapshot(), {})} onOpen={() => {}} now={NOW + 5 * 3600_000} store={memStore()} />)
+      expect(later).not.toBe(h1)
+    })
+  })
+
 })
 
 // marvin#1466: Gil, 2026-12-01: "Workshop and Review are both empty." mr.list() doesn't reject when GitHub turns a read
