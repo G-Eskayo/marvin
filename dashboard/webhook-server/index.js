@@ -40,6 +40,7 @@ import { createRebuildCheckTrigger } from './rebuild_check.js'
 import { createWebhookRestartCheckTrigger, restartAfterRun } from './webhook_restart_check.js'
 import { supportRepos, createSupportSync } from './support_sync.js'
 import { handleSafetyRequest, SAFETY_MAX_BODY } from './safety_labels.js'
+import { handleGithubWebhookRequest, createDeliveryDedup, createChangeRelay, loadGithubWebhookSecret, readRawBody, GITHUB_WEBHOOK_MAX_BODY, handleRelayRequest, RELAY_SIGNATURE_HEADER } from './github_webhook.js'
 
 // Authenticate gh/git children from the pipeline's shared credential file (see gh_auth.js).
 const ghTokenSource = loadGhToken()
@@ -47,6 +48,7 @@ const ghTokenSource = loadGhToken()
 useGhGate()
 
 const PORT = process.env.PORT || 7878
+const webhookSecret = loadGithubWebhookSecret()
 
 // ADR 0038: this is the dev host, so the Portfolio tab's backend runs here and other machines' dashboards call it.
 const portfolio = createPortfolio({ exec: promisify(execFile) })
@@ -133,6 +135,54 @@ const server = createServer(async (req, res) => {
     const run = async (args) => (await promisify(execFile)(python, [calibrateScript, ...args], { timeout: 30_000 })).stdout
     const { status, json } = await handleSafetyRequest({ method: req.method, url: req.url, body }, run)
     res.writeHead(status, { 'Content-Type': 'application/json' }).end(JSON.stringify(json))
+    return
+  }
+
+  // GitHub webhook: real push notifications HMAC-verified and relayed to peers (ADR 0075).
+  // Check required headers first to avoid buffering untrusted bodies.
+  if (req.method === 'POST' && req.url === '/github-webhook') {
+    const signature = req.headers?.['x-hub-signature-256']
+    const deliveryId = req.headers?.['x-github-delivery']
+    const eventType = req.headers?.['x-github-event']
+
+    // Early reject if headers are missing or invalid, before reading body.
+    if (!signature || !deliveryId || !eventType) {
+      res.writeHead(400, { 'Content-Type': 'application/json' }).end(JSON.stringify({ ok: false, error: 'missing required headers' }))
+      return
+    }
+
+    let rawBody = null
+    try {
+      rawBody = await readRawBody(req, GITHUB_WEBHOOK_MAX_BODY)
+    } catch (err) {
+      res.writeHead(413, { 'Content-Type': 'application/json' }).end(JSON.stringify({ ok: false, error: 'body too large' }))
+      return
+    }
+    const { status, body } = await handleGithubWebhookRequest(req, rawBody, {
+      secret: process.env.GITHUB_WEBHOOK_SECRET,
+      allowedRepos: () => readRegistry().map((b) => b.repo),
+      dedup: webhookDedup,
+      onChange: onRepoChanged,
+      relay: githubChangeRelay
+    })
+    res.writeHead(status, { 'Content-Type': 'application/json' }).end(JSON.stringify(body))
+    return
+  }
+
+  // GitHub webhook relay: a peer that got the webhook passes it on. Signed with the shared secret, never trusted from
+  // loopback (Funnel's public traffic arrives from 127.0.0.1): github_webhook.handleRelayRequest (#1572 review).
+  if (req.method === 'POST' && req.url === '/github-webhook-relay') {
+    let rawBody
+    try {
+      rawBody = await readRawBody(req, 64 * 1024)
+    } catch {
+      res.writeHead(413, { 'Content-Type': 'application/json' }).end('{"ok":false}')
+      return
+    }
+    const { status, body } = handleRelayRequest(
+      { remoteAddress: req.socket?.remoteAddress, rawBody, signature: req.headers?.[RELAY_SIGNATURE_HEADER] },
+      { secret: process.env.GITHUB_WEBHOOK_SECRET, allowedRepos: () => readRegistry().map((b) => b.repo), onChange: onRepoChanged })
+    res.writeHead(status, { 'Content-Type': 'application/json' }).end(JSON.stringify(body))
     return
   }
 
@@ -350,8 +400,14 @@ const mergeLatch = createMergeLatch()
 const liveMerges = createLiveMerges()
 const relayStage = createStageRelay({
   peers: () => peerHosts(),
-  post: (url, body, { timeoutMs }) => fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(timeoutMs) }),
+  post: (url, body, { timeoutMs, headers }) => fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify(body), signal: AbortSignal.timeout(timeoutMs) }),
   log: (m) => console.warn(m)
+})
+// ADR 0075: webhook deduplication and relay for GitHub push notifications (real-time triggers over polling).
+const webhookDedup = createDeliveryDedup()
+const githubChangeRelay = createChangeRelay({
+  peers: () => peerHosts(),
+  post: (url, body, { timeoutMs }) => fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(timeoutMs) })
 })
 const repoOfPr = (url) => (String(url).match(/github\.com\/([^/]+\/[^/]+)\/pull\//) || [])[1] || null
 
@@ -486,6 +542,25 @@ function queuedPendingHeads() {
   return heads
 }
 
+// Extracted handler for repository changes (GitHub webhook or gh-watch): refreshes facts, kicks merge queue, notifies dashboards.
+// Shared by /github-webhook, /github-webhook-relay, and gh_watch's change-detector (the ETag backstop).
+function onRepoChanged(repo) {
+  if (supportRepos().includes(repo)) {
+    console.log(`[gh-watch] support change on ${repo} at ${new Date().toISOString()}`)
+    supportSync(repo)
+    return
+  }
+  console.log(`[gh-watch] change detected on ${repo} at ${new Date().toISOString()}`)
+  githubFeed?.refresh(repo)
+  if (rebuildCheck(repo)) console.log(`[rebuild-check] started for ${repo}`) // #443: any merge path updates the app
+  if (webhookRestartCheck()) console.log(`[webhook-restart-check] started`)
+  // marvin#231: a PR updated, a ticket labelled, main's CI opening or closing its main-red ticket: the queue looks
+  // again (answers first, so a just-built PR is seen built).
+  refreshFacts().finally(() => mergeQueue.kick(repo).catch(() => {}))
+  forwardRefreshPing(DASHBOARD_REFRESH_URL, (url) => postJson(url, { topics: ['activity', 'mr'], source: `github:${repo}` }))
+  forwardRefreshPing(MOBILE_REFRESH_URL, postJson)
+}
+
 server.listen(PORT, () => {
   console.log(`MR-approval webhook listening on http://localhost:${PORT}/approve`)
   console.log(`GitHub credential source: ${ghTokenSource}`)
@@ -547,21 +622,6 @@ server.listen(PORT, () => {
     onTick: (answered) => githubFeed?.alive(answered),
     getRepos: () => [...new Set([...readRegistry().map((b) => b.repo), ...supportRepos()])],
     probe: createGithubProbe(),
-    ping: (repo) => {
-      if (supportRepos().includes(repo)) {
-        console.log(`[gh-watch] support change on ${repo} at ${new Date().toISOString()}`)
-        supportSync(repo)
-        return
-      }
-      console.log(`[gh-watch] change detected on ${repo} at ${new Date().toISOString()}`)
-      githubFeed?.refresh(repo)
-      if (rebuildCheck(repo)) console.log(`[rebuild-check] started for ${repo}`) // #443: any merge path updates the app
-      if (webhookRestartCheck()) console.log(`[webhook-restart-check] started`)
-      // marvin#231: a PR updated, a ticket labelled, main's CI opening or closing its main-red ticket: the queue looks
-      // again (answers first, so a just-built PR is seen built).
-      refreshFacts().finally(() => mergeQueue.kick(repo).catch(() => {}))
-      forwardRefreshPing(DASHBOARD_REFRESH_URL, (url) => postJson(url, { topics: ['activity', 'mr'], source: `github:${repo}` }))
-      forwardRefreshPing(MOBILE_REFRESH_URL, postJson)
-    }
+    ping: onRepoChanged
   })
 })

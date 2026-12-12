@@ -120,3 +120,75 @@ export function shownRows(list, all) {
 export function patchSectionState(state, id, patch) {
   return { ...state, [id]: { collapsed: false, all: false, ...state?.[id], ...patch } }
 }
+
+// Search and filter support (#862, #1198): cache searchable blobs per item using WeakMap so repeated searches don't rebuild.
+const blobCache = new WeakMap()
+export function blobOf(item) {
+  if (blobCache.has(item)) return blobCache.get(item)
+  const parts = []
+  if (item.number != null) parts.push(String(item.number))
+  if (item.repo) {
+    const short = item.repo.split('/').pop()
+    parts.push(short)
+    if (item.number != null) parts.push(`${short}#${item.number}`)
+  }
+  if (item.number != null) parts.push(`#${item.number}`)
+  if (item.title) parts.push(item.title)
+  if (item.project) parts.push(item.project)
+  if (item.priority) parts.push(item.priority)
+  if (item.type === 'pr' && item.ticketNumber != null) parts.push(`#${item.ticketNumber}`)
+  if (Array.isArray(item.labels)) parts.push(...item.labels)
+  if (item.type === 'proposal') parts.push('proposal')
+  const blob = parts.join(' ').toLowerCase()
+  blobCache.set(item, blob)
+  return blob
+}
+
+// Search for items by query across the blob.
+export function searchWorkshop(query, items) {
+  if (!query || !query.trim()) return items
+  const q = query.trim().toLowerCase()
+  return items.filter((item) => blobOf(item).includes(q))
+}
+
+// Filter sections by query; null when no query so normal behavior is preserved.
+export function filterSections(sections, query) {
+  if (!query || !query.trim()) return null
+  const filtered = {}
+  for (const [sectionId, items] of Object.entries(sections)) {
+    filtered[sectionId] = searchWorkshop(query, items)
+  }
+  return filtered
+}
+
+// Manage the last-looked timestamp for the "New since you last looked" group.
+export const LAST_LOOKED_KEY = 'workshop.now.lastLooked'
+export function readLastLooked(storage) {
+  const saved = readSaved(storage, LAST_LOOKED_KEY)
+  return saved?.value?.at ?? null
+}
+export function writeLastLooked(storage, now = Date.now()) {
+  writeSaved(storage, LAST_LOOKED_KEY, { at: now }, now)
+}
+
+// Items whose `since` is after `lastLooked`, returned newest-first. Null/missing lastLooked yields [].
+export function newSinceLastLooked(items, lastLooked) {
+  if (!lastLooked || !Number.isFinite(lastLooked)) return []
+  const newer = items.filter((i) => i.since != null && i.since > lastLooked)
+  return newer.sort((a, b) => (b.since ?? 0) - (a.since ?? 0))
+}
+
+// One visit's view of lastLooked (#1202): `seen` is the previous visit's time, read once when the view mounts;
+// markLooked(now) records this visit for the next one without changing `seen` (review finding, PR #1593).
+export function lastLookedSession(storage) {
+  const seen = readLastLooked(storage)
+  let marked = false
+  return {
+    seen,
+    markLooked(now = Date.now()) {
+      if (marked) return
+      marked = true
+      writeLastLooked(storage, now)
+    }
+  }
+}
