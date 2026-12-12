@@ -54,6 +54,8 @@ const app = path.resolve(a.app || path.resolve(import.meta.dirname, '..'))
 const width = Number(a.width || 1100)
 const scenario = a.scenario ? JSON.parse(fs.readFileSync(a.scenario, 'utf-8')) : {}
 const sample = path.resolve(import.meta.dirname, 'workshop_sample.mjs')
+const outPath = path.resolve(a.out)
+process.chdir(app)          // Tailwind reads its content globs from the working folder: the checkout's own sources
 
 const ENTRY = '/@workshop-evidence/entry.jsx'
 const entry = `
@@ -117,9 +119,9 @@ try {
   await p.waitForTimeout(800)                                     // effects' answers land, then paint
   if (scenario.query) await p.fill('input[aria-label="Search Workshop items"]', scenario.query).catch(() => {})
   if (errors.length) throw new Error(`the page failed: ${errors.join('; ').slice(0, 400)}`)
-  fs.mkdirSync(path.dirname(path.resolve(a.out)), { recursive: true })
-  await p.locator('#shot').screenshot({ path: a.out })
-  console.log(`workshop_evidence: ${a.out} (${app})`)
+  fs.mkdirSync(path.dirname(outPath), { recursive: true })
+  await p.locator('#shot').screenshot({ path: outPath })
+  console.log(`workshop_evidence: ${outPath} (${app})`)
 } finally {
   await browser.close()
   await vite.close()
