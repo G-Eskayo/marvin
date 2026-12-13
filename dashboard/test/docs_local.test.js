@@ -1,9 +1,13 @@
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, beforeEach, afterEach } from 'vitest'
 import { mkdtempSync, rmSync, mkdirSync, writeFileSync } from 'fs'
 import { execFileSync } from 'child_process'
 import { tmpdir } from 'os'
 import path from 'path'
 import { resolveLocalClone, listLocalTree, readLocalFile, localFileStates } from '../electron/main/docs_local.js'
+import * as inst from '../electron/main/instance.js'
+import { fileURLToPath } from 'url'
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url))
 
 const git = (dir, ...args) => execFileSync('git', ['-C', dir, ...args], { encoding: 'utf-8', env: { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' } }).trim()
 
@@ -28,6 +32,32 @@ const withRoot = async (fn) => {
   } finally {
     rmSync(root, { recursive: true, force: true })
   }
+}
+
+function withOwner(owner, fn) {
+  const root = mkdtempSync(path.join(tmpdir(), 'docslocal-owner-test-'))
+  const engine = mkdtempSync(path.join(root, 'engine-'))
+  execFileSync('git', ['init', '-q', engine])
+  if (owner) {
+    execFileSync('git', ['-C', engine, 'remote', 'add', 'origin', `https://github.com/${owner}/marvin.git`])
+  }
+  const instDir = mkdtempSync(path.join(root, 'inst-'))
+  if (owner) {
+    writeFileSync(path.join(instDir, 'instance.json'), JSON.stringify({ owner }))
+  }
+  const savedEngine = process.env.MARVIN_ENGINE_DIR
+  const savedInst = process.env.MARVIN_INSTANCE_DIR
+  process.env.MARVIN_ENGINE_DIR = engine
+  process.env.MARVIN_INSTANCE_DIR = instDir
+  inst.reset()
+  return Promise.resolve(fn()).finally(() => {
+    if (savedEngine === undefined) delete process.env.MARVIN_ENGINE_DIR
+    else process.env.MARVIN_ENGINE_DIR = savedEngine
+    if (savedInst === undefined) delete process.env.MARVIN_INSTANCE_DIR
+    else process.env.MARVIN_INSTANCE_DIR = savedInst
+    inst.reset()
+    rmSync(root, { recursive: true, force: true })
+  })
 }
 
 describe('resolveLocalClone', () => {
@@ -153,5 +183,33 @@ describe('everything under docs/, not only docs/adr/', () => {
       const dir = makeRepo(root, 'proj')
       addDocs(dir)
       expect((await localFileStates(dir))['docs/audits/content-audit-2026-10-06.md']).toBe('uncommitted')
+    }))
+})
+
+describe('docs_local uses the instance owner, not a hardcoded value', () => {
+  it('resolveLocalClone matches repos with the instance owner in the origin', () =>
+    withOwner('alt-owner', async () => {
+      return withRoot(async (root) => {
+        const dir = makeRepo(root, 'proj', { origin: 'https://github.com/alt-owner/proj.git' })
+        expect(await resolveLocalClone('proj', { candidateDirs: [dir] })).toBe(dir)
+      })
+    }))
+
+  it('resolveLocalClone does not match G-Eskayo repos when instance owner differs', () =>
+    withOwner('alt-owner', async () => {
+      return withRoot(async (root) => {
+        const dir = makeRepo(root, 'proj', { origin: 'https://github.com/G-Eskayo/proj.git' })
+        expect(await resolveLocalClone('proj', { candidateDirs: [dir] })).toBeNull()
+      })
+    }))
+
+  it('resolveLocalClone matches the instance owner, not G-Eskayo by default', () =>
+    withOwner('pat-custom', async () => {
+      return withRoot(async (root) => {
+        const dirAlt = makeRepo(root, 'proj', { origin: 'https://github.com/pat-custom/proj.git' })
+        mkdirSync(path.join(root, 'olddir'))
+        const dirOld = makeRepo(path.join(root, 'olddir'), 'proj', { origin: 'https://github.com/G-Eskayo/proj.git' })
+        expect(await resolveLocalClone('proj', { candidateDirs: [dirOld, dirAlt] })).toBe(dirAlt)
+      })
     }))
 })
