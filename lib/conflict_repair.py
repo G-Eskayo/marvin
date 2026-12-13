@@ -30,6 +30,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import generated_paths as gp  # noqa: E402
 import marvin_launcher  # noqa: E402
+import workflow_scope_guard  # noqa: E402
+import gh_env  # noqa: E402
 
 HOME = Path.home()
 MARVIN = "G-Eskayo/marvin"
@@ -286,6 +288,10 @@ def repair(repo: str, head: str, clone: str, base: str, run_tests=default_tests,
                 else:
                     return {"outcome": "rebuild", "files": real_files, "reason": resolved.get("reason", ""), "cost_usd": 0.0}
         changed = [l for l in _git(wt, "diff", "--name-only", f"origin/{base}", "HEAD").stdout.splitlines() if l]
+        try:
+            workflow_scope_guard.guard(changed, run=gh_env.run)
+        except workflow_scope_guard.NeedsWorkflowScope as exc:
+            return {"outcome": "needs_workflow_scope", "files": exc.matched_paths, "reason": str(exc), "cost_usd": model_cost}
         ok, out = run_tests(repo, wt, changed)
         if not ok:
             return {"outcome": "rebuild", "files": files, "reason": f"tests fail after resolving the conflict:\n{out[-800:]}", "cost_usd": model_cost}

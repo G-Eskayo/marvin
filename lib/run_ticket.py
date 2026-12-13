@@ -33,6 +33,7 @@ import ticket_stages as ts  # noqa: E402
 import redispatch_trigger  # noqa: E402
 import ticket_policy  # noqa: E402
 import disk_triggers  # noqa: E402
+import workflow_scope_guard  # noqa: E402
 from datetime import datetime, timedelta, timezone  # noqa: E402
 
 REPO = "G-Eskayo/marvin"
@@ -278,6 +279,7 @@ def _retire_worktree(worktree_path) -> None:
 BREAKER_EXEMPT = {
     "env_missing": "a machine lacking a tool hands the ticket to a capable machine, whose success proves the environment",
     "too_vague": "the planner judged this ticket's text (P6, 2026-10-21): it goes to a person, it is the ticket, not the system",
+    "needs_workflow_scope": "the token lacks GitHub workflow scope: the owner must add it, then the ticket can be retried",
 }
 
 
@@ -463,6 +465,10 @@ def build(issue_number: int, repo: str = REPO) -> tuple[dict, list[str]]:
         # keep its claim "so it isn't re-dispatched", which hid it from everyone: ten tickets sat 5-11 days (P6).
         # A plan that merely lacks its Task List is a bad run, handled like any failure below.
         outcome = {"raised": False, "pr_url": None, "reason": str(exc), "too_vague": exc.needs_person}
+    except workflow_scope_guard.NeedsWorkflowScope as exc:
+        # The token lacks workflow scope, and the commit touches .github/workflows/. The owner must add the scope
+        # before this can be retried, so it is parked with a note of which files triggered it.
+        outcome = {"raised": False, "pr_url": None, "reason": str(exc), "needs_workflow_scope": True}
     except Exception as exc:
         # A crash anywhere in execute_ticket/raise_mr (a planner timeout, a
         # worktree-creation failure, anything) must never skip the cleanup
@@ -549,6 +555,13 @@ def settle(issue_number: int, outcome: dict, findings: list[str] | tuple = (), r
             ts.record_stage(issue_number, "done", "failed", outcome["reason"][:300], **kw)
             _trigger_redispatch()
             return outcome
+        if outcome.get("needs_workflow_scope"):
+            _park_stuck_ticket(issue_number, 1, **kw, **lab, reason=outcome["reason"],
+                               headline="**The GitHub token lacks `workflow` scope**, so it is handed to a person to add the scope "
+                                        "before this ticket can be retried.")
+            ts.record_stage(issue_number, "done", "failed", outcome["reason"][:300], **kw)
+            _trigger_redispatch()
+            return outcome
         if outcome.get("disk_full"):
             tries = sum(_trailing_streaks(issue_number, **kw)) + 1
             ts.record_stage(issue_number, "verifying", "failed", outcome["reason"][:300], **kw)
@@ -600,7 +613,7 @@ BUILD_OUTCOME_PREFIX = "MARVIN_BUILD_OUTCOME "
 def build_only_line(outcome: dict, findings: list[str]) -> str:
     """The one line `--build-only` prints for box_build to read: the outcome's own keys, JSON-safe."""
     keep = {k: outcome.get(k) for k in ("raised", "pr_url", "reason", "env_missing", "timed_out", "model_unavailable",
-                                       "too_vague", "disk_full", "draft") if k in outcome}
+                                       "too_vague", "disk_full", "draft", "needs_workflow_scope") if k in outcome}
     reason = None if keep.get("reason") is None else str(keep["reason"])
     # Head and tail: an exception's cause is at its end (a 900 s prompt in a command line hid it, marvin #951).
     keep["reason"] = reason if reason is None or len(reason) <= 2000 else f"{reason[:600]} [...] {reason[-1390:]}"

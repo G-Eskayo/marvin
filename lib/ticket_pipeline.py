@@ -499,6 +499,35 @@ def _requeue_conflicted_prs(repo: str) -> list[int]:
     def gh(*args):
         return subprocess.run(["gh", *args], capture_output=True, text=True, timeout=30)
 
+    def _hand_off_needs_workflow_scope(n: int, repo: str, fix: dict, pr_number: int, gh) -> None:
+        """Send back a ticket needing workflow scope, following the needs-reengagement pattern."""
+        files = fix.get("files") or []
+        edit_args = ["issue", "edit", str(n), "--repo", repo, "--add-label", "needs-reengagement"]
+        # Find any claimed labels and remove them
+        try:
+            current_issue = gh("issue", "view", str(n), "--repo", repo, "--json", "labels")
+            if current_issue.returncode == 0:
+                labels = json.loads(current_issue.stdout).get("labels", [])
+                for label in labels:
+                    name = label.get("name") if isinstance(label, dict) else label
+                    if isinstance(name, str) and name.startswith("claimed:"):
+                        edit_args += ["--remove-label", name]
+        except (ValueError, KeyError, TypeError):
+            pass
+        add = gh(*edit_args)
+        if add.returncode != 0:  # the label may not exist on this repo yet
+            gh("label", "create", "needs-reengagement", "--repo", repo, "--color", "d93f0b", "--description", "Sent back: rebuild on the current base branch")
+            add = gh(*edit_args)
+        if add.returncode != 0:
+            return
+        body = (
+            f"PR #{pr_number} could not be repaired: {fix.get('reason', 'workflow scope needed')}. "
+            f"The token needs the `workflow` scope to modify {', '.join(files) if files else 'workflow files'}. "
+            f"{ticket_policy.HANDOFF_MARKER}\n\n"
+            f"The owner can add this scope to ~/.claude/.gh-token and retry, or the ticket can be rebuilt after scope is added."
+        )
+        gh("issue", "comment", str(n), "--repo", repo, "--body", body)
+
     prs = gh("pr", "list", "--repo", repo, "--state", "open", "--limit", "100", "--json", "number,title,url,body,mergeable,headRefName,headRefOid,statusCheckRollup,labels")
     issues = gh("issue", "list", "--repo", repo, "--state", "open", "--limit", "1000", "--json", "number,labels")
     if prs.returncode != 0 or issues.returncode != 0:
@@ -548,6 +577,9 @@ def _requeue_conflicted_prs(repo: str) -> list[int]:
                 gh("pr", "comment", str(pr["number"]), "--repo", repo, "--body",
                    f"Conflict with main resolved automatically: {fix.get('detail', '')} Rebased onto main and pushed.")
                 print(f"{LOG_PREFIX} {repo}#{n}: review-findings PR #{pr['number']} conflict repaired", file=sys.stderr)
+            elif fix["outcome"] == "needs_workflow_scope":
+                _hand_off_needs_workflow_scope(n, repo, fix, pr["number"], gh)
+                print(f"{LOG_PREFIX} {repo}#{n}: review-findings PR #{pr['number']} blocked (workflow scope needed)", file=sys.stderr)
             elif fix["outcome"] != "later":   # "later": out of repair budget this scan, so try again next scan
                 files = fix.get("files") or []
                 gh("pr", "comment", str(pr["number"]), "--repo", repo, "--body",
@@ -571,6 +603,9 @@ def _requeue_conflicted_prs(repo: str) -> list[int]:
                        f"PR #{pr['number']}'s {ticket_policy.REPAIRED_MARKER} and pushed, so no rebuild is needed: "
                        f"the sent-back flag is cleared and the PR is ready for review.")
                     print(f"{LOG_PREFIX} {repo}#{n}: sent-back PR #{pr['number']} repaired instead of rebuilt", file=sys.stderr)
+                elif fix["outcome"] == "needs_workflow_scope":
+                    _hand_off_needs_workflow_scope(n, repo, fix, pr["number"], gh)
+                    print(f"{LOG_PREFIX} {repo}#{n}: sent-back PR #{pr['number']} blocked (workflow scope needed)", file=sys.stderr)
             continue
         files: list[str] = []
         if not red:
@@ -583,6 +618,10 @@ def _requeue_conflicted_prs(repo: str) -> list[int]:
                 gh("pr", "comment", str(pr["number"]), "--repo", repo, "--body",
                    f"Conflict with main resolved automatically: {fix.get('detail', '')} Rebased onto main and pushed; nothing was rebuilt.")
                 print(f"{LOG_PREFIX} {repo}#{n}: PR #{pr['number']} conflict repaired ({fix.get('detail', '')})", file=sys.stderr)
+                continue
+            if fix["outcome"] == "needs_workflow_scope":
+                _hand_off_needs_workflow_scope(n, repo, fix, pr["number"], gh)
+                print(f"{LOG_PREFIX} {repo}#{n}: PR #{pr['number']} blocked (workflow scope needed)", file=sys.stderr)
                 continue
             if fix["outcome"] == "later":
                 continue  # out of repair budget this scan: try again next scan rather than rebuild

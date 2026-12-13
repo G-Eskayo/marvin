@@ -29,6 +29,8 @@ from typing import Callable
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from mr_notification import notify_mr_ready as _default_notify_mr_ready  # noqa: E402
 import machine_profile  # noqa: E402
+import workflow_scope_guard  # noqa: E402
+import gh_env  # noqa: E402
 
 # Gil authors every pipeline commit and MARVIN co-authors it: the ideas and direction are his, so the history
 # should read as Gil guiding MARVIN, even where MARVIN wrote the code (2026-10-14). Pinned here rather than read
@@ -124,6 +126,12 @@ def _commit_and_push(worktree_path: Path, ticket_ref: str) -> str:
             ["git", "commit", *_author_args(), "-m", _subject(ticket_ref), "-m", CO_AUTHOR],
             cwd=worktree_path, check=True, capture_output=True,
         )
+    # Check workflow scope before pushing if commit touches workflow files
+    changed = subprocess.run(
+        ["git", "diff", "--name-only", "origin/main", "HEAD"],
+        cwd=worktree_path, capture_output=True, text=True, check=False
+    ).stdout.splitlines()
+    workflow_scope_guard.guard(changed, run=gh_env.run)
     # A ticket sent back and re-dispatched is rebuilt from the current main under the SAME branch name, while
     # origin still holds the first attempt behind its open PR. That attempt is already preserved under
     # refs/rescue/ (sandbox_orchestration._preserve_prior_attempt), so replacing it is safe, and the lease

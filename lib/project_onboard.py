@@ -25,6 +25,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import board_registry as br
 import project_profile as pp
+import gh_env
 
 
 TIMEOUT = 60
@@ -832,25 +833,7 @@ def _apply_profile(repo: str, facts: dict, profiles_dir: Path | None = None) -> 
     }
 
 
-def _check_workflow_scope(auth_status: str | None = None, run=subprocess.run) -> bool:
-    """Check if gh token has workflow scope. Returns False if scope is missing or unparseable."""
-    try:
-        if auth_status is None:
-            result = run(
-                ["gh", "auth", "status"],
-                capture_output=True, text=True, timeout=TIMEOUT
-            )
-            auth_status = result.stderr
-        if not auth_status:
-            return False
-        for line in auth_status.split("\n"):
-            if line.startswith("Token scopes:"):
-                scopes_part = line.split(":", 1)[1].strip().strip("'\"")
-                scopes = [s.strip().strip("'\"") for s in scopes_part.split(",")]
-                return "workflow" in scopes
-        return False
-    except Exception:
-        return False
+_check_workflow_scope = gh_env.has_workflow_scope
 
 
 def _render_agent_docs(repo: str) -> dict[str, str]:

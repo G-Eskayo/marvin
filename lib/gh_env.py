@@ -104,3 +104,24 @@ def run(args: list[str], *, check: bool = True, timeout: float = DEFAULT_TIMEOUT
     if r.returncode != 0:
         r.stderr = _redact(r.stderr or "", e)
     return r
+
+
+def has_workflow_scope(auth_status: str | None = None, run=run) -> bool:
+    """Check if gh token has workflow scope. Returns False if scope is missing, unparseable, or gh fails."""
+    try:
+        if auth_status is None:
+            result = run(["gh", "auth", "status"], check=False)
+            auth_status = result.stderr
+        if not auth_status:
+            return False
+        for line in auth_status.split("\n"):
+            line = line.strip()
+            if line.startswith("Token scopes:") or line.startswith("- Token scopes:"):
+                # Strip leading "- " if present, then split on the colon
+                line = line.lstrip("- ")
+                scopes_part = line.split(":", 1)[1].strip().strip("'\"")
+                scopes = [s.strip().strip("'\"") for s in scopes_part.split(",")]
+                return "workflow" in scopes
+        return False
+    except (GhError, Exception):
+        return False

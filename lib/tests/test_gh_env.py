@@ -112,3 +112,38 @@ def test_a_missing_gh_is_a_plain_error_not_a_crash(tmp_path, monkeypatch, token_
     with pytest.raises(gh_env.GhError) as e:
         gh_env.run(["gh", "pr", "list"])
     assert "gh" in str(e.value)
+
+
+def test_has_workflow_scope_with_workflow_scope():
+    """has_workflow_scope returns True when auth_status contains workflow scope."""
+    auth_status = "Some header\nToken scopes: repo, workflow, read:org\nOther line"
+    assert gh_env.has_workflow_scope(auth_status=auth_status) is True
+
+
+def test_has_workflow_scope_without_workflow_scope():
+    """has_workflow_scope returns False when auth_status has no workflow scope."""
+    auth_status = "Some header\nToken scopes: repo, read:org\nOther line"
+    assert gh_env.has_workflow_scope(auth_status=auth_status) is False
+
+
+def test_has_workflow_scope_with_indented_scopes_line():
+    """has_workflow_scope tolerates indented 'Token scopes:' line (from some gh versions)."""
+    auth_status = "  - Token scopes: repo, workflow, read:org"
+    assert gh_env.has_workflow_scope(auth_status=auth_status) is True
+
+
+def test_has_workflow_scope_no_scopes_line():
+    """has_workflow_scope returns False when no 'Token scopes:' line found."""
+    auth_status = "Some header\nNo scopes here\nOther line"
+    assert gh_env.has_workflow_scope(auth_status=auth_status) is False
+
+
+def test_has_workflow_scope_empty_auth_status():
+    """has_workflow_scope returns False for empty auth_status."""
+    assert gh_env.has_workflow_scope(auth_status="") is False
+
+
+def test_has_workflow_scope_quotes_and_spaces():
+    """has_workflow_scope handles quoted and spaced scope names."""
+    auth_status = "Token scopes: 'repo', 'workflow', 'read:org'"
+    assert gh_env.has_workflow_scope(auth_status=auth_status) is True

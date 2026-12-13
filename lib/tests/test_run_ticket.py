@@ -1275,8 +1275,8 @@ def test_every_non_success_outcome_feeds_the_breaker_unless_it_is_a_named_except
         assert len(recorded) == 1 and recorded[0][0] == 20, f"{kind} skipped the cross-ticket breaker"
 
 
-def test_the_exemptions_are_named_with_a_reason_and_only_env_missing_and_too_vague():
-    assert set(rt.BREAKER_EXEMPT) == {"env_missing", "too_vague"}
+def test_the_exemptions_are_named_with_a_reason_and_only_env_missing_too_vague_and_needs_workflow_scope():
+    assert set(rt.BREAKER_EXEMPT) == {"env_missing", "too_vague", "needs_workflow_scope"}
     assert all(isinstance(why, str) and len(why) > 20 for why in rt.BREAKER_EXEMPT.values())
 
 
