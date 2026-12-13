@@ -443,3 +443,29 @@ def _isolate_conflict_measure(tmp_path_factory, monkeypatch):
     d = tmp_path_factory.mktemp("conflict-measure")
     monkeypatch.setattr(purpose_metrics, "CONFLICT_LOG", d / "open-prs-conflicting.jsonl")
     monkeypatch.setattr(purpose_metrics, "FEED_PATH", d / "github-feed.json")
+
+
+@pytest.fixture(autouse=True)
+def _configured_instance_by_default(request, tmp_path_factory, monkeypatch):
+    # Every test gets a configured instance by default, so tests of ticket dispatch, MR raise, etc. don't need to
+    # understand instance configuration. Tests that explicitly exercise unconfigured behavior (test_instance.py) opt
+    # out by marking themselves; tests that read the real instance (like Health's setup diagnostic) pass their own
+    # instance path.
+    module_name = request.module.__name__.rsplit(".", 1)[-1]
+    if module_name == "test_instance":
+        return
+
+    # Create a fake but valid instance with a git origin.
+    instance_dir = tmp_path_factory.mktemp("instance")
+    config = {
+        "engine_repo": "acme/marvin",
+        "owner": "acme",
+        "tickets_repo": "acme/marvin",
+        "features": {}
+    }
+    (instance_dir / "instance.json").write_text(__import__("json").dumps(config))
+    monkeypatch.setenv("MARVIN_INSTANCE_DIR", str(instance_dir))
+
+    # Clear the instance cache so the next read picks up the new MARVIN_INSTANCE_DIR.
+    import instance
+    instance.reset()

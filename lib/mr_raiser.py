@@ -108,7 +108,21 @@ def _subject(ticket_ref: str) -> str:
 def _author_args() -> list[str]:
     """The owner authors a Mac pipeline commit. A box build (lib/box_build.py sets MARVIN_BOX_BUILD=1 in its VM) wrote
     the code in an untrusted VM as the bot, so it commits as the bot (GIT_AUTHOR_* from the VM), never as the owner."""
-    return [] if os.environ.get("MARVIN_BOX_BUILD") == "1" else [f"--author={AUTHOR}"]
+    if os.environ.get("MARVIN_BOX_BUILD") == "1":
+        return []
+    # For non-upstream instances, derive the author from git config (Option B: author-identity Decision).
+    # Upstream always uses Gil's configured author.
+    import instance
+    if instance.engine_repo() != "G-Eskayo/marvin":
+        # Friend's fork: try to use git config
+        try:
+            name = subprocess.run(["git", "config", "user.name"], capture_output=True, text=True, timeout=5).stdout.strip()
+            email = subprocess.run(["git", "config", "user.email"], capture_output=True, text=True, timeout=5).stdout.strip()
+            if name and email:
+                return [f"--author={name} <{email}>"]
+        except (subprocess.TimeoutExpired, OSError):
+            pass
+    return [f"--author={AUTHOR}"]
 
 
 def _commit_and_push(worktree_path: Path, ticket_ref: str) -> str:
@@ -476,6 +490,9 @@ def raise_mr(
     disk before this call, since it's committed as part of the same
     `git add -A` this function makes. Returns
     {"raised", "pr_url", "reason"}."""
+    import instance
+    instance.require_configured()
+
     findings = review_blocked_findings(execution_result)
     if findings:
         branch = _commit_and_push(execution_result["worktree_path"], ticket_ref)

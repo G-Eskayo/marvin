@@ -290,8 +290,12 @@ def _feed_breaker(issue_number: int, reason: str, repo: str = REPO) -> None:
         print(f"[run_ticket] could not record #{issue_number} for the breaker: {exc}", file=sys.stderr)
 
 
-def run(issue_number: int, repo: str = REPO) -> dict:
+def run(issue_number: int, repo: str | None = None) -> dict:
     """Build the ticket here, then settle the outcome here: the whole run on a Mac."""
+    import instance
+    instance.require_configured()
+    repo = repo or instance.tickets_repo()
+
     outcome, findings = build(issue_number, repo) if repo != REPO else build(issue_number)
     return settle(issue_number, outcome, findings, repo=repo, run_id=os.environ.get("MARVIN_RUN_ID"))
 

@@ -44,8 +44,10 @@ def _claim_label(machine_id: str) -> str:
 
 
 def _default_list_claimed(machine_id: str) -> list[dict]:
+    import instance
+    repo = instance.tickets_repo()
     result = subprocess.run(
-        ["gh", "issue", "list", "--repo", REPO, "--state", "open",
+        ["gh", "issue", "list", "--repo", repo, "--state", "open",
          "--label", _claim_label(machine_id), "--json", "number,labels"],
         capture_output=True, text=True, check=True,
     )
@@ -53,8 +55,10 @@ def _default_list_claimed(machine_id: str) -> list[dict]:
 
 
 def _default_list_unclaimed_ready() -> list[dict]:
+    import instance
+    repo = instance.tickets_repo()
     result = subprocess.run(
-        ["gh", "issue", "list", "--repo", REPO, "--state", "open",
+        ["gh", "issue", "list", "--repo", repo, "--state", "open",
          "--label", "ready-for-agent", "--json", "number,labels,body"],
         capture_output=True, text=True, check=True,
     )
@@ -71,15 +75,17 @@ def _default_list_unclaimed_ready() -> list[dict]:
 
 
 def _default_add_claim_label(issue_number: int, machine_id: str) -> None:
+    import instance
+    repo = instance.tickets_repo()
     label = _claim_label(machine_id)
     result = subprocess.run(
-        ["gh", "issue", "edit", str(issue_number), "--repo", REPO, "--add-label", label],
+        ["gh", "issue", "edit", str(issue_number), "--repo", repo, "--add-label", label],
         capture_output=True, text=True,
     )
     if result.returncode != 0 and "not found" in (result.stderr or "").lower():
-        subprocess.run(["gh", "label", "create", label, "--repo", REPO], capture_output=True, check=True)
+        subprocess.run(["gh", "label", "create", label, "--repo", repo], capture_output=True, check=True)
         subprocess.run(
-            ["gh", "issue", "edit", str(issue_number), "--repo", REPO, "--add-label", label],
+            ["gh", "issue", "edit", str(issue_number), "--repo", repo, "--add-label", label],
             capture_output=True, check=True,
         )
     elif result.returncode != 0:
@@ -87,8 +93,10 @@ def _default_add_claim_label(issue_number: int, machine_id: str) -> None:
 
 
 def _default_remove_claim_label(issue_number: int, machine_id: str) -> None:
+    import instance
+    repo = instance.tickets_repo()
     subprocess.run(
-        ["gh", "issue", "edit", str(issue_number), "--repo", REPO,
+        ["gh", "issue", "edit", str(issue_number), "--repo", repo,
          "--remove-label", _claim_label(machine_id)],
         capture_output=True, check=True,
     )
@@ -104,6 +112,9 @@ def claim_next_ticket(
     """Claim the highest-priority (lowest issue number) unclaimed
     ready-for-agent ticket, if this machine is under its queue cap.
     Returns the claimed issue number, or None if nothing was claimed."""
+    import instance
+    instance.require_configured()
+
     list_claimed = list_claimed or _default_list_claimed
     list_unclaimed_ready = list_unclaimed_ready or _default_list_unclaimed_ready
     add_claim_label = add_claim_label or _default_add_claim_label

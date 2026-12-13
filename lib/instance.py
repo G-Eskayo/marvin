@@ -24,6 +24,11 @@ import subprocess
 from functools import lru_cache
 from pathlib import Path
 
+
+class NotConfiguredError(Exception):
+	"""Raised when an instance operation requires configuration that is not set."""
+	pass
+
 ENGINE_DIR = Path(__file__).resolve().parents[1]
 UPSTREAM = "G-Eskayo/marvin"
 _GITHUB = re.compile(r"github\.com[:/]+([A-Za-z0-9-]+)/([A-Za-z0-9_.-]+?)(?:\.git)?/?$")
@@ -85,3 +90,38 @@ def reset() -> None:
     """Forget cached values (tests; a long-running process after the instance changes)."""
     _config.cache_clear()
     _origin_repo.cache_clear()
+
+
+def is_configured() -> bool:
+    """Whether this instance has enough configuration to file tickets and raise MRs.
+
+    True if any one of:
+      - engine_repo() can be derived from git origin (normal case for a fork)
+      - instance.json sets engine_repo, owner, or tickets_repo explicitly
+
+    A missing, corrupt, or unreadable instance.json is treated as an empty (but valid) instance,
+    so is_configured() returns False only when absolutely nothing is set, never from a parse error.
+    """
+    # If origin repo is readable, we're configured.
+    if _origin_repo():
+        return True
+    # Otherwise, check if any of the key fields are explicitly set.
+    config = _config()
+    return bool(_str("engine_repo") or _str("owner") or _str("tickets_repo"))
+
+
+def require_configured() -> None:
+    """Raise NotConfiguredError if the instance is not configured.
+
+    Call this at real entry points (ticket dispatch, MR raise, metrics collection) where
+    a missing configuration should fail loudly rather than silently using the upstream.
+
+    See is_configured() for what "configured" means.
+    """
+    if not is_configured():
+        msg = (
+            "Instance is not configured. Set up ~/.agents/instance/instance.json with "
+            "engine_repo, owner, and/or tickets_repo, or clone from a fork (which will "
+            "derive them from git origin)."
+        )
+        raise NotConfiguredError(msg)

@@ -18,6 +18,13 @@ import { supportRole } from './support.js'
 export const UPSTREAM = 'G-Eskayo/marvin'
 const GITHUB = /github\.com[:/]+([A-Za-z0-9-]+)\/([A-Za-z0-9_.-]+?)(?:\.git)?\/?$/
 
+export class NotConfiguredError extends Error {
+  constructor(message) {
+    super(message)
+    this.name = 'NotConfiguredError'
+  }
+}
+
 export const engineDir = (env = process.env) => env.MARVIN_ENGINE_DIR || path.join(homedir(), '.agents')
 export const instanceDir = (env = process.env) => env.MARVIN_INSTANCE_DIR || path.join(engineDir(env), 'instance')
 export const instancePath = (...parts) => path.join(instanceDir(), ...parts)
@@ -75,6 +82,31 @@ export const support = () => supportRole(load().config)
 
 export function reset() {
   cache = null
+}
+
+export function isConfigured() {
+  // Whether this instance has enough configuration to file tickets and raise MRs.
+  // True if any one of:
+  //   - engineRepo() can be derived from git origin (normal case for a fork)
+  //   - instance.json sets engine_repo, owner, or tickets_repo explicitly
+
+  const cached = load()
+  // If origin repo is readable, we're configured.
+  if (cached.origin) return true
+  // Otherwise, check if any of the key fields are explicitly set.
+  return !!(str('engine_repo') || str('owner') || str('tickets_repo'))
+}
+
+export function requireConfigured() {
+  // Raise NotConfiguredError if the instance is not configured.
+  // Call this at real entry points (ticket dispatch, MR raise) where a missing
+  // configuration should fail loudly rather than silently using the upstream.
+  if (!isConfigured()) {
+    const msg = 'Instance is not configured. Set up ~/.agents/instance/instance.json with ' +
+                'engine_repo, owner, and/or tickets_repo, or clone from a fork (which will ' +
+                'derive them from git origin).'
+    throw new NotConfiguredError(msg)
+  }
 }
 
 const KNOWN_ADDONS = ['portfolio', 'resume_tailor', 'seal_ingest']

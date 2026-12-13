@@ -76,6 +76,25 @@ describe('instance', () => {
     }
   })
 
+  it('is configured with a git origin', () => {
+    at({ origin: 'https://github.com/pat-example/marvin.git' })
+    expect(inst.isConfigured()).toBe(true)
+  })
+
+  it('is configured when instance.json sets engine_repo, owner, or tickets_repo', () => {
+    at({ origin: null, config: { engine_repo: 'pat-example/marvin' } })
+    expect(inst.isConfigured()).toBe(true)
+    at({ origin: null, config: { owner: 'pat-example' } })
+    expect(inst.isConfigured()).toBe(true)
+    at({ origin: null, config: { tickets_repo: 'pat-example/tickets' } })
+    expect(inst.isConfigured()).toBe(true)
+  })
+
+  it('is not configured when nothing is set', () => {
+    at({ origin: null, config: {} })
+    expect(inst.isConfigured()).toBe(false)
+  })
+
   it('switches a feature on only for a real true', () => {
     at({ config: { features: { a: 'false', b: 'yes', c: 1, d: true } } })
     expect(['a', 'b', 'c', 'd', 'missing'].map(inst.featureEnabled)).toEqual([false, false, false, true, false])
@@ -109,6 +128,25 @@ describe('instance', () => {
     delete process.env.MARVIN_INSTANCE_DIR
     process.env.MARVIN_ENGINE_DIR = '/x/engine'
     expect(inst.instanceDir()).toBe(path.join('/x/engine', 'instance'))
+  })
+})
+
+describe('configuration guard', () => {
+  it('requireConfigured raises when unconfigured', () => {
+    at({ origin: null, config: {} })
+    expect(() => inst.requireConfigured()).toThrow(inst.NotConfiguredError)
+  })
+
+  it('requireConfigured does not raise when configured', () => {
+    at({ origin: 'https://github.com/pat-example/marvin.git' })
+    expect(() => inst.requireConfigured()).not.toThrow()
+  })
+
+  it('NotConfiguredError is an Error subclass with the right name', () => {
+    const err = new inst.NotConfiguredError('test message')
+    expect(err).toBeInstanceOf(Error)
+    expect(err.name).toBe('NotConfiguredError')
+    expect(err.message).toContain('test message')
   })
 })
 

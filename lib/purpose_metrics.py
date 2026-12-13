@@ -1092,11 +1092,15 @@ def labelled_issues(repo: str, name: str) -> list[dict]:
 
 
 def run(now: datetime | None = None, ladder_step: Callable | None = None) -> list[dict]:
+    import instance
+    instance.require_configured()
+
     now = now or datetime.now(timezone.utc)
     import incident_ladder
     ladder_step = ladder_step or incident_ladder.step
     results = []
-    for repo in REPOS:
+    repos = (instance.tickets_repo(),)
+    for repo in repos:
         # Every fix carries an outcome check, so `bug` tickets are read too (the newest 100; one list call each).
         issues = {}
         for name in (LABEL, BUG_LABEL, incident_ladder.WATCH_LABEL):

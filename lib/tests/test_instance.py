@@ -152,6 +152,61 @@ def test_the_config_file_is_read_once_per_process(at, monkeypatch):
     assert instance.owner() == "changed"
 
 
+def test_is_configured_with_origin(at):
+    """An instance with a git origin is configured, even with no instance.json."""
+    at(origin="https://github.com/pat-example/marvin.git", config=None)
+    assert instance.is_configured() is True
+
+
+def test_is_configured_with_instance_json(at):
+    """An instance with engine_repo/owner/tickets_repo in instance.json is configured."""
+    at(origin=None, config={"engine_repo": "pat-example/marvin"})
+    assert instance.is_configured() is True
+    at(origin=None, config={"owner": "pat-example"})
+    assert instance.is_configured() is True
+    at(origin=None, config={"tickets_repo": "pat-example/tickets"})
+    assert instance.is_configured() is True
+
+
+def test_is_configured_unconfigured(at):
+    """An instance with no origin and empty config is not configured."""
+    at(origin=None, config={})
+    assert instance.is_configured() is False
+
+
+def test_is_configured_missing_instance_dir(at, tmp_path, monkeypatch):
+    """A missing instance dir is treated as unconfigured, not an error."""
+    at(origin=None)
+    monkeypatch.setenv("MARVIN_INSTANCE_DIR", str(tmp_path / "does-not-exist"))
+    instance.reset()
+    assert instance.is_configured() is False
+
+
+def test_require_configured_raises_when_unconfigured(at):
+    """require_configured() raises NotConfiguredError when unconfigured."""
+    at(origin=None, config={})
+    with pytest.raises(instance.NotConfiguredError):
+        instance.require_configured()
+
+
+def test_require_configured_does_not_raise_when_configured(at):
+    """require_configured() does not raise when configured."""
+    at(origin="https://github.com/pat-example/marvin.git")
+    instance.require_configured()  # Should not raise
+
+
+def test_require_configured_raises_typed_error(at):
+    """require_configured() raises NotConfiguredError, not a generic exception."""
+    at(origin=None, config={})
+    try:
+        instance.require_configured()
+        pytest.fail("require_configured() should have raised")
+    except instance.NotConfiguredError as e:
+        assert "not configured" in str(e).lower()
+    except Exception as e:
+        pytest.fail(f"require_configured() raised {type(e).__name__}, expected NotConfiguredError")
+
+
 def test_the_engine_never_tracks_the_instance_dir():
     """The instance is a separate private repo nested at ~/.agents/instance/; the engine must ignore all of it."""
     r = subprocess.run(["git", "check-ignore", "-q", "instance/plans/secret.md"], cwd=ROOT)

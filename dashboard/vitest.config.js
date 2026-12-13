@@ -29,7 +29,7 @@ const config = {
   // Same aliases as the app's renderer build, so a test can render App.jsx.
   resolve: { alias: { '@': resolve(import.meta.dirname, 'src'), '@components': resolve(import.meta.dirname, 'src/components') } },
   test: {
-    setupFiles: ['./test/support/assert_temp_home.js'],
+    setupFiles: ['./test/support/assert_temp_home.js', './test/support/setup_instance.js'],
     // A hung test fails fast, by name (pipeline review 2026-10-21, F3). Vitest's own defaults, stated so nobody
     // raises them without seeing this: 5 s per test (a test that needs longer says so itself), 10 s per hook.
     testTimeout: 5_000,
