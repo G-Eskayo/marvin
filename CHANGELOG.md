@@ -1,5 +1,7 @@
 # Changelog
 
+- Conflict repair: a test timeout is remembered as a permanent failure, and repair runs the full suite ([#1706](https://github.com/G-Eskayo/marvin/pull/1706))
+
 - Use the 2012 box's build lane: find why it has never run, decide linux-ok automatically, two slots ([#1609](https://github.com/G-Eskayo/marvin/pull/1609))
 
 - Main is red at b8cfe72: fix forward ([#1722](https://github.com/G-Eskayo/marvin/pull/1722))
