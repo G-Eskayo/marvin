@@ -2,6 +2,17 @@
 
 Domain terms only. No implementation details — see `docs/adr/` for decisions and rationale.
 
+## Re-run main once before calling it red (2026-12-10, marvin#1658)
+
+The main CI re-runs automatically (`GITHUB_RUN_ATTEMPT` environment variable tracks attempts). `lib/main_red.py` gates on the attempt:
+- Attempt 1, red: return `awaiting-retry`, no GitHub calls
+- Attempt 2+, green: fetch attempt 1's failures (`gh run view --attempt 1`), record as flaky, report flaky issues, close main red if open
+- Attempt 2+, red: proceed with normal flow (open/attach main red ticket)
+
+The merge queue requests reruns explicitly (`gh run rerun`) when main CI fails on attempt 1 (marvin#1658 step 5 `main_rerun.js`). The local health monitor watches the deadline via `_main_rerun_deadline()` and opens the ticket if the rerun doesn't complete or passes its deadline (step 8).
+
+**No changes to `.github/workflows/`**: the system uses `GITHUB_RUN_ATTEMPT` natively (GitHub Actions sets it on reruns); the queue driver and health monitor are the external rerun triggers.
+
 ## Session continuity (in design, 2026-07-12)
 
 - **Session bridge**: every Claude Code session's transcript includes a `bridge-session` entry

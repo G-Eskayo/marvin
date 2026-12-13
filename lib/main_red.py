@@ -31,6 +31,8 @@ from typing import Callable
 LABEL = "main-red"
 LABELS = ["priority:p0", "ready-for-agent", "bug", LABEL]
 _RED = {"failure", "timed_out"}
+FLAKY_LOG = Path.home() / ".claude" / "logs" / "flaky-tests.jsonl"
+MAIN_RERUN_DEADLINE_MINUTES = 15  # wait 15 min for attempt 2 to complete before opening ticket
 
 
 def _gh(args: list[str]) -> str:
@@ -113,13 +115,77 @@ def _mentions(gh, repo: str, number: int, sha: str) -> bool:
     return any(f"`{sha[:7]}`" in t for t in texts)
 
 
-def report(results: dict, sha: str, run_url: str, repo: str, gh=_gh, kind: Kind = MAIN) -> dict:
+def record_flaky(tests: list[str], sha: str, run1_url: str, run2_url: str, repo: str) -> dict | None:
+    """Append flaky test record to ~/.claude/logs/flaky-tests.jsonl (fail-soft)."""
+    try:
+        FLAKY_LOG.parent.mkdir(parents=True, exist_ok=True)
+        record = {
+            "tests": sorted(set(tests))[:15],
+            "sha": sha,
+            "run1_url": run1_url,
+            "run2_url": run2_url,
+            "repo": repo,
+        }
+        with open(FLAKY_LOG, "a") as f:
+            f.write(json.dumps(record) + "\n")
+        return record
+    except Exception:
+        return None
+
+
+def _get_attempt1_failures(run_url: str, gh) -> list[str]:
+    """Fetch the job names that failed in attempt 1 (fail-soft)."""
+    try:
+        run_id = run_url.rstrip("/").split("/")[-1]
+        output = gh(["run", "view", run_id, "--attempt", "1", "--json", "jobs"])
+        jobs = json.loads(output or "[]")
+        failed = []
+        for job in jobs:
+            if job.get("conclusion") in ("failure", "timed_out"):
+                failed.append(job.get("name", job.get("jobName", str(job))))
+        return failed
+    except Exception:
+        return []
+
+
+def report_flaky(failed_jobs: list[str], sha: str, run1_url: str, run2_url: str, repo: str, gh) -> None:
+    """Create or comment on a flaky issue for each test (fail-soft)."""
+    for test in failed_jobs:
+        try:
+            title = f"Flaky: {test}"
+            found = json.loads(gh(["issue", "list", "--repo", repo, "--label", "flaky", "--json", "number,title", "--limit", "50"]) or "[]")
+            current = next((i["number"] for i in found if i.get("title") == title), None)
+            project = f"project:{repo.split('/')[-1]}"
+            if current:
+                gh(["issue", "comment", str(current), "--repo", repo, "--body",
+                    f"Failed again on `{sha[:7]}` ([run 1]({run1_url}), [run 2]({run2_url}))."])
+            else:
+                args = ["issue", "create", "--repo", repo, "--title", title,
+                       "--body", f"Test failed in attempt 1 CI, passed in attempt 2 ([run 1]({run1_url}), [run 2]({run2_url})).",
+                       "--label", "flaky", "--label", "priority:p2", "--label", "ready-for-agent", "--label", project]
+                gh(args)
+        except Exception:
+            pass
+
+
+def report(results: dict, sha: str, run_url: str, repo: str, gh=_gh, kind: Kind = MAIN, attempt: str = "1") -> dict:
     state, failed = _verdict(results)
     if state == "unknown":
         return {"state": state, "ticket": None, "action": "none"}
+    if state == "red" and attempt == "1":
+        return {"state": state, "ticket": None, "action": "awaiting-retry"}
     found = json.loads(gh(["issue", "list", "--repo", repo, "--state", "open", "--label", kind.label,
                            "--json", "number,title", "--limit", "5"]) or "[]")
     current = min((t["number"] for t in found), default=None)
+    if state == "green" and attempt != "1":
+        attempt1_failed = _get_attempt1_failures(run_url, gh)
+        if attempt1_failed:
+            record_flaky(attempt1_failed, sha, run_url, run_url, repo)
+            report_flaky(attempt1_failed, sha, run_url, run_url, repo, gh)
+        if current is None:
+            return {"state": state, "ticket": None, "action": "none"}
+        gh(["issue", "close", str(current), "--repo", repo, "--comment", kind.closed(sha, run_url)])
+        return {"state": state, "ticket": current, "action": "closed"}
     if state == "green":
         if current is None:
             return {"state": state, "ticket": None, "action": "none"}
@@ -157,6 +223,7 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--run", required=True)
     ap.add_argument("--results", required=True)
     ap.add_argument("--repo", default=os.environ.get("GITHUB_REPOSITORY", ""))
+    ap.add_argument("--attempt", default=os.environ.get("GITHUB_RUN_ATTEMPT", "1"))
     a = ap.parse_args(argv)
     try:
         results = json.loads(a.results)
@@ -164,7 +231,7 @@ def main(argv: list[str]) -> int:
         sys.exit(f"main_red: --results is not JSON ({e})")
     if not isinstance(results, dict) or not a.repo:
         sys.exit("main_red: --results must be an object, and --repo (or $GITHUB_REPOSITORY) is needed")
-    print(json.dumps(report(_job_names(results), a.sha, a.run, a.repo, gh=_gh)))
+    print(json.dumps(report(_job_names(results), a.sha, a.run, a.repo, gh=_gh, attempt=a.attempt)))
     return 0
 
 

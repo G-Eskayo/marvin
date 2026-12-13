@@ -65,8 +65,8 @@ export const MAIN_CI_SILENT_MS = 90 * 60 * 1000
 // mainCi: GitHub CI's verdict on main's head (ciState: passing / failing / pending / none), 'unreachable' when GitHub
 // could not be read, or null when not read (not the engine repo). GitHub CI is the one judge of main: the local health
 // check (healthRed) is display-only, except as the stand-in once CI has been silent past the deadline.
-// ciSince: when the silent-CI clock started for this head (its commit date). now: for tests.
-export function mainStateFrom({ issues = [], health = null, base = 'main', headSha = null, mainCi = null, ciSince = null, now = Date.now() } = {}) {
+// ciSince: when the silent-CI clock started for this head (its commit date). mainRerun: 'pending' if rerun is in flight, else 'none'. now: for tests.
+export function mainStateFrom({ issues = [], health = null, base = 'main', headSha = null, mainCi = null, ciSince = null, mainRerun = 'none', now = Date.now() } = {}) {
   const open = (issues || []).filter((i) => i && (!i.state || String(i.state).toUpperCase() === 'OPEN'))
   const byNumber = (a, b) => a - b
   const redTickets = open.filter(isRedTicket).map((i) => i.number).sort(byNumber)
@@ -79,7 +79,7 @@ export function mainStateFrom({ issues = [], health = null, base = 'main', headS
   const ciSilent = ciDeadlineAt != null && now >= ciDeadlineAt
   const pending = ci === 'unreachable' || (silentState && !ciSilent)
   const red = redTickets.length > 0 || ci === 'failing' || (ciSilent && healthRed)
-  return { base, red, pending, redTickets, fixTickets, healthRed, mainCi: ci, ciSilent, ciDeadlineAt: ciSilent ? null : ciDeadlineAt, headSha: headSha || null }
+  return { base, red, pending, redTickets, fixTickets, healthRed, mainCi: ci, ciSilent, ciDeadlineAt: ciSilent ? null : ciDeadlineAt, headSha: headSha || null, mainRerun: String(mainRerun) }
 }
 
 // The facts mergeOrder reads off each PR, from what each side already has. One implementation for both.
@@ -130,10 +130,10 @@ export const HOLD_UNTIL = {
   GATE_INFRA: 'later', UI_EVIDENCE_UNCHECKED: 'later', DECISIONS_UNCHECKED: 'later', OWNER_DECISIONS_UNCHECKED: 'later', OWNER_DECISIONS_UNBUILT: 'later',
   // marvin#1184: GitHub or the network failing for a while (failure.js's retryable codes): try again later, bounded
   RATE_LIMITED: 'later', GITHUB_OUTAGE: 'later', TRANSIENT_NETWORK: 'later', BASE_MOVED: 'later',
-  MEMORY_PRESSURE: 'memory'
+  MEMORY_PRESSURE: 'memory', MAIN_RERUN: 'main-rerun'
 }
 const HOLD_TEXT = { checks: 'waits for its checks to change', head: 'waits for a new commit', main: 'waits for main to change',
-  'main-ci': "waits for main's CI", memory: 'waits for memory to free up', later: 'tries again shortly' }
+  'main-ci': "waits for main's CI", 'main-rerun': 'main: re-running a failed check', memory: 'waits for memory to free up', later: 'tries again shortly' }
 
 export function ciDigest(rollup) {
   return JSON.stringify((rollup || []).filter(Boolean).map((c) => [c.name || c.context || '', c.status || c.state || '', c.conclusion || '']).sort())
@@ -262,6 +262,9 @@ export function mergeOrder(openPrs, mainState, queue) {
       const up = parent.get(p.url)
       waitsFor = up.number
       why = failed[up.url] ? { reason: `waits for #${up.number} (it failed: ${short(failed[up.url].reason, 60)})` } : { reason: `waits for #${up.number} (it's built on it)` }
+    }
+    if (!why && main.mainRerun === 'pending') {
+      why = { reason: `main: re-running a failed check` }
     }
     if (!why && main.pending) {
       const reason = main.mainCi === 'unreachable' ? "can't reach GitHub to check main" : "CI is still checking main"

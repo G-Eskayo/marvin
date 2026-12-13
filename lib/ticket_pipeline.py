@@ -319,7 +319,80 @@ def _refresh_main_health() -> None:
 
 
 def _background_checks() -> None:
-    pass
+    """Side-step checks that run in the background (never blocks dispatch). Called from _scan."""
+    _main_rerun_deadline()
+
+
+def _main_rerun_deadline() -> None:
+    """Check if main's first CI run failed and the rerun deadline has passed. If so, open the red ticket.
+    Never breaks the scan; fail-soft only."""
+    try:
+        import main_red
+        import subprocess
+        from datetime import datetime, timezone
+
+        # Read main's current commit
+        main_sha = subprocess.run(
+            ["git", "-C", str(Path.home() / ".agents"), "rev-parse", "origin/main"],
+            capture_output=True, text=True, timeout=10, check=True
+        ).stdout.strip()
+        if not main_sha:
+            return
+
+        # Check if there's already an open main-red ticket
+        result = subprocess.run(
+            ["gh", "issue", "list", "--repo", REPO, "--state", "open", "--label", main_red.LABEL,
+             "--json", "number,body", "--limit", "5"],
+            capture_output=True, text=True, timeout=15, check=False
+        )
+        if result.returncode != 0:
+            return
+
+        try:
+            issues = json.loads(result.stdout or "[]")
+            if issues:
+                return  # ticket already open
+        except (json.JSONDecodeError, ValueError):
+            return
+
+        # Check the main health file to see if it's red
+        health_path = Path.home() / ".claude" / "logs" / "main-health.json"
+        if not health_path.exists():
+            return
+
+        try:
+            health = json.loads(health_path.read_text())
+            if not (health.get("ok") is False and health.get("sha")):
+                return  # main is green or health unknown
+            if health["sha"][:7] != main_sha[:7]:
+                return  # health is for a different commit
+
+            # Health says red on current main, and no ticket is open
+            # Check if the commit is old enough that the rerun deadline has passed
+            commit_time_str = subprocess.run(
+                ["git", "-C", str(Path.home() / ".agents"), "log", "-1", "--format=%ci", main_sha],
+                capture_output=True, text=True, timeout=10, check=False
+            ).stdout.strip()
+            if not commit_time_str:
+                return
+
+            commit_time = datetime.fromisoformat(commit_time_str.replace(" ", "T"))
+            deadline_minutes = main_red.MAIN_RERUN_DEADLINE_MINUTES
+            age_minutes = (datetime.now(timezone.utc).replace(tzinfo=None) - commit_time.replace(tzinfo=None)).total_seconds() / 60
+            if age_minutes < deadline_minutes:
+                return  # still within rerun deadline
+
+            # Deadline passed: open the main red ticket with the health data
+            failed_checks = health.get("failed", [])
+            run_url = health.get("run_url", f"https://github.com/{REPO}/actions/runs/unknown")
+            main_red.report(
+                {check: "failure" for check in failed_checks},
+                main_sha, run_url, REPO, gh=main_red._gh, attempt="2"
+            )
+        except Exception as e:  # noqa: BLE001
+            print(f"{LOG_PREFIX} main rerun deadline check failed: {e}", file=sys.stderr)
+    except Exception as e:  # noqa: BLE001
+        print(f"{LOG_PREFIX} main rerun deadline side-step failed: {e}", file=sys.stderr)
 
 
 def _owner_decisions() -> str:

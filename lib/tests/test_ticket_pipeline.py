@@ -2656,3 +2656,103 @@ def test_the_conflict_resolver_may_actually_edit_in_dont_ask(monkeypatch, tmp_pa
     tp._resolve_hunks_with_model(str(tmp_path), "resolve")
     allowed = {t.strip().split("(")[0] for t in (seen.get("allowed_tools") or "").split(",")}
     assert "Edit" in allowed or seen.get("permission_mode") in (None, "acceptEdits")
+
+
+# _main_rerun_deadline tests (design cases 1, 8, 9)
+
+def test_main_rerun_deadline_opens_ticket_when_stuck_past_deadline(monkeypatch, tmp_path):
+    """Case 1: Run stuck in 'queued'/'cancelled' past deadline → opens main-red ticket."""
+    import subprocess
+    import main_red
+
+    # Mock subprocess.run with proper routing
+    def mock_run(cmd, *args, **kw):
+        result = subprocess.CompletedProcess(cmd, 0, "", "")
+        if isinstance(cmd, list):
+            if "rev-parse" in cmd:
+                result.stdout = "abc1234def567890\n"
+            elif "gh" in cmd and "issue" in cmd and "list" in cmd:
+                result.stdout = "[]"  # no open main-red ticket
+            elif "git" in cmd and "log" in cmd and "--format=%ci" in cmd:
+                # Return a time 1 hour ago (past the 15-min deadline)
+                from datetime import datetime, timedelta
+                now = datetime.now(timezone.utc)
+                old_time = now - timedelta(hours=1)
+                result.stdout = old_time.strftime("%Y-%m-%d %H:%M:%S +0000\n")
+        return result
+
+    # Mock main health file (red, old commit)
+    health_file = tmp_path / ".claude" / "logs" / "main-health.json"
+    health_file.parent.mkdir(parents=True)
+    health_file.write_text(json.dumps({
+        "ok": False,
+        "sha": "abc1234def567890",
+        "failed": ["Python tests"],
+        "run_url": "https://github.com/G-Eskayo/marvin/actions/runs/999"
+    }))
+
+    # Import timezone
+    from datetime import timezone
+
+    # Mock Path.home() to point to tmp_path
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setattr(subprocess, "run", mock_run)
+    monkeypatch.setattr(tp, "REPO", "G-Eskayo/marvin")
+
+    # Mock main_red.report to track if it was called
+    report_called = []
+    def mock_report(*args, **kw):
+        report_called.append((args, kw))
+        return {"state": "red", "ticket": 999, "action": "opened"}
+
+    monkeypatch.setattr(main_red, "report", mock_report)
+
+    # Call _main_rerun_deadline
+    tp._main_rerun_deadline()
+
+    # Should have called main_red.report with attempt="2"
+    assert len(report_called) > 0
+    args, kw = report_called[0]
+    assert kw.get("attempt") == "2"
+
+
+def test_main_rerun_deadline_does_nothing_on_stale_commit(monkeypatch, tmp_path):
+    """Case 9: If a newer commit has superseded the stuck one, don't act."""
+    import subprocess
+    import main_red
+
+    # Mock git: newer sha on origin/main
+    def mock_git(*args, **kw):
+        result = subprocess.CompletedProcess(args, 0, "new1234567890abcd\n", "")
+        if "--format=%ci" in args[-2:]:
+            result.stdout = "2026-12-10 09:00:00 +0000\n"
+        return result
+
+    # Mock main health file (red, OLD commit)
+    health_file = tmp_path / ".claude" / "logs" / "main-health.json"
+    health_file.parent.mkdir(parents=True)
+    health_file.write_text(json.dumps({
+        "ok": False,
+        "sha": "old0000000000000",  # doesn't match git's return
+        "failed": ["Python tests"],
+        "run_url": "https://github.com/G-Eskayo/marvin/actions/runs/999"
+    }))
+
+    # Mock Path.home() and subprocess
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setattr(subprocess, "run", mock_git)
+
+    # Mock main_red.report to ensure it's NOT called
+    report_called = []
+    def mock_report(*args, **kw):
+        report_called.append((args, kw))
+        return {"state": "red", "ticket": 999, "action": "opened"}
+
+    import main_red as mr_module
+    monkeypatch.setattr(mr_module, "report", mock_report)
+
+    # Call _main_rerun_deadline
+    tp._main_rerun_deadline()
+
+    # Should NOT have called main_red.report (commit mismatch)
+    assert len(report_called) == 0

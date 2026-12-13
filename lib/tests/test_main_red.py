@@ -28,9 +28,10 @@ RUN = "https://github.com/o/marvin/actions/runs/1"
 class FakeGh:
     """Records every gh call; answers `issue list` with the open main-red tickets it holds."""
 
-    def __init__(self, open_tickets=()):
+    def __init__(self, open_tickets=(), attempt1_failed=()):
         self.calls: list[list[str]] = []
         self.open = list(open_tickets)
+        self.attempt1_failed = list(attempt1_failed)
 
     def __call__(self, args: list[str]) -> str:
         self.calls.append(args)
@@ -38,6 +39,8 @@ class FakeGh:
             return json.dumps([{"number": n, "title": f"Main is red ({n})"} for n in self.open])
         if args[:2] == ["issue", "create"]:
             return "https://github.com/o/marvin/issues/901\n"
+        if args[:2] == ["run", "view"]:
+            return json.dumps([{"name": t, "conclusion": "failure"} for t in self.attempt1_failed])
         return ""
 
     def made(self, *prefix: str) -> list[list[str]]:
@@ -54,7 +57,7 @@ GREEN = {"Rules": "success", "Python tests": "success", "Dashboard unit tests": 
 
 def test_a_red_main_opens_one_p0_fix_forward_ticket_that_names_what_failed():
     gh = FakeGh()
-    r = mr.report(RED, sha="abc1234def", run_url=RUN, repo="o/marvin", gh=gh)
+    r = mr.report(RED, sha="abc1234def", run_url=RUN, repo="o/marvin", gh=gh, attempt="2")
     assert r == {"state": "red", "ticket": 901, "action": "opened"}
     (create,) = gh.made("issue", "create")
     labels = _flag(create, "--label")
@@ -72,7 +75,7 @@ def test_the_ticket_passes_triage_as_ready_for_an_agent():
 
 def test_a_second_red_push_adds_to_the_open_ticket_instead_of_opening_another():
     gh = FakeGh(open_tickets=[777])
-    r = mr.report(RED, sha="fff0000", run_url=RUN, repo="o/marvin", gh=gh)
+    r = mr.report(RED, sha="fff0000", run_url=RUN, repo="o/marvin", gh=gh, attempt="2")
     assert r == {"state": "red", "ticket": 777, "action": "attached"}
     assert gh.made("issue", "create") == []
     (comment,) = gh.made("issue", "comment")
@@ -106,7 +109,7 @@ def test_a_cancelled_or_empty_run_is_neither_red_nor_green(results):
 
 def test_the_label_is_made_if_missing_and_an_existing_one_is_left_alone():
     gh = FakeGh()
-    mr.report(RED, sha="1", run_url=RUN, repo="o/marvin", gh=gh)
+    mr.report(RED, sha="1", run_url=RUN, repo="o/marvin", gh=gh, attempt="2")
     made = gh.made("label", "create")
     assert {c[2] for c in made} == {mr.LABEL, "project:marvin"}
     assert all("--force" not in c for c in made)  # never rewrites a label someone already set up
@@ -116,7 +119,7 @@ def test_the_cli_reads_the_results_ci_hands_it(monkeypatch, capsys):
     gh = FakeGh()
     monkeypatch.setattr(mr, "_gh", gh)
     monkeypatch.setenv("GITHUB_REPOSITORY", "o/marvin")
-    code = mr.main(["report", "--sha", "abc", "--run", RUN, "--results", json.dumps(RED)])
+    code = mr.main(["report", "--sha", "abc", "--run", RUN, "--results", json.dumps(RED), "--attempt", "2"])
     assert code == 0 and json.loads(capsys.readouterr().out)["ticket"] == 901
 
 
@@ -152,6 +155,53 @@ def test_answer_tickets_keep_their_own_priority_order_among_themselves():
     assert min([low, high], key=tp._order_key)["number"] == 2
 
 # ── CI wiring ───────────────────────────────────────────────────────────────
+
+def test_attempt_1_red_returns_awaiting_retry_without_opening_ticket():
+    gh = FakeGh()
+    r = mr.report(RED, sha="abc1234def", run_url=RUN, repo="o/marvin", gh=gh, attempt="1")
+    assert r == {"state": "red", "ticket": None, "action": "awaiting-retry"}
+    assert gh.made("issue", "create") == []
+    assert gh.made("issue", "list") == []
+
+
+def test_attempt_2_red_opens_main_red_ticket_without_flaky_recording():
+    gh = FakeGh()
+    r = mr.report(RED, sha="abc1234def", run_url=RUN, repo="o/marvin", gh=gh, attempt="2")
+    assert r["state"] == "red" and r["action"] == "opened"
+    # Flaky is only recorded when green on attempt 2+
+
+
+def test_attempt_2_green_records_flaky_and_closes(tmp_path, monkeypatch):
+    gh = FakeGh(open_tickets=[777], attempt1_failed=["Python tests"])
+    flaky_log = tmp_path / "flaky-tests.jsonl"
+    monkeypatch.setattr(mr, "FLAKY_LOG", flaky_log)
+    r = mr.report(GREEN, sha="9999999", run_url=RUN, repo="o/marvin", gh=gh, attempt="2")
+    assert r["state"] == "green" and r["action"] == "closed"
+    # On attempt 2+, when green, flaky tests from attempt 1 should be recorded
+    assert flaky_log.exists()
+    flaky_data = json.loads(flaky_log.read_text().strip())
+    assert "Python tests" in flaky_data.get("tests", [])
+
+
+def test_the_cli_accepts_attempt_flag_defaulting_to_1(monkeypatch, capsys):
+    gh = FakeGh()
+    monkeypatch.setattr(mr, "_gh", gh)
+    monkeypatch.setenv("GITHUB_REPOSITORY", "o/marvin")
+    code = mr.main(["report", "--sha", "abc", "--run", RUN, "--results", json.dumps(RED)])
+    assert code == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["action"] == "awaiting-retry"
+
+
+def test_the_cli_accepts_explicit_attempt_2(monkeypatch, capsys):
+    gh = FakeGh()
+    monkeypatch.setattr(mr, "_gh", gh)
+    monkeypatch.setenv("GITHUB_REPOSITORY", "o/marvin")
+    code = mr.main(["report", "--sha", "abc", "--run", RUN, "--results", json.dumps(RED), "--attempt", "2"])
+    assert code == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["action"] == "opened"
+
 
 def test_ci_reports_main_after_every_push_to_it_with_every_checks_result():
     jobs = yaml.safe_load((ROOT / ".github" / "workflows" / "ci.yml").read_text())["jobs"]

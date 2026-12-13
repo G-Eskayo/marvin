@@ -6,6 +6,7 @@ import { enrichForOrder, mainStateFrom } from './merge_order.js'
 import { gateCheckNames, ciState, requiredCheckNames } from './ci_status.js'
 import { readRebaseStatus } from './rebase_status.js'
 import { engineRepo, owner } from '../electron/main/instance.js'
+import { fetchMainRunStatus, shouldRequestRerun, requestRerun } from './main_rerun.js'
 
 // What the merge queue reads to decide (marvin#231), all from what MARVIN already records; nothing new is measured:
 //   - the repo's open PRs and open tickets (two gh calls per decision, only for a repo with something queued)
@@ -133,9 +134,9 @@ export function createBaseLookup({ exec, python = VENV_PYTHON, script = PROFILE_
 
 const PR_FIELDS = 'number,title,url,body,baseRefName,headRefName,headRefOid,mergeable,statusCheckRollup,isDraft,isCrossRepository'
 
-// load(repo) for the queue runner: { openPrs (enriched), mainState }. Throws when GitHub can't be read: the runner
+// load(repo) for the queue runner: { openPrs (enriched), mainState, mainRerun }. Throws when GitHub can't be read: the runner
 // then decides nothing (a queue never merges on a guess).
-export function createQueueLoader({ exec, unbuilt, baseOf, health = readMainHealth, repairs = readRepairFailures, rebase = readRebaseStatus, covers = () => gateCheckNames(), required = () => requiredCheckNames() }) {
+export function createQueueLoader({ exec, unbuilt, baseOf, health = readMainHealth, repairs = readRepairFailures, rebase = readRebaseStatus, covers = () => gateCheckNames(), required = () => requiredCheckNames(), log = () => {} }) {
   return async (repo) => {
     const [prsOut, issuesOut] = await Promise.all([
       exec('gh', ['pr', 'list', '--repo', repo, '--state', 'open', '--limit', '100', '--json', PR_FIELDS]),
@@ -150,6 +151,7 @@ export function createQueueLoader({ exec, unbuilt, baseOf, health = readMainHeal
     let headSha = null
     let mainCi = null
     let ciSince = null
+    let mainRerun = 'none'
     if (repo === engineRepo()) {
       // One read gives the head and its commit date (the silent-CI clock, marvin#1094). Either read failing: GitHub is
       // unreachable, and the queue waits with that reason instead of merging on an unknown main.
@@ -158,13 +160,26 @@ export function createQueueLoader({ exec, unbuilt, baseOf, health = readMainHeal
         headSha = sha || null
         ciSince = date || null
         mainCi = (await fetchMainCiStatus(exec, repo, headSha, { required: required() })).state
+        // Check if main's CI failed on attempt 1 and request a rerun if needed
+        try {
+          const run = await fetchMainRunStatus(exec, repo, headSha)
+          if (shouldRequestRerun(run)) {
+            await requestRerun(exec, repo, run.run_id)
+            mainRerun = 'pending'
+            log(`[merge-queue] requested rerun of main CI run ${run.run_id}`)
+          } else if (run.attempt && run.attempt > 1 && run.status === 'in_progress') {
+            mainRerun = 'pending'
+          }
+        } catch (e) {
+          log(`[merge-queue] could not check main rerun status: ${String(e?.message || e).slice(0, 200)}`)
+        }
       } catch {
         mainCi = 'unreachable'
       }
     }
     return {
       openPrs: enrichForOrder(prs.filter((p) => !p.isCrossRepository).map((p) => ({ ...p, repo })), { repo, issues, unbuilt: unbuilt(), repairFailed: repairs(), rebaseStatus: rebase(), gateCovers: repo === engineRepo() ? covers() : null }),
-      mainState: mainStateFrom({ issues, health: repo === engineRepo() ? health() : null, base, headSha, mainCi, ciSince })
+      mainState: mainStateFrom({ issues, health: repo === engineRepo() ? health() : null, base, headSha, mainCi, ciSince, mainRerun })
     }
   }
 }
