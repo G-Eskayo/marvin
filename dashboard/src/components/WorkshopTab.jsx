@@ -323,7 +323,7 @@ export function WorkshopNow({ feed, onOpen, now = Date.now(), store = storageOf(
   const data = feed.now
   const stale = feed.failed?.length > 0
   if (!data) {
-    const failedList = [...(feed.failed || []), ...(feed.causes || [])].join(", ")
+    const failedList = [...(feed.failed || []), ...(feed.causes || [])].join(', ')
     return feed.loaded
       ? <p className="mt-6 text-sm text-red-400">{`Can’t reach GitHub yet (${failedList}), and nothing is saved from an earlier read.`}</p>
       : <p className="mt-6 text-sm text-neutral-500">Loading…</p>
