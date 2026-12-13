@@ -123,6 +123,7 @@ import { machineNames } from './machine_names.js'
 import { summarizeBoard, buildCompleted } from './board.js'
 import { createTriggerHub, createReconciler, refetchesGithub } from './triggers.js'
 import { createMrHistory, mergedPrArgs, readSavedMerged } from './mr_history.js'
+import { readRevertHistory } from '../webhook-server/revert_history.js'
 import { createProjectProgress } from './project_progress.js'
 import { appendError } from './error_log.js'
 import { listOpenPrsAcrossRepos, prListArgs, normalizeSeen, canMergeFromDashboard, repoFromPrUrl, MARVIN_REPO, pendingCheckHeads } from './mr_repos.js'
@@ -1051,6 +1052,7 @@ function registerMrReviewHandlers() {
       return res.json()
     },
     openPrs: () => listOpenPrs({ light: true }),
+    readRevertHistory: () => readRevertHistory(),
     cachePath: join(homedir(), '.claude', 'logs', 'mr-history.json')
   })
   ipcMain.handle('mr:history', (_event, opts) => mrHistory.get({ fresh: !!opts?.fresh }))
@@ -1304,6 +1306,32 @@ function registerMrReviewHandlers() {
     if (mergeOps.cancelQueued(url)) pushMergeOp(url, { state: 'idle' })
     mrActions.denied({ url, ticketNumber, action })
     return { done: true, cancelled: false }
+  })
+
+  ipcMain.handle('mr:revert', async (_event, { number, url, reason = '' }) => {
+    assertActsHere()
+    assertMergeable(url)
+    const { response } = await dialog.showMessageBox(mainWindow, {
+      type: 'warning',
+      buttons: ['Cancel', 'Revert PR'],
+      defaultId: 0,
+      cancelId: 0,
+      message: `Revert PR #${number}?`,
+      detail: `This reverts the auto-merged PR #${number} from main via a worktree revert. The ticket will be reopened if it was closed by this PR. This can take a moment.`
+    })
+    if (response !== 1) {
+      return { done: false, cancelled: true }
+    }
+    try {
+      const response = await postJson(`http://localhost:7878/revert`, { pr_url: url, reason })
+      const result = await response.json()
+      if (!result.reverted) {
+        return { done: false, error: result.error || 'Unknown error' }
+      }
+      return { done: true, cancelled: false, url: result.url }
+    } catch (err) {
+      return { done: false, error: String(err.message || err) }
+    }
   })
 }
 

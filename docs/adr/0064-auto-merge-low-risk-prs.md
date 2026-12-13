@@ -82,3 +82,21 @@ of this ADR, for Gil to overrule:
 - **After a red main** auto-merging resumes by itself once main is green, unless an auto-merge caused the red: then it
   waits for Gil (`auto_merge_executor.py resume`).
 - **Authors:** only the owner and the `ramp_authors` bot logins, and never a fork (found 2026-11-12, #1284).
+
+## Implementation note (2026-12-13, marvin#999): the dashboard revert
+
+Gil can revert an auto-merged PR from the MR Review's "Auto-merged" list with one click (ADR 0064 Decision). The
+revert mechanism:
+
+- **UI:** `AutoMergedList` component shows auto-merged PRs with mutation score and ticket, with a Revert button per PR.
+- **Endpoint:** `POST /revert` (webhook-server/index.js) invokes `lib/auto_merge_revert.py run`.
+- **Implementation:** revert works in a scratch worktree (like the automatic revert), runs quick validation
+  (`project_profile verify`), pushes to main if passing, records in both the new `revert-history.jsonl` log and the
+  trust ramp. If the PR relation was `closes`, the ticket is reopened and tagged `needs-reengagement`.
+- **Idempotent:** a PR can't be reverted twice; the history log prevents it.
+- **Logs:** `~/.claude/logs/revert-history.jsonl` (append-only, like merge-history), read by mr_history.js to mark
+  rows as reverted. `auto_merge_executor.py`'s automatic revert also records here (when main goes red on an
+  auto-merge's merge commit).
+- **Morning brief:** when mode is "on", a one-line live-mode summary shows auto-merged count + reverts since yesterday,
+  or names the trouble (paused, trust ramp reset). Session-start report shows only the trouble line, staying silent on
+  all-green days.

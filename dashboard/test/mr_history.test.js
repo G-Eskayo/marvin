@@ -78,7 +78,7 @@ describe('webhook: appendMerge + readMergeHistory', () => {
 
 describe('mergedPrArgs: incremental merged list', () => {
   it('first read asks for everything; later reads only since the newest known merge', () => {
-    expect(mergedPrArgs('G-Eskayo/marvin', null)).toEqual(['pr', 'list', '--repo', 'G-Eskayo/marvin', '--state', 'merged', '--limit', '1000', '--json', 'number,title,url,mergedAt'])
+    expect(mergedPrArgs('G-Eskayo/marvin', null)).toEqual(['pr', 'list', '--repo', 'G-Eskayo/marvin', '--state', 'merged', '--limit', '1000', '--json', 'number,title,url,mergedAt,body'])
     expect(mergedPrArgs('G-Eskayo/marvin', '2026-10-13T18:47:50Z')).toContain('merged:>=2026-10-12')
   })
 })

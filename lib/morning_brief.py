@@ -261,9 +261,82 @@ def _late_night(now: datetime) -> str | None:
     return latest.strftime("%H:%M") if latest else None
 
 
+def _auto_merge_live_summary(now: datetime) -> str | None:
+    """Live-mode stats for auto-merge that is switched on (ADR 0064)."""
+    import json
+    from pathlib import Path
+    since = now - timedelta(days=1)
+    logs_dir = Path.home() / ".claude" / "logs"
+    merge_file = logs_dir / "merge-history.jsonl"
+    revert_file = logs_dir / "revert-history.jsonl"
+    executor_file = logs_dir / "auto-merge-executor.json"
+
+    auto_merges = []
+    reverts = []
+    paused = None
+
+    # Count auto-merges since yesterday
+    if merge_file.exists():
+        try:
+            for line in merge_file.read_text().splitlines():
+                try:
+                    entry = json.loads(line)
+                    if entry.get("by") == "auto" and entry.get("t"):
+                        t = datetime.fromisoformat(entry["t"].replace("Z", "+00:00"))
+                        if t >= since:
+                            auto_merges.append(entry)
+                except (json.JSONDecodeError, ValueError):
+                    continue
+        except Exception:
+            pass
+
+    # Count reverts
+    if revert_file.exists():
+        try:
+            for line in revert_file.read_text().splitlines():
+                try:
+                    entry = json.loads(line)
+                    if entry.get("t"):
+                        t = datetime.fromisoformat(entry["t"].replace("Z", "+00:00"))
+                        if t >= since:
+                            reverts.append(entry)
+                except (json.JSONDecodeError, ValueError):
+                    continue
+        except Exception:
+            pass
+
+    # Check executor state for paused/reset
+    if executor_file.exists():
+        try:
+            state = json.loads(executor_file.read_text())
+            if state.get("paused"):
+                paused = "paused: main is red"
+        except (json.JSONDecodeError, ValueError):
+            pass
+
+    # Check trust ramp resets
+    try:
+        import trust_ramp
+        ramp_status = trust_ramp.status()
+        if ramp_status.get("last_reset"):
+            reset_at = datetime.fromisoformat(ramp_status["last_reset"].replace("Z", "+00:00"))
+            if reset_at >= since:
+                return f"auto-merge trust ramp reset {int((now - reset_at).total_seconds() / 3600)}h ago"
+    except Exception:
+        pass
+
+    if paused:
+        return paused
+    if reverts:
+        return f"auto-merge: {len(auto_merges)} merged, {len(reverts)} reverted since yesterday"
+    return f"auto-merged {len(auto_merges)} PRs since yesterday, all green" if auto_merges else None
+
+
 def _auto_merge_report() -> str | None:
-    """Auto-merge's shadow report line once it is ready (ADR 0064, #341), else None."""
+    """Auto-merge's shadow report line once it is ready (ADR 0064, #341), or live mode if switched on."""
     import auto_merge_shadow
+    if auto_merge_shadow.mode() == "on":
+        return _auto_merge_live_summary(datetime.now(timezone.utc))
     return auto_merge_shadow.report_line_anywhere()
 
 

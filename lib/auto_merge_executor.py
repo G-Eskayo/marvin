@@ -209,9 +209,23 @@ def _watch_main(io, st: dict, main: str, sha, repo: str, now: float) -> None:
                   f"#{recent['number']} auto-merged and main went red on its merge commit, so it is being reverted "
                   f"({url}). Auto-merge stays paused until you resume it.", url)
         try:
+            # Record this revert in the history
+            import sys
+            revert_py = Path(__file__).resolve().parent / "auto_merge_revert.py"
+            if revert_py.exists():
+                from auto_merge_revert import _record_revert
+                _record_revert(recent["url"], "main went red on auto-merge merge commit")
+        except Exception:  # noqa: BLE001 -- best effort
+            pass
+        try:
             io.approve(url)
         except Exception as e:  # noqa: BLE001 -- the revert PR is open; Gil can Approve it
             st["paused"]["revert"]["queue_error"] = str(e)[:200]
+        try:
+            import trust_ramp
+            trust_ramp.record(repo, recent["number"], "revert", reason="main went red on auto-merge merge commit")
+        except Exception:  # noqa: BLE001 -- best effort
+            pass
     elif main == "green" and paused is not None and not paused.get("caused_by"):
         st["paused"] = None
 

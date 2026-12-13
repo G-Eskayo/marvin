@@ -1,5 +1,7 @@
 import { readFileSync, writeFileSync, renameSync, mkdirSync } from 'fs'
 import path from 'path'
+import { mutationScore } from './mutation_score.js'
+import { prTicketRefs } from './ticket_refs.js'
 
 // MR Review's Merged view (marvin#419): every merged PR across registered projects, who merged it, and every refused
 // Approve, newest first. History only grows, so GitHub is asked only for PRs merged since the newest one already
@@ -8,7 +10,7 @@ import path from 'path'
 // merges it has no record of (before #419, or done on GitHub directly) are 'unrecorded' rather than guessed.
 
 export function mergedPrArgs(repo, since) {
-  const args = ['pr', 'list', '--repo', repo, '--state', 'merged', '--limit', '1000', '--json', 'number,title,url,mergedAt']
+  const args = ['pr', 'list', '--repo', repo, '--state', 'merged', '--limit', '1000', '--json', 'number,title,url,mergedAt,body']
   if (!since) return args
   const day = new Date(Date.parse(since) - 86_400_000).toISOString().slice(0, 10)
   return [...args, '--search', `merged:>=${day}`]
@@ -24,10 +26,24 @@ export const plainReason = (code) => REASONS[code] || code
 
 const PR_RE = /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/(\d+)$/
 
-export function buildRows(merged, history, openPrs = []) {
+export function buildRows(merged, history, openPrs = [], revertHistory = []) {
   const by = new Map((history?.merges || []).map((m) => [m.pr_url, m.by]))
+  const reverted = new Set((revertHistory || []).map((r) => r.pr_url))
   const titles = new Map([...(openPrs || []), ...(merged || [])].map((p) => [p.url, p.title]))
-  const rows = (merged || []).map((p) => ({ kind: 'merged', url: p.url, number: p.number, title: p.title, repo: p.repo, at: p.mergedAt, by: by.get(p.url) || 'unrecorded' }))
+  const rows = (merged || []).map((p) => {
+    const autoMerge = by.get(p.url) === 'auto'
+    return {
+      kind: 'merged',
+      url: p.url,
+      number: p.number,
+      title: p.title,
+      repo: p.repo,
+      at: p.mergedAt,
+      by: by.get(p.url) || 'unrecorded',
+      reverted: reverted.has(p.url),
+      ...(autoMerge && { mutationScore: mutationScore(p.body || ''), ticket: prTicketRefs(p.body || '', p.repo)[0] || null })
+    }
+  })
   for (const r of history?.refusals || []) {
     const m = PR_RE.exec(r.pr_url || '')
     if (!m) continue
@@ -60,11 +76,11 @@ function saveCache(file, cache) {
   } catch { /* the view still works; next launch just reads GitHub again */ }
 }
 
-export function createMrHistory({ repos, ghList, webhookHistory, openPrs, cachePath, now = Date.now }) {
+export function createMrHistory({ repos, ghList, webhookHistory, openPrs, cachePath, readRevertHistory: readReverts, now = Date.now }) {
   let inflight = null
 
   async function refresh() {
-    const cache = loadCache(cachePath) || { merged: [], updatedAt: 0, history: { merges: [], refusals: [] } }
+    const cache = loadCache(cachePath) || { merged: [], updatedAt: 0, history: { merges: [], refusals: [] }, revertHistory: [] }
     const errors = []
     const byUrl = new Map(cache.merged.map((p) => [p.url, p]))
     for (const repo of repos()) {
@@ -83,16 +99,22 @@ export function createMrHistory({ repos, ghList, webhookHistory, openPrs, cacheP
     }
     let open = []
     try { open = (await openPrs()) || [] } catch { open = [] }
-    const next = { merged: [...byUrl.values()], history, open: open.map((p) => ({ url: p.url, title: p.title })), updatedAt: now() }
+    let revertHistory = []
+    try {
+      revertHistory = readReverts ? (await readReverts()) || [] : (cache.revertHistory || [])
+    } catch (err) {
+      revertHistory = cache.revertHistory || []
+    }
+    const next = { merged: [...byUrl.values()], history, open: open.map((p) => ({ url: p.url, title: p.title })), revertHistory, updatedAt: now() }
     saveCache(cachePath, next)
-    return { rows: buildRows(next.merged, history, next.open), updatedAt: next.updatedAt, errors }
+    return { rows: buildRows(next.merged, history, next.open, revertHistory), updatedAt: next.updatedAt, errors }
   }
 
   return {
     async get({ fresh = false } = {}) {
       if (!fresh) {
         const c = loadCache(cachePath)
-        return c ? { rows: buildRows(c.merged, c.history, c.open), updatedAt: c.updatedAt, errors: [] } : { rows: [], updatedAt: null, errors: [] }
+        return c ? { rows: buildRows(c.merged, c.history, c.open, c.revertHistory), updatedAt: c.updatedAt, errors: [] } : { rows: [], updatedAt: null, errors: [] }
       }
       if (!inflight) inflight = refresh().finally(() => { inflight = null })
       return inflight

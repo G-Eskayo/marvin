@@ -1,0 +1,17 @@
+{
+  "about": "Test cases for mutation score parsing (dashboard/electron/main/mutation_score.js and lib/auto_merge_shadow.py share _SCORE regex)",
+  "cases": [
+    { "name": "mutation score with percentage", "body": "mutation score 85%", "expected": 85 },
+    { "name": "mutation score uppercase", "body": "MUTATION SCORE 92%", "expected": 92 },
+    { "name": "mutation score with extra spaces", "body": "mutation score  :  78%", "expected": 78 },
+    { "name": "mutation score markdown bold", "body": "**score:** 88%", "expected": 88 },
+    { "name": "mutation score markdown bold uppercase", "body": "**SCORE:** 95%", "expected": 95 },
+    { "name": "score at start of line", "body": "Here's the result:\nmutation score 76%", "expected": 76 },
+    { "name": "multiple scores, takes first", "body": "mutation score 85%\nmutation score 90%", "expected": 85 },
+    { "name": "score boundary 0%", "body": "mutation score 0%", "expected": 0 },
+    { "name": "score boundary 100%", "body": "mutation score 100%", "expected": 100 },
+    { "name": "invalid score > 100", "body": "mutation score 101%", "expected": null },
+    { "name": "no score", "body": "No mutation data here", "expected": null },
+    { "name": "empty body", "body": "", "expected": null }
+  ]
+}

@@ -21,6 +21,7 @@ import { failureResponse } from './failure.js'
 import { timeRequest } from '../electron/main/timing.js'
 import { recordApproveError, approveErrorLine } from './refusal_log.js'
 import { appendMerge, readMergeHistory } from './merge_history.js'
+import { appendRevert, readRevertHistory } from './revert_history.js'
 import { appendError } from '../electron/main/error_log.js'
 import { readRebaseStatus } from './rebase_status.js'
 import { readLiveSessions } from './sessions.js'
@@ -313,13 +314,15 @@ const server = createServer(async (req, res) => {
     return
   }
 
-  if (req.method !== 'POST' || (req.url !== '/approve' && req.url !== '/deny')) {
+  if (req.method !== 'POST' || (req.url !== '/approve' && req.url !== '/deny' && req.url !== '/revert')) {
     res.writeHead(404).end()
     return
   }
 
   const isApprove = req.url === '/approve'
-  const invalidBodyKey = isApprove ? 'merged' : 'done'
+  const isDeny = req.url === '/deny'
+  const isRevert = req.url === '/revert'
+  const invalidBodyKey = isApprove ? 'merged' : (isDeny ? 'done' : 'reverted')
 
   let payload
   try {
@@ -328,6 +331,25 @@ const server = createServer(async (req, res) => {
     res.writeHead(400, { 'Content-Type': 'application/json' }).end(
       JSON.stringify({ [invalidBodyKey]: false, error: err.message })
     )
+    return
+  }
+
+  if (isRevert) {
+    const { pr_url: prUrl, reason = '' } = payload
+    const python = path.join(os.homedir(), '.agents', 'venv', 'bin', 'python')
+    const script = path.join(os.homedir(), '.agents', 'lib', 'auto_merge_revert.py')
+    try {
+      const { stdout } = await promisify(execFile)(python, [script, 'run', prUrl, reason], { timeout: 300_000 })
+      const result = JSON.parse(stdout.trim())
+      appendRevert(prUrl, reason)
+      res.writeHead(result.success ? 200 : 400, { 'Content-Type': 'application/json' }).end(
+        JSON.stringify({ reverted: !!result.success, ...result })
+      )
+    } catch (err) {
+      res.writeHead(500, { 'Content-Type': 'application/json' }).end(
+        JSON.stringify({ reverted: false, error: String(err.message || err) })
+      )
+    }
     return
   }
 
@@ -373,12 +395,14 @@ const server = createServer(async (req, res) => {
   }
 
   // req.url === '/deny'
-  const { action, pr_url: prUrl, ticket_number: ticketNumber, reasons, comment } = payload
-  const { status, body, error } = await handleDenyRequest({ action, prUrl, ticketNumber, reasons, comment }, promisify(execFile))
-  if (error) {
-    appendError({ source: 'webhook:deny', message: error, raw: error })
+  if (isDeny) {
+    const { action, pr_url: prUrl, ticket_number: ticketNumber, reasons, comment } = payload
+    const { status, body, error } = await handleDenyRequest({ action, prUrl, ticketNumber, reasons, comment }, promisify(execFile))
+    if (error) {
+      appendError({ source: 'webhook:deny', message: error, raw: error })
+    }
+    res.writeHead(status, { 'Content-Type': 'application/json' }).end(JSON.stringify(body))
   }
-  res.writeHead(status, { 'Content-Type': 'application/json' }).end(JSON.stringify(body))
 })
 
 // marvin#762/#940: tell this Mac's dashboard and the other Macs' that this one can merge (or just merged a waiting

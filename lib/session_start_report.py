@@ -501,9 +501,60 @@ def check_morning_brief() -> str | None:
 
 
 def check_auto_merge_report() -> str | None:
-    """Auto-merge's shadow report, once it is ready (ADR 0064, #341): the one place Gil is told to switch it on."""
+    """Auto-merge's shadow report (ADR 0064, #341), or in live mode, only show when there's trouble."""
     import auto_merge_shadow
-    return auto_merge_shadow.report_line_anywhere()
+    from datetime import datetime, timezone, timedelta
+    import json
+    from pathlib import Path
+
+    # If not in live mode, use the existing shadow report (shown when ready, to switch on)
+    if auto_merge_shadow.mode() != "on":
+        return auto_merge_shadow.report_line_anywhere()
+
+    # In live mode, only show if there's trouble in the last day
+    now = datetime.now(timezone.utc)
+    since = now - timedelta(days=1)
+    logs_dir = Path.home() / ".claude" / "logs"
+    executor_file = logs_dir / "auto-merge-executor.json"
+    revert_file = logs_dir / "revert-history.jsonl"
+
+    # Check if paused
+    if executor_file.exists():
+        try:
+            state = json.loads(executor_file.read_text())
+            if state.get("paused"):
+                return "auto-merge paused: main is red"
+        except (json.JSONDecodeError, ValueError):
+            pass
+
+    # Check if there were reverts
+    if revert_file.exists():
+        try:
+            for line in revert_file.read_text().splitlines():
+                try:
+                    entry = json.loads(line)
+                    if entry.get("t"):
+                        t = datetime.fromisoformat(entry["t"].replace("Z", "+00:00"))
+                        if t >= since:
+                            return f"auto-merge had a revert since yesterday: {entry.get('reason', 'no reason given')}"
+                except (json.JSONDecodeError, ValueError):
+                    continue
+        except Exception:
+            pass
+
+    # Check trust ramp resets
+    try:
+        import trust_ramp
+        ramp_status = trust_ramp.status()
+        if ramp_status.get("last_reset"):
+            reset_at = datetime.fromisoformat(ramp_status["last_reset"].replace("Z", "+00:00"))
+            if reset_at >= since:
+                return f"auto-merge trust ramp reset {int((now - reset_at).total_seconds() / 3600)}h ago"
+    except Exception:
+        pass
+
+    # All green: don't show anything
+    return None
 
 
 def check_daily_digest() -> str | None:
