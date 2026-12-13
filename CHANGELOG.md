@@ -1,5 +1,7 @@
 # Changelog
 
+- Docs tab uses the install's GitHub owner instead of hard-coded G-Eskayo ([#1633](https://github.com/G-Eskayo/marvin/pull/1633))
+
 - Honest status for held tickets: say "On hold", and no ticket can be held and ready at once ([#1627](https://github.com/G-Eskayo/marvin/pull/1627))
 
 - Box builds use the API credit when the plan is limited (as Mac builds do) ([#1624](https://github.com/G-Eskayo/marvin/pull/1624))
