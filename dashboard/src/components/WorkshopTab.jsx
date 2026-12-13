@@ -1,9 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { buildNow, durationText, stripFor } from '../lib/next_step.js'
-import { itemTarget, targetKey } from '../lib/workshop_item.js'
+import { itemTarget, targetKey, prKeyTarget } from '../lib/workshop_item.js'
 import WorkshopItem from './WorkshopItem.jsx'
+import ParallelToggle from './ParallelToggle.jsx'
+import ChatHelpers from './ChatHelpers.jsx'
 import { NOW_TOPICS, SHOWN_ROWS, loadSaved, readEvents, patchSectionState, readSectionState, readSources, save, shownRows, writeSectionState, filterSections, readLastLooked, writeLastLooked, newSinceLastLooked, lastLookedSession } from '../lib/workshop_feed.js'
-import { ApproveDenyActions } from './MrReview.jsx'
+import { FetchBanner, CorrectionNotice, AutoMergeBanner, ParitySummary, ApproveDenyActions } from './MrReview.jsx'
+import ActivityBanner from './ActivityBanner.jsx'
 
 // Workshop (ADR 0080, #862): the merge of Activity and MR Review. Only its Now view is built; Projects, Shipped and
 // Proposals point at today's screens until #864. Built to the approved mock-up (marvin-instance
@@ -20,9 +23,12 @@ export function useWorkshopNow() {
     const saved = loadSaved(storage())
     return saved ? { value: saved.value, events: saved.events, at: saved.at, failed: [], loaded: false, saved: true } : { value: null, events: new Map(), at: null, failed: [], loaded: false, saved: false }
   })
+  const [correction, setCorrection] = useState(null)
   const latest = useRef(state)
   latest.current = state
   const running = useRef(null)
+
+  const dismissCorrection = useCallback(() => setCorrection(null), [])
 
   const load = useCallback(() => {
     if (running.current) return running.current
@@ -53,11 +59,12 @@ export function useWorkshopNow() {
     const api = globalThis.window?.api
     const offMr = api?.mr?.onRefresh?.(load) || (() => {})
     const offTrigger = api?.triggers?.on?.((t) => NOW_TOPICS.has(t?.topic) && load()) || (() => {})
-    return () => { offMr(); offTrigger() }
+    const offCorrected = api?.mr?.onCorrected?.((c) => setCorrection({ ...c, at: Date.now() })) || (() => {})
+    return () => { offMr(); offTrigger(); offCorrected() }
   }, [load])
 
   const now = state.value ? buildNow({ ...state.value, events: state.events }) : null
-  return { ...state, now, reload: load }
+  return { ...state, now, reload: load, correction, dismissCorrection }
 }
 
 const VIEWS = [
@@ -265,7 +272,7 @@ const storageOf = () => {
   try { return globalThis.localStorage } catch { return null }
 }
 
-export function WorkshopNow({ feed, onOpen, now = Date.now(), store = storageOf(), defaultQuery = '' }) {
+export function WorkshopNow({ feed, onOpen, onOpenMr, onOpenTicket, now = Date.now(), store = storageOf(), defaultQuery = '' }) {
   const [sectionState, setSectionState] = useState(() => readSectionState(store))
   const [query, setQuery] = useState(defaultQuery)
   const inputRef = useRef(null)
@@ -325,7 +332,13 @@ export function WorkshopNow({ feed, onOpen, now = Date.now(), store = storageOf(
   const waitingOpen = sectionState.waiting ? !sectionState.waiting.collapsed : false
 
   return (
-    <div>
+    <div className="flex flex-col gap-4 p-6">
+      <ActivityBanner />
+      <AutoMergeBanner report={feed.value?.amReport} />
+      <FetchBanner status={feed.value?.prStatus} />
+      {feed.correction && <CorrectionNotice notice={feed.correction} onDismiss={feed.dismissCorrection} />}
+      <ParitySummary parity={feed.value?.parity} />
+      <div>
       {/* Search input and match count */}
       <div className="mb-4 flex items-center gap-2">
         <div className="relative flex-1">
@@ -377,6 +390,8 @@ export function WorkshopNow({ feed, onOpen, now = Date.now(), store = storageOf(
               Can’t read {feed.failed.join(', ')} right now{feed.causes?.length ? ` (${feed.causes.join('; ')})` : ''}: showing the last known list{asOf ? `, as of ${asOf}` : ''}.
             </p>
           )}
+          <ParallelToggle />
+          <ChatHelpers onOpenTicket={onOpenTicket} onOpenMr={onOpenMr} />
 
           {/* New since last looked group */}
           {!active && (() => {
@@ -456,9 +471,10 @@ export function WorkshopNow({ feed, onOpen, now = Date.now(), store = storageOf(
               </Box>
             </section>
           )}
-          <p className="mt-3 text-xs text-neutral-500">Machines, helpers’ health and the parallel toggle: Health.</p>
+          <p className="mt-3 text-xs text-neutral-500">Device columns and machine health: Health tab.</p>
         </>
       )}
+      </div>
     </div>
   )
 }
@@ -476,6 +492,14 @@ export function useOpenItem(nav) {
   return [current.target, open]
 }
 
+// Where the item page's Docs→ and Board→ go (#1504): Board→ opens the project's board, Docs→ the Docs tab.
+export function itemNavHandlers(navigate) {
+  return {
+    onOpenDocs: (projectId, path) => navigate('docs', { projectId, path }),
+    onOpenBoard: (repo) => navigate('activity', { repo })
+  }
+}
+
 export default function WorkshopTab({ feed, navigate, nav = null }) {
   const [target, setTarget] = useOpenItem(nav)
   const pick = (id) => {
@@ -489,16 +513,23 @@ export default function WorkshopTab({ feed, navigate, nav = null }) {
     else if (item.type === 'ticket') setTarget({ repo: item.repo, ticket: item.number })
     else navigate('mr-review', { view: 'proposals' })
   }
+  const onOpenMr = (prKey) => {
+    const target = prKeyTarget(prKey)
+    if (target) setTarget(target)
+  }
+  const onOpenTicket = (repo, number) => {
+    setTarget({ repo, ticket: number })
+  }
   if (target) {
     return (
       <WorkshopItem key={targetKey(target)} target={target} feed={feed} onBack={() => setTarget(null)} onOpenItem={setTarget}
-        onOpenDocs={(projectId, path) => navigate('docs', { projectId, path })} />
+        {...itemNavHandlers(navigate)} />
     )
   }
   return (
     <div className="max-w-[1100px] px-4 py-5 lg:px-6" data-testid="workshop">
       <WorkshopControl onPick={pick} />
-      <WorkshopNow feed={feed} onOpen={open} />
+      <WorkshopNow feed={feed} onOpen={open} onOpenMr={onOpenMr} onOpenTicket={onOpenTicket} />
     </div>
   )
 }

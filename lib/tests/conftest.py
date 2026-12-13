@@ -171,6 +171,13 @@ def _isolate_job_events(tmp_path_factory, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _isolate_hold_info_cache(tmp_path_factory, monkeypatch):
+    # rework_status persists hold lookups between runs; tests must never write the real var/ cache.
+    import rework_status
+    monkeypatch.setattr(rework_status, "_HOLD_INFO_CACHE_PATH", tmp_path_factory.mktemp("holdinfo") / "hold-info.json")
+
+
+@pytest.fixture(autouse=True)
 def _isolate_launch_log(tmp_path_factory, monkeypatch):
     # Every launched run is recorded for Metrics and Health; tests must never write the real launch log.
     import marvin_launcher
@@ -243,6 +250,7 @@ def _no_real_auto_merge_shadow(monkeypatch):
     # The shadow step reads real PRs and writes the real shadow state; tests opt in by replacing it.
     import ticket_pipeline
     monkeypatch.setattr(ticket_pipeline, "_auto_merge_shadow", lambda step: None)
+    monkeypatch.setattr(ticket_pipeline, "_auto_merge_execute", lambda step: None)   # #343: never the real queue
 
 
 @pytest.fixture(autouse=True)

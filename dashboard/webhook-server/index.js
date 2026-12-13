@@ -4,6 +4,7 @@ import path from 'path'
 import { createServer } from 'http'
 import { mergePr, baselineFailsOnMain, mergesAhead, execWithGroupTimeout, runDiskFirstAid, memoryGuardCheck, withMergeMark, forgetQueuedMerge, readMergeReady, sweepGateClones, repoJobsDone, repoJobsBusy, triggerTicketPipeline } from './merge.js'
 import { createMergeQueue, createQueueStore } from './merge_queue.js'
+import { runQueued } from './auto_merge_recheck.js'
 import { createUnbuiltCache, createFixTicketsCache, createQueueLoader, createBaseLookup, createFollowUpRequester, readMainHealth, readRepairFailures } from './merge_facts.js'
 import { pendingCheckHeads } from '../electron/main/mr_repos.js'
 import { snapshotExec } from './pr_snapshot.js'
@@ -216,6 +217,12 @@ const server = createServer(async (req, res) => {
   // MR Review's Merged view (#419): what this server merged and every Approve it refused, for either Mac.
   if (req.method === 'GET' && req.url === '/merge-history') {
     res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(readMergeHistory()))
+    return
+  }
+
+  // marvin#1488 follow-after-drop: a merge that lost contact may still be running; check the in-flight store.
+  if (req.method === 'GET' && req.url === '/inflight') {
+    res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(inflight.read()))
     return
   }
 
@@ -497,9 +504,10 @@ const queueStore = createQueueStore()
 const mergeQueue = createMergeQueue({
   store: queueStore,
   load: createQueueLoader({ exec: execAsync, unbuilt: () => unbuiltCache.get(), baseOf: createBaseLookup({ exec: execAsync }) }),
-  run: async (url, attach) => {
+  // marvin#343: a PR the auto-merge executor queued is re-checked right before it merges, and recorded as 'auto'.
+  run: async (url, attach, item) => {
     attach?.ran()
-    const { status, body } = await runMerge(url, { by: 'you', reply: attach?.reply || null })
+    const { status, body } = await runQueued(url, item, { merge: (u, by) => runMerge(u, { by, reply: attach?.reply || null }) })
     if (attach) attach.reply.result(status, body)
     return status === 200 ? { result: body } : { body }
   },
@@ -541,6 +549,12 @@ function queuedPendingHeads() {
   }
   return heads
 }
+
+// marvin#1731: set at startup (below), read by onRepoChanged. Module scope, so a change reported before or after
+// startup reads null or the real one: as consts inside the startup callback they were "not defined" here, and every
+// GitHub change crashed the merge server (2026-12-04 to 2026-12-12).
+let githubFeed = null
+let supportSync = () => {}
 
 // Extracted handler for repository changes (GitHub webhook or gh-watch): refreshes facts, kicks merge queue, notifies dashboards.
 // Shared by /github-webhook, /github-webhook-relay, and gh_watch's change-detector (the ETag backstop).
@@ -595,12 +609,12 @@ server.listen(PORT, () => {
   // machine what changed the moment it does (best-effort, like /mr-ready).
   // Support repos (ADR 0073) ride the same detector: a change re-syncs the support cache, and on a helper install the
   // helper's MARVIN takes each request that has just been escalated to it. Once now, so the cache exists at startup.
-  const supportSync = createSupportSync()
+  supportSync = createSupportSync()
   if (supportRepos().length) supportSync('startup')
   // marvin#954: mac-mini-2012 holds no GitHub credential (ADR 0069); the primary writes what it sees for the box to
   // copy over its read-only observer key (github_feed_writer.js). Driven by this watch, never by a timer of its own.
   const feedOn = process.env.MARVIN_GITHUB_FEED ? process.env.MARVIN_GITHUB_FEED === '1' : isPrimaryHost()
-  const githubFeed = feedOn
+  githubFeed = feedOn
     ? createGithubFeedWriter({
         repos: () => readRegistry().map((b) => b.repo),
         gh: async (args) => (await promisify(execFile)('gh', args, { maxBuffer: 50 * 1024 * 1024 })).stdout,

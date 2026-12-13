@@ -1893,6 +1893,99 @@ def test_check_model_availability_untagged_model_match(tmp_path, monkeypatch):
     assert "all 1 ollama models present" in result["detail"]
 
 
+# ── label conflicts ────────────────────────────────────────────────────────
+
+def test_check_label_conflicts_green_when_no_conflicts():
+    """Held tickets without queue states should pass."""
+    snapshot = {
+        "G-Eskayo/marvin": {
+            "issues": [
+                {"number": 100, "labels": [{"name": "held"}]},
+                {"number": 101, "labels": [{"name": "pinned"}]},
+                {"number": 102, "labels": [{"name": "ready-for-agent"}]},
+            ],
+            "prs": []
+        }
+    }
+    result = hc.check_label_conflicts(snapshot=snapshot)
+    assert result["severity"] == "green"
+    assert result["value"] == 0
+
+
+def test_check_label_conflicts_red_when_held_has_ready_for_agent():
+    """A held ticket with ready-for-agent is a conflict."""
+    snapshot = {
+        "G-Eskayo/marvin": {
+            "issues": [
+                {"number": 100, "labels": [{"name": "held"}, {"name": "ready-for-agent"}]},
+            ],
+            "prs": []
+        }
+    }
+    result = hc.check_label_conflicts(snapshot=snapshot)
+    assert result["severity"] == "red"
+    assert "G-Eskayo/marvin#100" in result["detail"]
+    assert result["value"] == 1
+
+
+def test_check_label_conflicts_red_when_held_has_needs_reengagement():
+    """A held ticket with needs-reengagement is a conflict."""
+    snapshot = {
+        "G-Eskayo/marvin": {
+            "issues": [
+                {"number": 100, "labels": [{"name": "pinned"}, {"name": "needs-reengagement"}]},
+            ],
+            "prs": []
+        }
+    }
+    result = hc.check_label_conflicts(snapshot=snapshot)
+    assert result["severity"] == "red"
+    assert "G-Eskayo/marvin#100" in result["detail"]
+    assert result["value"] == 1
+
+
+def test_check_label_conflicts_counts_multiple_conflicts():
+    """Multiple conflicting tickets are all counted."""
+    snapshot = {
+        "G-Eskayo/marvin": {
+            "issues": [
+                {"number": 100, "labels": [{"name": "held"}, {"name": "ready-for-agent"}]},
+                {"number": 101, "labels": [{"name": "pinned"}, {"name": "needs-reengagement"}]},
+                {"number": 102, "labels": [{"name": "hold"}, {"name": "ready-for-agent"}]},
+            ],
+            "prs": []
+        }
+    }
+    result = hc.check_label_conflicts(snapshot=snapshot)
+    assert result["severity"] == "red"
+    assert result["value"] == 3
+    for ticket_id in ["G-Eskayo/marvin#100", "G-Eskayo/marvin#101", "G-Eskayo/marvin#102"]:
+        assert ticket_id in result["detail"]
+
+
+def test_check_label_conflicts_handles_multiple_repos():
+    """Check label conflicts across multiple repos."""
+    snapshot = {
+        "G-Eskayo/marvin": {
+            "issues": [
+                {"number": 100, "labels": [{"name": "held"}, {"name": "ready-for-agent"}]},
+            ],
+            "prs": []
+        },
+        "G-Eskayo/clarity-captions": {
+            "issues": [
+                {"number": 50, "labels": [{"name": "pinned"}, {"name": "needs-reengagement"}]},
+            ],
+            "prs": []
+        }
+    }
+    result = hc.check_label_conflicts(snapshot=snapshot)
+    assert result["severity"] == "red"
+    assert result["value"] == 2
+    assert "G-Eskayo/marvin#100" in result["detail"]
+    assert "G-Eskayo/clarity-captions#50" in result["detail"]
+
+
 def test_main_health_old_state_without_machine_names_this_mac(tmp_path):
     """marvin#1094 review: a state file written before the `machine` field existed must not raise (NameError) and
     names this Mac; a file that carries `machine` names that one. Local failures are yellow, never 'merges refused'."""
@@ -1938,3 +2031,59 @@ def test_the_floor_defaults_to_dispatchs_own_setting():
 
 def test_no_disk_reading_means_no_floor_check():
     assert "disk:build-floor" not in dict((k, s) for k, s, _ in hc.evaluate_machine_state(_mstate(), NOW, min_disk_gb=15))
+
+
+# ── Tests for health check visibility (marvin#1276) ──
+
+
+def test_box_lane_health_check_shows_idle_when_nothing_running(tmp_path, monkeypatch):
+    """Fix: check_box_build_lane now shows visibility when the box is idle.
+    When no builds are running and no lane-rest, the check says 'box idle; no eligible ticket'."""
+    import box_build
+    # Mock box_build.running to return empty (no builds in flight)
+    monkeypatch.setattr(box_build, "running", lambda: [])
+    # Mock box_build.lane_down to return None (no lane rest)
+    monkeypatch.setattr(box_build, "lane_down", lambda now=None, path=None: None)
+    # Mock box_build.LOG_PATH to point to temp log
+    log_path = tmp_path / "box-builds.jsonl"
+    monkeypatch.setattr(box_build, "LOG_PATH", log_path)
+
+    result = hc.check_box_build_lane()
+    assert result["severity"] == "green"
+    assert "idle" in result["detail"].lower()
+    assert "no eligible" in result["detail"].lower()
+
+
+def test_box_lane_health_check_shows_pass_fail_stats(tmp_path, monkeypatch):
+    """check_box_build_lane counts passed/sent-back/infra-excluded from recent builds."""
+    import box_build
+    # Mock to have one running build (so it doesn't return early with "idle")
+    monkeypatch.setattr(box_build, "running", lambda: [{"pid": 1, "ticket": 1}])
+    monkeypatch.setattr(box_build, "lane_down", lambda now=None, path=None: None)
+
+    log_path = tmp_path / "box-builds.jsonl"
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    # Write test log entries
+    log_path.write_text(
+        json.dumps({"ticket": "#123", "raised": True}) + "\n" +
+        json.dumps({"ticket": "#124", "raised": False, "rest": None}) + "\n" +
+        json.dumps({"ticket": "#125", "raised": False, "rest": "infra"}) + "\n"
+    )
+    monkeypatch.setattr(box_build, "LOG_PATH", log_path)
+
+    result = hc.check_box_build_lane()
+    assert "1 passed" in result["detail"]
+    assert "1 sent back" in result["detail"]
+    assert "1 infra-excluded" in result["detail"]
+
+
+def test_box_lane_health_check_shows_red_while_lane_rests(tmp_path, monkeypatch):
+    """check_box_build_lane shows red and the reason when the lane is resting."""
+    import box_build
+    # Mock lane_down to return a rest reason
+    rest_reason = "disk: 2 GB free for VM disks, minimum 15"
+    monkeypatch.setattr(box_build, "lane_down", lambda now=None, path=None: rest_reason)
+
+    result = hc.check_box_build_lane()
+    assert result["severity"] == "red"
+    assert rest_reason in result["detail"]

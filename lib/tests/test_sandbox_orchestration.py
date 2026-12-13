@@ -1453,11 +1453,31 @@ def test_a_failed_model_run_raises_instead_of_returning_its_text(monkeypatch, tm
     assert e.value.kind == "ticket-planner" and e.value.exit_code != 0
 
 
-def test_a_usage_limit_is_named_as_one():
-    assert so.ModelRunFailed("ticket-planner", 1, "Claude AI usage limit reached|1760590800").usage_limit
-    assert not so.ModelRunFailed("ticket-planner", 1, "Invalid API key").usage_limit
+@pytest.mark.parametrize("detail", [
+    "Claude AI usage limit reached|1760590800",
+    "You've hit your 5-hour limit",
+    "overloaded",
+    "OVERLOADED",
+    "quota exceeded",
+    "QUOTA",
+])
+def test_a_usage_limit_is_named_as_one(detail):
+    assert so.ModelRunFailed("ticket-planner", 1, detail).usage_limit is True
+
+
+@pytest.mark.parametrize("detail", [
+    "Invalid API key",
+    "authentication failed",
+    "unavailable",
+    "",
+])
+def test_a_non_limit_error_is_not_marked_as_usage_limit(detail):
+    assert so.ModelRunFailed("ticket-planner", 1, detail).usage_limit is False
+
+
+def test_error_messages_are_truncated_and_readable():
     assert "no output" in str(so.ModelRunFailed("ticket-planner", 1, ""))
-    assert len(str(so.ModelRunFailed("ticket-planner", 1, "x" * 100_000))) < 400   # a huge error stays readable
+    assert len(str(so.ModelRunFailed("ticket-planner", 1, "x" * 100_000))) < 400
 
 
 def test_a_good_run_still_returns_its_text_and_cost(monkeypatch, tmp_path):
