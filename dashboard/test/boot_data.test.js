@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest'
 import { mkdtempSync, writeFileSync, rmSync, mkdirSync, utimesSync } from 'fs'
 import { tmpdir } from 'os'
 import path from 'path'
-import { buildBootData, createBootGate, STALE_MINUTES } from '../electron/main/boot_data.js'
+import { buildBootData, createBootGate, STALE_MINUTES, ageLabel } from '../electron/main/boot_data.js'
 
 // The boot's verdict banner says "ALL SYSTEMS NOMINAL" at every launch, so these tests try hard to make it lie:
 // stale snapshots, an `overall: green` that still holds red checks, missing or corrupt files, unknown severities.
@@ -370,6 +370,45 @@ describe('first-run detection: fresh install with no health and no peers', () =>
     const hasYellowOrRed = d.lines.some((l) => l.level === 'yellow' || l.level === 'red')
     expect(hasYellowOrRed).toBe(false)
     t.done()
+  })
+})
+
+describe('ageLabel and AGE chip (tests 20–22)', () => {
+  it('test 20: fresh health snapshot → AGE chip appears with formatted age; no STALE chip', () => {
+    const t = tree({ health: GREEN() })
+    const d = buildBootData(t)
+    const ageLine = line(d, 'AGE')
+    const staleLine = line(d, 'STALE')
+    expect(ageLine).not.toBeUndefined()
+    expect(ageLine.level).toBe('green')
+    expect(ageLine.text).toMatch(/FRESH/)
+    expect(staleLine).toBeUndefined()
+    t.done()
+  })
+
+  it('test 21: stale health snapshot → STALE chip text includes formatted age', () => {
+    const t = tree({ health: { ...GREEN(), generated_at: minutesAgo(STALE_MINUTES + 5) } })
+    const d = buildBootData(t)
+    const staleLine = line(d, 'STALE')
+    expect(staleLine).not.toBeUndefined()
+    expect(staleLine.level).toBe('yellow')
+    expect(staleLine.text).toMatch(/OLD/)
+    expect(staleLine.text).toMatch(new RegExp(`${STALE_MINUTES + 5}`))
+    t.done()
+  })
+
+  it('test 22: ageLabel formats minutes correctly at boundaries and handles invalid input', () => {
+    expect(ageLabel(0)).toBe('0 min')
+    expect(ageLabel(1)).toBe('1 min')
+    expect(ageLabel(59)).toBe('59 min')
+    expect(ageLabel(60)).toBe('1 h')
+    expect(ageLabel(1439)).toBe('23 h')
+    expect(ageLabel(1440)).toBe('1 days')
+    expect(ageLabel(2880)).toBe('2 days')
+    expect(ageLabel(null)).toBeNull()
+    expect(ageLabel(NaN)).toBeNull()
+    expect(ageLabel(-1)).toBeNull()
+    expect(ageLabel(undefined)).toBeNull()
   })
 })
 

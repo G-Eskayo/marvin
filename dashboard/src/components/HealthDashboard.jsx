@@ -9,6 +9,7 @@ import ProjectReadinessPanel from './ProjectReadinessPanel.jsx'
 import SafetyReviews from './SafetyReviews.jsx'
 import { healthFocus } from '../lib/boot_view.js'
 import { STALE_AFTER_MS, stalenessOpacity } from '../lib/staleness.js'
+import { ago } from '../../electron/main/stamped.js'
 
 const SEVERITY_COLOR = {
   red: { bg: 'bg-red-950', border: 'border-red-900', dot: 'bg-red-500', text: 'text-red-300' },
@@ -58,7 +59,7 @@ function CheckCard({ check, onClick }) {
 
 // marvin#422: errors are never silent. Every kind of error on either Mac in the last 24 hours, folded, newest first:
 // machine · where · plain cause · how many times · when. Red while it keeps repeating within the hour.
-function ago(t, now) {
+function agoFromDate(t, now) {
   const m = Math.round((now - Date.parse(t)) / 60_000)
   if (!Number.isFinite(m)) return ''
   return m < 1 ? 'just now' : m < 60 ? `${m} min ago` : m < 1440 ? `${Math.round(m / 60)} h ago` : `${Math.round(m / 1440)} d ago`
@@ -78,7 +79,7 @@ export function RecentErrors({ errors, now = Date.now() }) {
               <div className="flex items-baseline gap-2">
                 <span className={`h-2 w-2 shrink-0 rounded-full ${e.severity === 'red' ? 'bg-red-500' : 'bg-amber-400'}`} />
                 <span className="font-medium text-neutral-100">{e.cause}</span>
-                <span className="ml-auto shrink-0 text-xs text-neutral-500">×{e.count} · {ago(e.last_t, now)}</span>
+                <span className="ml-auto shrink-0 text-xs text-neutral-500">×{e.count} · {agoFromDate(e.last_t, now)}</span>
               </div>
               <div className="pl-4 text-xs text-neutral-400">{e.machine} · <span className="font-mono">{e.source}</span>{e.message ? ` · ${e.message}` : ''}</div>
               {e.raw && <pre className="ml-4 mt-1 max-h-24 overflow-auto whitespace-pre-wrap rounded bg-neutral-900 p-2 font-mono text-[11px] text-neutral-500">{e.raw}</pre>}
@@ -106,24 +107,39 @@ function UnmonitoredCard({ jobName, onClick }) {
   )
 }
 
-function OverallBadge({ overall, generatedAt, refreshing, onRefresh }) {
-  const colors = SEVERITY_COLOR[overall] ?? SEVERITY_COLOR.unmonitored
+export function OverallBadge({ overall, copy, generatedAt, refreshing, onRefresh }) {
+  const isNoData = overall === 'grey' && (!copy || copy.ageS == null)
+  const colors = copy?.stale && overall !== 'grey' ? SEVERITY_COLOR.yellow : (SEVERITY_COLOR[overall] ?? SEVERITY_COLOR.unmonitored)
+  const badgeText = isNoData ? 'No health data yet' : overall === 'red' ? 'Something is broken' : overall === 'yellow' ? 'Degraded' : 'All checks healthy'
+
   return (
-    <div className="mb-4 flex items-center gap-3">
-      <span className={`flex items-center gap-2 rounded-md ${colors.bg} ${colors.border} border px-3 py-1.5 text-sm font-medium ${colors.text}`}>
-        <span className={`h-2 w-2 rounded-full ${colors.dot}`} />
-        {overall === 'red' ? 'Something is broken' : overall === 'yellow' ? 'Degraded' : 'All checks healthy'}
-      </span>
-      <span className="text-xs text-neutral-500">
-        last run: {generatedAt ? new Date(generatedAt).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' }) : 'never'}
-      </span>
-      <button
-        onClick={onRefresh}
-        disabled={refreshing}
-        className="ml-auto rounded-md border border-neutral-700 px-3 py-1.5 text-xs text-neutral-300 transition-colors hover:border-neutral-500 disabled:opacity-50"
-      >
-        {refreshing ? 'Refreshing…' : 'Refresh now'}
-      </button>
+    <div className="mb-4 flex flex-col gap-3">
+      <div className="flex items-center gap-3">
+        <span className={`flex items-center gap-2 rounded-md ${colors.bg} ${colors.border} border px-3 py-1.5 text-sm font-medium ${colors.text}`}>
+          <span className={`h-2 w-2 rounded-full ${colors.dot}`} />
+          {badgeText}
+        </span>
+        <span className="text-xs text-neutral-500">
+          last run: {generatedAt ? new Date(generatedAt).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' }) : 'never'}
+        </span>
+        <button
+          onClick={onRefresh}
+          disabled={refreshing}
+          className="ml-auto rounded-md border border-neutral-700 px-3 py-1.5 text-xs text-neutral-300 transition-colors hover:border-neutral-500 disabled:opacity-50"
+        >
+          {refreshing ? 'Refreshing…' : 'Refresh now'}
+        </button>
+      </div>
+      {copy && copy.ageS != null && !isNoData && (
+        <p className="text-xs text-neutral-400">
+          From {copy.hostLabel || copy.host || 'unknown'}, as of {ago(copy.ageS)}
+        </p>
+      )}
+      {copy?.stale && !isNoData && (
+        <div className="rounded-md border border-amber-900 bg-amber-950 p-3 text-xs text-amber-300">
+          Health snapshot is stale · {copy.producerUnreachable ? 'producer unreachable' : "sweep hasn't run"}
+        </div>
+      )}
     </div>
   )
 }
@@ -277,7 +293,7 @@ export default function HealthDashboard({ nav, onOpenTicket = null }) {
         <ProjectReadinessPanel plans={readiness} profiles={profiles} loading={readinessLoading} onChanged={reloadReadinessAndProfiles} />
       ) : (
       <>
-      <OverallBadge overall={status.overall} generatedAt={status.generated_at} refreshing={refreshing} onRefresh={handleRefresh} />
+      <OverallBadge overall={status.overall} copy={status.copy} generatedAt={status.generated_at} refreshing={refreshing} onRefresh={handleRefresh} />
       <ReachRow />
       <AccountsPanel />
 

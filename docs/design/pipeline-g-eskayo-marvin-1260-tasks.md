@@ -1,0 +1,12 @@
+1. `dashboard/electron/main/stamped.js`: export `ago()` (no behavior change).
+2. `dashboard/electron/main/health.js`: add a `hostLabel` field to `copyMeta` (via `producerOf` + registry `display_name` fallback chain, reusing `boot_data.js`'s pattern, with a `registry` param injectable for tests, defaulting to `readNetworkRegistry()`); fix `readHealthStatus`'s legacy handling so a legacy (unstamped) file is never trusted as current regardless of its own `overall` value.
+3. `dashboard/test/health_status.test.js`: write tests 2–12, confirm they fail against the current code, then make them pass with step 2's changes.
+4. `dashboard/electron/main/boot_data.js`: add `ageLabel()` export; add the `AGE` chip for a fresh health snapshot alongside the existing `STALE` chip logic.
+5. `dashboard/test/boot_data.test.js`: write tests 20–22, confirm fail, then pass.
+6. `dashboard/src/components/HealthDashboard.jsx`: export `OverallBadge`; fix the severity-vs-noData check order (finding #1); add the source line (`From {hostLabel}, as of {ago}`, no truncating class); add the stale amber banner with the producer-unreachable-vs-sweep-not-run reason text; add the badge's own amber colour override when `copy.stale` (finding #2's actual feature, tested correctly this time).
+7. `dashboard/test/health_dashboard_verdict.test.jsx`: write tests 13–19, confirm fail, then pass.
+8. `dashboard/src/App.jsx`: replace `healthOverall` with a `health: {overall, copy}` state; add `grey` to `HEALTH_DOT_COLOR`; override the dot to amber when `copy.stale`; add age to the tab's title/tooltip.
+9. Add/extend the App-level test file for tests 23–24, confirm fail, then pass.
+10. `dashboard/scripts/health_source_evidence.mjs`: new evidence script (modeled on `accounts_health_evidence.mjs`) covering fresh / stale-but-green / grey-no-data / legacy, at 900px and 1440px.
+11. Run the full pytest + vitest suite (not just the touched files) and `node dashboard/scripts/style_check.mjs --fix --base origin/main` before raising the PR — the denial on the previous attempt was exactly a missed style-check pass (double-quoted string with an HTML-entity, not a real apostrophe, in a test file).
+12. Capture the screenshots via the evidence script, pin with `pr-shots`, open the PR against current `main` with "Closes #1260".

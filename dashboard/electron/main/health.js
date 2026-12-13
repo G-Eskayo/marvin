@@ -1,4 +1,5 @@
-import { readStamped } from './stamped.js'
+import { readStamped, producerOf, ago } from './stamped.js'
+import { readNetworkRegistry } from './github_feed.js'
 import { homedir } from 'os'
 import path from 'path'
 
@@ -41,18 +42,27 @@ export const HEALTH_STATUS_PATH = path.join(homedir(), '.claude', 'logs', 'healt
 const EMPTY_STATUS = { generated_at: null, overall: 'grey', coverage: null, anomaly: null, checks: [] }
 
 // Through stamped.js (marvin#1223): `copy` says which Mac made this snapshot and how old it is.
-export function readHealthStatus(statusPath = HEALTH_STATUS_PATH) {
-  const c = readStamped(statusPath, { defaultToleranceS: 20 * 60 })
-  if (c.missing) return EMPTY_STATUS
-  return { ...c.value, copy: copyMeta(c) }
+export function readHealthStatus(statusPath = HEALTH_STATUS_PATH, { registry = null, now = Date.now() } = {}) {
+  const reg = registry ?? readNetworkRegistry()
+  const c = readStamped(statusPath, { defaultToleranceS: 20 * 60, now })
+  if (c.missing) return { ...EMPTY_STATUS, copy: copyMeta(c, reg) }
+  if (c.legacy) return { ...EMPTY_STATUS, copy: copyMeta(c, reg) }
+  return { ...c.value, copy: copyMeta(c, reg) }
 }
 // The standby's read (marvin#1223): past its tolerance on a Mac that isn't the producer, the producer's live copy
 // (peer_copy.js); `copy.from` says which one this is.
-export async function readHealthStatusFresh(peers, statusPath = HEALTH_STATUS_PATH) {
-  const c = await peers.read('health-status', statusPath, { defaultToleranceS: 20 * 60 })
-  if (c.missing) return EMPTY_STATUS
-  return { ...c.value, copy: { ...copyMeta(c), from: c.from, producerUnreachable: !!c.producerUnreachable } }
+export async function readHealthStatusFresh(peers, statusPath = HEALTH_STATUS_PATH, { registry = null, now = Date.now() } = {}) {
+  const reg = registry ?? readNetworkRegistry()
+  const c = await peers.read('health-status', statusPath, { defaultToleranceS: 20 * 60, now })
+  if (c.missing) return { ...EMPTY_STATUS, copy: copyMeta(c, reg) }
+  if (c.legacy) return { ...EMPTY_STATUS, copy: { ...copyMeta(c, reg), from: c.from, producerUnreachable: !!c.producerUnreachable } }
+  return { ...c.value, copy: { ...copyMeta(c, reg), from: c.from, producerUnreachable: !!c.producerUnreachable } }
 }
 
-const copyMeta = (c) => ({ host: c.host || null, ageS: c.ageS, stale: !!c.stale, legacy: !!c.legacy, toleranceS: c.toleranceS ?? null })
+const copyMeta = (c, registry = {}) => {
+  const hostLabel = producerOf(c, registry)
+    ? (registry?.[producerOf(c, registry)]?.display_name || registry?.[producerOf(c, registry)]?.display || registry?.[producerOf(c, registry)]?.name || null)
+    : null
+  return { host: c.host || null, ageS: c.ageS, stale: !!c.stale, legacy: !!c.legacy, toleranceS: c.toleranceS ?? null, hostLabel }
+}
 

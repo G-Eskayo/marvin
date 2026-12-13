@@ -41,7 +41,8 @@ const FALLBACK_POLL_MS = 120000
 const HEALTH_DOT_COLOR = {
   red: 'bg-red-500',
   yellow: 'bg-amber-500',
-  green: 'bg-emerald-500'
+  green: 'bg-emerald-500',
+  grey: 'bg-neutral-500'
 }
 
 export default function App() {
@@ -60,7 +61,7 @@ export default function App() {
     if (m) openItem(m[1], m[2], 'pr')
   }
   const [reviewStatus, setReviewStatus] = useState(null)
-  const [healthOverall, setHealthOverall] = useState(null)
+  const [health, setHealth] = useState({ overall: null, copy: null })
   const [support, setSupport] = useState({ role: null, badge: 0 })
   // Workshop ▸ Now (#862): read on triggers, here so the tab's count shows from any tab.
   const workshop = useWorkshopNow()
@@ -117,7 +118,7 @@ export default function App() {
       window.api.health
         .status()
         .then((result) => {
-          if (!cancelled) setHealthOverall(result.overall)
+          if (!cancelled) setHealth({ overall: result.overall, copy: result.copy })
         })
         .catch(() => {})
     }
@@ -137,9 +138,10 @@ export default function App() {
         <nav className="flex flex-wrap gap-1">
           {visibleTabs(support.role).map((tab) => {
             const { dot: mrDot, note: mrNote } = tab.id === 'mr-review' && reviewStatus ? reviewDotStatus(reviewStatus) : { dot: null, note: null }
-            const dot = tab.id === 'mr-review' ? mrDot : tab.id === 'health' ? healthOverall : null
+            const healthDot = tab.id === 'health' && health.copy?.stale && health.overall !== 'grey' ? 'yellow' : (tab.id === 'health' ? health.overall : null)
+            const dot = tab.id === 'mr-review' ? mrDot : healthDot
             const dotColorMap = tab.id === 'health' ? HEALTH_DOT_COLOR : DOT_COLOR
-            const title = tab.id === 'mr-review' && dot ? (mrDot === 'grey' ? mrNote : `${STATUS_LABEL[dot]}${mrNote ? ` — ${mrNote}` : ''}`) : tab.id === 'health' && dot ? `Overall: ${dot}` : undefined
+            const title = tab.id === 'mr-review' && dot ? (mrDot === 'grey' ? mrNote : `${STATUS_LABEL[dot]}${mrNote ? ` — ${mrNote}` : ''}`) : tab.id === 'health' && dot ? (health.copy?.ageS != null ? `Overall: ${health.overall}${health.copy.ageS ? `, ${health.copy.ageS} s old` : ''}` : `Overall: ${health.overall}`) : undefined
             return (
               <button
                 key={tab.id}
