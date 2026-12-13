@@ -28,10 +28,12 @@ then it waits for Gil (`resume`).
 
 Runs from the ticket scan (hourly and after every merge, lib/ticket_pipeline.py), right after the shadow run.
 
-    python auto_merge_executor.py run            queue the next eligible PR, if any
-    python auto_merge_executor.py recheck URL    exit 0 if URL may still auto-merge (the merge server asks)
-    python auto_merge_executor.py status         the state, as JSON
-    python auto_merge_executor.py resume         after an auto-merge broke main: let it go on
+    python auto_merge_executor.py run                   queue the next eligible PR, if any
+    python auto_merge_executor.py recheck URL          exit 0 if URL may still auto-merge (the merge server asks)
+    python auto_merge_executor.py status               the state, as JSON
+    python auto_merge_executor.py resume               after an auto-merge broke main: let it go on
+    python auto_merge_executor.py revert N REPO REASON create a manual revert PR for auto-merged PR N
+    python auto_merge_executor.py revert --dry-run N REPO REASON preview dependents only (no changes)
 
 State: ~/.claude/logs/auto-merge-executor.json. A state file that can't be read stops it (fails closed).
 """
@@ -42,6 +44,7 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 import time
 from contextlib import contextmanager
 from pathlib import Path
@@ -279,6 +282,151 @@ def recheck(io, url: str, repo: str | None = None) -> tuple[bool, str]:
     return (False, "; ".join(reasons)) if reasons else (True, "eligible")
 
 
+def _git_revert_worktree(clone: str, base: str, branch: str, merge_sha: str) -> None:
+    """Create a worktree, revert the merge commit, and push. Raises on failure."""
+    scratch = Path(tempfile.mkdtemp(prefix="revert-"))
+    def git(*a, cwd=scratch):
+        subprocess.run(["git", *a], cwd=cwd, check=True, capture_output=True, text=True, timeout=300)
+    try:
+        subprocess.run(["git", "fetch", "-q", "origin", base], cwd=clone, check=True, capture_output=True, text=True, timeout=300)
+        subprocess.run(["git", "worktree", "add", "-q", "-b", branch, str(scratch), f"origin/{base}"],
+                       cwd=clone, check=True, capture_output=True, text=True, timeout=300)
+        git("revert", "-m", "1", "--no-edit", merge_sha)
+        git("push", "-q", "-u", "origin", branch)
+    except subprocess.CalledProcessError as e:
+        raise RuntimeError(f"{' '.join(e.cmd[:3])}: {(e.stderr or '').strip()[:200]}") from e
+    finally:
+        subprocess.run(["git", "worktree", "remove", "--force", str(scratch)], cwd=clone, capture_output=True, timeout=60)
+
+
+def _dependents(io, merge_sha: str, repo: str, base: str) -> list[int]:
+    """Find PR numbers that have commits after merge_sha on the base branch."""
+    try:
+        output = io._gh(["log", f"{merge_sha}..origin/{base}", "--oneline", "--pretty=format:%B"]).split("\n")
+        prs = []
+        import re
+        _CLOSES = re.compile(r"Closes?\s+(?:[\w.-]+/[\w.-]+)?#(\d+)|(?:^|\s)#(\d+)(?:\s|$)")
+        for line in output:
+            m = _CLOSES.search(line)
+            if m:
+                n = int(m.group(1) or m.group(2))
+                if n not in prs:
+                    prs.append(n)
+        return sorted(prs)
+    except Exception:  # noqa: BLE001
+        return []
+
+
+def brief_line(now: float | None = None) -> str | None:
+    """Report "auto-merged since yesterday: N, all green" or the trouble variant, once mode is 'on'."""
+    import auto_merge_shadow
+    if auto_merge_shadow.mode() != "on":
+        return None
+    now = now or time.time()
+    yesterday = now - 24 * 3600
+    try:
+        st = read_state()
+    except StateUnreadable:
+        return "Auto-merge: state unreadable"
+    if st.get("paused"):
+        paused = st["paused"]
+        if paused.get("caused_by"):
+            return f"Auto-merge paused: an auto-merge broke main (#{paused['caused_by'].split('/')[-1]})"
+        return "Auto-merge paused: main is red"
+
+    merged = [m for m in st.get("merges", []) if m.get("at", 0) >= yesterday]
+    if not merged:
+        return "Auto-merge: no merges since yesterday"
+
+    count = len(merged)
+    status = "all green" if not st.get("incidents") else f"incidents: {len(st.get('incidents', {}))}"
+    return f"Auto-merged since yesterday: {count}, {status}"
+
+
+def manual_revert(number: int, repo: str, reason: str, io, dry_run: bool = False) -> dict:
+    """Revert an auto-merged PR, with idempotency checks and dependent tracking.
+    Returns {"status": "reverted"|"conflict"|"error", "url": url|None, "dependents": [...], "ticket": N|None, "ramp_reset": bool}.
+    """
+    import re as regex
+    _CLOSES = regex.compile(r"Closes\s+(?:[\w.-]+/[\w.-]+)?#(\d+)")
+
+    try:
+        # Check for existing revert PR
+        try:
+            existing = io._gh(["pr", "list", "--repo", repo, "--state", "open", "--search", f"Revert #{number}", "--json", "url,number"])
+            existing_prs = json.loads(existing) if isinstance(existing, str) else []
+            if existing_prs:
+                return {"status": "error", "url": None, "dependents": [], "ticket": None, "ramp_reset": False,
+                        "reason": f"Revert PR already exists: #{existing_prs[0].get('number')}"}
+        except Exception:  # noqa: BLE001
+            pass
+
+        # Get the original merge PR
+        orig_pr = io.pr(f"https://github.com/{repo}/pull/{number}")
+        if not orig_pr:
+            return {"status": "error", "url": None, "dependents": [], "ticket": None, "ramp_reset": False,
+                    "reason": f"PR #{number} not found or closed"}
+
+        # Find merge commit SHA
+        merge_info = io.pr_merge(orig_pr["url"])
+        merge_sha = (merge_info or {}).get("mergeCommit", {}).get("oid")
+        if not merge_sha:
+            return {"status": "error", "url": None, "dependents": [], "ticket": None, "ramp_reset": False,
+                    "reason": "PR is not merged"}
+
+        # Get ticket number
+        m = _CLOSES.search(orig_pr.get("body", ""))
+        ticket = int(m.group(1)) if m else None
+
+        # Get dependent PRs
+        import conflict_repair
+        clone, base = conflict_repair.where(repo)
+        if not clone:
+            return {"status": "error", "url": None, "dependents": [], "ticket": ticket, "ramp_reset": False,
+                    "reason": "No clone found for this repo"}
+
+        dependents = _dependents(io, merge_sha, repo, base)
+
+        if dry_run:
+            return {"status": "preview", "url": None, "dependents": dependents, "ticket": ticket, "ramp_reset": False}
+
+        # Create the revert PR
+        branch = f"revert/manual-{number}"
+        try:
+            _git_revert_worktree(clone, base, branch, merge_sha)
+        except RuntimeError as e:
+            return {"status": "conflict", "url": None, "dependents": dependents, "ticket": ticket, "ramp_reset": False, "reason": str(e)[:300]}
+
+        fixes_line = "\n".join(f"Fixes #{n}" for n in (io.open_red_tickets(repo) if repo.lower() == instance.engine_repo().lower() else []))
+        if not fixes_line and ticket:
+            fixes_line = f"Part of #{ticket}"
+        body = (f"Manual revert of #{number} (auto-merged).\n\n"
+                f"Reason: {reason}\n\n"
+                f"{fixes_line}\n")
+
+        try:
+            revert_url = io._gh(["pr", "create", "--repo", repo, "--head", branch, "--base", base,
+                                 "--title", f"Revert #{number}",
+                                 "--body", body]).strip().splitlines()[-1]
+        except Exception as e:  # noqa: BLE001
+            return {"status": "error", "url": None, "dependents": dependents, "ticket": ticket, "ramp_reset": False,
+                    "reason": f"Could not create PR: {str(e)[:200]}"}
+
+        # Record in trust_ramp
+        import trust_ramp
+        ramp_reset = False
+        try:
+            trust_ramp.record(repo, number, "reverted", reason=reason)
+            ramp_reset = True
+        except Exception:  # noqa: BLE001
+            pass
+
+        return {"status": "reverted", "url": revert_url, "dependents": dependents, "ticket": ticket, "ramp_reset": ramp_reset}
+    except Exception as e:  # noqa: BLE001
+        return {"status": "error", "url": None, "dependents": [], "ticket": None, "ramp_reset": False,
+                "reason": f"Unexpected error: {str(e)[:300]}"}
+
+
 # ── the real world ───────────────────────────────────────────────────────────
 
 _PR_FIELDS = "number,url,title,body,files,author,isCrossRepository,isDraft,mergeable,statusCheckRollup,headRefOid,headRefName"
@@ -382,28 +530,16 @@ class RealIO:
 
     def open_revert(self, merge, fixes):
         """A revert of the merge commit on a new branch, and its PR. Raises on any failure (never retried)."""
-        import tempfile
-        clone = Path.home() / ".agents"
+        clone = str(Path.home() / ".agents")
         branch = f"revert/auto-{merge['number']}"
-        scratch = Path(tempfile.mkdtemp(prefix="auto-revert-"))
-        def git(*a, cwd=scratch):
-            subprocess.run(["git", *a], cwd=cwd, check=True, capture_output=True, text=True, timeout=300)
-        try:
-            git("fetch", "-q", "origin", "main", cwd=clone)
-            git("worktree", "add", "-q", "-b", branch, str(scratch), "origin/main", cwd=clone)
-            git("revert", "-m", "1", "--no-edit", merge["sha"])
-            git("push", "-q", "-u", "origin", branch)
-            fixes_line = "\n".join(f"Fixes #{n}" for n in fixes) or f"Part of #{merge['number']}"
-            body = (f"Main went red on the merge commit of #{merge['number']}, which MARVIN auto-merged "
-                    f"(ADR 0064, marvin#343). This reverts it: the one automatic revert for this incident.\n\n"
-                    f"{fixes_line}\n")
-            return self._gh(["pr", "create", "--repo", instance.engine_repo(), "--head", branch, "--base", "main",
-                             "--title", f"Revert #{merge['number']}: main went red on its auto-merge",
-                             "--body", body]).strip().splitlines()[-1]
-        except subprocess.CalledProcessError as e:
-            raise RuntimeError(f"{' '.join(e.cmd[:3])}: {(e.stderr or '').strip()[:200]}") from e
-        finally:
-            subprocess.run(["git", "worktree", "remove", "--force", str(scratch)], cwd=clone, capture_output=True, timeout=60)
+        _git_revert_worktree(clone, "main", branch, merge["sha"])
+        fixes_line = "\n".join(f"Fixes #{n}" for n in fixes) or f"Part of #{merge['number']}"
+        body = (f"Main went red on the merge commit of #{merge['number']}, which MARVIN auto-merged "
+                f"(ADR 0064, marvin#343). This reverts it: the one automatic revert for this incident.\n\n"
+                f"{fixes_line}\n")
+        return self._gh(["pr", "create", "--repo", instance.engine_repo(), "--head", branch, "--base", "main",
+                         "--title", f"Revert #{merge['number']}: main went red on its auto-merge",
+                         "--body", body]).strip().splitlines()[-1]
 
     def now(self):
         return time.time()
@@ -424,6 +560,25 @@ def main(argv) -> int:
             return 1
     elif argv[:1] == ["resume"]:
         print(resume(by=instance.owner()))
+    elif argv[0] == "revert":
+        dry_run = False
+        args = argv[1:]
+        if args[:1] == ["--dry-run"]:
+            dry_run = True
+            args = args[1:]
+        if len(args) >= 3:
+            try:
+                number = int(args[0])
+                repo = args[1]
+                reason = " ".join(args[2:])
+                result = manual_revert(number, repo, reason, RealIO(), dry_run=dry_run)
+                print(json.dumps(result))
+            except ValueError:
+                print(json.dumps({"status": "error", "reason": "PR number must be an integer"}))
+                return 1
+        else:
+            print(__doc__)
+            return 1
     else:
         print(__doc__)
     return 0

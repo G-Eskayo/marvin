@@ -90,6 +90,12 @@ class FakeIO:
         self.reverts.append((merge, fixes, url))
         return url
 
+    def _gh(self, args):
+        # Minimal gh stub for manual_revert dry-run
+        if args[0] == "pr" and args[1] == "list":
+            return "[]"
+        return ""
+
     def now(self):
         return self.t
 
@@ -396,6 +402,83 @@ def test_the_verdict_is_asked_with_the_pr_as_the_policy_reads_it(monkeypatch):
 
 def test_a_status_without_a_type_name_is_judged_by_its_state():
     assert not ex.checks_green([{"context": "ci", "state": "FAILURE"}])
+
+
+# ── brief_line: auto-merge status report ────────────────────────────────────
+
+def test_brief_line_returns_none_when_mode_is_not_on(tmp_path, monkeypatch):
+    import auto_merge_shadow
+    monkeypatch.setattr(auto_merge_shadow, "mode", lambda: "shadow")
+    assert ex.brief_line() is None
+
+
+def test_brief_line_reports_unreadable_state(tmp_path, monkeypatch):
+    import auto_merge_shadow
+    monkeypatch.setattr(auto_merge_shadow, "mode", lambda: "on")
+    monkeypatch.setattr(ex, "STATE_PATH", tmp_path / "missing.json")
+    line = ex.brief_line(now=T0)
+    assert "unreadable" in line
+
+
+def test_brief_line_reports_paused_when_caused_by_auto_merge(tmp_path, monkeypatch):
+    import auto_merge_shadow
+    monkeypatch.setattr(auto_merge_shadow, "mode", lambda: "on")
+    io = FakeIO(tmp_path)
+    ex.run(io, M)
+    io.prs = []
+    io.merge_info[pr(7)["url"]] = {"state": "MERGED", "mergeCommit": {"oid": "m7"}}
+    io.t += 60
+    io.main = ("red", "m7")
+    ex.run(io, M)
+
+    line = ex.brief_line(now=T0 + 60)
+    assert line and "broke main" in line and "#7" in line
+
+
+def test_brief_line_reports_merge_count_when_running_normally(tmp_path, monkeypatch):
+    import auto_merge_shadow
+    monkeypatch.setattr(auto_merge_shadow, "mode", lambda: "on")
+    monkeypatch.setattr(ex, "STATE_PATH", tmp_path / "executor.json")
+    io = FakeIO(tmp_path)
+    ex.run(io, M)
+    io.approved = []
+    io.prs = []
+    io.merge_info[pr(7)["url"]] = {"state": "MERGED", "mergeCommit": {"oid": "m7"}}
+    io.t += 120
+    ex.run(io, M)
+
+    line = ex.brief_line(now=T0 + 120)
+    assert line and "1" in line and "auto-merged" in line
+
+
+# ── manual_revert: dashboard-initiated revert of auto-merged PRs ─────────────
+
+def test_manual_revert_errors_on_missing_pr(tmp_path, monkeypatch):
+    io = FakeIO(tmp_path)
+    io.pr = lambda url: None
+    result = ex.manual_revert(99, M, "testing", io)
+    assert result["status"] == "error"
+    assert "not found" in result.get("reason", "")
+
+
+def test_manual_revert_errors_on_unmerged_pr(tmp_path, monkeypatch):
+    io = FakeIO(tmp_path)
+    io.prs = [pr(7)]
+    io.merge_info[pr(7)["url"]] = {"state": "OPEN"}
+    result = ex.manual_revert(7, M, "testing", io)
+    assert result["status"] == "error"
+    assert "not merged" in result.get("reason", "")
+
+
+def test_manual_revert_dry_run_returns_dependents(tmp_path, monkeypatch):
+    import conflict_repair
+    io = FakeIO(tmp_path)
+    io.prs = [pr(7)]
+    io.merge_info[pr(7)["url"]] = {"state": "MERGED", "mergeCommit": {"oid": "m7"}}
+    monkeypatch.setattr(conflict_repair, "where", lambda repo: (str(tmp_path), "main"))
+    result = ex.manual_revert(7, M, "testing", io, dry_run=True)
+    assert result["status"] == "preview"
+    assert isinstance(result["dependents"], list)
     assert ex.checks_green([{"context": "ci", "state": "SUCCESS"}])
 
 

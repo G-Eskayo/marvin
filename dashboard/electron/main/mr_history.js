@@ -8,7 +8,7 @@ import path from 'path'
 // merges it has no record of (before #419, or done on GitHub directly) are 'unrecorded' rather than guessed.
 
 export function mergedPrArgs(repo, since) {
-  const args = ['pr', 'list', '--repo', repo, '--state', 'merged', '--limit', '1000', '--json', 'number,title,url,mergedAt']
+  const args = ['pr', 'list', '--repo', repo, '--state', 'merged', '--limit', '1000', '--json', 'number,title,url,mergedAt,body']
   if (!since) return args
   const day = new Date(Date.parse(since) - 86_400_000).toISOString().slice(0, 10)
   return [...args, '--search', `merged:>=${day}`]
@@ -23,11 +23,34 @@ const REASONS = {
 export const plainReason = (code) => REASONS[code] || code
 
 const PR_RE = /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/(\d+)$/
+const MUTATION_SCORE_RE = /mutation\s+score[^0-9\n]{0,20}(\d{1,3})\s*%|\*\*score:\*\*\s*(\d{1,3})\s*%/i
+const TICKET_RE = /Closes?\s+(?:[\w.-]+\/[\w.-]+)?#(\d+)|(?:^|\s)#(\d+)(?:\s|$)/
+
+function prTicketRefs(body) {
+  const matches = (body || '').matchAll(TICKET_RE)
+  const tickets = new Set()
+  for (const m of matches) {
+    const n = Number(m[1] || m[2])
+    if (n) tickets.add(n)
+  }
+  return [...tickets]
+}
+
+function extractMutationScore(body) {
+  const m = MUTATION_SCORE_RE.exec(body || '')
+  if (!m) return null
+  const n = Number(m[1] || m[2])
+  return Number.isNaN(n) ? null : Math.max(0, Math.min(100, n))
+}
 
 export function buildRows(merged, history, openPrs = []) {
   const by = new Map((history?.merges || []).map((m) => [m.pr_url, m.by]))
   const titles = new Map([...(openPrs || []), ...(merged || [])].map((p) => [p.url, p.title]))
-  const rows = (merged || []).map((p) => ({ kind: 'merged', url: p.url, number: p.number, title: p.title, repo: p.repo, at: p.mergedAt, by: by.get(p.url) || 'unrecorded' }))
+  const rows = (merged || []).map((p) => ({
+    kind: 'merged', url: p.url, number: p.number, title: p.title, repo: p.repo, at: p.mergedAt,
+    by: by.get(p.url) || 'unrecorded',
+    ...(by.get(p.url) === 'auto' ? { ticket: prTicketRefs(p.body)?.[0] || null, mutationScore: extractMutationScore(p.body) } : {})
+  }))
   for (const r of history?.refusals || []) {
     const m = PR_RE.exec(r.pr_url || '')
     if (!m) continue

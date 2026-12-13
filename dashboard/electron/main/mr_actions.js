@@ -93,6 +93,14 @@ export function createMrActions({ state, exec, localFirst, listOpenPrs, card, he
       if (!repo || !t) return
       const ver = localFirst.setTicketLabel(repo, t, NEEDS_REWORK, false)
       quiet(localFirst.confirmLabel(repo, t, { ver, label: NEEDS_REWORK, present: false, url }))
+    },
+
+    reverted({ url, ticketNumber }) {
+      const repo = repoFromPrUrl(url)
+      const n = prNumberOf(url)
+      if (!repo || !n) return
+      const ver = localFirst.removePr(repo, n)
+      quiet(localFirst.confirmClosed(repo, n, { ver, url, verb: 'reverted' }))
     }
   }
 }

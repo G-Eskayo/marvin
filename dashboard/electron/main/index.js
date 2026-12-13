@@ -1305,6 +1305,42 @@ function registerMrReviewHandlers() {
     mrActions.denied({ url, ticketNumber, action })
     return { done: true, cancelled: false }
   })
+
+  ipcMain.handle('mr:revertPreview', async (_event, { number, url, repo, reason }) => {
+    assertActsHere()
+    assertMergeable(url)
+    const result = await postJson(`${process.env.MARVIN_WEBHOOK_SERVER || 'http://localhost:7878'}/revert`,
+      { action: 'preview', number, repo, reason: reason || '', dry_run: true })
+    const json = await result.json()
+    if (!result.ok) {
+      throw new Error(json.error || `HTTP ${result.status}`)
+    }
+    return json
+  })
+
+  ipcMain.handle('mr:revert', async (_event, { number, url, repo, reason, ticketNumber }) => {
+    assertActsHere()
+    assertMergeable(url)
+    const { response } = await dialog.showMessageBox(mainWindow, {
+      type: 'warning',
+      buttons: ['Cancel', 'Revert PR'],
+      defaultId: 0,
+      cancelId: 0,
+      message: `Revert auto-merged PR #${number}?`,
+      detail: `This creates a revert PR on the base branch. ${reason ? `Reason: ${reason}` : ''}`
+    })
+    if (response !== 1) {
+      return { done: false, cancelled: true }
+    }
+    const result = await postJson(`${process.env.MARVIN_WEBHOOK_SERVER || 'http://localhost:7878'}/revert`,
+      { action: 'execute', number, repo, reason: reason || '' })
+    const json = await result.json()
+    if (!result.ok || json.status === 'error') {
+      throw new Error(json.error || json.reason || `HTTP ${result.status}`)
+    }
+    mrActions.reverted({ url, ticketNumber })
+    return { done: true, cancelled: false, url: json.url }
+  })
 }
 
 // `marvin show` (G-Eskayo/marvin#715): a session asks for one item; it opens in that project's own window (show_window.js),

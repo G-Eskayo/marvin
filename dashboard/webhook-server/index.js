@@ -11,6 +11,7 @@ import { snapshotExec } from './pr_snapshot.js'
 import { createMergeTracker, createInflightStore, takeInterruptedMerges, recordMergeDuration, estimateMergeMs, machineLoad, approveResponder, wantsStream, createMergeLatch, alreadyMergingBody } from './merge_progress.js'
 import { resolveDeviceId, peerHosts, isPrimaryHost } from '../electron/main/device_identity.js'
 import { sendFeedback, dropEntirely, handleDenyRequest } from './deny.js'
+import { handleRevertRequest } from './revert.js'
 import { forwardRefreshPing } from './refresh_relay.js'
 import { announceMergeHost, relayMergeHostUp } from './merge_host_announce.js'
 import { createStageRelay, createLiveMerges, allowedPeerAddress, cleanStageMessage, stageFanOut } from './merge_stage_relay.js'
@@ -313,13 +314,14 @@ const server = createServer(async (req, res) => {
     return
   }
 
-  if (req.method !== 'POST' || (req.url !== '/approve' && req.url !== '/deny')) {
+  if (req.method !== 'POST' || (req.url !== '/approve' && req.url !== '/deny' && req.url !== '/revert')) {
     res.writeHead(404).end()
     return
   }
 
   const isApprove = req.url === '/approve'
-  const invalidBodyKey = isApprove ? 'merged' : 'done'
+  const isRevert = req.url === '/revert'
+  const invalidBodyKey = isApprove ? 'merged' : isRevert ? 'status' : 'done'
 
   let payload
   try {
@@ -328,6 +330,16 @@ const server = createServer(async (req, res) => {
     res.writeHead(400, { 'Content-Type': 'application/json' }).end(
       JSON.stringify({ [invalidBodyKey]: false, error: err.message })
     )
+    return
+  }
+
+  if (isRevert) {
+    const { action, number, repo, reason, dry_run: dryRun } = payload
+    const { status, body, error } = await handleRevertRequest({ action, number, repo, reason, dryRun }, promisify(execFile))
+    if (error) {
+      appendError({ source: 'webhook:revert', message: error, raw: error })
+    }
+    res.writeHead(status, { 'Content-Type': 'application/json' }).end(JSON.stringify(body))
     return
   }
 

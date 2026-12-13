@@ -262,8 +262,17 @@ def _late_night(now: datetime) -> str | None:
 
 
 def _auto_merge_report() -> str | None:
-    """Auto-merge's shadow report line once it is ready (ADR 0064, #341), else None."""
+    """Auto-merge's shadow report line once it is ready (ADR 0064, #341), or executor brief once mode is 'on'."""
     import auto_merge_shadow
+    import auto_merge_executor
+
+    # Once auto-merge is switched on, show executor status instead of shadow
+    try:
+        if auto_merge_shadow.mode() == "on":
+            return auto_merge_executor.brief_line()
+    except Exception:  # noqa: BLE001
+        pass
+
     return auto_merge_shadow.report_line_anywhere()
 
 
