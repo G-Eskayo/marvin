@@ -105,7 +105,7 @@ const XCTEST_FAILED = /Test Case '-\[(\S+) (\S+)\]' failed/
 
 // Signatures of the BUILD MACHINE or the project's test SETUP failing rather than the PR's code (a locked build
 // database from two builds at once, a full disk, a lost network, a project with no test script yet). These must not send a good PR back for a pointless rebuild.
-const GATE_INFRA = /did not finish within \d+ min|has no test command|missing script|database is locked|unable to attach db|no space left on device|could not resolve host|operation not permitted|resource temporarily unavailable|too many open files|cannot allocate memory/i
+const GATE_INFRA = /did not finish within \d+ min|has no test command|missing script|database is locked|unable to attach db|no space left on device|could not resolve host|operation not permitted|resource temporarily unavailable|too many open files|cannot allocate memory|Version bump or pre-push hook failed/i
 
 // Which part of the machine failed, in words the owner can act on (2026-10-28: Approve on #600 and #739 was refused with
 // "the build machine or the project's test setup failed" while the gate knew the disk had 1.6 GB free). Each GATE_INFRA

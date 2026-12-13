@@ -585,7 +585,7 @@ export async function mergeInstead(exec, dir, headRef, base) {
   }
 }
 
-export async function rebaseAndRetest(headRef, exec = execFileAsync, repoPath = REPO_PATH, runTests = _defaultRunTests, base = 'main', resolveConflicts = null, sleep = null, progress = noProgress, freeBytes = freeDiskBytes, firstAid = null, rerun = null) {
+export async function rebaseAndRetest(headRef, exec = execFileAsync, repoPath = REPO_PATH, runTests = _defaultRunTests, base = 'main', resolveConflicts = null, sleep = null, progress = noProgress, freeBytes = freeDiskBytes, firstAid = null, rerun = null, beforePush = null) {
   await sweepBeforeNewClone(exec, repoPath)   // first, so the space it frees counts toward the disk check
   let free = await freeBytes(tmpdir()).catch(() => null) // unreadable: carry on, as before this check
   const gb = (n) => `${(n / 1024 ** 3).toFixed(1)} GB`
@@ -658,6 +658,15 @@ export async function rebaseAndRetest(headRef, exec = execFileAsync, repoPath = 
       flaky = names
     }
     progress('tests', 'done')
+
+    // Call beforePush hook if provided (e.g., for version bumping)
+    if (beforePush) {
+      try {
+        await beforePush(scratchDir)
+      } catch (err) {
+        return { ok: false, reason: `Version bump or pre-push hook failed:\n\n${String(err.stderr || err.message || err)}` }
+      }
+    }
 
     // Capture the scratch HEAD SHA right before the push (sha: what GitHub checks run on)
     let sha = null
@@ -1011,6 +1020,10 @@ async function mergePrUnqueued(
     else recordStageFn(ticketNumber, name, status, detail)
   }
 
+  // Force gate to run when a version bump is pending (marvin needs to bump VERSION/CHANGELOG before merge)
+  const hasVersionBump = !ctx && ticketNumber !== null
+  const gateNeeded = gate || hasVersionBump
+
   // Record the draft → ready step for pipeline visibility (#217).
   if (draftWasMarkedReady) {
     stage('merging', 'passed', 'marked ready for review (owner pressed Approve on this draft)')
@@ -1032,15 +1045,15 @@ async function mergePrUnqueued(
     throw e
   }
 
-  progress('fetching', 'done', { gated: !!gate })
-  if (!gate) {
+  progress('fetching', 'done', { gated: !!gateNeeded })
+  if (!gateNeeded) {
     const why = behind ? `${ctx ? ctx.base : 'main'} changed none of this PR's files` : `already up to date with ${ctx ? ctx.base : 'main'}`
     for (const s of ['rebasing', 'installing', 'tests']) progress(s, 'skipped', { detail: `no retest needed: ${why}` })
   }
-  if (!gate && behind) {
+  if (!gateNeeded && behind) {
     stage('gate', 'passed', `no retest needed: behind ${ctx ? ctx.base : 'main'}, but ${ctx ? ctx.base : 'main'} changed none of this PR's files, so it merges directly (main-health re-runs the suite after the merge)`)
   }
-  if (gate) {
+  if (gateNeeded) {
     const baseName = ctx ? ctx.base : 'main'
     const reason = shared.length ? `${baseName} changed files this PR also changes`
       : rules.length ? `${baseName} has new or changed tests or guard rules since this PR was tested (${rules.slice(0, 3).join(', ')})`
@@ -1061,10 +1074,12 @@ async function mergePrUnqueued(
     // with no per-command limit of their own and are killed through this signal when it finally runs out.
     const gateAbort = new AbortController()
     const run = gateExec(exec, gateAbort.signal)
+    // If a version bump is needed, provide it as the beforePush hook
+    const beforePush = hasVersionBump ? (scratchDir) => applyVersionBump({ ticketNumber, prUrl }, run, scratchDir) : null
     const result = await withGateTimeout(
       Promise.resolve(ctx
-        ? rebaseAndRetestFn(headRefName, run, ctx.clone, ctx.runTests, ctx.base, ctx.resolveConflicts, sleep ?? null, progress, undefined, diskFirstAid)
-        : rebaseAndRetestFn(headRefName, run, REPO_PATH, marvinRunTests, 'main', generatedResolver(MARVIN_REPO, run), sleep ?? null, progress, undefined, diskFirstAid, rerunFailingTests)),
+        ? rebaseAndRetestFn(headRefName, run, ctx.clone, ctx.runTests, ctx.base, ctx.resolveConflicts, sleep ?? null, progress, undefined, diskFirstAid, null, beforePush)
+        : rebaseAndRetestFn(headRefName, run, REPO_PATH, marvinRunTests, 'main', generatedResolver(MARVIN_REPO, run), sleep ?? null, progress, undefined, diskFirstAid, rerunFailingTests, beforePush)),
       gateTimeoutMs,
       () => gateExtension({ baseMs: gateTimeoutMs, load: loadNow(), lastOutputAt, now: now() }),
       (reason) => progress('tests', 'running', { detail: reason, logDetail: true }),
@@ -1206,16 +1221,6 @@ async function mergePrUnqueued(
   stage('merging', 'passed', '')
   progress('merging', 'done')
   progress('after', 'running')
-  if (!ctx && ticketNumber !== null) {
-    stage('versioning', 'started', '')
-    try {
-      await applyVersionBump({ ticketNumber, prUrl }, exec, REPO_PATH)
-      stage('versioning', 'passed', '')
-    } catch (e) {
-      stage('versioning', 'failed', `VERSION_BUMP_FAILED: ${String(e?.message || e).slice(0, 300)}`)
-      recordFailureFn({ ticket: ticketNumber, code: 'VERSION_BUMP_FAILED', message: String(e?.message || e), project: repo, prUrl, stage: 'versioning' })
-    }
-  }
   if (!ctx) {
     // marvin-only: the dashboard app is rebuilt when a merged PR touched dashboard/.
     stage('rebuilding', 'started', 'triggered if the PR touched dashboard/')

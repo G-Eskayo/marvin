@@ -122,6 +122,12 @@ describe('applyVersionBump', () => {
   it('creates VERSION and CHANGELOG.md files with initial bump', async () => {
     const { root, repoDir } = makeGitFixture()
     try {
+      // Create a scratch worktree
+      const scratchDir = path.join(root, 'scratch')
+      sh('git', ['worktree', 'add', '--detach', scratchDir, 'origin/main'], repoDir)
+      sh('git', ['config', 'user.email', 'test@test.com'], scratchDir)
+      sh('git', ['config', 'user.name', 'Test'], scratchDir)
+
       const mockGh = vi.fn(async (cmd, args, ...rest) => {
         if (args[0] === 'issue' && args[1] === 'view') {
           return { stdout: JSON.stringify({ labels: [{ name: 'enhancement' }], title: 'Add new feature' }), stderr: '' }
@@ -132,12 +138,11 @@ describe('applyVersionBump', () => {
       await applyVersionBump(
         { ticketNumber: 5, prUrl: 'https://github.com/G-Eskayo/marvin/pull/99' },
         mockGh,
-        repoDir
+        scratchDir
       )
 
-      sh('git', ['fetch', 'origin', 'main'], repoDir)
-      const versionContent = sh('git', ['show', 'origin/main:VERSION'], repoDir).trim()
-      const changelogContent = sh('git', ['show', 'origin/main:CHANGELOG.md'], repoDir)
+      const versionContent = readFileSync(path.join(scratchDir, 'VERSION'), 'utf-8').trim()
+      const changelogContent = readFileSync(path.join(scratchDir, 'CHANGELOG.md'), 'utf-8')
 
       expect(versionContent).toBe('0.1.0')
       expect(changelogContent).toContain('# Changelog')
@@ -156,6 +161,12 @@ describe('applyVersionBump', () => {
       sh('git', ['commit', '-q', '-m', 'init versioning'], repoDir)
       sh('git', ['push', 'origin', 'main'], repoDir)
 
+      // Create scratch worktree
+      const scratchDir = path.join(root, 'scratch')
+      sh('git', ['worktree', 'add', '--detach', scratchDir, 'origin/main'], repoDir)
+      sh('git', ['config', 'user.email', 'test@test.com'], scratchDir)
+      sh('git', ['config', 'user.name', 'Test'], scratchDir)
+
       const mockGh = vi.fn(async (cmd, args, ...rest) => {
         if (args[0] === 'issue' && args[1] === 'view') {
           return { stdout: JSON.stringify({ labels: [{ name: 'breaking-change' }], title: 'Major API change' }), stderr: '' }
@@ -166,11 +177,10 @@ describe('applyVersionBump', () => {
       await applyVersionBump(
         { ticketNumber: 6, prUrl: 'https://github.com/G-Eskayo/marvin/pull/100' },
         mockGh,
-        repoDir
+        scratchDir
       )
 
-      sh('git', ['fetch', 'origin', 'main'], repoDir)
-      const versionContent = sh('git', ['show', 'origin/main:VERSION'], repoDir).trim()
+      const versionContent = readFileSync(path.join(scratchDir, 'VERSION'), 'utf-8').trim()
 
       expect(versionContent).toBe('2.0.0')
     } finally {
@@ -187,6 +197,12 @@ describe('applyVersionBump', () => {
       sh('git', ['commit', '-q', '-m', 'init'], repoDir)
       sh('git', ['push', 'origin', 'main'], repoDir)
 
+      // Create scratch worktree
+      const scratchDir = path.join(root, 'scratch')
+      sh('git', ['worktree', 'add', '--detach', scratchDir, 'origin/main'], repoDir)
+      sh('git', ['config', 'user.email', 'test@test.com'], scratchDir)
+      sh('git', ['config', 'user.name', 'Test'], scratchDir)
+
       const mockGh = vi.fn(async (cmd, args, ...rest) => {
         if (cmd === 'gh' && args[0] === 'issue' && args[1] === 'view') {
           throw new Error('Should not fetch issue when already in changelog')
@@ -197,11 +213,10 @@ describe('applyVersionBump', () => {
       await applyVersionBump(
         { ticketNumber: 7, prUrl: 'https://github.com/G-Eskayo/marvin/pull/99' },
         mockGh,
-        repoDir
+        scratchDir
       )
 
-      sh('git', ['fetch', 'origin', 'main'], repoDir)
-      const versionContent = sh('git', ['show', 'origin/main:VERSION'], repoDir).trim()
+      const versionContent = readFileSync(path.join(scratchDir, 'VERSION'), 'utf-8').trim()
 
       expect(versionContent).toBe('0.5.0')
     } finally {
@@ -218,6 +233,12 @@ describe('applyVersionBump', () => {
       sh('git', ['commit', '-q', '-m', 'init'], repoDir)
       sh('git', ['push', 'origin', 'main'], repoDir)
 
+      // Create scratch worktree
+      const scratchDir = path.join(root, 'scratch')
+      sh('git', ['worktree', 'add', '--detach', scratchDir, 'origin/main'], repoDir)
+      sh('git', ['config', 'user.email', 'test@test.com'], scratchDir)
+      sh('git', ['config', 'user.name', 'Test'], scratchDir)
+
       const mockGh = vi.fn(async (cmd, args, ...rest) => {
         if (args[0] === 'issue' && args[1] === 'view') {
           return { stdout: JSON.stringify({ labels: [], title: 'Bug fix' }), stderr: '' }
@@ -228,12 +249,11 @@ describe('applyVersionBump', () => {
       await applyVersionBump(
         { ticketNumber: 8, prUrl: 'https://github.com/G-Eskayo/marvin/pull/101' },
         mockGh,
-        repoDir
+        scratchDir
       )
 
-      sh('git', ['fetch', 'origin', 'main'], repoDir)
-      const changelogContent = sh('git', ['show', 'origin/main:CHANGELOG.md'], repoDir)
-      const versionContent = sh('git', ['show', 'origin/main:VERSION'], repoDir).trim()
+      const changelogContent = readFileSync(path.join(scratchDir, 'CHANGELOG.md'), 'utf-8')
+      const versionContent = readFileSync(path.join(scratchDir, 'VERSION'), 'utf-8').trim()
 
       expect(versionContent).toBe('1.0.1')
       expect(changelogContent).toContain('Bug fix')
@@ -243,7 +263,7 @@ describe('applyVersionBump', () => {
     }
   })
 
-  it('retries push on non-fast-forward conflict', async () => {
+  it('commits locally without pushing (push handled by rebaseAndRetest)', async () => {
     const { root, repoDir } = makeGitFixture()
     try {
       writeFileSync(path.join(repoDir, 'VERSION'), '1.0.0\n')
@@ -252,10 +272,15 @@ describe('applyVersionBump', () => {
       sh('git', ['commit', '-q', '-m', 'init'], repoDir)
       sh('git', ['push', 'origin', 'main'], repoDir)
 
-      let pushAttempts = 0
+      // Create scratch worktree
+      const scratchDir = path.join(root, 'scratch')
+      sh('git', ['worktree', 'add', '--detach', scratchDir, 'origin/main'], repoDir)
+      sh('git', ['config', 'user.email', 'test@test.com'], scratchDir)
+      sh('git', ['config', 'user.name', 'Test'], scratchDir)
+
       const flakyExec = vi.fn(async (cmd, args, opts) => {
-        if (cmd === 'git' && args[0] === 'push' && pushAttempts++ < 1) {
-          throw Object.assign(new Error('non-fast-forward'), { stderr: 'remote: non-fast-forward' })
+        if (cmd === 'git' && args[0] === 'push') {
+          throw new Error('applyVersionBump should not push')
         }
         if (cmd === 'gh' && args[0] === 'issue' && args[1] === 'view') {
           return { stdout: JSON.stringify({ labels: [], title: 'Test entry' }), stderr: '' }
@@ -266,47 +291,17 @@ describe('applyVersionBump', () => {
       await applyVersionBump(
         { ticketNumber: 9, prUrl: 'https://github.com/G-Eskayo/marvin/pull/102' },
         flakyExec,
-        repoDir
+        scratchDir
       )
 
-      sh('git', ['fetch', 'origin', 'main'], repoDir)
-      const versionContent = sh('git', ['show', 'origin/main:VERSION'], repoDir).trim()
+      const versionContent = readFileSync(path.join(scratchDir, 'VERSION'), 'utf-8').trim()
 
       expect(versionContent).toBe('1.0.1')
-      expect(pushAttempts).toBe(2)
     } finally {
       rmSync(root, { recursive: true, force: true })
     }
   })
 
-  it('fails after bounded retry attempts on persistent push failure', async () => {
-    const { root, repoDir } = makeGitFixture()
-    try {
-      writeFileSync(path.join(repoDir, 'VERSION'), '1.0.0\n')
-      writeFileSync(path.join(repoDir, 'CHANGELOG.md'), '# Changelog\n\n')
-      sh('git', ['add', '.'], repoDir)
-      sh('git', ['commit', '-q', '-m', 'init'], repoDir)
-      sh('git', ['push', 'origin', 'main'], repoDir)
-
-      const flakyExec = vi.fn(async (cmd, args, ...rest) => {
-        if (cmd === 'git' && args[0] === 'push') {
-          throw new Error('persistent failure')
-        }
-        if (cmd === 'gh' && args[0] === 'issue' && args[1] === 'view') {
-          return { stdout: JSON.stringify({ labels: [], title: 'Test' }), stderr: '' }
-        }
-        return realExec(cmd, args, ...rest)
-      })
-
-      await expect(applyVersionBump(
-        { ticketNumber: 10, prUrl: 'https://github.com/G-Eskayo/marvin/pull/103' },
-        flakyExec,
-        repoDir
-      )).rejects.toThrow()
-    } finally {
-      rmSync(root, { recursive: true, force: true })
-    }
-  })
 
   it('handles corrupted VERSION file by failing cleanly', async () => {
     const { root, repoDir } = makeGitFixture()
@@ -316,6 +311,12 @@ describe('applyVersionBump', () => {
       sh('git', ['add', '.'], repoDir)
       sh('git', ['commit', '-q', '-m', 'init'], repoDir)
       sh('git', ['push', 'origin', 'main'], repoDir)
+
+      // Create scratch worktree
+      const scratchDir = path.join(root, 'scratch')
+      sh('git', ['worktree', 'add', '--detach', scratchDir, 'origin/main'], repoDir)
+      sh('git', ['config', 'user.email', 'test@test.com'], scratchDir)
+      sh('git', ['config', 'user.name', 'Test'], scratchDir)
 
       const mockGh = vi.fn(async (cmd, args, ...rest) => {
         if (args[0] === 'issue' && args[1] === 'view') {
@@ -327,7 +328,7 @@ describe('applyVersionBump', () => {
       await expect(applyVersionBump(
         { ticketNumber: 11, prUrl: 'https://github.com/G-Eskayo/marvin/pull/104' },
         mockGh,
-        repoDir
+        scratchDir
       )).rejects.toThrow()
     } finally {
       rmSync(root, { recursive: true, force: true })
@@ -342,6 +343,12 @@ describe('applyVersionBump', () => {
       sh('git', ['add', '.'], repoDir)
       sh('git', ['commit', '-q', '-m', 'init'], repoDir)
       sh('git', ['push', 'origin', 'main'], repoDir)
+
+      // Create scratch worktree
+      const scratchDir = path.join(root, 'scratch')
+      sh('git', ['worktree', 'add', '--detach', scratchDir, 'origin/main'], repoDir)
+      sh('git', ['config', 'user.email', 'test@test.com'], scratchDir)
+      sh('git', ['config', 'user.name', 'Test'], scratchDir)
 
       const undefinedCwds = []
       const cwdTracker = vi.fn(async (cmd, args, opts) => {
@@ -359,7 +366,7 @@ describe('applyVersionBump', () => {
       await applyVersionBump(
         { ticketNumber: 12, prUrl: 'https://github.com/G-Eskayo/marvin/pull/105' },
         cwdTracker,
-        repoDir
+        scratchDir
       )
 
       // Assert that no git operations had undefined cwd
@@ -369,40 +376,99 @@ describe('applyVersionBump', () => {
     }
   })
 
-  it('cleans up worktree even when creation fails', async () => {
-    const { root, repoDir } = makeGitFixture()
-    try {
-      writeFileSync(path.join(repoDir, 'VERSION'), '1.0.0\n')
-      writeFileSync(path.join(repoDir, 'CHANGELOG.md'), '# Changelog\n\n')
-      sh('git', ['add', '.'], repoDir)
-      sh('git', ['commit', '-q', '-m', 'init'], repoDir)
-      sh('git', ['push', 'origin', 'main'], repoDir)
+  describe('applyVersionBump with already-checked-out worktree (refactored)', () => {
+    it('commits VERSION and CHANGELOG.md locally without creating a worktree', async () => {
+      const { root, repoDir } = makeGitFixture()
+      try {
+        writeFileSync(path.join(repoDir, 'VERSION'), '1.0.0\n')
+        writeFileSync(path.join(repoDir, 'CHANGELOG.md'), '# Changelog\n\n')
+        sh('git', ['add', '.'], repoDir)
+        sh('git', ['commit', '-q', '-m', 'init'], repoDir)
+        sh('git', ['push', 'origin', 'main'], repoDir)
 
-      let cleanupCalls = 0
-      const failOnWorktreeAdd = vi.fn(async (cmd, args, opts) => {
-        if (cmd === 'git' && args[0] === 'worktree' && args[1] === 'add') {
-          throw new Error('simulated worktree creation failure')
-        }
-        if (cmd === 'git' && args[0] === 'worktree' && args[1] === 'remove') {
-          cleanupCalls++
-        }
-        if (cmd === 'gh' && args[0] === 'issue' && args[1] === 'view') {
-          return { stdout: JSON.stringify({ labels: [], title: 'Test' }), stderr: '' }
-        }
-        return realExec(cmd, args, opts)
-      })
+        // Create a scratch worktree that will be passed to applyVersionBump
+        const scratchDir = path.join(root, 'scratch')
+        sh('git', ['worktree', 'add', '--detach', scratchDir, 'origin/main'], repoDir)
+        sh('git', ['config', 'user.email', 'test@test.com'], scratchDir)
+        sh('git', ['config', 'user.name', 'Test'], scratchDir)
 
-      await expect(applyVersionBump(
-        { ticketNumber: 13, prUrl: 'https://github.com/G-Eskayo/marvin/pull/106' },
-        failOnWorktreeAdd,
-        repoDir
-      )).rejects.toThrow('worktree creation failure')
+        const mockGh = vi.fn(async (cmd, args, ...rest) => {
+          if (args[0] === 'issue' && args[1] === 'view') {
+            return { stdout: JSON.stringify({ labels: [{ name: 'enhancement' }], title: 'Add new feature' }), stderr: '' }
+          }
+          return realExec(cmd, args, ...rest)
+        })
 
-      // Cleanup should have been attempted (even though worktree creation failed)
-      expect(cleanupCalls).toBeGreaterThan(0)
-    } finally {
-      rmSync(root, { recursive: true, force: true })
-    }
+        // Call with the scratch directory (not creating a worktree internally)
+        await applyVersionBump(
+          { ticketNumber: 5, prUrl: 'https://github.com/G-Eskayo/marvin/pull/99' },
+          mockGh,
+          scratchDir
+        )
+
+        // VERSION and CHANGELOG should be modified in the scratch dir
+        const versionContent = readFileSync(path.join(scratchDir, 'VERSION'), 'utf-8').trim()
+        const changelogContent = readFileSync(path.join(scratchDir, 'CHANGELOG.md'), 'utf-8')
+
+        expect(versionContent).toBe('1.1.0')  // minor bump for enhancement
+        expect(changelogContent).toContain('# Changelog')
+        expect(changelogContent).toContain('Add new feature')
+
+        // Verify they were committed locally
+        const status = sh('git', ['status', '--porcelain'], scratchDir)
+        expect(status).not.toContain('VERSION')
+        expect(status).not.toContain('CHANGELOG.md')
+
+        // Verify they were NOT pushed (HEAD and origin/main should differ)
+        const localHead = sh('git', ['rev-parse', 'HEAD'], scratchDir).trim()
+        const remoteMain = sh('git', ['rev-parse', 'origin/main'], scratchDir).trim()
+        expect(localHead).not.toBe(remoteMain)
+      } finally {
+        rmSync(root, { recursive: true, force: true })
+      }
+    })
+
+    it('works on the already-fetched main without pushing', async () => {
+      const { root, repoDir } = makeGitFixture()
+      try {
+        writeFileSync(path.join(repoDir, 'VERSION'), '0.5.0\n')
+        writeFileSync(path.join(repoDir, 'CHANGELOG.md'), '# Changelog\n\n- Previous entry\n')
+        sh('git', ['add', '.'], repoDir)
+        sh('git', ['commit', '-q', '-m', 'v0.5.0'], repoDir)
+        sh('git', ['push', 'origin', 'main'], repoDir)
+
+        // Create scratch worktree
+        const scratchDir = path.join(root, 'scratch')
+        sh('git', ['worktree', 'add', '--detach', scratchDir, 'origin/main'], repoDir)
+        sh('git', ['config', 'user.email', 'test@test.com'], scratchDir)
+        sh('git', ['config', 'user.name', 'Test'], scratchDir)
+
+        // No git push or fetch should happen in applyVersionBump
+        const mockGh = vi.fn(async (cmd, args, ...rest) => {
+          if (cmd === 'git' && args[0] === 'push') {
+            throw new Error('applyVersionBump should not push')
+          }
+          if (cmd === 'git' && args[0] === 'fetch') {
+            throw new Error('applyVersionBump should not fetch')
+          }
+          if (args[0] === 'issue' && args[1] === 'view') {
+            return { stdout: JSON.stringify({ labels: [{ name: 'breaking-change' }], title: 'Breaking change' }), stderr: '' }
+          }
+          return realExec(cmd, args, ...rest)
+        })
+
+        await applyVersionBump(
+          { ticketNumber: 6, prUrl: 'https://github.com/G-Eskayo/marvin/pull/100' },
+          mockGh,
+          scratchDir
+        )
+
+        const versionContent = readFileSync(path.join(scratchDir, 'VERSION'), 'utf-8').trim()
+        expect(versionContent).toBe('1.0.0')
+      } finally {
+        rmSync(root, { recursive: true, force: true })
+      }
+    })
   })
 
   it('returns cleanly when PR already in changelog (crash-and-retry safety)', async () => {
@@ -413,6 +479,12 @@ describe('applyVersionBump', () => {
       sh('git', ['add', '.'], repoDir)
       sh('git', ['commit', '-q', '-m', 'init'], repoDir)
       sh('git', ['push', 'origin', 'main'], repoDir)
+
+      // Create scratch worktree
+      const scratchDir = path.join(root, 'scratch')
+      sh('git', ['worktree', 'add', '--detach', scratchDir, 'origin/main'], repoDir)
+      sh('git', ['config', 'user.email', 'test@test.com'], scratchDir)
+      sh('git', ['config', 'user.name', 'Test'], scratchDir)
 
       let ghCallCount = 0
       const spy = vi.fn(async (cmd, args, opts) => {
@@ -427,7 +499,7 @@ describe('applyVersionBump', () => {
       await applyVersionBump(
         { ticketNumber: 14, prUrl: 'https://github.com/G-Eskayo/marvin/pull/107' },
         spy,
-        repoDir
+        scratchDir
       )
 
       // gh issue view should never have been called (early exit via idempotency guard)
@@ -437,43 +509,4 @@ describe('applyVersionBump', () => {
     }
   })
 
-  it('re-reads VERSION from fresh state on each retry attempt', async () => {
-    const { root, repoDir } = makeGitFixture()
-    try {
-      writeFileSync(path.join(repoDir, 'VERSION'), '1.0.0\n')
-      writeFileSync(path.join(repoDir, 'CHANGELOG.md'), '# Changelog\n\n')
-      sh('git', ['add', '.'], repoDir)
-      sh('git', ['commit', '-q', '-m', 'init'], repoDir)
-      sh('git', ['push', 'origin', 'main'], repoDir)
-
-      let pushAttempts = 0
-      let versionReads = []
-
-      const replayExec = vi.fn(async (cmd, args, opts) => {
-        if (cmd === 'git' && args[0] === 'show' && args[1].includes('VERSION')) {
-          const result = await realExec(cmd, args, opts)
-          versionReads.push(result.stdout.trim())
-          return result
-        }
-        if (cmd === 'git' && args[0] === 'push' && pushAttempts++ < 1) {
-          throw Object.assign(new Error('non-fast-forward'), { stderr: 'remote: non-fast-forward' })
-        }
-        if (cmd === 'gh' && args[0] === 'issue' && args[1] === 'view') {
-          return { stdout: JSON.stringify({ labels: [{ name: 'patch' }], title: 'Bug fix' }), stderr: '' }
-        }
-        return realExec(cmd, args, opts)
-      })
-
-      await applyVersionBump(
-        { ticketNumber: 15, prUrl: 'https://github.com/G-Eskayo/marvin/pull/108' },
-        replayExec,
-        repoDir
-      )
-
-      // Should have read VERSION at least twice (once early, once per retry loop)
-      expect(versionReads.length).toBeGreaterThanOrEqual(2)
-    } finally {
-      rmSync(root, { recursive: true, force: true })
-    }
-  })
 })
