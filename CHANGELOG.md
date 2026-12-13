@@ -1,5 +1,7 @@
 # Changelog
 
+- Dispatch: an unreachable Mac reads as idle, and dark-wake scans log false hook errors ([#1727](https://github.com/G-Eskayo/marvin/pull/1727))
+
 - Safety monitor never loosens: 91 'Fine' answers leave every threshold at the floor ([#1716](https://github.com/G-Eskayo/marvin/pull/1716))
 
 - Workshop: a ticket or PR visibly moves when it changes section (mock-ups first) ([#1673](https://github.com/G-Eskayo/marvin/pull/1673))
