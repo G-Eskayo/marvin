@@ -1,0 +1,8 @@
+1. Add `_isolate_full_report` autouse fixture to `lib/tests/conftest.py`, modeled on `_isolate_history_store`/`_isolate_disk_triggers`: `monkeypatch.setattr(session_start_report, "FULL_REPORT", tmp_path_factory.mktemp("session-start-report") / "session-start-report.md")`, with a one-line comment citing marvin#1675 and the 2026-12-09 Mini incident.
+2. Add the guard test (no explicit redirect) to `test_session_start_report_budget.py`, asserting the real file's existence/mtime/content is unchanged across a `main()` call, including the not-yet-created case.
+3. Add the `test_same_state`-style double-call check that two `ssr.main()` calls under the bare autouse fixture both leave the real file untouched (concurrency/repeats case).
+4. Add the `importlib.reload` test: reload resets `FULL_REPORT`, assert that explicitly, then repatch and assert the real file is still untouched after `main()`.
+5. Add the HOME-env-after-import test: `monkeypatch.setenv("HOME", ...)` post-import does not move `ssr.FULL_REPORT`.
+6. Add the ordering-lock test confirming `home`'s own explicit redirect in `test_session_start_report_budget.py` still takes precedence over the new autouse fixture.
+7. Run the full targeted set (`test_session_start_report_budget.py`, `test_session_start_sync_block.py`, `test_morning_brief.py`) and confirm the three previously-failing tests now pass with zero edits to their own files.
+8. Run `lib/affected_tests.py` (or the full suite) once locally and diff `stat -f %m ~/.agents/var/session-start-report.md` before/after, per the ticket's recurrence check, to confirm the real file's mtime doesn't move — this is a manual/local verification step, not a new automated test, since it depends on this machine's real file.

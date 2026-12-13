@@ -361,6 +361,15 @@ def _isolate_disk_triggers(tmp_path_factory, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _isolate_full_report(tmp_path_factory, monkeypatch):
+    # marvin#1675: the full session-start report is a real file under ~/.agents/var that the SessionStart hook writes;
+    # a test must never touch it. The 2026-12-09 Mini incident: test_session_start_sync_block and test_morning_brief
+    # wrote to the real ~/.agents/var/session-start-report.md because FULL_REPORT wasn't patched by default.
+    import session_start_report
+    monkeypatch.setattr(session_start_report, "FULL_REPORT", tmp_path_factory.mktemp("session-start-report") / "session-start-report.md")
+
+
+@pytest.fixture(autouse=True)
 def _no_real_snapshots_or_attempts(request, monkeypatch):
     # marvin#1520: reclaim() deletes Time Machine snapshots and empty pipeline worktrees; no test may reach the
     # machine's real ones (preflight, helper_tab and health first aid all call it). Tests of those two parts mark

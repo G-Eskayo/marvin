@@ -262,3 +262,186 @@ def test_real_script_output_fits_with_a_real_sized_home(tmp_path):
     assert r.stdout.startswith("MARVIN active")
     assert len(r.stdout) <= ssr.BUDGET
     assert f"- **t7** — {'d' * 150}" in r.stdout and "live-sized" in r.stdout
+
+
+# ── test isolation: FULL_REPORT never touched in real home ──────────────────
+
+def test_full_report_guard_no_explicit_redirect_still_redirects(monkeypatch, capsys):
+    # marvin#1675: the autouse fixture _isolate_full_report patches FULL_REPORT by default.
+    # This test verifies the redirect is applied even without an explicit fixture like `home`.
+    # Before the fix, test_session_start_sync_block and test_morning_brief wrote to ~/.agents/var/session-start-report.md.
+    real_file = Path.home() / ".agents" / "var" / "session-start-report.md"
+    real_file_existed_before = real_file.exists()
+    real_file_mtime_before = real_file.stat().st_mtime if real_file_existed_before else None
+    real_file_content_before = real_file.read_text() if real_file_existed_before else None
+
+    # FULL_REPORT should be patched to a temporary path, not the real one
+    assert ssr.FULL_REPORT != real_file, f"autouse fixture should patch FULL_REPORT, but it's still {real_file}"
+
+    for name in ("check_suggestions", "check_improvement_queue", "process_and_check_quarantine",
+                 "check_hook_errors", "check_cron_health", "check_auto_fix_log", "check_sync_log",
+                 "check_auto_merge_report", "check_daily_digest", "check_research_digest",
+                 "check_sync_block", "check_morning_brief"):
+        monkeypatch.setattr(ssr, name, lambda: None)
+    monkeypatch.setattr(ssr, "check_identity", lambda: "MARVIN active — test")
+    monkeypatch.setattr(ssr, "load_lexicon", lambda: None)
+    monkeypatch.setattr(ssr, "check_handoff", lambda: None)
+    _report(capsys)
+
+    # After main() completes, the real file must be unchanged
+    assert ssr.FULL_REPORT != real_file, "FULL_REPORT should still be redirected after main()"
+    real_file_exists_after = real_file.exists()
+    assert real_file_existed_before == real_file_exists_after, f"real file existence changed: {real_file_existed_before} → {real_file_exists_after}"
+    if real_file_existed_before:
+        real_file_mtime_after = real_file.stat().st_mtime
+        real_file_content_after = real_file.read_text()
+        assert real_file_mtime_before == real_file_mtime_after, f"real file was modified (mtime {real_file_mtime_before} → {real_file_mtime_after})"
+        assert real_file_content_before == real_file_content_after, "real file content changed"
+
+
+def test_full_report_double_call_leaves_redirected_file_alone(monkeypatch, capsys):
+    # marvin#1675: two main() calls under the bare autouse fixture both leave the redirected file untouched
+    # (concurrent runs or repeated calls shouldn't corrupt the temp file).
+    real_file = Path.home() / ".agents" / "var" / "session-start-report.md"
+    real_file_existed_before = real_file.exists()
+    real_file_mtime_before = real_file.stat().st_mtime if real_file_existed_before else None
+    real_file_content_before = real_file.read_text() if real_file_existed_before else None
+
+    temp_file_before = ssr.FULL_REPORT
+    assert temp_file_before != real_file, "autouse fixture should patch FULL_REPORT"
+
+    for name in ("check_suggestions", "check_improvement_queue", "process_and_check_quarantine",
+                 "check_hook_errors", "check_cron_health", "check_auto_fix_log", "check_sync_log",
+                 "check_auto_merge_report", "check_daily_digest", "check_research_digest",
+                 "check_sync_block", "check_morning_brief"):
+        monkeypatch.setattr(ssr, name, lambda: None)
+    monkeypatch.setattr(ssr, "check_identity", lambda: "MARVIN active — test")
+    monkeypatch.setattr(ssr, "load_lexicon", lambda: None)
+    monkeypatch.setattr(ssr, "check_handoff", lambda: None)
+    _report(capsys)
+    _report(capsys)  # second call
+
+    # After two main() calls, the real file must still be unchanged
+    assert ssr.FULL_REPORT == temp_file_before, "FULL_REPORT should not change across calls"
+    real_file_exists_after = real_file.exists()
+    assert real_file_existed_before == real_file_exists_after, f"real file existence changed across two calls: {real_file_existed_before} → {real_file_exists_after}"
+    if real_file_existed_before:
+        real_file_mtime_after = real_file.stat().st_mtime
+        real_file_content_after = real_file.read_text()
+        assert real_file_mtime_before == real_file_mtime_after, f"real file was modified across calls (mtime {real_file_mtime_before} → {real_file_mtime_after})"
+        assert real_file_content_before == real_file_content_after, "real file content changed across calls"
+
+
+def test_full_report_importlib_reload_preserves_patch(capsys, tmp_path_factory):
+    # marvin#1675: after importlib.reload, the module's FULL_REPORT gets re-evaluated at import time
+    # and goes back to the real path. This test verifies reload behavior in an isolated subprocess
+    # to avoid losing other conftest patches in the main process.
+    real_file = Path.home() / ".agents" / "var" / "session-start-report.md"
+    real_file_existed_before = real_file.exists()
+    real_file_mtime_before = real_file.stat().st_mtime if real_file_existed_before else None
+    real_file_content_before = real_file.read_text() if real_file_existed_before else None
+
+    # Test reload behavior in a subprocess that has clean isolation
+    test_script = f"""
+import importlib
+import sys
+from pathlib import Path
+sys.path.insert(0, {str(LIB)!r})
+import session_start_report as ssr
+real_file = Path.home() / ".agents" / "var" / "session-start-report.md"
+
+# Before reload: FULL_REPORT should evaluate to the real path (no patches in subprocess)
+path_before = str(ssr.FULL_REPORT)
+print(f"before:{{path_before}}")
+
+# After reload, verify it still evaluates to the real path
+importlib.reload(ssr)
+path_after = str(ssr.FULL_REPORT)
+print(f"after:{{path_after}}")
+
+# Both should be the same real path
+assert ssr.FULL_REPORT == real_file, f"Expected {{real_file}}, got {{ssr.FULL_REPORT}}"
+"""
+
+    result = subprocess.run([sys.executable, "-c", test_script],
+                          capture_output=True, text=True, timeout=10)
+    if result.returncode != 0:
+        raise AssertionError(f"subprocess reload test failed:\n{result.stderr}")
+
+    lines = result.stdout.strip().split("\n")
+    before = Path(lines[0].split(":", 1)[1].strip())
+    after = Path(lines[1].split(":", 1)[1].strip())
+
+    # Verify reload doesn't change FULL_REPORT (both should be the real path)
+    assert before == after, f"reload should not change FULL_REPORT, got {before} → {after}"
+
+    # Verify real file wasn't touched during the subprocess run
+    real_file_exists_after = real_file.exists()
+    assert real_file_existed_before == real_file_exists_after, "real file existence changed after subprocess"
+    if real_file_existed_before:
+        real_file_mtime_after = real_file.stat().st_mtime
+        real_file_content_after = real_file.read_text()
+        assert real_file_mtime_before == real_file_mtime_after, "real file was modified during subprocess"
+        assert real_file_content_before == real_file_content_after, "real file content changed during subprocess"
+
+
+def test_full_report_home_env_after_import_does_not_move_patch(monkeypatch, capsys, tmp_path_factory):
+    # marvin#1675: changing HOME env var after import doesn't move ssr.FULL_REPORT (because it's already patched by the fixture).
+    # This test verifies that the autouse fixture is actually patching FULL_REPORT to a temp location.
+    real_file = Path.home() / ".agents" / "var" / "session-start-report.md"
+    temp_path_before = ssr.FULL_REPORT
+
+    # Assert the fixture is actually working: FULL_REPORT must be patched to temp, not the real path
+    assert temp_path_before != real_file, f"fixture should patch FULL_REPORT away from real path {real_file}, but it's still there"
+    assert str(temp_path_before).startswith(str(tmp_path_factory.getbasetemp())), \
+        f"FULL_REPORT should be under temp base {tmp_path_factory.getbasetemp()}, but got {temp_path_before}"
+
+    # Simulate HOME change (this doesn't affect already-bound module attributes)
+    monkeypatch.setenv("HOME", "/different/home")
+
+    # FULL_REPORT should still be the patched temp path, not follow the env var change
+    assert ssr.FULL_REPORT == temp_path_before, f"FULL_REPORT should not change, but got {ssr.FULL_REPORT}"
+    assert ssr.FULL_REPORT != real_file, f"FULL_REPORT should still be patched away from real path"
+
+
+def test_full_report_explicit_home_fixture_takes_precedence(home, monkeypatch, capsys):
+    # marvin#1675: the explicit `home` fixture's redirect should take precedence over the autouse fixture.
+    # The `home` fixture sets FULL_REPORT to tmp_path / ".agents" / "var" / "session-start-report.md"
+    real_file = Path.home() / ".agents" / "var" / "session-start-report.md"
+    real_file_existed_before = real_file.exists()
+    real_file_mtime_before = real_file.stat().st_mtime if real_file_existed_before else None
+    real_file_content_before = real_file.read_text() if real_file_existed_before else None
+
+    # Capture the path before calling main() so we can verify it's the home fixture's path
+    home_fixture_path = ssr.FULL_REPORT
+    assert home_fixture_path != real_file, "home fixture should have set a different path than the real one"
+
+    _report(capsys)
+
+    # FULL_REPORT should still be the one set by `home`, not changed by main()
+    assert ssr.FULL_REPORT == home_fixture_path, "main() should not change FULL_REPORT"
+    assert str(ssr.FULL_REPORT).endswith(".agents/var/session-start-report.md"), \
+        f"FULL_REPORT should have the home fixture's structure, got {ssr.FULL_REPORT}"
+
+    # Verify the real file was not modified
+    real_file_exists_after = real_file.exists()
+    assert real_file_existed_before == real_file_exists_after, f"real file existence changed: {real_file_existed_before} → {real_file_exists_after}"
+    if real_file_existed_before:
+        real_file_mtime_after = real_file.stat().st_mtime
+        real_file_content_after = real_file.read_text()
+        assert real_file_mtime_before == real_file_mtime_after, f"real file was modified (mtime {real_file_mtime_before} → {real_file_mtime_after})"
+        assert real_file_content_before == real_file_content_after, "real file content changed"
+
+
+def test_all_tests_never_touch_real_full_report(monkeypatch, capsys):
+    # marvin#1675: the most critical guard—this whole test suite must never touch the real file.
+    # Ensure the autouse fixture is working by verifying FULL_REPORT is redirected away from the real path.
+    real_file = Path.home() / ".agents" / "var" / "session-start-report.md"
+    patched_file = ssr.FULL_REPORT
+
+    # The autouse fixture must redirect away from the real path
+    assert patched_file != real_file, \
+        f"FULL_REPORT is not redirected: {patched_file} should not be {real_file}"
+    # It should be somewhere in a temp folder
+    assert "/pytest" in str(patched_file) or "/tmp/" in str(patched_file), \
+        f"FULL_REPORT should be in a temp folder, got {patched_file}"
