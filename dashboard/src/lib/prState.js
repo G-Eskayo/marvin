@@ -66,6 +66,12 @@ function describeState(pr, { status = 'idle', errorMessage = null, progress = fa
   }
 
   if (pr.sentBack) {
+    if (pr.rework?.state === 'held') {
+      return base('sent-back', 'blocked', 'On hold: this feedback waits for a person',
+        pr.rework.detail || 'The ticket is on hold. The pipeline will not rebuild it until the hold is lifted.',
+        'hidden', 'hidden',
+        { rework: pr.rework || null })
+    }
     return base('sent-back', 'blocked', 'Sent back for rework',
       "This PR's ticket was rejected, and a reworked version will update this same PR, so there is nothing to approve.",
       'hidden', 'hidden',

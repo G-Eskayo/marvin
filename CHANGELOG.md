@@ -1,5 +1,35 @@
 # Changelog
 
+- Workshop screenshot script: render the Now view from sample data for PR evidence ([#1730](https://github.com/G-Eskayo/marvin/pull/1730))
+
+- Auto-merge executor + safety brake: one at a time after main-health, pause on red, one auto-revert (ADR 0064) ([#1726](https://github.com/G-Eskayo/marvin/pull/1726))
+
+- Dispatch: an unreachable Mac reads as idle, and dark-wake scans log false hook errors ([#1727](https://github.com/G-Eskayo/marvin/pull/1727))
+
+- Safety monitor never loosens: 91 'Fine' answers leave every threshold at the floor ([#1716](https://github.com/G-Eskayo/marvin/pull/1716))
+
+- Workshop: a ticket or PR visibly moves when it changes section (mock-ups first) ([#1673](https://github.com/G-Eskayo/marvin/pull/1673))
+
+- Vitals foundation: every check carries its reason, fix, confidence, age and reporting Mac ([#1653](https://github.com/G-Eskayo/marvin/pull/1653))
+
+- Vitals: measure Independence per kind of work, with the quality and latency bars ([#1649](https://github.com/G-Eskayo/marvin/pull/1649))
+
+- Docs tab uses the install's GitHub owner instead of hard-coded G-Eskayo ([#1633](https://github.com/G-Eskayo/marvin/pull/1633))
+
+- Honest status for held tickets: say "On hold", and no ticket can be held and ready at once ([#1627](https://github.com/G-Eskayo/marvin/pull/1627))
+
+- Box builds use the API credit when the plan is limited (as Mac builds do) ([#1624](https://github.com/G-Eskayo/marvin/pull/1624))
+
+- Workshop carry-over 4: pipeline controls move to the Workshop, stale MR Review wording goes ([#1619](https://github.com/G-Eskayo/marvin/pull/1619))
+
+- Workshop carry-over 1: Now banners (fetch error, corrections, auto-merge, health, parity) and the panel checklist test ([#1618](https://github.com/G-Eskayo/marvin/pull/1618))
+
+- Workshop carry-over 3: item page links (Decisions, parent PRD, Docs, Board) and deep links ([#1617](https://github.com/G-Eskayo/marvin/pull/1617))
+
+- Evidence captures run the dashboard hidden: no window pops up over Gil's work ([#1612](https://github.com/G-Eskayo/marvin/pull/1612))
+
+- Cold mover: idle Developer clones, parked worktrees and model caches move to MARVIN-Cold ([#1610](https://github.com/G-Eskayo/marvin/pull/1610))
+
 - Merges survive a dropped connection or an app restart: follow the merge server's in-flight list ([#1562](https://github.com/G-Eskayo/marvin/pull/1562))
 
 - Conflict repair: a test timeout is remembered as a permanent failure, and repair runs the full suite ([#1706](https://github.com/G-Eskayo/marvin/pull/1706))
