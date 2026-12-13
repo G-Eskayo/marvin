@@ -1,0 +1,27 @@
+## North-star fit
+
+- **Existing pattern reused:** none applies — there is nothing to build. The recruiter-email branch of this ticket's own research question ("does n8n's AI Agent + Structured Output Parser pattern fit recruiter-email triage?") has already been answered in practice by a recorded decision, and answered the opposite way: `project-email-triage` memory, 2026-11-17 — Gil decided the sorter must be **"MARVIN's own, trigger-based (IMAP IDLE, not scheduled), learns from his corrections, self-hosted model only (never paid models)."** That shipped as `lib/mail_sorter.py` + launchd `com.marvin.mail-sorter` (ticket #1357, PR #1407, live 2026-11-22), and the job-fit triage layer on top of it is already designed (`instance/docs/plans/email-triage-backbone-2026-12-04.md`, build order #1406 → #1569 → #1570). This ticket's own second comment makes the same call explicitly: *"Use MARVIN's own mail source, not Nod (Nod's Gmail path goes through a hosted third party)"* — n8n's Gmail-listening + AI Agent node is exactly that kind of hosted/third-party-shaped dependency the project has already ruled against for mail. Designing an n8n-based implementation here would contradict that recorded decision, which north-star discipline treats as a defect, not something to work around.
+- **Simplest sufficient approach:** there isn't an implementation to size yet, because the ticket is not in implementable shape (see below). The simplest correct move is to say so rather than invent scope.
+- **Token/resource cost:** writing a code plan for an already-superseded architecture would spend tokens now and rework later when it's inevitably rejected against the recorded decision above — the more expensive path, not the cheaper one.
+- **User capability:** N/A — nothing to build yet.
+
+## Why this ticket can't get a concrete implementation plan
+
+1. **The ticket itself lacks a "What to build" section**, and the owner's own triage comment on this issue says exactly that: *"This ticket is missing: a 'What to build' section. Add those and it can be picked up."* It still carries the `ready-for-agent` label, but `docs/agents/triage-labels.md` defines that label as "fully specified — no further human context needed," which this issue is not. That comment is itself the denial/requirement I was told to treat as binding for this attempt.
+2. **It is explicitly a research spike, not an implementation ticket**: *"Research spike — the deliverable is an answer/scoping doc, not an implementation."* Acceptance criteria are research-write-up criteria (cited evidence, findings written up, a recommendation), not code or test criteria. There is no "How we'll try to break it" section and no Attacks list to derive a tests-first list from, because none applies to a research deliverable.
+3. **The recruiter-email research question is already answered and superseded** by the decisions and code in `[[project-email-triage]]` — n8n was rejected in favor of a self-hosted, learn-from-corrections sorter. Re-researching or re-implementing the n8n angle now would contradict that recorded decision.
+4. **The finance-os research question is still blocked on its own stated precondition**: the ticket says the finance branch "is blocked on a finance-os design doc (requirements/architecture) per the doc-first process... don't skip that step for the finance half." I searched `CONTEXT.md` and `docs/adr/` for an existing finance-os bill-parsing/calendar-sync design doc — none exists. That doc-first gate is unmet, so even the research half of the finance branch can't proceed, let alone an implementation.
+
+Given 1–4, committing to a concrete implementation task list here would mean inventing scope the ticket doesn't contain, contradicting a recorded decision, and skipping a doc-first gate the ticket itself names as a blocker. None of that is a reasonable judgment call to make silently.
+
+## Decisions
+
+<!-- marvin:decisions -->
+### ticket-scope: how should marvin#62 be resolved given it's stale and missing required content?
+- [ ] Close #62 as superseded — recruiter-email branch is answered/built via #1357/#1405/#1406/#1569/#1570; finance branch stays open as its own ticket once a finance-os design doc exists
+- [ ] Rewrite #62 with a real "What to build" section scoped to only the finance-os bill-parsing branch, and leave it `needs-info`/blocked until the finance-os design doc lands
+- [ ] Leave #62 open as-is (not recommended — contradicts the recorded 2026-11-17 mail-sorter decision and has no actionable content)
+
+## Task List
+
+TOO_VAGUE: the ticket has no "What to build" section (the owner's own triage comment says so and the issue is a research spike whose stated deliverable is a scoping doc, not code), its recruiter-email research question has already been answered and superseded by a recorded decision that rejects the n8n/hosted-third-party pattern this ticket proposes researching, and its finance-os branch is blocked on a prerequisite design doc that doesn't exist yet. Any implementation plan I wrote would either invent scope not in the ticket or contradict the recorded 2026-11-17 mail-sorter decision — see the Decisions section above for how to resolve the ticket itself first.
