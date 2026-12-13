@@ -11,7 +11,7 @@ export const NOW_TOPICS = new Set(['activity', 'agents', 'board', 'mr', 'proposa
 // In-motion rows read their ticket's stage events; bounded so a flood of claims can't fan out into hundreds of reads.
 const MAX_TIMELINES = 40
 
-const EMPTY = { prs: [], tickets: [], projects: [], running: [], queue: [], proposals: [], machines: {} }
+const EMPTY = { prs: [], tickets: [], projects: [], running: [], queue: [], proposals: [], machines: {}, prStatus: null, parity: null, amReport: null }
 
 // marvin#1466: a list read across repos answers what it could and names the repos it couldn't ([{ repo, message }]).
 // Those repos keep their last good rows (unless this read still carried some for them, from the main process's memory).
@@ -28,11 +28,13 @@ export async function readSources(api, prev = EMPTY) {
   const value = { ...EMPTY, ...prev }
   const failed = []
   const errorsSeen = []
-  const [prs, open, queue, proposals] = await Promise.allSettled([
+  const [prs, open, queue, proposals, parity, amReport] = await Promise.allSettled([
     api.mr.list(),
     api.activity.openTickets(),
     api.queue.list(),
-    api.proposals?.list ? api.proposals.list() : Promise.resolve({ ok: true, proposals: [] })
+    api.proposals?.list ? api.proposals.list() : Promise.resolve({ ok: true, proposals: [] }),
+    api.mr.parity ? api.mr.parity() : Promise.resolve(null),
+    api.mr.autoMergeReport ? api.mr.autoMergeReport() : Promise.resolve(null)
   ])
   if (prs.status === 'fulfilled' && Array.isArray(prs.value)) {
     // mr.list() never rejects for a repo GitHub turned away: it says so in mr.listStatus() (marvin#422).
@@ -40,10 +42,12 @@ export async function readSources(api, prev = EMPTY) {
     try { status = api.mr.listStatus ? await api.mr.listStatus() : null } catch { status = null }
     const errors = Array.isArray(status?.errors) ? status.errors : []
     value.prs = keepFailedRepos(prs.value, prev?.prs, errors)
+    value.prStatus = status
     if (errors.length) { failed.push('pull requests'); errorsSeen.push(...errors) }
   } else {
     failed.push('pull requests')
     errorsSeen.push({ message: prs.reason?.message || prs.reason })
+    value.prStatus = { errors: [{ message: prs.reason?.message || prs.reason }] }
   }
   if (open.status === 'fulfilled' && Array.isArray(open.value?.tickets)) {
     const errors = Array.isArray(open.value.failed) ? open.value.failed : []
@@ -61,6 +65,10 @@ export async function readSources(api, prev = EMPTY) {
   } else failed.push('the ticket queue')
   if (proposals.status === 'fulfilled' && proposals.value?.ok !== false && Array.isArray(proposals.value?.proposals)) value.proposals = proposals.value.proposals
   else failed.push('proposals')
+  if (parity.status === 'fulfilled') value.parity = parity.value ?? null
+  else value.parity = null
+  if (amReport.status === 'fulfilled') value.amReport = amReport.value ?? null
+  else value.amReport = null
   const causes = [...new Set(errorsSeen.filter((e) => e?.message).map((e) => plainCause(String(e.message))))]
   return { value, failed, causes }
 }
@@ -82,6 +90,7 @@ export async function readEvents(api, value, now = Date.now()) {
 
 // The heavy parts of a PR card the Now view never reads: left out of the saved copy so it fits in storage.
 const UNSAVED_PR_FIELDS = ['rawBody', 'images', 'evidence', 'summary']
+const UNSAVED_TOP_FIELDS = ['prStatus', 'parity', 'amReport']
 const slimPr = (pr) => Object.fromEntries(Object.entries(pr || {}).filter(([k]) => !UNSAVED_PR_FIELDS.includes(k)))
 
 export function loadSaved(storage) {
@@ -95,7 +104,9 @@ export function loadSaved(storage) {
 }
 
 export function save(storage, value, events = new Map(), now = Date.now()) {
-  writeSaved(storage, SAVED_KEY, { ...value, prs: (value.prs || []).map(slimPr), events: [...events] }, now)
+  const slimmed = { ...value, prs: (value.prs || []).map(slimPr) }
+  for (const field of UNSAVED_TOP_FIELDS) delete slimmed[field]
+  writeSaved(storage, SAVED_KEY, { ...slimmed, events: [...events] }, now)
 }
 
 // Each section's open/closed state and whether it shows every row, per viewer (owner, PR #1030: "for long lists make
