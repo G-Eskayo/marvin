@@ -17,6 +17,7 @@ import { approveMrStream } from './approve_stream.js'
 import { readSeenNumbers, markSeen, computeReviewStatus } from './mr_seen.js'
 import { readDispatchStatus } from './dispatch_status.js'
 import { readHealthStatus, readHealthStatusFresh, runHealthCheckNow, rebuildCodeGraph } from './health.js'
+import { diskCategories, marvinTotals, marvinTrend, marvinFolders, marvinAttribution } from './disk.js'
 import { createPeerCopies } from './peer_copy.js'
 import { createSafetyReviews } from './safety_reviews.js'
 import { buildBootData, createBootGate } from './boot_data.js'
@@ -608,6 +609,14 @@ function registerHealthHandlers() {
     setDispatch(repo, value)
     return { done: true, cancelled: false }
   })
+}
+
+function registerDiskHandlers() {
+  ipcMain.handle('disk:categories', (_event, device) => diskCategories(execFile, device))
+  ipcMain.handle('disk:marvinTotals', (_event, device) => marvinTotals(execFile, device))
+  ipcMain.handle('disk:marvinTrend', (_event, device, days) => marvinTrend(execFile, device, days))
+  ipcMain.handle('disk:marvinFolders', (_event, device, part) => marvinFolders(execFile, device, part))
+  ipcMain.handle('disk:marvinAttribution', (_event, part, date, device) => marvinAttribution(execFile, part, date, device))
 }
 
 function registerActivityHandlers() {
@@ -1409,6 +1418,7 @@ app.whenReady().then(() => {
   registerMrReviewHandlers()
   registerDispatchHandlers()
   registerHealthHandlers()
+  registerDiskHandlers()
   registerSessionHandlers()
   registerInstanceHandlers()
   registerDocsHandlers()

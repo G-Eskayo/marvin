@@ -573,3 +573,187 @@ def test_the_headroom_card_names_what_grew_this_week():
                "categories": {"temp": 9 * 1048576, "swap_vm": 3 * 1048576}}]
     detail = hc.headroom_detail_with_growth("forecast text", ledger)
     assert "Temp folders +8.0 GB" in detail and "Swap +2.0 GB" in detail and detail.startswith("forecast text")
+
+
+# --- MARVIN size tracking (ADR 0065 integration) ---
+
+def test_find_dirs_named_locates_node_modules_without_descending(tmp_path):
+    """_find_dirs_named finds directories by name and doesn't descend into matches."""
+    (tmp_path / "agents").mkdir()
+    (tmp_path / "agents" / "node_modules").mkdir()
+    (tmp_path / "agents" / "lib").mkdir()
+    (tmp_path / "agents" / "lib" / "node_modules").mkdir()
+    (tmp_path / "agents" / "lib" / "node_modules" / "node_modules").mkdir()  # nested, should not appear
+
+    found = dl._find_dirs_named(tmp_path, "node_modules")
+    assert len(found) == 2
+    assert tmp_path / "agents" / "node_modules" in found
+    assert tmp_path / "agents" / "lib" / "node_modules" in found
+    assert tmp_path / "agents" / "lib" / "node_modules" / "node_modules" not in found
+
+
+def test_code_tracked_kb_sums_git_ls_files_byte_sizes(tmp_path, monkeypatch):
+    """code_tracked_kb returns sum of tracked file sizes in KB."""
+    repo = tmp_path / "test_repo"
+    repo.mkdir()
+    # Use larger files so they don't floor to 0 KB
+    (repo / "file1.txt").write_bytes(b"x" * 2000)  # 2 KB
+    (repo / "subdir").mkdir()
+    (repo / "subdir" / "file2.txt").write_bytes(b"y" * 3000)  # ~3 KB
+
+    # Initialize a git repo
+    subprocess.run(["git", "init"], cwd=repo, capture_output=True)
+    subprocess.run(["git", "config", "user.email", "test@test.com"], cwd=repo, capture_output=True)
+    subprocess.run(["git", "config", "user.name", "Test"], cwd=repo, capture_output=True)
+    subprocess.run(["git", "add", "."], cwd=repo, capture_output=True)
+    subprocess.run(["git", "commit", "-m", "init"], cwd=repo, capture_output=True)
+
+    kb = dl.code_tracked_kb(repo)
+    # Should be ~5 KB (2000 + 3000 bytes, plus git metadata)
+    assert 4 <= kb <= 10, f"Expected ~5 KB, got {kb} KB"
+
+
+def test_code_tracked_kb_returns_zero_for_missing_repo():
+    """code_tracked_kb returns 0 when repo doesn't exist."""
+    assert dl.code_tracked_kb(Path("/nonexistent/repo")) == 0
+
+
+def test_measure_marvin_breakdown_returns_parts_and_folders(tmp_path, monkeypatch):
+    """measure_marvin_breakdown returns (parts dict, folders dict) with expected structure."""
+    monkeypatch.setattr(dl, "HOME", tmp_path)
+
+    # Create some test directories
+    (tmp_path / ".agents").mkdir()
+    (tmp_path / ".agents" / "venv").mkdir()
+    (tmp_path / ".claude").mkdir()
+    (tmp_path / ".claude" / "projects").mkdir()
+
+    mock_sizes = {
+        str(tmp_path / ".agents" / "venv"): 1000,
+        str(tmp_path / ".claude" / "projects"): 2000,
+    }
+
+    def mock_du_batch(paths):
+        return {str(p): mock_sizes.get(str(p), 0) for p in paths}
+
+    categories = {"worktrees": 5000, "models": 3000}
+    parts, folders = dl.measure_marvin_breakdown(categories, du_batch=mock_du_batch)
+
+    assert isinstance(parts, dict)
+    assert isinstance(folders, dict)
+    assert "venv" in parts
+    assert "transcripts" in parts
+    assert parts.get("venv") == 1000
+    assert parts.get("transcripts") == 2000
+    assert parts.get("worktrees_pipeline") == 5000
+    assert parts.get("models_borrowed") == 3000
+
+    # Check folders structure
+    assert "venv" in folders
+    assert "transcripts" in folders
+
+
+def test_measure_marvin_breakdown_with_nested_node_modules(tmp_path, monkeypatch):
+    """measure_marvin_breakdown includes nested node_modules directories."""
+    monkeypatch.setattr(dl, "HOME", tmp_path)
+
+    (tmp_path / ".agents").mkdir()
+    (tmp_path / ".agents" / "app" / "node_modules").mkdir(parents=True)
+    (tmp_path / ".agents" / "lib" / "sub" / "node_modules").mkdir(parents=True)
+
+    mock_sizes = {
+        str(tmp_path / ".agents" / "app" / "node_modules"): 500,
+        str(tmp_path / ".agents" / "lib" / "sub" / "node_modules"): 300,
+    }
+
+    def mock_du_batch(paths):
+        return {str(p): mock_sizes.get(str(p), 0) for p in paths}
+
+    categories = {}
+    parts, folders = dl.measure_marvin_breakdown(categories, du_batch=mock_du_batch)
+
+    assert parts.get("node_modules") == 800
+
+
+def test_run_daily_ledger_includes_marvin_breakdown(tmp_path, monkeypatch):
+    """run_daily_ledger stores marvin breakdown in entry's marvin field."""
+    ledger = tmp_path / "disk-ledger.jsonl"
+    monkeypatch.setattr(dl, "LEDGER_PATH", ledger)
+    monkeypatch.setattr(dl, "HOME", tmp_path)
+    monkeypatch.setattr("machine_profile.registry_id", lambda: "test-device")
+
+    # Mock all system calls to make test hermetic
+    class FakeStat:
+        f_blocks = 1000000
+        f_bavail = 500000
+        f_frsize = 1024
+
+    monkeypatch.setattr("os.statvfs", lambda path: FakeStat())
+    monkeypatch.setattr(dl, "swap_used_kb", lambda: 1000)
+    monkeypatch.setattr(dl, "cold_drive_or_none", lambda: None)
+    monkeypatch.setattr(dl, "du_many", lambda paths: {str(p): 100 for p in paths})
+
+    # Mock measure_categories to return predictable values
+    def mock_measure_categories(not_measured=None, breakdown=None, extra=None):
+        if not_measured is not None:
+            not_measured.clear()
+        if breakdown is not None:
+            breakdown.clear()
+            breakdown["home"] = 50000
+        if extra is not None:
+            extra.clear()
+        return {"home": 50000, "cache": 10000, "worktrees": 20000, "models": 5000}
+
+    monkeypatch.setattr(dl, "measure_categories", mock_measure_categories)
+
+    summary = dl.run_daily_ledger()
+
+    assert ledger.exists()
+    entry = json.loads(ledger.read_text().strip().split("\n")[-1])
+    assert "marvin" in entry
+    assert "parts" in entry["marvin"]
+    assert "folders" in entry["marvin"]
+    assert "borrowed" in entry["marvin"]
+    assert entry["marvin"]["borrowed"]["models"] == 5000
+    assert summary.get("marvin") is not None
+
+
+def test_marvin_breakdown_handles_missing_directories(tmp_path, monkeypatch):
+    """measure_marvin_breakdown gracefully handles missing directories."""
+    monkeypatch.setattr(dl, "HOME", tmp_path)
+
+    # Don't create any directories - they're all missing
+    categories = {"worktrees": 1000, "models": 500}
+    parts, folders = dl.measure_marvin_breakdown(categories)
+
+    # Should still return all parts with 0 or reused values
+    assert parts.get("venv") == 0
+    assert parts.get("worktrees_pipeline") == 1000
+    assert parts.get("models_borrowed") == 500
+
+
+def test_measure_marvin_breakdown_failed_measurements_not_recorded_as_zero(tmp_path, monkeypatch):
+    """When du_many returns an error string (measurement failed), it should NOT appear in parts or folders."""
+    monkeypatch.setattr(dl, "HOME", tmp_path)
+
+    (tmp_path / ".agents").mkdir()
+    (tmp_path / ".agents" / "venv").mkdir()
+
+    mock_sizes = {
+        str(tmp_path / ".agents" / "venv"): 1000,
+        # graphify-out returns an error string (protected)
+        str(tmp_path / ".agents" / "graphify-out"): dl.NOT_MEASURED_PROTECTED,
+    }
+
+    def mock_du_batch(paths):
+        return {str(p): mock_sizes.get(str(p), 0) for p in paths}
+
+    categories = {"worktrees": 5000, "models": 3000}
+    parts, folders = dl.measure_marvin_breakdown(categories, du_batch=mock_du_batch)
+
+    # venv should be measured successfully
+    assert parts.get("venv") == 1000
+    # graphify_out failed, so it should still be 0 (not recorded as measured failure)
+    assert parts.get("graphify_out") == 0
+    # graphify_out should NOT have an error string in folders
+    assert "graphify-out" not in folders.get("graphify_out", {})
