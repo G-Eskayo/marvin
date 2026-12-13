@@ -1,5 +1,7 @@
 # Changelog
 
+- Workshop carry-over 3: item page links (Decisions, parent PRD, Docs, Board) and deep links ([#1617](https://github.com/G-Eskayo/marvin/pull/1617))
+
 - Evidence captures run the dashboard hidden: no window pops up over Gil's work ([#1612](https://github.com/G-Eskayo/marvin/pull/1612))
 
 - Cold mover: idle Developer clones, parked worktrees and model caches move to MARVIN-Cold ([#1610](https://github.com/G-Eskayo/marvin/pull/1610))
