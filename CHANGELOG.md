@@ -1,5 +1,7 @@
 # Changelog
 
+- Cold mover: idle Developer clones, parked worktrees and model caches move to MARVIN-Cold ([#1610](https://github.com/G-Eskayo/marvin/pull/1610))
+
 - Merges survive a dropped connection or an app restart: follow the merge server's in-flight list ([#1562](https://github.com/G-Eskayo/marvin/pull/1562))
 
 - Conflict repair: a test timeout is remembered as a permanent failure, and repair runs the full suite ([#1706](https://github.com/G-Eskayo/marvin/pull/1706))
