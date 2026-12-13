@@ -67,7 +67,7 @@ judge's rationale inline. Both substring and judge scores are shown side by side
 
 ```
 tasks/<id>/
-  task.json    # {id, type: "fs"|"qa", expect[], cwd?, timeout?}
+  task.json    # {id, type: "fs"|"qa", expect[], cwd?, timeout?, disallow_tools?}
   prompt.md
   files/       # (fs tasks) seeded into an isolated temp workdir
 ```
@@ -75,10 +75,21 @@ tasks/<id>/
 - **fs** tasks run in an isolated temp dir with `--permission-mode bypassPermissions`.
 - **qa** tasks run in a fixed `cwd` (default home) so MARVIN's project-scoped
   memory engages; the clean profile loads no memory regardless.
+- **cwd: "tmp"** (qa tasks only) — run in a fresh empty temp folder instead of the fixed cwd.
+  Used for memory-isolation discriminators where the answer must only be reachable via a Skill/tool,
+  not from files on disk. With `cwd: "tmp"`, only the profile's configuration decides what gets
+  loaded (not the project's CLAUDE.md or files). See task-014-kb-lookup for an example.
+- **disallow_tools** (optional) — list of tool names to deny at the CLI level (passed to
+  `--disallowedTools`). Used by memory discriminators to enforce that the agent cannot read files
+  or use Bash to access knowledge on disk — it must invoke the KB/memory Skill instead. Example:
+  `"disallow_tools": ["Read", "Glob", "Grep", "Bash"]`.
 
 ## Known limitations
 
 - Substring grading (v0) is always active. LLM-judge grading (v1) is opt-in via `--judge`.
 - The marvin profile mutates as you tune it — pin a snapshot for regression runs.
-- No hard/ambiguous tasks yet — all current tasks score 1.00 across all profiles on
-  correctness. Need tasks where clean fails to show when MARVIN earns its overhead.
+- **Hard/discriminatory tasks:** task-014-kb-lookup and task-018-kb-repaste test memory isolation.
+  Clean fails (0/3) on task-014 because the answer only exists in MARVIN's qa-knowledge KB;
+  task-018 re-pastes the same content inline to measure the token cost of re-pasting vs memory lookup.
+  Results: Run 31 (2026-11-09) confirmed both tasks discriminate correctly (clean 0/3 or via repaste,
+  marvin 3/3 on direct KB lookup).

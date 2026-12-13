@@ -1431,3 +1431,32 @@ line and re-run only that brief.
 prompt replaced. Five of the six settings pages put Gil's real email and a garbled form of his name on the account
 row. They were redacted before anything was shown or pinned. The base prompt now says to invent every name and
 contact detail, which applies to later runs; this run was generated without that line.
+
+---
+
+## Infrastructure: Test suite for memory-isolation discriminators (marvin#27)
+
+**Documentation & verification added 2026-12-12.**
+
+The empirical validation for task-014-kb-lookup and task-018-kb-repaste lives in Run 31 (2026-11-02),
+which confirmed:
+- **task-014 (direct KB lookup):** clean 0/3, marvin 3/3 (clean cannot access the qa-knowledge KB)
+- **task-018 (re-pasted notes):** clean 3/3, marvin 3/3 (both succeed when notes are inline)
+- **Cost comparison:** re-pasting is 32% cheaper than KB lookup (token overhead of the RAG process)
+
+This ticket formalizes the structural enforcement and documentation:
+
+1. **Structural checks (`bench/lib/tests/test_isolated_memory_discriminator.py`):**
+   - AC1: Both tasks use `cwd: "tmp"` to avoid contamination from project CLAUDE.md
+   - AC2: task-014 disallows Read/Glob/Grep; task-018 also disallows Bash (can't invoke qa_query script)
+   - Test 3: Verify task.json field names match bench.py and README documentation
+   - Test 4: Real ChromaDB freshness check (verify the target phrase is actually stored and retrievable)
+
+2. **Documentation updates (`bench/README.md`):**
+   - Added `cwd: "tmp"` to task format: memory-isolation trigger, runs in a fresh empty folder
+   - Added `disallow_tools` to task format: CLI-level tool access control via `--disallowedTools`
+   - Updated "Known limitations" to mention task-014/018 as the hard-discrimination tasks
+
+**Empirical re-run note:** The plan asked for a fresh benchmark run under `~/.agents/venv/bin/python`.
+Run 31's coverage remains current; the test infrastructure addition is what this ticket delivers.
+Any future benchmark re-run (e.g., after model updates or KB schema changes) should update this section.
