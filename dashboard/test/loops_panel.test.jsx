@@ -15,7 +15,7 @@ describe('the Loops view', () => {
   it('is a view of Health next to Checks, and App opens tickets inside the dashboard', () => {
     const src = readFileSync(path.resolve(import.meta.dirname, '../src/components/HealthDashboard.jsx'), 'utf8')
     expect(src).toContain("['loops', 'Loops']")
-    expect(src).toContain('<LoopsPanel onOpenTicket={onOpenTicket} />')
+    expect(src).toContain('<LoopsPanel onOpenTicket={onOpenTicket} onOpenMr={onOpenMr} />')
     const app = readFileSync(path.resolve(import.meta.dirname, '../src/App.jsx'), 'utf8')
     expect(app).toMatch(/<HealthDashboard nav=\{nav\} onOpenTicket=[\s\S]*onOpenMr=/)
   })

@@ -9,14 +9,13 @@ import ProjectReadinessPanel from './ProjectReadinessPanel.jsx'
 import SafetyReviews from './SafetyReviews.jsx'
 import DeviceColumns from './DeviceColumns.jsx'
 import { healthFocus } from '../lib/boot_view.js'
+import { verdictAge, shownOverall } from '../lib/vitals_verdict.js'
 import { STALE_AFTER_MS, stalenessOpacity } from '../lib/staleness.js'
 
 const SEVERITY_COLOR = {
   red: { bg: 'bg-red-950', border: 'border-red-900', dot: 'bg-red-500', text: 'text-red-300' },
   yellow: { bg: 'bg-amber-950', border: 'border-amber-900', dot: 'bg-amber-500', text: 'text-amber-300' },
   green: { bg: 'bg-emerald-950', border: 'border-emerald-900', dot: 'bg-emerald-500', text: 'text-emerald-300' },
-  // "unknown" = check couldn't be measured (exception, timeout, or malformed return) -- yellow-ish degraded
-  unknown: { bg: 'bg-amber-950', border: 'border-amber-900', dot: 'bg-amber-500', text: 'text-amber-300' },
   // "asleep" = a laptop that is simply closed/away (Tailscale offline, recent) -- neutral,
   // blue + moon, deliberately NOT red: red means "needs your immediate attention".
   asleep: { bg: 'bg-sky-950', border: 'border-sky-900', dot: 'bg-sky-400', text: 'text-sky-300' },
@@ -109,13 +108,32 @@ function UnmonitoredCard({ jobName, onClick }) {
   )
 }
 
-function OverallBadge({ overall, generatedAt, refreshing, onRefresh }) {
-  const colors = SEVERITY_COLOR[overall] ?? SEVERITY_COLOR.unmonitored
+export function OverallBadge({ overall, generatedAt, refreshing, onRefresh, copy }) {
+  const { stale, ago, old } = verdictAge(copy)
+  // When stale and healthy, override color to amber; stale red/yellow keep their severity
+  const displayOverall = shownOverall(overall, copy)
+  const colors = SEVERITY_COLOR[displayOverall] ?? SEVERITY_COLOR.unmonitored
+
+  let statusText
+  if (stale) {
+    if (overall === 'red' || overall === 'yellow') {
+      // Preserve severity for red/yellow, append stale message with age
+      statusText = overall === 'red' ? 'Something is broken' : 'Degraded'
+      statusText += ` · ${old ?? 'stale'} · sweep hasn't run`
+    } else {
+      // Stale and green: generic stale message without severity
+      statusText = `verdict is ${old ?? 'stale'} · sweep hasn't run`
+    }
+  } else {
+    statusText = overall === 'red' ? 'Something is broken' : overall === 'yellow' ? 'Degraded' : 'All checks healthy'
+    if (ago) statusText += ` · ${ago}`
+  }
+
   return (
     <div className="mb-4 flex items-center gap-3">
       <span className={`flex items-center gap-2 rounded-md ${colors.bg} ${colors.border} border px-3 py-1.5 text-sm font-medium ${colors.text}`}>
         <span className={`h-2 w-2 rounded-full ${colors.dot}`} />
-        {overall === 'red' ? 'Something is broken' : overall === 'yellow' ? 'Degraded' : 'All checks healthy'}
+        {statusText}
       </span>
       <span className="text-xs text-neutral-500">
         last run: {generatedAt ? new Date(generatedAt).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' }) : 'never'}
@@ -271,7 +289,7 @@ export default function HealthDashboard({ nav, onOpenTicket = null, onOpenMr = n
         ))}
       </div>
       {view === 'loops' ? (
-        <LoopsPanel onOpenTicket={onOpenTicket} />
+        <LoopsPanel onOpenTicket={onOpenTicket} onOpenMr={onOpenMr} />
       ) : view === 'reviews' ? (
         <SafetyReviews data={reviews} reload={loadReviews} />
       ) : view === 'agents' ? (
@@ -280,7 +298,7 @@ export default function HealthDashboard({ nav, onOpenTicket = null, onOpenMr = n
         <ProjectReadinessPanel plans={readiness} profiles={profiles} loading={readinessLoading} onChanged={reloadReadinessAndProfiles} />
       ) : (
       <>
-      <OverallBadge overall={status.overall} generatedAt={status.generated_at} refreshing={refreshing} onRefresh={handleRefresh} />
+      <OverallBadge overall={status.overall} generatedAt={status.generated_at} refreshing={refreshing} onRefresh={handleRefresh} copy={status.copy} />
       <DeviceColumns />
       <ReachRow />
       <AccountsPanel />

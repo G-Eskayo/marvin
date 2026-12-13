@@ -12,6 +12,16 @@ import { resolveDeviceId } from './device_identity.js'
 
 export const STALE_MINUTES = 20 // health_checks.py runs every 15 minutes (ADR 0033)
 
+export function ageLabel(minutes) {
+  if (minutes === null || minutes === undefined || !isFinite(minutes) || minutes < 0) {
+    return null
+  }
+  if (minutes < 60) {
+    return `${Math.floor(minutes)} min`
+  }
+  return `${Math.floor(minutes / 60)} h`
+}
+
 const LEVELS = new Set(['green', 'yellow', 'red'])
 const RANK = { green: 0, yellow: 1, red: 2 }
 const level = (s) => (LEVELS.has(s) ? s : 'yellow') // unknown severity is a warning, never green
@@ -143,7 +153,11 @@ function verdictOf(health, counts, ageMin, freshInstall) {
   const parts = [counts.red && `${counts.red} CRITICAL`, counts.yellow && `${counts.yellow} WARNING${counts.yellow > 1 ? 'S' : ''}`].filter(Boolean)
   if (parts.length) return { nominal: false, tone: 'issues', text: parts.join(' · ') + ' · OPEN HEALTH' }
   const fresh = ageMin !== null && ageMin <= STALE_MINUTES
-  if (health.overall !== 'green' || !fresh) return { nominal: false, tone: 'unknown', text: (fresh ? 'HEALTH UNCONFIRMED' : 'HEALTH STALE') + ' · OPEN HEALTH' }
+  if (health.overall !== 'green' || !fresh) {
+    const reason = fresh ? 'HEALTH UNCONFIRMED' : 'HEALTH STALE'
+    const age = ageMin === null ? 'UNDATED' : ageLabel(ageMin) + ' old'
+    return { nominal: false, tone: 'unknown', text: reason + ' · ' + age + ' · OPEN HEALTH' }
+  }
   return { nominal: true, tone: 'nominal', text: 'ALL SYSTEMS NOMINAL' }
 }
 
@@ -170,8 +184,17 @@ export function buildBootData(opts = {}) {
     handoffLine(p.handoffsDir),
     testLine(checks, freshInstall)
   ]
-  if (health && (ageMin === null || ageMin > STALE_MINUTES)) {
-    lines.push({ chip: 'STALE', level: 'yellow', text: ageMin === null ? 'HEALTH SNAPSHOT UNDATED' : `HEALTH SNAPSHOT ${ageMin} MIN OLD`, target: HEALTH })
+  if (health) {
+    // Clamp negative ages to 0 (clock-backward safety)
+    const clampedAge = ageMin === null ? null : Math.max(0, ageMin)
+    const isStale = clampedAge === null || clampedAge > STALE_MINUTES
+    const label = clampedAge === null ? 'UNDATED' : ageLabel(clampedAge)
+    lines.push({
+      chip: isStale ? 'STALE' : 'AGE',
+      level: isStale ? 'yellow' : 'green',
+      text: `AGE · ${label}`,
+      target: isStale ? HEALTH : null
+    })
   }
   return {
     generatedAt: now.toISOString(),
