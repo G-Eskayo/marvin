@@ -1,5 +1,7 @@
 # Changelog
 
+- Workshop: a ticket or PR visibly moves when it changes section (mock-ups first) ([#1673](https://github.com/G-Eskayo/marvin/pull/1673))
+
 - Vitals foundation: every check carries its reason, fix, confidence, age and reporting Mac ([#1653](https://github.com/G-Eskayo/marvin/pull/1653))
 
 - Vitals: measure Independence per kind of work, with the quality and latency bars ([#1649](https://github.com/G-Eskayo/marvin/pull/1649))
