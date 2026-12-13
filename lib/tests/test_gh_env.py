@@ -165,3 +165,43 @@ def test_has_workflow_scope_exception_returns_false():
         def __call__(self, *a, **k):
             raise RuntimeError("Test exception")
     assert gh_env.has_workflow_scope(run=FailingRun()) is False
+
+
+def test_has_workflow_scope_with_leading_dash_prefix():
+    """Should parse gh 2.40+ format with leading '  - ' prefix."""
+    auth_status = "  - Token scopes: 'repo', 'workflow'"
+    assert gh_env.has_workflow_scope(auth_status=auth_status) is True
+
+
+def test_has_workflow_scope_prints_to_stdout():
+    """Should check both stdout and stderr (gh 2.40+ prints to stdout)."""
+    class FakeRun:
+        def __call__(self, cmd, **kwargs):
+            class Result:
+                returncode = 0
+                stderr = ""
+                stdout = "  - Token scopes: 'repo', 'workflow', 'read:org'"
+            return Result()
+    assert gh_env.has_workflow_scope(run=FakeRun()) is True
+
+
+def test_has_workflow_scope_mixed_stdout_stderr():
+    """Should handle output split across stdout and stderr."""
+    class FakeRun:
+        def __call__(self, cmd, **kwargs):
+            class Result:
+                returncode = 0
+                stderr = "Hostname: github.com\n  - Token scopes: 'repo', 'workflow'"
+                stdout = "Logged in as: user"
+            return Result()
+    assert gh_env.has_workflow_scope(run=FakeRun()) is True
+
+
+def test_has_workflow_scope_whitespace_variations():
+    """Should handle various whitespace formats."""
+    # Test with extra spaces before dash
+    assert gh_env.has_workflow_scope(auth_status="    - Token scopes: 'workflow'") is True
+    # Test with no leading dash
+    assert gh_env.has_workflow_scope(auth_status="Token scopes: 'workflow'") is True
+    # Test with workflow scope in quoted list
+    assert gh_env.has_workflow_scope(auth_status="  - Token scopes: 'repo,workflow,read:org'") is True

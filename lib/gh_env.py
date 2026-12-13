@@ -107,19 +107,31 @@ def run(args: list[str], *, check: bool = True, timeout: float = DEFAULT_TIMEOUT
 
 
 def has_workflow_scope(auth_status: str | None = None, run=subprocess.run) -> bool:
-    """Check if gh token has workflow scope. Returns False if scope is missing or unparseable."""
+    """Check if gh token has workflow scope. Returns False if scope is missing or unparseable.
+
+    Checks both stdout and stderr since gh 2.40+ prints to stdout.
+    Parses lines like "  - Token scopes: 'repo', 'workflow'" and strips the leading "- ".
+    Uses the shared pipeline token when no auth_status is provided.
+    """
     try:
         if auth_status is None:
+            # Use gh_env.run() to get the shared pipeline token environment
+            e = env()
             result = run(
                 ["gh", "auth", "status"],
-                capture_output=True, text=True, timeout=DEFAULT_TIMEOUT_S
+                capture_output=True, text=True, timeout=DEFAULT_TIMEOUT_S, env=e
             )
-            auth_status = result.stderr
+            # Check both stdout and stderr; gh 2.40+ prints to stdout
+            auth_status = (result.stdout or "") + (result.stderr or "")
         if not auth_status:
             return False
         for line in auth_status.split("\n"):
-            if line.startswith("Token scopes:"):
-                scopes_part = line.split(":", 1)[1].strip().strip("'\"")
+            # Strip leading whitespace and "- " prefix (from gh 2.40+ output format)
+            stripped_line = line.strip()
+            if stripped_line.startswith("- "):
+                stripped_line = stripped_line[2:].strip()
+            if stripped_line.startswith("Token scopes:"):
+                scopes_part = stripped_line.split(":", 1)[1].strip().strip("'\"")
                 scopes = [s.strip().strip("'\"") for s in scopes_part.split(",")]
                 return "workflow" in scopes
         return False

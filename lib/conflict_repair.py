@@ -244,13 +244,13 @@ def repair(repo: str, head: str, clone: str, base: str, run_tests=default_tests,
                 else:
                     return {"outcome": "rebuild", "files": real_files, "reason": resolved.get("reason", ""), "cost_usd": 0.0}
         changed = [l for l in _git(wt, "diff", "--name-only", f"origin/{base}", "HEAD").stdout.splitlines() if l]
-        ok, out = run_tests(repo, wt, changed)
-        if not ok:
-            return {"outcome": "rebuild", "files": files, "reason": f"tests fail after resolving the conflict:\n{out[-800:]}", "cost_usd": model_cost}
         try:
             workflow_scope_guard.guard(changed)
         except workflow_scope_guard.NeedsWorkflowScope as e:
             return {"outcome": "needs_workflow_scope", "files": changed, "reason": str(e), "cost_usd": model_cost}
+        ok, out = run_tests(repo, wt, changed)
+        if not ok:
+            return {"outcome": "rebuild", "files": files, "reason": f"tests fail after resolving the conflict:\n{out[-800:]}", "cost_usd": model_cost}
         push = _git(wt, "push", "-q", f"--force-with-lease={head}:{old}", "origin", f"HEAD:{head}", check=False)
         if push.returncode != 0:
             return {"outcome": "later", "reason": f"push refused (the branch moved?): {push.stderr[-300:]}", "cost_usd": model_cost}

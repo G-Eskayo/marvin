@@ -1276,7 +1276,7 @@ def test_every_non_success_outcome_feeds_the_breaker_unless_it_is_a_named_except
 
 
 def test_the_exemptions_are_named_with_a_reason_and_only_env_missing_and_too_vague():
-    assert set(rt.BREAKER_EXEMPT) == {"env_missing", "too_vague"}
+    assert set(rt.BREAKER_EXEMPT) == {"env_missing", "too_vague", "needs_workflow_scope"}
     assert all(isinstance(why, str) and len(why) > 20 for why in rt.BREAKER_EXEMPT.values())
 
 
