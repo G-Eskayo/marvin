@@ -2,6 +2,13 @@
 
 Domain terms only. No implementation details — see `docs/adr/` for decisions and rationale.
 
+## Code organization
+
+- **Pack**: a code-import layer a command declares in its leading `# marvin:` comment block: `core`, `pipeline`,
+  `fleet`, `website`, `research`, `career`, lowest first. A command may import its own pack or a lower one. Read from
+  the file, never at runtime, so not the same as an **Add-on** (ADR 0071/0072), which is a runtime feature gate.
+  See `docs/agents/command-catalog.md`.
+
 ## Session continuity (in design, 2026-07-12)
 
 - **Session bridge**: every Claude Code session's transcript includes a `bridge-session` entry
