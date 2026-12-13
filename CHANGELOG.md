@@ -1,5 +1,7 @@
 # Changelog
 
+- Workshop carry-over 4: pipeline controls move to the Workshop, stale MR Review wording goes ([#1619](https://github.com/G-Eskayo/marvin/pull/1619))
+
 - Workshop carry-over 1: Now banners (fetch error, corrections, auto-merge, health, parity) and the panel checklist test ([#1618](https://github.com/G-Eskayo/marvin/pull/1618))
 
 - Workshop carry-over 3: item page links (Decisions, parent PRD, Docs, Board) and deep links ([#1617](https://github.com/G-Eskayo/marvin/pull/1617))
