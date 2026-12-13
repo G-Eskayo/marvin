@@ -167,6 +167,10 @@ one job, starting with the history store.
   alive while WezTerm still lists the pane with that tty and its claude process runs; nothing ages it out. Helper
   tabs and one-off `claude -p` runs are not chat tabs. _Avoid_: calling it a "Chat" (the phone's typed surface) or a
   "Session" (the phone backend's rotations, or the Claude Code session id it carries).
+  - **Helper pane splitting** (marvin#1077): When a chat starts a helper, two new panes can split automatically: one
+    to tail the helper's transcript progress (live-rendered status), one to run this repo's test suite. Shell split is
+    Cmd+D; tests split is Cmd+Shift+T (native WezTerm keybindings, in `config/wezterm/marvin.lua`). Both are best-effort
+    (no failure if WezTerm isn't reachable) and silent (never shown as failures).
 - **Session** (in the MARVIN Mobile sense): one underlying Claude Code session behind a stretch of
   the Thread. The backend rotates to a fresh Session on topic shift or length, carrying a short
   summary forward; Gil sees one Thread, never the rotations. Every Session is a normal Claude
@@ -566,6 +570,7 @@ ever been closed unmerged. Gil approves almost everything; the wait is the cost.
   A verdict is never trusted past its age.
 - **Common cause**: failures that share one root (main is red, so every build fails) fold into one row in "what
   needs you" ("main is red · 15 builds blocked"), with the blocked parts under it. The map still marks each one.
+  See `lib/common_cause.py` (ADR 0084).
 - **Unstable**: a check that keeps flipping between passing and failing. It shows amber as unstable instead of
   blinking, so the map's motion stays truthful.
 - **Stage view**: the map and Vitals as shown to someone else (a demo, a screen share). Names of tickets, files and
@@ -884,13 +889,20 @@ unbounded: any chat, either machine, raw `gh`, the GitHub UI). Polling stays onl
 - **Local state** (`ticket-stages/`, `dispatch-state.json`, `boards/registry.json`): the Electron main
   process watches the files and emits a debounced `activity` trigger to the renderer. Catches Python
   and Node writers alike.
-- **GitHub state** (issues, labels, PRs, comments): the webhook-server's change-detector
-  (`webhook-server/gh_watch.js`) sends one conditional request per registered board repo every ~20s
-  against its most-recently-updated issue (304 = free against the rate limit) and, on change, pings the
-  app's `/refresh` port with topics. "Change" is the newest issue's number + `updated_at` from a 200's body,
-  never the ETag alone (marvin#603: GitHub sent a new ETag on every 200 for four hours on 2026-10-22 and every
-  repo "changed" every tick, ~150 gh calls a minute). Real GitHub webhooks were rejected: they need a public URL and the
-  one static ngrok domain belongs to Marlin. The events feed was rejected: it lags by minutes.
+- **GitHub state** (issues, labels, PRs, comments): the webhook-server receives real push notifications
+  from GitHub via Tailscale Funnel (`POST /github-webhook`, ADR 0075) with HMAC-SHA256 verification
+  (zero rate-limit cost, event-driven latency) and relays them to peers (`POST /github-webhook-relay`).
+  The ETag watch (`webhook-server/gh_watch.js`) remains a ~20s backstop, sending one conditional request
+  per registered board repo against its most-recently-updated issue (304 = free against the rate limit)
+  and, on change, pinging the app's `/refresh` port with topics. "Change" is the newest issue's number
+  + `updated_at` from a 200's body, never the ETag alone (marvin#603: GitHub sent a new ETag on every
+  200 for four hours on 2026-10-22 and every repo "changed" every tick, ~150 gh calls a minute). The
+  webhook was rejected in 2026-10-03's decision but became viable in late 2026 when Tailscale Funnel
+  went live for the Mini; setup: `dashboard/webhook-server/scripts/setup_github_funnel.sh`.
+  Real push is now live (implemented 2026-12-04): `github_webhook.js` verifies GitHub's HMAC-SHA256
+  signature with constant-time comparison, deduplicates deliveries by ID across a 24-hour window,
+  and relays to peers via `/github-webhook-relay` using peer-address allowlisting (Tailscale/loopback only).
+  The ETag backstop is kept unslowed and unchanged as a fallback.
 - **GitHub checks** (marvin#555, 2026-10-21; replaces #554's 90 s re-read of the whole PR list): checks
   starting or finishing are not issue updates, so the change-detector never sees them. The **check watch**
   (`createCheckWatcher` in `gh_watch.js`) runs in the dashboard's main process and the mobile backend, which
@@ -905,13 +917,19 @@ unbounded: any chat, either machine, raw `gh`, the GitHub UI). Polling stays onl
   the next read sends `If-None-Match` and a 304 (free) reuses the saved page. Unlike the change-detector this caches
   bodies, so a 200 always replaces the copy and any failure raises (never the saved copy as if unchanged). gh exits 1
   on a 304; the gate logs it as `"status": 304` in gh-calls.jsonl. The dashboard's issue and PR lists are not on it yet.
-- **Merge progress** (marvin#568, 2026-10-21; replaces MR Review's 2 s `mergeState` re-read): the merge gate reports
+- **Merge progress** (marvin#568, 2026-10-21; marvin#1488 recovery, 2026-12-04): the merge gate reports
   each stage (queued, fetching, rebasing, installing, tests with a live count, merging, after-merge checks, done) and
   the webhook pushes it on the Approve request's own response, streamed (it reaches the dashboard on whichever Mac
-  clicked, and a webhook restart drops it, which reads as "interrupted" at once), plus the local refresh port for a
-  merge started elsewhere. The main process folds the events into the merge op (`src/lib/merge_progress.js`, the same
-  reducer the webhook uses) and pushes `mr:mergeEvent`; a card reads once on mount. A PR merged by hand on GitHub mid-
-  merge ends as "Merged on GitHub" on the next change trigger (one `gh pr view` per merging op, none otherwise).
+  clicked, with a keepalive ping every 10 s to detect dead sockets). The stream ends (dropped by a webhook restart,
+  network failure, or the Mac sleeping): the dashboard detects the dead socket within 30 s of the last keepalive or
+  progress event, shows "Lost contact with the merge service; checking whether the merge is still running…", and
+  probes `/merge-progress` for the current state, then `/inflight` to see if the merge is still in flight, with
+  bounded polling (the merge's normal time limit). If a successful or failed merge outcome is found, it resolves to
+  that outcome; if polling times out with no answer, it falls through to "interrupted" (the stream went away and
+  the merge's status could not be verified). The main process folds the events into the merge op (`src/lib/merge_progress.js`,
+  the same reducer the webhook uses) and pushes `mr:mergeEvent`; a card reads once on mount. A PR merged by hand on
+  GitHub mid-merge ends as "Merged on GitHub" on the next change trigger (one `gh pr view` per merging op, none
+  otherwise).
 - **Coverage guard**: the 60s backstop poll compares what it fetched with what it last showed; a change
   no trigger announced is appended to `~/.claude/logs/trigger-misses.jsonl` and surfaces as the
   `triggers:missed` Health check, so a gap identifies itself instead of waiting to be noticed.
@@ -2099,6 +2117,17 @@ runs no merge or test of its own and its memory is normal).
   in later by the cleanup sweep). When the cold drive is healthy ("green" or "yellow"), temp roots live there; when
   unreachable or unhealthy ("red"), fall back to local SSD. Temp roots are wrapped in unique session names on each use
   and cleaned up unconditionally on exit, so the build-cache directory itself may accumulate them until the next sweep.
+- **Dev clones** (new, cleanup-sweep integration): idle developer clones in `~/Developer` can be moved to the cold drive
+  via `move_dev_clones_to_cold()` in the daily cleanup sweep. A clone is marked for move if it has: no linked
+  worktrees, no uncommitted/untracked work, no unpushed commits, and hasn't been accessed in 30+ days. Each moved clone
+  gets `kind="clone"` and `replacement_cost="disposable"` in the location catalog. When a project profile needs a moved
+  clone, `resolve_clone(..., ensure=True)` calls `Drive.ensure()` to restore it. The moved clone's marker is a
+  `.marvin-cold.json` file at the original path, containing the item's id and drive location for restoration on demand.
+- **Configured caches** (new): system caches (npm, pip, Homebrew, etc.) can be configured in `config/cold_store.json`
+  under a `"caches"` key (list of `{"name", "path", "source_of_truth"}`). The cleanup sweep calls `move_caches_to_cold()`
+  to pack configured caches as `kind="cache"` items, with `replacement_cost="costly"` (they may be large and slow to
+  rebuild). Like dev clones, caches get a marker file and can be restored on-demand via `Drive.ensure()`. Caches not in
+  use and not currently being rebuilt are eligible for cold storage.
 
 ## Stamped copies (marvin#1223, decided with Gil 2026-11-09)
 

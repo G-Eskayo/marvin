@@ -109,25 +109,28 @@ def plan_prioritize(repo, issues, due, owned, now):
     return out
 
 
-def plan_triage(repo, issues, owned_needs_info=frozenset()):
+def plan_triage(repo, issues, owned_needs_info=frozenset(), commented=frozenset()):
+    """Labels only, as the owner decided for #1220 (2026-12-02): the state label goes on first, then needs-triage comes
+    off, so a pass stopped between the two still leaves the ticket triaged. A needs-info ticket gets one short comment
+    naming what's missing, once ever: `commented` holds the tickets this agent already commented on (audit log)."""
     out = []
     for t in issues:
         if t["number"] in owned_needs_info and "needs-info" in pol.label_names(t):
             # "you answer -> triaged again": a ticket this agent parked is looked at again once it is complete
             v = pol.triage_verdict(t, recheck=True)
             if v and v["state"] != "needs-info":
-                out.append(_act("triage", repo, t, "remove_label", "needs-info", "now " + v["why"]))
                 out.append(_act("triage", repo, t, "add_label", v["state"], v["why"]))
+                out.append(_act("triage", repo, t, "remove_label", "needs-info", "now " + v["why"]))
             continue
         v = pol.triage_verdict(t)
         if not v:
             continue
+        out.append(_act("triage", repo, t, "add_label", v["state"], v["why"]))
         if "needs-triage" in pol.label_names(t):
             out.append(_act("triage", repo, t, "remove_label", "needs-triage", v["why"]))
-        out.append(_act("triage", repo, t, "add_label", v["state"], v["why"]))
         if v["category"]:
             out.append(_act("triage", repo, t, "add_label", v["category"], "inferred from the title"))
-        if v["state"] == "needs-info":
+        if v["state"] == "needs-info" and t["number"] not in commented:
             ask = "\n".join(f"- {m}" for m in v["missing"])
             out.append(_act("triage", repo, t, "comment",
                             f"{TRIAGE_DISCLAIMER}\n\nThis ticket is missing:\n\n{ask}\n\nAdd those and it can be picked up.", v["why"]))
@@ -279,6 +282,12 @@ def owned_needs_info(path: Path, repo: str) -> set[int]:
     return owned
 
 
+def triage_commented(path: Path, repo: str) -> set[int]:
+    """Tickets the triage agent has already commented on (applied, ever): the needs-info comment is posted once."""
+    return {r["number"] for r in _read_audit(path) if r.get("status") == "applied" and r.get("agent") == "triage"
+            and r.get("op") == "comment" and r.get("repo") == repo and isinstance(r.get("number"), int)}
+
+
 def release_counts(path: Path, repo: str) -> dict[int, int]:
     """How often this agent has released each ticket's claim (applied releases in its own audit log)."""
     counts: dict[int, int] = {}
@@ -339,6 +348,28 @@ def write_revisit_state(tickets_without_revisit: list[dict], path: Path, now: da
 
 # ── applying ────────────────────────────────────────────────────────────────
 
+def _plan_revisit_for(repo, issues, gh, now, without_revisit: list) -> list[dict]:
+    """The revisit agent's pass over one repo (its GitHub reads, its plan, the held tickets with no Revisit line)."""
+    held_numbers = {t["number"] for t in issues if "hold" in pol.label_names(t)}
+    hold_comments = collect_hold_comments(repo, held_numbers, gh)
+    ref_numbers = {n for t in issues if "hold" in pol.label_names(t)
+                   for n in [_ref_number((pol.latest_revisit(hold_comments.get(t["number"], [])) or {}).get("condition"))]
+                   if n is not None}
+    ref_states = {}
+    for ref_num in ref_numbers:
+        try:
+            ref_info = json.loads(gh(["issue", "view", str(ref_num), "--repo", repo, "--json", "state"]))
+            ref_states[ref_num] = {"state": ref_info.get("state", "OPEN")}
+        except Exception:  # noqa: BLE001
+            pass
+    out = plan_revisit(repo, issues, hold_comments, ref_states, now)
+    for t in issues:
+        if "hold" in pol.label_names(t) and "pinned" not in pol.label_names(t):
+            if not pol.latest_revisit(hold_comments.get(t["number"], [])):
+                without_revisit.append({"repo": repo, "number": t["number"], "title": t.get("title", "")})
+    return out
+
+
 def apply_action(a: dict, gh) -> None:
     base = ["--repo", a["repo"]]
     if a["op"] == "add_label":
@@ -386,69 +417,101 @@ def run(snapshot, gh, cfg, now, audit_path=AUDIT_PATH, proposals_path=PROPOSALS_
     executable = set(executable) if executable else {"G-Eskayo/marvin"}  # projects the executor can run
     modes = {a: effective_mode(cfg, a, now) for a in AGENTS}
     planned: list[dict] = []
+    crashed: list[str] = []
+
+    def guarded(agent, repo, plan):
+        """One agent's crash never stops the others: 10-09 to 10-21 the revisit agent crashed on a date-only Revisit
+        line and every agent, triage included, applied nothing for 12 days (marvin#1220)."""
+        try:
+            return plan()
+        except Exception as e:  # noqa: BLE001
+            crashed.append(agent)
+            report(agent, f"crashed planning {repo}: {type(e).__name__}: {str(e)[:160]}")
+            return []
+
     for repo, data in snapshot.items():
         issues = data["issues"]
         if modes["prioritize"] != "off":
-            planned += plan_prioritize(repo, issues, due_for(repo), owned_priorities(audit_path, repo), now)
+            planned += guarded("prioritize", repo, lambda: plan_prioritize(repo, issues, due_for(repo),
+                                                                           owned_priorities(audit_path, repo), now))
         if modes["triage"] != "off":
-            planned += plan_triage(repo, issues, owned_needs_info(audit_path, repo))
+            planned += guarded("triage", repo, lambda: plan_triage(repo, issues, owned_needs_info(audit_path, repo),
+                                                                   triage_commented(audit_path, repo)))
         if repo in executable:  # claims and re-queues belong to the executor, so only projects it can run
             if modes["stale_claims"] != "off":
-                planned += plan_stale_claims(repo, issues, in_flight(repo), now, running=running(repo),
-                                             releases=release_counts(audit_path, repo))
+                planned += guarded("stale_claims", repo, lambda: plan_stale_claims(
+                    repo, issues, in_flight(repo), now, running=running(repo), releases=release_counts(audit_path, repo)))
             if modes["refeed"] != "off":
-                planned += plan_refeed(repo, issues, refeed_counts(audit_path, repo))
+                planned += guarded("refeed", repo, lambda: plan_refeed(repo, issues, refeed_counts(audit_path, repo)))
             if modes["revisit"] != "off":
-                held_numbers = {t["number"] for t in issues if "hold" in pol.label_names(t)}
-                hold_comments = collect_hold_comments(repo, held_numbers, gh)
-                ref_numbers = {n for t in issues if "hold" in pol.label_names(t)
-                               for n in [_ref_number((pol.latest_revisit(hold_comments.get(t["number"], [])) or {}).get("condition"))]
-                               if n is not None}
-                ref_states = {}
-                for ref_num in ref_numbers:
-                    try:
-                        ref_info = json.loads(gh(["issue", "view", str(ref_num), "--repo", repo, "--json", "state"]))
-                        ref_states[ref_num] = {"state": ref_info.get("state", "OPEN")}
-                    except Exception:  # noqa: BLE001
-                        pass
-                planned += plan_revisit(repo, issues, hold_comments, ref_states, now)
-                for t in issues:
-                    if "hold" in pol.label_names(t) and "pinned" not in pol.label_names(t):
-                        if not pol.latest_revisit(hold_comments.get(t["number"], [])):
-                            without_revisit.append({"repo": repo, "number": t["number"], "title": t.get("title", "")})
+                planned += guarded("revisit", repo, lambda: _plan_revisit_for(repo, issues, gh, now, without_revisit))
         if modes["project_tag"] != "off":
-            tags, unsure = project_tagger.plan(repo, issues, rules, removed)
-            planned += tags
-            unclear += unsure
+            def tag():
+                tags, unsure = project_tagger.plan(repo, issues, rules, removed)
+                unclear.extend(unsure)
+                return tags
+            planned += guarded("project_tag", repo, tag)
 
     # Unfreezing the queue goes first: claims, re-queues and lifted holds before labels. With a backlog (12 days of
     # crashed passes left 100+ label changes) the per-pass budget would otherwise hold claim releases back for hours.
-    planned.sort(key=lambda a: pol.rank_by(a["agent"], APPLY_ORDER))
+    labels_before = {(r, t["number"]): pol.label_names(t) for r, d in snapshot.items() for t in d["issues"]}
+
+    def prio(a):  # the triage backlog goes highest priority first (owner, #1220: "all at once, sorted by priority")
+        if a["agent"] != "triage":
+            return 0
+        names = labels_before.get((a["repo"], a["number"]), [])
+        return min((pol.PRIORITY_LABELS.index(l) for l in names if l in pol.PRIORITY_LABELS), default=len(pol.PRIORITY_LABELS))
+
+    # One ticket's changes stay together and in plan order, so the budget never splits a ticket across passes and a
+    # failure stops the rest of that ticket only.
+    first: dict = {}
+    for i, a in enumerate(planned):
+        first.setdefault((a["agent"], a["repo"], a["number"]), i)
+    planned.sort(key=lambda a: (pol.rank_by(a["agent"], APPLY_ORDER), prio(a), first[(a["agent"], a["repo"], a["number"])]))
+    groups: list[list[dict]] = []
+    for a in planned:
+        if groups and (groups[-1][0]["agent"], groups[-1][0]["repo"], groups[-1][0]["number"]) == (a["agent"], a["repo"], a["number"]):
+            groups[-1].append(a)
+        else:
+            groups.append([a])
     by_agent = {a: {"mode": modes[a], "planned": sum(1 for p in planned if p["agent"] == a)} for a in AGENTS}
+    for a in set(crashed):
+        by_agent[a]["crashed"] = True
     applied = failed = deferred = 0
     rows, proposals = [], []
     ts = now.isoformat()
-    labels_before = {(r, t["number"]): pol.label_names(t) for r, d in snapshot.items() for t in d["issues"]}
     budget = MAX_ACTIONS_PER_RUN
-    for a in planned:
-        before = labels_before.get((a["repo"], a["number"]), [])
-        if modes[a["agent"]] != "act":
-            proposals.append(a)
-            rows.append({**a, "at": ts, "status": "proposed", "before_labels": before})
+    full = False
+    for group in groups:
+        before = labels_before.get((group[0]["repo"], group[0]["number"]), [])
+        if modes[group[0]["agent"]] != "act":
+            for a in group:
+                proposals.append(a)
+                rows.append({**a, "at": ts, "status": "proposed", "before_labels": before})
             continue
-        if budget <= 0:
-            deferred += 1
-            proposals.append(a)  # waits for the next hourly pass
+        # A ticket waits whole for the next hourly pass, and so does everything after it: the order is the priority, so
+        # a smaller, lower ticket never jumps ahead. A ticket bigger than the whole budget still goes on a fresh pass.
+        if full or (budget < len(group) and budget < MAX_ACTIONS_PER_RUN):
+            full = True
+            deferred += len(group)
+            proposals.extend(group)
             continue
-        try:
-            apply_action(a, gh)
-            budget -= 1
-            applied += 1
-            rows.append({**a, "at": ts, "status": "applied", "before_labels": before})
-        except Exception as e:  # noqa: BLE001
-            failed += 1
-            why = f"{e} {getattr(e, 'stderr', '') or ''}".strip()  # gh's own reason is on stderr
-            rows.append({**a, "at": ts, "status": "failed", "error": why[-300:], "before_labels": before})
+        stopped = False
+        for a in group:
+            if stopped:
+                rows.append({**a, "at": ts, "status": "skipped", "why_skipped": "an earlier change to this ticket failed",
+                             "before_labels": before})
+                continue
+            try:
+                apply_action(a, gh)
+                budget -= 1
+                applied += 1
+                rows.append({**a, "at": ts, "status": "applied", "before_labels": before})
+            except Exception as e:  # noqa: BLE001
+                failed += 1
+                stopped = True
+                why = f"{e} {getattr(e, 'stderr', '') or ''}".strip()  # gh's own reason is on stderr
+                rows.append({**a, "at": ts, "status": "failed", "error": why[-300:], "before_labels": before})
     for agent, info in by_agent.items():
         report(agent, f"{info['mode']}: {info['planned']} change(s) planned")
     if tags_state_path is not None:

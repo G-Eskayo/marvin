@@ -208,9 +208,11 @@ def test_the_suite_runs_niced_so_it_never_starves_the_merge_gate(monkeypatch):
     class R:
         returncode, stdout, stderr = 0, "5 passed in 1s\n", ""
     monkeypatch.setattr(mh.subprocess, "run", lambda cmd, **k: seen.append(cmd) or R())
+    import host_os
+    monkeypatch.setattr(host_os, "low_priority_prefix", lambda: ["/usr/sbin/taskpolicy", "-b"])   # not this host's tools
     ok, failed, summary, outside = mh._run_suite()
     suite = [c for c in seen if "pytest" in c][0]
-    assert suite[:3] == ["nice", "-n", "10"] and ok is True and summary == "5 passed in 1s" and outside == []
+    assert suite[:2] == ["/usr/sbin/taskpolicy", "-b"] and ok is True and summary == "5 passed in 1s" and outside == []
 
 
 # ---- parallel suite (pytest-xdist) ----
@@ -304,3 +306,64 @@ def test_the_suite_runs_in_the_machines_test_slot(monkeypatch):
     monkeypatch.setattr(mh.subprocess, "run", lambda cmd, **k: R())
     mh._run_suite()
     assert entered == ["main-health (after-merge full suite)", "left"]
+
+
+
+# ---- #1479: waits while a ticket runs here; its own record is a real slot record ----
+
+import pytest as _pytest
+
+
+@_pytest.fixture(autouse=True)
+def _no_real_ticket_records(monkeypatch):
+    monkeypatch.setattr(mh, "ticket_running", lambda: False)
+
+
+def test_the_suite_waits_while_a_ticket_runs_on_this_mac(tmp_path):
+    ran = []
+    res = mh.refresh(state_path=tmp_path / "s.json", head=lambda: "abc1234",
+                     run_suite=lambda: ran.append(1) or (True, [], "1 passed"), now=NOW, busy=lambda: True)
+    assert ran == [] and res["ran"] is False and "ticket" in res["waiting"]
+
+
+def test_once_the_ticket_ends_the_next_refresh_runs_it(tmp_path):
+    state = tmp_path / "s.json"
+    mh.refresh(state_path=state, head=lambda: "abc1234", run_suite=lambda: (True, [], "1 passed"), now=NOW, busy=lambda: True)
+    res = mh.refresh(state_path=state, head=lambda: "abc1234", run_suite=lambda: (True, [], "1 passed"), now=NOW, busy=lambda: False)
+    assert res["ran"] is True
+
+
+def test_its_own_record_is_not_a_ticket_and_others_are(monkeypatch):
+    import dispatch_concurrency, machine_profile
+    monkeypatch.undo()
+    monkeypatch.setattr(machine_profile, "registry_id", lambda: "mac-mini-1")
+    monkeypatch.setattr(dispatch_concurrency, "slots_in_use", lambda machine=None, **k: [{"task": "main-health", "machine": machine}])
+    assert mh.ticket_running() is False
+    monkeypatch.setattr(dispatch_concurrency, "slots_in_use", lambda machine=None, **k: [{"task": "run_ticket 12", "machine": machine}])
+    assert mh.ticket_running() is True
+
+
+def test_unreadable_records_never_stall_the_backstop(monkeypatch):
+    import dispatch_concurrency
+    monkeypatch.undo()
+    monkeypatch.setattr(dispatch_concurrency, "slots_in_use", lambda *a, **k: (_ for _ in ()).throw(OSError("gone")))
+    assert mh.ticket_running() is False
+
+
+def test_the_task_record_carries_a_live_pid_and_need_test(monkeypatch, tmp_path):
+    import os as _os
+    seen = {}
+    monkeypatch.setattr(mh.Path, "home", lambda: tmp_path)
+
+    def fake_run(cmd, **k):
+        recs = list((tmp_path / ".claude" / "dispatch" / "tasks").glob("*.json"))
+        if "pytest" in cmd and recs:
+            seen.update(__import__("json").loads(recs[0].read_text()))
+
+        class R:
+            returncode, stdout, stderr = 0, "5 passed in 1s\n", ""
+        return R()
+    monkeypatch.setattr(mh.subprocess, "run", fake_run)
+    mh._run_suite_in_slot()
+    assert seen.get("pid") == _os.getpid() and seen.get("need") == "test" and seen.get("task") == "main-health"
+    assert not list((tmp_path / ".claude" / "dispatch" / "tasks").glob("*.json"))     # cleared afterwards

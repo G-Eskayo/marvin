@@ -295,19 +295,40 @@ def _revisited(now: datetime) -> list[dict]:
     return out
 
 
+def _conflicts(now: datetime) -> dict | None:
+    """Today's open PRs conflicting with main, recorded once a day, with the last earlier day's (marvin#1678)."""
+    import purpose_metrics
+    return purpose_metrics.record_conflicting(now=now)
+
+
+def _conflict_line(c: dict | None) -> str | None:
+    if not c or not isinstance(c.get("today"), dict):
+        return None
+    t, p = c["today"], c.get("previous")
+    line = f"- Open PRs that conflict with main: {t['conflicting']} of {t['open']}"
+    if p:
+        d = t["conflicting"] - p["conflicting"]
+        move = f"↓ {-d}" if d < 0 else f"↑ {d}" if d > 0 else "no change"
+        line += f" ({move} since {c.get('previous_day')}; lower is better)"
+    if t.get("unknown"):
+        line += f"; {t['unknown']} not yet checked by GitHub"
+    return line
+
+
 def default_sources(now: datetime) -> dict[str, Callable]:
     return {"open_prs": _open_prs, "red_checks": _red_checks, "human_tickets": _human_tickets,
             "launches": lambda: _launches(now), "merged": lambda: _merged(now), "revisited": lambda: _revisited(now),
             "deadlines": lambda: _deadlines(now), "top_tickets": _top_tickets, "digest_idea": lambda: _digest_idea(now),
             "research_idea": lambda: _research_idea(now), "late_night": lambda: _late_night(now),
-            "auto_merge": _auto_merge_report, "regressions": lambda: _regressions(now)}
+            "auto_merge": _auto_merge_report, "regressions": lambda: _regressions(now),
+            "conflicts": lambda: _conflicts(now)}
 
 
 _SOURCE_NAMES = {"open_prs": "open PRs", "red_checks": "Health", "human_tickets": "tickets waiting on you",
                  "launches": "the launch log", "merged": "merged PRs", "revisited": "the revisit agent",
                  "deadlines": "deadlines", "top_tickets": "top tickets", "digest_idea": "the daily digest",
                  "research_idea": "the research digest", "late_night": "last night's sessions", "auto_merge": "auto-merge's shadow report",
-                 "regressions": "the incident ladder"}
+                 "regressions": "the incident ladder", "conflicts": "the PR cache (open PRs conflicting with main)"}
 
 
 def gather(now: datetime, sources: dict[str, Callable] | None = None) -> dict:
@@ -365,6 +386,8 @@ def render(brief: dict, now: datetime) -> str:
         days = _days_until(d["date"], now)
         today.append(f"- {d['project']}: {days} days ({d['date']}{', hard deadline' if d['hard'] else ''})")
     today += [f"- {t['priority']}: {_ref(t)}" for t in brief.get("top_tickets") or []]
+    conflict = _conflict_line(brief.get("conflicts"))
+    today += [conflict] if conflict else []
     lines += ["## Today", "", *(today or ["- No deadlines close and nothing marked p0/p1."]), ""]
 
     ideas = [f"- **Compounding move:** {brief['digest_idea']}"] if brief.get("digest_idea") else []

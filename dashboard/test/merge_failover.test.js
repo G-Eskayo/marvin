@@ -22,6 +22,13 @@ afterEach(async () => { await Promise.all(servers.splice(0).map((s) => new Promi
 
 function serve(handler) {
   const s = createServer((req, res) => {
+    if (req.method === 'GET') {
+      // marvin#1488 follow-after-drop: serve empty endpoints so probes don't hang
+      if (req.url === '/merge-progress') res.writeHead(200).end(JSON.stringify({}))
+      else if (req.url === '/inflight') res.writeHead(200).end(JSON.stringify({}))
+      else res.writeHead(404).end()
+      return
+    }
     let raw = ''
     req.on('data', (c) => (raw += c))
     req.on('end', () => handler(req, res, raw))
@@ -38,6 +45,7 @@ async function closedPortUrl() {
   return `http://127.0.0.1:${port}/approve`
 }
 const merging = (calls, body = { merged: true, reengaged: false, reason: null }) => (req, res, raw) => {
+  if (req.method !== 'POST') { res.writeHead(405).end(); return }
   calls.push(JSON.parse(raw).pr_url)
   const reply = approveResponder(res, { streaming: true })
   reply.event({ id: 'x', seq: 1, stage: 'queued', state: 'running', at: 1 })
@@ -45,7 +53,17 @@ const merging = (calls, body = { merged: true, reengaged: false, reason: null })
 }
 const MINI = (url) => ({ id: 'mac-mini-1', label: 'Mac mini', url, here: false })
 const BOOK = (url) => ({ id: 'macbook-pro-1', label: 'MacBook Pro', url, here: true })
-const send = (prUrl, url) => approveMrStream(prUrl, url, { connectTimeoutMs: 300 })
+const send = (prUrl, url) => approveMrStream(prUrl, url, {
+  connectTimeoutMs: 300,
+  followMaxMs: 10, // minimal test follow window
+  sleep: (ms) => new Promise(r => setTimeout(r, 0)) // fast test sleep
+})
+const fastApproveMrStream = (prUrl, url, opts = {}) => approveMrStream(prUrl, url, {
+  connectTimeoutMs: 300,
+  followMaxMs: 10,
+  sleep: (ms) => new Promise(r => setTimeout(r, 0)),
+  ...opts
+})
 
 describe('approveMrStream: telling "could not reach it" from "it answered"', () => {
   it('a refused connection (webhook stopped) is marked unreachable: nothing was sent', async () => {
@@ -77,7 +95,7 @@ describe('approveMrStream: telling "could not reach it" from "it answered"', () 
 
   it('a webhook that accepted the request and then went away is interrupted, not unreachable (it may be merging)', async () => {
     const url = await serve((req, res) => { approveResponder(res, { streaming: true }).event({ id: 'x', seq: 1, stage: 'queued', state: 'running', at: 1 }); setTimeout(() => res.socket.destroy(), 10) })
-    const r = await approveMrStream(PR, url, { connectTimeoutMs: 300 })
+    const r = await fastApproveMrStream(PR, url)
     expect(r.interrupted).toBe(true)
   })
 })
@@ -395,9 +413,11 @@ describe('interrupted merges are retried by themselves (owner decision on #766),
   let dir, ledger, ops
   beforeEach(() => { dir = mkdtempSync(path.join(tmpdir(), 'interrupted-')); ledger = createApprovalLedger(path.join(dir, 'approvals.json')); ops = createMergeOps() })
   afterEach(() => rmSync(dir, { recursive: true, force: true }))
-  const flowOn = (get) => createApproveFlow({ mergeOps: ops, ledger, machines: get, send: (u, url, o) => approveMrStream(u, url, { ...o, connectTimeoutMs: 300 }) })
+  const flowOn = (get) => createApproveFlow({ mergeOps: ops, ledger, machines: get, send: (u, url, o) => approveMrStream(u, url, { ...o, connectTimeoutMs: 300, followMaxMs: 10, sleep: (ms) => new Promise(r => setTimeout(r, 0)) }) })
   // A webhook that takes the request, says it started, then goes away (restarted, crashed, slept).
   const dropping = (calls) => (req, res, raw) => {
+    if (req.method !== 'POST') { res.writeHead(405).end(); return }
+    if (!raw) { res.writeHead(400).end(); return }
     calls.push(JSON.parse(raw).pr_url)
     approveResponder(res, { streaming: true }).event({ id: 'x', seq: 1, stage: 'tests', state: 'running', at: 1 })
     setTimeout(() => res.socket.destroy(), 10)
@@ -494,6 +514,7 @@ describe('interrupted merges are retried by themselves (owner decision on #766),
     const gateRuns = []
     let finish
     const mini = await serve((req, res, raw) => {
+      if (req.method !== 'POST') { res.writeHead(405).end(); return }
       const url = JSON.parse(raw).pr_url
       const reply = approveResponder(res, { streaming: true })
       if (!latch.take(url)) { reply.result(409, alreadyMergingBody('mac-mini-1')); return }
