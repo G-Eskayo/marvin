@@ -1,5 +1,7 @@
 # Changelog
 
+- Merges survive a dropped connection or an app restart: follow the merge server's in-flight list ([#1562](https://github.com/G-Eskayo/marvin/pull/1562))
+
 - Conflict repair: a test timeout is remembered as a permanent failure, and repair runs the full suite ([#1706](https://github.com/G-Eskayo/marvin/pull/1706))
 
 - Use the 2012 box's build lane: find why it has never run, decide linux-ok automatically, two slots ([#1609](https://github.com/G-Eskayo/marvin/pull/1609))
