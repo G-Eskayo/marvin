@@ -65,6 +65,7 @@ export default function App() {
   // Workshop ▸ Now (#862): read on triggers, here so the tab's count shows from any tab.
   const workshop = useWorkshopNow()
   const yourMove = workshop.now?.count ?? 0
+  const neverRead = !workshop.now && (workshop.failed?.length ?? 0) > 0
   // Each tab, and each list or item inside it, opens where it was last left, or at its top (#755).
   const main = useScrollArea('main', activeTab)
 
@@ -153,8 +154,8 @@ export default function App() {
               >
                 {dot && <span className={`h-2 w-2 shrink-0 rounded-full ${dotColorMap[dot]}`} />}
                 {tab.label}
-                {tab.id === 'workshop' && yourMove > 0 && (
-                  <span className="rounded-full bg-amber-500 px-1.5 text-xs font-semibold text-black" title="Your move">{yourMove}</span>
+                {tab.id === 'workshop' && (neverRead || yourMove > 0) && (
+                  <span className="rounded-full bg-amber-500 px-1.5 text-xs font-semibold text-black" title={neverRead ? 'Failed to load' : 'Your move'}>{neverRead ? '?' : yourMove}</span>
                 )}
                 {tab.id === 'support' && support.badge > 0 && (
                   <span className="rounded-full bg-red-600 px-1.5 text-xs font-semibold text-white">{support.badge}</span>
