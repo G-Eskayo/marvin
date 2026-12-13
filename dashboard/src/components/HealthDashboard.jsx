@@ -7,6 +7,7 @@ import HealthDrilldown from './HealthDrilldown.jsx'
 import AgentsPanel from './AgentsPanel.jsx'
 import ProjectReadinessPanel from './ProjectReadinessPanel.jsx'
 import SafetyReviews from './SafetyReviews.jsx'
+import DeviceColumns from './DeviceColumns.jsx'
 import { healthFocus } from '../lib/boot_view.js'
 import { STALE_AFTER_MS, stalenessOpacity } from '../lib/staleness.js'
 
@@ -128,7 +129,7 @@ function OverallBadge({ overall, generatedAt, refreshing, onRefresh }) {
   )
 }
 
-export default function HealthDashboard({ nav, onOpenTicket = null }) {
+export default function HealthDashboard({ nav, onOpenTicket = null, onOpenMr = null }) {
   const [status, setStatus] = useState(null)
   const [error, setError] = useState(null)
   const [selected, setSelected] = useState(null)
@@ -272,12 +273,13 @@ export default function HealthDashboard({ nav, onOpenTicket = null }) {
       ) : view === 'reviews' ? (
         <SafetyReviews data={reviews} reload={loadReviews} />
       ) : view === 'agents' ? (
-        <AgentsPanel agents={agents} />
+        <AgentsPanel agents={agents} onOpenTicket={onOpenTicket} onOpenMr={onOpenMr} />
       ) : view === 'readiness' ? (
         <ProjectReadinessPanel plans={readiness} profiles={profiles} loading={readinessLoading} onChanged={reloadReadinessAndProfiles} />
       ) : (
       <>
       <OverallBadge overall={status.overall} generatedAt={status.generated_at} refreshing={refreshing} onRefresh={handleRefresh} />
+      <DeviceColumns />
       <ReachRow />
       <AccountsPanel />
 
