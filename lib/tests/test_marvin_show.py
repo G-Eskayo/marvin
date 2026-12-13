@@ -48,7 +48,8 @@ def world(tmp_path, monkeypatch):
 
 
 def build(w, target, cwd=None, **kw):
-    args = {"pr": None, "repo": None, "project": None, "topic": None, "label": None}
+    # env={} by default: these tests must not pick up the chat they happen to run in (marvin#1066)
+    args = {"pr": None, "repo": None, "project": None, "topic": None, "label": None, "env": {}}
     args.update(kw)
     return ms.build_request(target, cwd=str(cwd or w["portfolio"]), projects=w["projects"], outbox=w["outbox"], today=DAY,
                             home=w["home"], **args)
@@ -381,15 +382,15 @@ def test_fromChat_omitted_when_session_work_unavailable(world, monkeypatch):
     assert "fromChat" not in body
 
 
-def test_remote_show_does_not_break_when_fromChat_present(world):
-    # marvin#1066: a show with fromChat is sent remotely; delivery should handle it gracefully
-    # (the CLI removes it in remote_args, but the body dict still has it internally).
+def test_a_remote_show_never_sends_this_macs_chat_id(world):
+    # marvin#1066: the chat lives on this Mac, so the other Mac gets no link back to it.
     f = world["agents"] / "a.md"
     f.write_text("x")
     body = {"kind": "file", "path": str(f), "project": "marvin", "fromChat": "0123456789abcdef"}
-
-    # Mock the deliver_remote flow: the show should succeed even with fromChat in the body.
     run = FakeRun({"ok": True, "project": "marvin"})
     code, answer = ms.deliver_remote("gils-mac-mini", body, run=run, copy=lambda h, s, d: True)
-    # It should deliver successfully without error.
     assert code == 0 and answer.get("ok") is True
+    assert not any("0123456789abcdef" in c or "chat" in c.lower() for c in run.calls)
+    for kind_body in (body, {"kind": "pr", "repo": "o/r", "path": "a.md", "number": 3, "fromChat": "0123456789abcdef"},
+                      {"kind": "url", "url": "https://x.test/", "fromChat": "0123456789abcdef"}):
+        assert "0123456789abcdef" not in " ".join(ms.remote_args(kind_body, "/remote/a.md"))
