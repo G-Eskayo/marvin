@@ -219,6 +219,12 @@ const server = createServer(async (req, res) => {
     return
   }
 
+  // marvin#1488 follow-after-drop: a merge that lost contact may still be running; check the in-flight store.
+  if (req.method === 'GET' && req.url === '/inflight') {
+    res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(inflight.read()))
+    return
+  }
+
   // marvin#231: the merge queue, for MR Review on either Mac and the phone: what is queued per repo (in approval order),
   // what left it failing, what runs now, and the facts the order is worked out from that only this Mac has.
   if (req.method === 'GET' && req.url === '/merge-queue') {
@@ -542,6 +548,12 @@ function queuedPendingHeads() {
   return heads
 }
 
+// marvin#1731: set at startup (below), read by onRepoChanged. Module scope, so a change reported before or after
+// startup reads null or the real one: as consts inside the startup callback they were "not defined" here, and every
+// GitHub change crashed the merge server (2026-12-04 to 2026-12-12).
+let githubFeed = null
+let supportSync = () => {}
+
 // Extracted handler for repository changes (GitHub webhook or gh-watch): refreshes facts, kicks merge queue, notifies dashboards.
 // Shared by /github-webhook, /github-webhook-relay, and gh_watch's change-detector (the ETag backstop).
 function onRepoChanged(repo) {
@@ -595,12 +607,12 @@ server.listen(PORT, () => {
   // machine what changed the moment it does (best-effort, like /mr-ready).
   // Support repos (ADR 0073) ride the same detector: a change re-syncs the support cache, and on a helper install the
   // helper's MARVIN takes each request that has just been escalated to it. Once now, so the cache exists at startup.
-  const supportSync = createSupportSync()
+  supportSync = createSupportSync()
   if (supportRepos().length) supportSync('startup')
   // marvin#954: mac-mini-2012 holds no GitHub credential (ADR 0069); the primary writes what it sees for the box to
   // copy over its read-only observer key (github_feed_writer.js). Driven by this watch, never by a timer of its own.
   const feedOn = process.env.MARVIN_GITHUB_FEED ? process.env.MARVIN_GITHUB_FEED === '1' : isPrimaryHost()
-  const githubFeed = feedOn
+  githubFeed = feedOn
     ? createGithubFeedWriter({
         repos: () => readRegistry().map((b) => b.repo),
         gh: async (args) => (await promisify(execFile)('gh', args, { maxBuffer: 50 * 1024 * 1024 })).stdout,
