@@ -281,7 +281,7 @@ const storageOf = () => {
   try { return globalThis.localStorage } catch { return null }
 }
 
-const ACTIVITY_BANNER_IDS = ["pipeline:breaker", "deploy:missing:"]
+const ACTIVITY_BANNER_IDS = ['pipeline:breaker', 'deploy:missing:']
 
 export function WorkshopNow({ feed, onOpen, now = Date.now(), store = storageOf(), defaultQuery = '' }) {
   const [sectionState, setSectionState] = useState(() => readSectionState(store))
