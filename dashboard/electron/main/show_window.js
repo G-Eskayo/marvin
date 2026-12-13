@@ -5,6 +5,7 @@ import { MOCKUP_SCHEME, MOCKUP_CSP, mimeFor, resolveMockupPath, mockupRequestAll
 import { parseShowRequest, checkShowPath, projectFor, viewKind } from './show.js'
 import { pickShowBounds } from './show_bounds.js'
 import { createWebPane, installWebSession, isLocalHost, isWebAddress, SHOW_WEB_PARTITION } from './show_web.js'
+import { getThemeBackground } from './theme.js'
 
 // The `marvin show` windows (G-Eskayo/marvin#715): one small MARVIN window per project, reused. A later show for the
 // same project replaces what that window shows and brings it to the front; another project gets its own window.
@@ -84,7 +85,7 @@ export function createShowWindows({
   newId = () => randomBytes(12).toString('hex'),
   partition = SHOW_PARTITION,
   devOrigin = null,
-  backgroundColor = '#05040A', // --bg of the celestial-navigation tokens (#428), as ShowWindow.jsx
+  backgroundColor = null, // read from marvin.json via getThemeBackground() if not provided
   checkPath = checkShowPath,
   history = null, // { load() -> { [project]: [entry] }, save(obj) }: each project's earlier items (the history strip)
   now = () => Date.now(),
@@ -93,6 +94,11 @@ export function createShowWindows({
   bounds = null, // show_bounds.js createBoundsStore: the last moved show window's place
   screenAreas = () => [] // the screens' work areas, so a saved place on an unplugged screen isn't used
 }) {
+  // Use theme background if not explicitly provided
+  if (!backgroundColor) {
+    backgroundColor = getThemeBackground()
+  }
+
   const byProject = new Map() // project id -> { win, item, frameId }
   let past = null // project id -> [{ id, label, kind, at, request }], newest first
   const pastOf = (projectId) => {

@@ -3,6 +3,7 @@ import '@fontsource/saira-condensed/600.css'
 import '@fontsource/share-tech-mono/400.css'
 import FileView, { FileCard } from './FileView.jsx'
 import './show_window.css'
+import { applyTheme } from '../lib/apply_theme.js'
 
 // A `marvin show` window (G-Eskayo/marvin#715): one project's window, showing only the item a session asked for.
 // The Docs viewer (FileView) draws files, as in the Docs tab; an HTML page runs in a sandboxed frame served by the
@@ -100,6 +101,7 @@ export default function ShowWindow({ project, api = window.api.show, initialItem
   const [file, setFile] = useState(null)
   const [error, setError] = useState(null)
   const [notice, setNotice] = useState(null)
+  const rootRef = useRef(null)
   const select = (id) => {
     setNotice(null)
     api.select(id).then((r) => !r?.ok && setNotice(r?.reason || 'That item can\'t be shown any more')).catch((err) => setNotice(String(err?.message || err)))
@@ -133,10 +135,23 @@ export default function ShowWindow({ project, api = window.api.show, initialItem
     document.title = `MARVIN · ${item?.project?.name || project}`
   }, [item, project])
 
+  useEffect(() => {
+    if (!rootRef.current) return
+    // Load marvin.json theme colours into CSS custom properties (Option A scope: boot/show only)
+    try {
+      const palette = window.api?.palette?.marvin ? window.api.palette.marvin() : null
+      if (palette?.colours) {
+        applyTheme(palette.colours, rootRef.current)
+      }
+    } catch (e) {
+      console.warn('ShowWindow: Failed to apply theme:', e.message)
+    }
+  }, [])
+
   const isWeb = item?.kind === 'link' && item.web && item.web.state !== 'failed'
   const linkUrl = item?.kind === 'link' ? item.web?.url || item.url : null
   return (
-    <div className="show-root flex h-screen flex-col" data-show-window={project}>
+    <div ref={rootRef} className="show-root flex h-screen flex-col" data-show-window={project}>
       <header className="show-hud flex items-center gap-3 px-3 py-2">
         <div className="min-w-0 flex-1">
           <p className="show-project truncate">{item?.project?.name || project}</p>

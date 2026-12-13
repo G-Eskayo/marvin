@@ -4,7 +4,7 @@
 --     pcall(function() require('marvin').apply(config) end)
 -- so a broken file here leaves WezTerm on the person's own settings instead of breaking every terminal at once.
 --
--- The colours come from config/palette/wezterm.json, the same file lib/contrast.py measures against the
+-- The colours come from config/palette/marvin.json, the same file lib/contrast.py measures against the
 -- accessibility rule (#1062): the terminal can't drift from what was checked. The font is MARVIN Term Mono (#1054),
 -- with IBM 3270 (its CRT parent, BSD licence) behind it for the glyphs the draft hasn't drawn yet, and Menlo last.
 local wezterm = require 'wezterm'
@@ -16,7 +16,7 @@ local HERE = ((package.searchpath('marvin', package.path) or ''):match('(.*/)'))
 local AGENTS = HERE .. '../../'
 
 local function read_palette()
-  local f = io.open(AGENTS .. 'config/palette/wezterm.json', 'r')
+  local f = io.open(AGENTS .. 'config/palette/marvin.json', 'r')
   if not f then return nil end
   local text = f:read('*a')
   f:close()

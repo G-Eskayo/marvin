@@ -1,9 +1,10 @@
 /* `marvin show` windows (#715), in the celestial-navigation tokens (#428; docs/design/celestial-navigation/README.md
    on the design/celestial-navigation branch). Owner's answer on PR #1029: restyle in these tokens, then the
    "Mock-up look" tag comes off. Scoped to .show-root; the shown file itself is still drawn by the Docs viewer. */
+/* Background from config/palette/marvin.json (marvin#1489); --red and --dim are AAA-safe replacements. */
 .show-root {
-  --bg: #05040A; --green: #54ff8a; --amber: #f0b32a; --line: #7a5a14; --orange: #ff6a1f; --red: #ff3b2f;
-  --dim: #6b551f; --moon: #cfd6e6;
+  --bg: #000; --green: #54ff8a; --amber: #f0b32a; --line: #7a5a14; --orange: #ff6a1f; --red: #ff645a;
+  --dim: #b89235; --moon: #cfd6e6;
   --display: 'Saira Condensed', 'Arial Narrow', sans-serif;
   --mono: 'Share Tech Mono', ui-monospace, monospace;
   background: var(--bg); color: var(--moon);
