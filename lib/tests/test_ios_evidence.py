@@ -246,11 +246,12 @@ class LoggedRun(FakeRun):
     def __init__(self, log, sizes=None, ffmpeg_missing=None, **kw):
         super().__init__(**kw)
         self.log, self.sizes, self.ffmpeg_missing = log, sizes or {}, ffmpeg_missing
+        self.version_kwargs = []
 
     def __call__(self, cmd, cwd=None, **kw):
         self.log.append(("run", list(cmd)))
         if cmd[:2] == ["ffmpeg", "-version"]:
-            self.log.append(("version-kwargs", kw))
+            self.version_kwargs.append(kw)
         if cmd[:2] == ["ffmpeg", "-version"] and self.ffmpeg_missing == "not-found":
             raise FileNotFoundError("ffmpeg")
         if cmd[:2] == ["ffmpeg", "-version"] and self.ffmpeg_missing == "fails":
@@ -396,8 +397,9 @@ def test_looks_like_a_video(tmp_path, data, ok):
 def test_the_ffmpeg_check_is_quiet_and_checked(tmp_path):
     """The version banner stays out of the capture log, and a non-zero exit counts as missing."""
     log = []
-    ec.capture_ios_simulator(tmp_path, REC, run=LoggedRun(log, tmp_path=tmp_path), sleep=lambda s: None, popen=_logged_popen(log))
-    kwargs = [k for tag, k in log if tag == "version-kwargs"]
+    run = LoggedRun(log, tmp_path=tmp_path)
+    ec.capture_ios_simulator(tmp_path, REC, run=run, sleep=lambda s: None, popen=_logged_popen(log))
+    kwargs = run.version_kwargs
     assert kwargs and all(k.get("capture_output") is True and k.get("check") is True for k in kwargs)
 
 
