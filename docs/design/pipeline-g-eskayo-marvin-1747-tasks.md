@@ -1,0 +1,10 @@
+1. Confirm current branch state matches what's planned above: `git fetch` + re-read `index.html`, `README.md`, `deny_motion.js`, `record.mjs` at HEAD of `feat/1738-deny-motion-mockup` (guards against the "PR changed since decisions" break case) — done during planning, repeat immediately before editing in the implementation session.
+2. Edit `docs/design/1738-workshop-deny-motion/index.html`: change `DEFAULTS` to `{ scene: 'deny', pace: 'slower', label: 'hide', lift: 'pronounced', path: 'straight' }`.
+3. Edit `docs/design/1738-workshop-deny-motion/README.md`: update the "What the owner picks" section to state the picked values instead of presenting them as still open.
+4. Run `dashboard` test suite (`deny_motion.test.js` + full suite per the full-suites-before-hand-merge rule) to confirm no regression from the two doc/config-only edits.
+5. Run `node docs/design/1738-workshop-deny-motion/record.mjs <outDir>` to regenerate all six variants; diff against the committed GIFs/PNGs to confirm only `deny-merge-pace` and `deny-slower` changed pixels (lost the "↩ Sent back" text), and that the other four are byte-for-byte (or visually) identical.
+6. Commit steps 2–3 together with a message naming marvin#1738 and PR #1740's decisions comment.
+7. Push the two changed screenshots through the existing private-repo raw-host pinning flow (`bin/gh`-gated) and re-pin them in the PR body's `<!-- marvin:shots -->` block at the new commit SHA; leave the other four shots pinned at their current commit since they're unchanged.
+8. Post the reply comment on PR #1740 carrying `<!-- marvin:decisions-addressed -->`: name the commit, state that `pace`, `label`, and `lift` defaults were carried out (`path` already matched), note the empty `other` answer needed no action, and say the two retaken/re-pinned screenshots vs. the four left standing, with the reason.
+9. `marvin-show` the updated mock-up page (and/or the two new GIFs) in the reply so Gil can see the result without opening a temp path.
+10. Confirm ticket #1747 self-closes once the PR carries the addressed-marker reply (per `lib/owner_decisions.py`); no manual close needed.
