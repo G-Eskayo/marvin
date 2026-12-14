@@ -153,3 +153,10 @@ def test_attribution_patterns_covers_all_logged_parts():
     assert "worktrees_clones" in msa.ATTRIBUTION_PATTERNS
     assert "transcripts" in msa.ATTRIBUTION_PATTERNS
     assert "sync_repo" in msa.ATTRIBUTION_PATTERNS
+
+
+def test_dated_sections_keeps_every_line_of_a_section_in_order_and_drops_blank_ones(tmp_path):
+    log = tmp_path / "sweep.md"
+    log.write_text("preamble before any section\n## 2026-12-10T01:00:00+00:00 run\n- one\n\n- two\n## 2026-12-10 again\n"
+                   "- three\n## not a date\n- four\n")
+    assert msa._dated_sections(log) == {"2026-12-10": ["- one", "- two", "- three", "## not a date", "- four"]}

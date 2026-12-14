@@ -795,3 +795,50 @@ def test_existing_claude_folders_are_measured_and_missing_ones_are_not_walked(tm
     assert parts["transcripts"] == 5 and parts["logs"] == 5 and parts["sync_repo"] == 5
     assert parts["chroma"] == 0 and parts["worktrees_clones"] == 0
     assert str(tmp_path / ".claude" / "chroma") not in asked and str(tmp_path / ".claude" / "worktrees") not in asked
+
+
+def test_run_daily_ledger_records_an_unmeasured_part_and_no_models_as_zero_borrowed(tmp_path, monkeypatch):
+    """End to end: a part whose du failed is written with its reason and listed under not_measured; a day with no
+    models category files borrowed models as 0, and they are never a part."""
+    ledger = tmp_path / "disk-ledger.jsonl"
+    monkeypatch.setattr(dl, "LEDGER_PATH", ledger)
+    monkeypatch.setattr(dl, "HOME", tmp_path)
+    monkeypatch.setattr("machine_profile.registry_id", lambda: "test-device")
+
+    class FakeStat:
+        f_blocks = 1000000
+        f_bavail = 500000
+        f_frsize = 1024
+
+    monkeypatch.setattr("os.statvfs", lambda path: FakeStat())
+    monkeypatch.setattr(dl, "swap_used_kb", lambda: 1000)
+    monkeypatch.setattr(dl, "cold_drive_or_none", lambda: None)
+    venv = tmp_path / ".agents" / "venv"
+    monkeypatch.setattr(dl, "du_many", lambda paths: {str(p): (dl.NOT_MEASURED_TIMED_OUT if p == venv else 100)
+                                                      for p in paths})
+    monkeypatch.setattr(dl, "measure_categories", lambda not_measured=None, breakdown=None, extra=None: {"worktrees": 7})
+
+    dl.run_daily_ledger()
+    entry = json.loads(ledger.read_text().strip().split("\n")[-1])
+    assert entry["marvin"]["parts"]["venv"] == dl.NOT_MEASURED_TIMED_OUT
+    assert {"path": str(venv), "reason": dl.NOT_MEASURED_TIMED_OUT} in entry["not_measured"]
+    assert entry["marvin"]["borrowed"] == {"models": 0}
+    assert "models_borrowed" not in entry["marvin"]["parts"]
+
+
+def test_code_tracked_kb_counts_tracked_bytes_exactly_and_nothing_else(tmp_path, monkeypatch):
+    repo = tmp_path / ".agents"
+    repo.mkdir()
+    (repo / "big.bin").write_bytes(b"x" * (1024 * 1023))  # 1023 KB exactly: off-by-one on the divisor shows
+    (repo / "untracked.bin").write_bytes(b"y" * 50_000)
+    for args in (["init", "-q"], ["add", "big.bin"]):
+        subprocess.run(["git", *args], cwd=repo, capture_output=True)
+    assert dl.code_tracked_kb(repo) == 1023
+    monkeypatch.setattr(dl, "HOME", tmp_path)
+    assert dl.code_tracked_kb() == 1023  # the default is ~/.agents
+
+
+def test_code_tracked_kb_is_zero_for_a_folder_that_is_not_a_repo(tmp_path):
+    (tmp_path / "plain").mkdir()
+    (tmp_path / "plain" / "f").write_bytes(b"z" * 4096)
+    assert dl.code_tracked_kb(tmp_path / "plain") == 0

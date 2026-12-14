@@ -260,3 +260,14 @@ def test_cli_defaults_to_this_macs_id_and_the_real_ledger_path(ledger_path, caps
     monkeypatch.setattr(ms.machine_profile, "registry_id", lambda: "this-mac")
     assert _cli(capsys, ["summary"]) == {"venv": 42}
     assert ms.totals() == {"venv": 42} and ms.part_folders(part="venv") == {"venv": 42}
+
+
+def test_trend_defaults_to_the_last_30_days(ledger_path):
+    _write(ledger_path, [_entry("2026-11-10", venv=1), _entry("2026-11-11", venv=2), _entry("2026-12-11", venv=3)])
+    assert [p["date"] for p in ms.trend("mac-mini", path=ledger_path)] == ["2026-11-11", "2026-12-11"]
+
+
+def test_part_folders_for_a_device_with_no_entry_is_empty(ledger_path):
+    _write(ledger_path, [_entry("2026-12-10", venv=1)])
+    assert ms.part_folders("other-mac", None, ledger_path) == {}
+    assert ms.part_folders("other-mac", "venv", ledger_path) == {}
