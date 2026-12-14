@@ -6,7 +6,7 @@ import { tmpdir } from 'os'
 import path from 'path'
 import { classifyFailure, summarizeGateFailure, withRetry, MergeFailure, refusal } from './failure.js'
 import { recordFailure, recordFlaky } from './failure_log.js'
-import { stressCheckTests } from './stress_check.js'
+import { stressCheckTests, stressVerdict } from './stress_check.js'
 import { assertUiEvidence } from './ui_evidence.js'
 import { assertDecisions } from './decisions_gate.js'
 import { assertOwnerDecisionsBuilt } from './owner_decisions_gate.js'
@@ -330,20 +330,12 @@ export async function _defaultRunTests(cwd, exec, progress = noProgress, paralle
       }
       if (sent) box.verdict(await sent, 'passed')
     }
-    // Run stress check after all tests pass, before releasing slot
+    // The stress check, after every check passed and while the slot is still held (marvin#1660). stressVerdict sets
+    // the progress line (skipped / done, with the time cap stated / failed) and gives back the error to throw, if any.
     if (stress) {
       progress('stress', 'running')
-      try {
-        const result = await stress(cwd, exec, progress, base)
-        if (!result.ok && result.flaky?.length > 0) {
-          const flakyTests = result.flaky.map(t => `flaky: ${t.file} failed ${t.failed} of ${t.total} runs`).join('\n')
-          throw Object.assign(new Error(`Stress check failed after rebasing onto ${base || 'main'}:\n\n${flakyTests}`), { stdout: result.output || '', stderr: '' })
-        }
-        progress('stress', 'done')
-      } catch (err) {
-        progress('stress', 'failed')
-        throw err
-      }
+      const verdict = stressVerdict(await stress(cwd, exec, progress, base), { base: base || 'main', progress })
+      if (verdict) throw verdict
     }
   } finally {
     await slot.release()
@@ -530,7 +522,8 @@ const makeStressRunner = () => async (cwd, exec, progress, base) => {
     reps: 3,
     cap: 10,
     wallClockMs: 120_000,
-    exec
+    exec,
+    base: `origin/${base || 'main'}`
   })
 }
 

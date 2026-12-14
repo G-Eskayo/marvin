@@ -33,46 +33,52 @@ def busy_wait(deadline):
         # CPU-bound: compute something irreducible
         _ = sum(x * x for x in range(10000))
 
-def start_load(seconds, cores=None):
-    """Start load generator.
+class _Stopped(Exception):
+    """SIGTERM from whoever started the load (the merge gate, when its reps are done)."""
 
-    Args:
-        seconds: duration to run
-        cores: number of processes (None = CPU count)
+
+def _on_sigterm(signum, frame):
+    raise _Stopped()
+
+
+def start_load(seconds, cores=None, process=multiprocessing.Process, clock=time.monotonic):
+    """Run `cores` busy children (default: every CPU) until `seconds` pass or this process gets SIGTERM.
+
+    The children ignore SIGTERM, so one orphaned by a crashed parent still stops at its own deadline; the parent
+    therefore stops them itself (kill, which can't be ignored) when it is told to stop, and on any way out.
+    Returns the number of children started.
     """
     if cores is None:
         cores = multiprocessing.cpu_count()
-
     if cores <= 0:
         raise ValueError(f"cores must be positive, got {cores}")
     if seconds <= 0:
         raise ValueError(f"seconds must be positive, got {seconds}")
 
-    deadline = time.monotonic() + seconds
+    deadline = clock() + seconds
     processes = []
-
+    previous = signal.signal(signal.SIGTERM, _on_sigterm)
     try:
         for _ in range(cores):
-            p = multiprocessing.Process(target=busy_wait, args=(deadline,))
+            p = process(target=busy_wait, args=(deadline,))
             p.daemon = True
             p.start()
             processes.append(p)
-
-        # Wait for all to finish or deadline, whichever comes first
         for p in processes:
-            p.join(timeout=max(0, deadline - time.monotonic() + 1))
+            p.join(timeout=max(0.0, deadline - clock()) + 1)
+    except (_Stopped, KeyboardInterrupt):
+        pass
+    finally:
+        for p in processes:
             if p.is_alive():
                 try:
-                    p.terminate()
-                except (ProcessLookupError, ValueError):
+                    p.kill()
+                    p.join(timeout=2)
+                except (ProcessLookupError, ValueError, OSError):
                     pass
-    except KeyboardInterrupt:
-        for p in processes:
-            try:
-                p.terminate()
-            except (ProcessLookupError, ValueError):
-                pass
-        raise
+        signal.signal(signal.SIGTERM, previous)
+    return len(processes)
+
 
 def main():
     parser = argparse.ArgumentParser(
