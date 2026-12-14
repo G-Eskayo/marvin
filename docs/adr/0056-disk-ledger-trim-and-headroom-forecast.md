@@ -131,3 +131,4 @@ When red, `health_checks._cli()` calls `disk_forecast_notify.notify_red_headroom
 - Rotation/archival of 14-day ledger (maintain only recent history to avoid unbounded growth).
 - Per-category alerts (e.g., "docker is 50 GiB, consider `docker system prune`").
 - Integration with E2 (external SSD) syncing when deployed.
+- **MARVIN size breakdown** (ADR 0065 integration): Each daily ledger entry now includes a `marvin` key with parts-based breakdown (venv, node_modules, graphify-out, transcripts, chroma, logs, sync_repo, worktrees_clones, worktrees_pipeline, models_borrowed), folders drill-down, and borrowed resources. Read via `marvin_size.py` and attributed to source jobs via `marvin_size_attribution.py` parsing sweep/sync logs.
