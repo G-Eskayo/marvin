@@ -926,3 +926,21 @@ def test_build_calls_push_claude_only_on_new_brief_creation(tmp_path, monkeypatc
     mock_calls.clear()
     mb.build(NOW, _sources(), run=mock_run)
     assert len(mock_calls) == 0
+
+
+def test_render_spoken_reads_a_summary_section_and_skips_odd_shapes():
+    """A section that is one dict speaks its summary; a stray string or number never crashes the spoken brief."""
+    brief = {"open_prs": "not-a-list", "red_checks": 3, "human_tickets": {"summary": "**Renew** the domain"}}
+    assert mb.render_spoken(brief, NOW) == "Renew the domain"
+
+
+def test_running_the_module_passes_its_own_arguments_to_main(tmp_path):
+    """`python morning_brief.py speak` reaches main(["speak"]). HOME is a sandbox, so it reads no real brief."""
+    import os
+    import sys
+    from pathlib import Path
+    lib = Path(mb.__file__).parent
+    env = {k: v for k, v in os.environ.items() if not k.startswith("MARVIN")} | {"HOME": str(tmp_path)}
+    out = subprocess.run([sys.executable, str(lib / "morning_brief.py"), "speak"], cwd=tmp_path, env=env,
+                         capture_output=True, text=True, timeout=60)
+    assert (out.returncode, out.stdout.strip()) == (0, "No brief for today yet.")
