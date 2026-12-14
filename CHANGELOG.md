@@ -1,5 +1,7 @@
 # Changelog
 
+- A command catalog, and a check that `--help` never runs the command ([#1560](https://github.com/G-Eskayo/marvin/pull/1560))
+
 - MR Review opens instantly: saved list first, list served from memory ([#1741](https://github.com/G-Eskayo/marvin/pull/1741))
 
 - Approve on a draft mock-up PR starts the build on the same PR instead of merging ([#1666](https://github.com/G-Eskayo/marvin/pull/1666))
