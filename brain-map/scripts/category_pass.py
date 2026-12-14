@@ -196,6 +196,7 @@ def main() -> None:
     findings = find_gaps(tree, synapses)
     items = [to_inbox_item(f) for f in findings]
 
+    # Exit non-zero only when the write itself fails; add_many's per-item problems are reported, never fatal.
     try:
         result = inbox.add_many("brain-map-gaps", items)
         added = result.get("added", 0)
@@ -209,8 +210,6 @@ def main() -> None:
             print(f"  Problems: {len(problems)}")
             for p in problems:
                 print(f"    Entry {p.get('entry')}: {p.get('error')}")
-        if problems or isinstance(result.get("problems"), list) and len(result["problems"]) > 0:
-            sys.exit(1)
     except (inbox.InboxError, OSError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         sys.exit(1)

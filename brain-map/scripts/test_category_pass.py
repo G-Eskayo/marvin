@@ -600,3 +600,65 @@ if __name__ == "__main__":
     print("✓ test_find_gaps_with_duplicate_synapses")
 
     print("\nAll 23 tests passed!")
+
+
+# ── main(): exit status follows the design (non-zero only on a top-level failure) ──
+
+import pytest  # noqa: E402
+import category_pass as cp  # noqa: E402
+
+TREE = {"tree": {"id": "root", "children": [{"id": "x", "cat": "util"}, {"id": "y", "cat": "util"}]},
+        "synapses": []}
+
+
+@pytest.fixture
+def tree_file(tmp_path, monkeypatch):
+    path = tmp_path / "tree-data.json"
+    path.write_text(json.dumps(TREE))
+    monkeypatch.setattr(cp, "TREE_DATA_PATH", path)
+    return path
+
+
+def test_main_writes_the_gaps_and_exits_zero(tree_file, monkeypatch, capsys):
+    calls = []
+    monkeypatch.setattr(cp.inbox, "add_many", lambda pile, items: calls.append((pile, items)) or
+                        {"added": len(items), "already_there": 0, "problems": []})
+    cp.main()
+    (pile, items), = calls
+    assert pile == "brain-map-gaps" and [i["fields"]["node_a"] + i["fields"]["node_b"] for i in items] == ["xy"]
+    out = capsys.readouterr().out
+    assert "Found 1 category-match gap(s)" in out and "Added: 1" in out and "Problems" not in out
+
+
+def test_per_item_problems_are_reported_but_never_fatal(tree_file, monkeypatch, capsys):
+    monkeypatch.setattr(cp.inbox, "add_many", lambda pile, items: {
+        "added": 0, "already_there": 0, "problems": [{"entry": 0, "error": "title too long"}]})
+    cp.main()  # no SystemExit: add_many's per-item problems don't fail the run
+    out = capsys.readouterr().out
+    assert "Problems: 1" in out and "Entry 0: title too long" in out
+
+
+@pytest.mark.parametrize("exc", [OSError("read-only"), None])
+def test_a_top_level_inbox_failure_exits_one(tree_file, monkeypatch, capsys, exc):
+    err = exc or cp.inbox.InboxError("pile is a symlink")
+
+    def fail(pile, items):
+        raise err
+    monkeypatch.setattr(cp.inbox, "add_many", fail)
+    with pytest.raises(SystemExit) as e:
+        cp.main()
+    assert e.value.code == 1
+    assert f"ERROR: {err}" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("content, message", [(None, "not found"), ("{oops", "invalid JSON"),
+                                              ('{"tree": {}}', "missing required key")])
+def test_a_missing_or_broken_tree_file_exits_one_with_a_message(tmp_path, monkeypatch, capsys, content, message):
+    path = tmp_path / "tree-data.json"
+    if content is not None:
+        path.write_text(content)
+    monkeypatch.setattr(cp, "TREE_DATA_PATH", path)
+    monkeypatch.setattr(cp.inbox, "add_many", lambda *a: pytest.fail("nothing should be written"))
+    with pytest.raises(SystemExit) as e:
+        cp.main()
+    assert e.value.code == 1 and message in capsys.readouterr().err
