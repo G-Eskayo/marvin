@@ -355,6 +355,31 @@ def test_ticket_cannot_be_combined_with_line(world):
         build(world, target=None, ticket=123, line=42, repo="O/R")
 
 
+def test_a_ticket_with_no_repo_named_or_found_is_refused(world, monkeypatch):
+    monkeypatch.setattr(ms, "repo_of_dir", lambda cwd: None)
+    with pytest.raises(ms.Refused, match="which repo the ticket is in"):
+        build(world, target=None, ticket=7)
+
+
+def test_a_ticket_takes_its_repo_from_the_directory_when_none_is_named(world, monkeypatch):
+    monkeypatch.setattr(ms, "repo_of_dir", lambda cwd: "G-Eskayo/marvin")
+    body, what = build(world, target=None, ticket=7, cwd=world["agents"])
+    assert body == {"kind": "ticket", "repo": "G-Eskayo/marvin", "number": 7, "project": "marvin"}
+    assert what == "#7 in G-Eskayo/marvin"
+
+
+def test_a_ticket_in_a_repo_no_project_owns_carries_no_project(world, monkeypatch):
+    """No 'project' key at all, never an empty or invented one: the dashboard then picks none."""
+    monkeypatch.setattr(ms, "session_project", lambda cwd, projects: None)
+    body, _ = build(world, target=None, ticket=7, repo="Someone/else", label="their bug")
+    assert body == {"kind": "ticket", "repo": "Someone/else", "number": 7, "label": "their bug"}
+
+
+def test_a_named_project_wins_for_a_ticket(world):
+    body, _ = build(world, target=None, ticket=7, repo="G-Eskayo/marvin", project="portfolio-website-updater")
+    assert body["project"] == "portfolio-website-updater"
+
+
 def test_the_cwd_flag_resolves_a_relative_target_and_the_project(world, monkeypatch, tmp_path):
     """main(["--cwd", dir, relative]) resolves the file and its project from dir, not from the process's own cwd
     (review finding: the old test passed an absolute path to build_request and never touched --cwd)."""
