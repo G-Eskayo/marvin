@@ -629,3 +629,27 @@ describe('marvin show links back (marvin#1066)', () => {
     expect(result.ok).toBe(false)
   })
 })
+
+describe('webPartition: the pane and its filtered session are always the same partition (review finding)', () => {
+  it('a caller-chosen webPartition is the one the pane opens in, and that session has the filter', async () => {
+    const { sw, views, sessions } = withWeb({ webPartition: 'marvin-show-web-test' })
+    await sw.show({ kind: 'url', url: 'https://example.com/a', project: 'seal' })
+    expect(views[0].opts.webPreferences.partition).toBe('marvin-show-web-test')
+    expect(sessions['marvin-show-web-test'].filter).toBeTypeOf('function')
+    expect(sessions[SHOW_WEB_PARTITION]).toBeUndefined() // never an unfiltered session under the default name
+  })
+
+  it('a local page also opens in the chosen partition, so its local-network rules apply', async () => {
+    const { sw, views, sessions } = withWeb({ webPartition: 'marvin-show-web-test' })
+    await sw.show({ kind: 'url', url: 'http://localhost:5173/', project: 'seal' })
+    expect(views[0].opts.webPreferences.partition).toBe('marvin-show-web-test')
+    expect(sessions['marvin-show-web-test'].filter).toBeTypeOf('function')
+  })
+
+  it('GitHub still opens in its persistent partition whatever webPartition is', async () => {
+    const { sw, views, sessions } = withWeb({ webPartition: 'marvin-show-web-test' })
+    await sw.show({ kind: 'url', url: 'https://github.com/G-Eskayo/marvin/pull/1', project: 'marvin' })
+    expect(views[0].opts.webPreferences.partition).toBe(GITHUB_PARTITION)
+    expect(sessions['marvin-show-web-test']).toBeUndefined()
+  })
+})

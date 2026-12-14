@@ -202,8 +202,11 @@ export function createShowWindows({
     }
     item.web = { state: 'loading', url: item.url }
     // The pane reports its first state while it is being made, before `pane` is set.
-    const panePartition = partitionFor(item.url)
-    const getSessionFn = panePartition === GITHUB_PARTITION ? ensureGithubSession : ensureWebSession
+    // GitHub gets its own persistent, signed-in partition; everything else opens in `webPartition`, the same partition
+    // ensureWebSession filters, so the pane can never sit in a session without the local-network and file rules.
+    const github = partitionFor(item.url) === GITHUB_PARTITION
+    const panePartition = github ? GITHUB_PARTITION : webPartition
+    const getSessionFn = github ? ensureGithubSession : ensureWebSession
     let pane = null
     pane = createWebPane({
       WebContentsView,
