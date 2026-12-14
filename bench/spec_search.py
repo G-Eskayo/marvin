@@ -345,6 +345,9 @@ def propose_edit(
     return merged
 
 
+RESULTS_DIR = Path(__file__).resolve().parent / "results"  # read at call time, so tests can point it at tmp
+
+
 def write_results(task_dir: Path, result: dict) -> Path:
     """Write search results to timestamped JSON file.
 
@@ -355,8 +358,8 @@ def write_results(task_dir: Path, result: dict) -> Path:
     Returns:
         Path to written results file
     """
-    results_dir = Path(__file__).resolve().parent / "results"
-    results_dir.mkdir(exist_ok=True)
+    results_dir = RESULTS_DIR
+    results_dir.mkdir(parents=True, exist_ok=True)
 
     task_name = task_dir.name
     timestamp = int(time.time())

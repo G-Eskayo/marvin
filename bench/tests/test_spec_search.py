@@ -438,68 +438,25 @@ def test_propose_edit_raises_aborts_cleanly():
 # ── search_loop tests ────────────────────────────────────────────────────────
 
 def test_search_loop_always_terminates_at_iteration_cap():
-    """Test 6: Loop terminates at max_iterations cap even with continued improvements.
-
-    Uses real, merge-compatible edits that actually modify the spec,
-    not a fake tracking mechanism.
-    """
-    fixtures = [
-        FixtureCase(id="case-1", input_text="test1", ground_truth='["a"]'),
-        FixtureCase(id="case-2", input_text="test2", ground_truth='["b"]'),
-        FixtureCase(id="case-3", input_text="test3", ground_truth='["c"]'),
-    ]
-
-    # Track which prompt is in the current spec
-    current_prompt = ["default"]
+    """Every edit improves and none reaches perfect, so only the cap can end the loop."""
+    fixtures = [FixtureCase(id=f"case-{i}", input_text=f"t{i}", ground_truth=f'["k{i}"]') for i in range(10)]
 
     def fake_chat(input_text, spec, model):
-        # Return progressively better results based on the prompt in the spec
-        prompt = spec.get("prompt", "default")
-        current_prompt[0] = prompt  # Track for verification
+        # edit-N passes the first N cases
+        n = int(spec["prompt"].split("-")[1]) if spec.get("prompt", "default") != "default" else 0
+        return " ".join(f"k{i}" for i in range(n))
 
-        if prompt == "default":
-            # Initial: nothing matches
-            return "wrong"
-        elif prompt == "edit-1":
-            # After edit 1: case-1 matches
-            return "a"
-        elif prompt == "edit-2":
-            # After edit 2: cases 1-2 match
-            return "a b"
-        elif prompt == "edit-3":
-            # After edit 3+: all cases match
-            return "a b c"
-        else:
-            # Subsequent edits also match all
-            return "a b c"
-
-    edit_count = [0]
+    proposals = []
     def fake_propose(payload):
-        # Keep proposing improvements until capped
-        edit_count[0] += 1
-        new_prompt = f"edit-{edit_count[0]}"
-        return {"prompt": new_prompt, "temperature": 0.5 + (edit_count[0] * 0.1)}
+        proposals.append(payload)
+        return {"prompt": f"edit-{len(proposals)}"}
 
-    result = search_loop(
-        Path("/tmp/dummy_task"),
-        fixtures,
-        fake_propose,
-        fake_chat,
-        max_iterations=3,
-    )
-
-    # Should respect the 3-iteration cap (max_iterations)
-    assert result["iterations"] <= 3, f"Expected <= 3 iterations, got {result['iterations']}"
-    assert len(result["trace"]) <= 3, f"Expected <= 3 trace entries, got {len(result['trace'])}"
-
-    # Verify that edits were actually made (spec changed from initial)
-    assert result["best_spec"]["prompt"] is not None
-    assert result["best_spec"]["prompt"] != "default", "Spec should have been edited from initial"
-
-    # Verify that we actually tried to propose edits and reached the iteration cap
-    # (if max_iterations=3, we should see 3 proposals attempted)
-    # Count the trace entries - should be exactly 3 (or fewer if perfect earlier)
-    assert edit_count[0] >= 1, "Should have proposed at least 1 edit"
+    result = search_loop(Path("/nonexistent/task"), fixtures, fake_propose, fake_chat, max_iterations=3)
+    assert result["iterations"] == 3
+    assert len(proposals) == 3
+    assert [t["action"] for t in result["trace"]] == ["accepted"] * 3
+    assert result["best_spec"]["prompt"] == "edit-3"
+    assert result["best_score"] == pytest.approx(0.3)
 
 
 def test_search_loop_regression_reject_rule():
@@ -594,75 +551,24 @@ def test_search_loop_deterministic_state():
 
 # ── Results writing (test 16) ────────────────────────────────────────────────
 
-def test_search_loop_results_write_timestamped_format(tmp_path, monkeypatch):
-    """Test 7: write_results() outputs to bench/results/spec-search-<task>-<timestamp>.json.
-
-    Monkeypatches the results directory to use tmp_path, then calls the real write_results.
-    """
-    import time
-    from spec_search import write_results
-
-    # Create a fake task directory
+def test_write_results_writes_a_timestamped_file_into_the_results_dir(tmp_path, monkeypatch):
+    """The real write_results, with RESULTS_DIR pointed at tmp: nothing lands in the repo's bench/results."""
+    import spec_search
+    repo_results = Path(spec_search.__file__).resolve().parent / "results"
+    before = set(repo_results.glob("*")) if repo_results.exists() else set()
+    monkeypatch.setattr(spec_search, "RESULTS_DIR", tmp_path / "results")
+    monkeypatch.setattr(spec_search.time, "time", lambda: 1765700000.7)
     task_dir = tmp_path / "task-020-paperdive-judge-strongreject"
-    task_dir.mkdir()
+    result = {"best_spec": {"prompt": "p"}, "best_score": 0.5, "trace": [{"iteration": 0}], "iterations": 1}
+    written = spec_search.write_results(task_dir, result)
+    assert written == tmp_path / "results" / "spec-search-task-020-paperdive-judge-strongreject-1765700000.json"
+    assert json.loads(written.read_text()) == result
+    assert (set(repo_results.glob("*")) if repo_results.exists() else set()) == before
 
-    fixtures = [
-        FixtureCase(id="case-1", input_text="test", ground_truth='["match"]')
-    ]
 
-    def fake_chat(input_text, spec, model):
-        return "match"
-
-    def fake_propose(payload):
-        return None
-
-    result = search_loop(
-        task_dir,
-        fixtures,
-        fake_propose,
-        fake_chat,
-        max_iterations=1,
-    )
-
-    # Result should have all necessary fields for writing
-    assert "best_spec" in result
-    assert "best_score" in result
-    assert "trace" in result
-    assert "iterations" in result
-
-    # Verify structure suitable for JSON serialization
-    assert isinstance(result["best_spec"], dict)
-    assert isinstance(result["best_score"], (int, float))
-    assert isinstance(result["trace"], list)
-    assert isinstance(result["iterations"], int)
-
-    # Patch write_results to redirect to tmp_path
-    def mock_write_results(task_dir, result):
-        results_dir = tmp_path / "results"
-        results_dir.mkdir(exist_ok=True)
-        task_name = task_dir.name
-        timestamp = int(time.time())
-        results_file = results_dir / f"spec-search-{task_name}-{timestamp}.json"
-        with open(results_file, "w") as f:
-            json.dump(result, f, indent=2)
-        return results_file
-
-    monkeypatch.setattr("spec_search.write_results", mock_write_results)
-
-    # Call the real write_results (now mocked to use tmp_path)
-    written_file = write_results(task_dir, result)
-
-    # Verify file exists and contains the result data
-    assert written_file.exists()
-    assert written_file.name.startswith("spec-search-task-020")
-
-    # Read back and verify structure
-    with open(written_file) as f:
-        written_result = json.load(f)
-
-    assert written_result["best_score"] == result["best_score"]
-    assert written_result["iterations"] == result["iterations"]
-    assert written_result["best_spec"] == result["best_spec"]
+def test_write_results_defaults_to_bench_results():
+    import spec_search
+    assert spec_search.RESULTS_DIR == Path(spec_search.__file__).resolve().parent / "results"
 
 
 # ── load_fixtures integration test ───────────────────────────────────────────
@@ -689,3 +595,41 @@ def test_load_fixtures_from_real_task(tmp_path):
     expect_list = json.loads(fixtures[0]["ground_truth"])
     assert "expected_string" in expect_list
     assert "construct validity" in expect_list  # Multi-word expectation preserved
+
+
+
+# ── mutants the first round missed ──────────────────────────────────────────
+
+@pytest.mark.parametrize("expect,kind", [
+    (["none"], "judge"), (["None"], "judge"), (["nonesuch"], "unknown"), (["anything else"], "unknown"),
+    (["none", "x"], "unknown"), (["deductive"], "inference"), (["construct validity"], "judge"),
+])
+def test_infer_fixture_type(expect, kind):
+    from spec_search import _infer_fixture_type
+    assert _infer_fixture_type(expect) == kind
+
+
+@pytest.mark.parametrize("prompt,kind", [
+    ("## Judge Extraction\n...", "judge"), ("FINDING: x", "judge"),
+    ("## Inference Validity\n...", "inference"), ("REASONING_TYPE: deductive", "inference"),
+    ("plain prompt", "unknown"),
+])
+def test_load_fixtures_reads_the_type_from_the_prompt(tmp_path, prompt, kind):
+    (tmp_path / "task.json").write_text(json.dumps({"id": "t", "prompt_file": "prompt.md", "expect": ["x"]}))
+    (tmp_path / "prompt.md").write_text(prompt)
+    assert load_fixtures(tmp_path)[0]["fixture_type"] == kind
+
+
+@pytest.mark.parametrize("response,changed", [
+    ({"prompt": "same"}, False),
+    ({"prompt": "new"}, True),
+    ({"prompt": None}, False),
+    ({"prompt": "same", "temperature": 0.2}, False),
+    ({"prompt": "same", "temperature": 0.7}, True),
+])
+def test_propose_edit_ignores_a_no_op(response, changed):
+    from spec_search import propose_edit
+    spec = {"prompt": "same", "model": "m", "options": {"temperature": 0.2}}
+    case = [FixtureCase(id="c", input_text="i", ground_truth='["x"]')]
+    out = propose_edit(spec, case, lambda payload: response, case)
+    assert (out is not None) is changed
