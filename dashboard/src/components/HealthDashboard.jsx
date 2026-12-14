@@ -7,6 +7,7 @@ import HealthDrilldown from './HealthDrilldown.jsx'
 import AgentsPanel from './AgentsPanel.jsx'
 import ProjectReadinessPanel from './ProjectReadinessPanel.jsx'
 import SafetyReviews from './SafetyReviews.jsx'
+import StoragePanel from './StoragePanel.jsx'
 import DeviceColumns from './DeviceColumns.jsx'
 import { healthFocus } from '../lib/boot_view.js'
 import { verdictAge, sourceLineCopy, staleBannerCopy, noDataLineCopy } from '../lib/vitals_verdict.js'
@@ -275,7 +276,7 @@ export default function HealthDashboard({ nav, onOpenTicket = null, onOpenMr = n
   return (
     <div className="p-6">
       <div className="mb-4 flex flex-wrap gap-1">
-        {[['checks', 'Checks'], ['loops', 'Loops'], ['agents', 'Autonomous agents'], ['readiness', 'Project readiness'], ['reviews', reviews ? `Safety reviews (${reviews.pending})` : 'Safety reviews']].map(([id, label]) => (
+        {[['checks', 'Checks'], ['loops', 'Loops'], ['agents', 'Autonomous agents'], ['readiness', 'Project readiness'], ['reviews', reviews ? `Safety reviews (${reviews.pending})` : 'Safety reviews'], ['storage', 'Storage']].map(([id, label]) => (
           <button
             key={id}
             onClick={() => setView(id)}
@@ -295,6 +296,8 @@ export default function HealthDashboard({ nav, onOpenTicket = null, onOpenMr = n
         <AgentsPanel agents={agents} onOpenTicket={onOpenTicket} onOpenMr={onOpenMr} />
       ) : view === 'readiness' ? (
         <ProjectReadinessPanel plans={readiness} profiles={profiles} loading={readinessLoading} onChanged={reloadReadinessAndProfiles} />
+      ) : view === 'storage' ? (
+        <StoragePanel />
       ) : (
       <>
       <OverallBadge overall={status.overall} generatedAt={status.generated_at} refreshing={refreshing} onRefresh={handleRefresh} copy={status.copy} />
