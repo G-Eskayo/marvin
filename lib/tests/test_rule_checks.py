@@ -205,3 +205,116 @@ def test_the_rules_check_is_on_the_required_list():
     import required_checks
     rules = next(c for c in required_checks.load(ROOT) if c["id"] == "rules")
     assert rules["command"] == ["python", "lib/rule_checks.py", "ci"] and rules["where"] == "both"
+
+
+# ── dashboard code style on the lines a PR adds (marvin#1679) ─────────────────────────────────────────────────────────
+
+def _style_run(calls, code=0, out=""):
+    def run(argv, cwd):
+        calls.append(argv)
+        return code, out
+    return run
+
+
+def _dash(repo: Path, rel: str, text: str) -> None:
+    _stage(repo, rel, text)
+    _git(repo, "commit", "-q", "--no-verify", "-m", rel)
+
+
+def test_style_runs_only_when_the_branch_changes_dashboard_js(repo):
+    base = _git(repo, "rev-parse", "HEAD").stdout.strip()
+    _dash(repo, "lib/x.py", "x = 1\n")
+    calls = []
+    assert rc.style_problems(repo, base, env={}, run=_style_run(calls)) == []
+    assert calls == []  # a Python-only PR never starts node
+
+
+def test_style_ignores_deleted_and_vendored_dashboard_files(repo):
+    _dash(repo, "dashboard/src/gone.js", "export const a = 1\n")
+    base = _git(repo, "rev-parse", "HEAD").stdout.strip()
+    _git(repo, "rm", "-q", "dashboard/src/gone.js")
+    _git(repo, "commit", "-q", "--no-verify", "-m", "delete")
+    _dash(repo, "dashboard/src/vendor/lib.js", 'var a = "x";\n')
+    calls = []
+    assert rc.style_problems(repo, base, env={}, run=_style_run(calls)) == []
+    assert calls == []
+
+
+def test_style_reports_the_checkers_findings_when_lines_break_it(repo):
+    base = _git(repo, "rev-parse", "HEAD").stdout.strip()
+    _dash(repo, "dashboard/src/new.jsx", 'export const a = "x";\n')
+    (repo / "dashboard/node_modules/eslint").mkdir(parents=True)
+    calls = []
+    out = rc.style_problems(repo, base, env={}, run=_style_run(calls, 1, "dashboard/src/new.jsx:1 quotes: Strings must use singlequote."))
+    assert calls and calls[0][-2:] == ["--base", base]
+    assert out and "dashboard/src/new.jsx:1 quotes" in out[0] and "--fix" in out[0]
+
+
+def test_style_passes_when_the_checker_passes(repo):
+    base = _git(repo, "rev-parse", "HEAD").stdout.strip()
+    _dash(repo, "dashboard/src/new.js", "export const a = 'x'\n")
+    (repo / "dashboard/node_modules/eslint").mkdir(parents=True)
+    assert rc.style_problems(repo, base, env={}, run=_style_run([], 0, "ok")) == []
+
+
+def test_style_with_eslint_missing_in_ci_installs_it_then_checks(repo):
+    base = _git(repo, "rev-parse", "HEAD").stdout.strip()
+    _dash(repo, "dashboard/src/new.js", "export const a = 'x'\n")
+    calls = []
+
+    def run(argv, cwd):
+        calls.append(argv)
+        if argv[:2] == ["npm", "ci"]:
+            (repo / "dashboard/node_modules/eslint").mkdir(parents=True)
+        return 0, ""
+    assert rc.style_problems(repo, base, env={"CI": "true"}, run=run) == []
+    assert calls[0][:2] == ["npm", "ci"] and calls[1][:2] == ["node", "dashboard/scripts/style_check.mjs"]
+
+
+def test_style_with_eslint_missing_fails_in_ci_and_never_silently_passes(repo):
+    base = _git(repo, "rev-parse", "HEAD").stdout.strip()
+    _dash(repo, "dashboard/src/new.js", "export const a = 'x'\n")
+    for env in ({"MARVIN_REQUIRE_TOOLS": "1"}, {"CI": "true"}):
+        calls = []
+        out = rc.style_problems(repo, base, env=env, run=_style_run(calls, 1, "npm ERR! network"))
+        assert [c[:2] for c in calls] == [["npm", "ci"]]  # tried to install, never ran the checker without eslint
+        assert out and "eslint" in out[0] and "not installed" in out[0] and "npm ERR! network" in out[0]
+
+
+def test_style_with_eslint_missing_locally_is_a_note_not_a_failure(repo, capsys):
+    base = _git(repo, "rev-parse", "HEAD").stdout.strip()
+    _dash(repo, "dashboard/src/new.js", "export const a = 'x'\n")
+    assert rc.style_problems(repo, base, env={}, run=_style_run([])) == []
+    assert "skipped" in capsys.readouterr().err
+
+
+def test_style_without_a_base_judges_nothing(repo):
+    _dash(repo, "dashboard/src/new.js", 'var a = "x";\n')
+    calls = []
+    assert rc.style_problems(repo, None, env={"MARVIN_REQUIRE_TOOLS": "1"}, run=_style_run(calls)) == []
+    assert calls == []  # main or a local run: no "added" lines, so old files never fail
+
+
+def test_ci_includes_the_style_findings(repo, monkeypatch):
+    monkeypatch.setattr(rc, "style_problems", lambda r, b, **k: ["style: dashboard/src/a.js:1 semi"])
+    code, out = rc.ci(repo, "HEAD", run_tests=lambda r: (True, ""))
+    assert code == 1 and "style: dashboard/src/a.js:1 semi" in out
+
+
+def test_the_real_checker_judges_added_lines_end_to_end(repo):
+    eslint = ROOT / "dashboard" / "node_modules" / "eslint"
+    if not eslint.exists():
+        pytest.skip("dashboard/node_modules is not installed here")
+    import shutil
+    (repo / "dashboard").mkdir(exist_ok=True)
+    shutil.copytree(ROOT / "dashboard" / "scripts", repo / "dashboard" / "scripts")
+    shutil.copy(ROOT / "dashboard" / "eslint.style.config.mjs", repo / "dashboard")
+    (repo / "dashboard" / "package.json").write_text('{"type": "module"}\n')
+    os.symlink(ROOT / "dashboard" / "node_modules", repo / "dashboard" / "node_modules")
+    (repo / ".gitignore").write_text("node_modules\n")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "--no-verify", "-m", "checker")
+    base = _git(repo, "rev-parse", "HEAD").stdout.strip()
+    _dash(repo, "dashboard/src/bad.js", 'export const a = "x";\n')
+    out = rc.style_problems(repo, base, env={})
+    assert out and "dashboard/src/bad.js:1 quotes" in out[0] and "dashboard/src/bad.js:1 semi" in out[0]

@@ -1,5 +1,8 @@
-import { dependencyRefs, openDependencies } from './board.js'
+import { dependencyRefs, openDependencies } from '../../src/lib/ticket_dependencies.js'
+import { blocksGraph, transitiveUnblocks } from '../../src/lib/unblocks.js'
 import { parseHumanTask } from '../../src/lib/human_task.js'
+
+export { blocksGraph, transitiveUnblocks }
 
 const DAY_MS = 86400_000
 
@@ -71,70 +74,6 @@ export function missingFor(ticket) {
   return missing
 }
 
-// Build a reverse-adjacency (blocks) graph for one repo, excluding held/not-planned
-export function blocksGraph(tickets, repo) {
-  const graph = {}
-  const openNumbers = new Set()
-  const heldNumbers = new Set()
-  const notPlannedNumbers = new Set()
-
-  // First pass: collect open numbers and special sets
-  for (const t of tickets) {
-    if (t.state === 'OPEN') openNumbers.add(t.number)
-    const labels = new Set((t.labels || []).map((l) => l.name || l))
-    if (labels.has('hold')) heldNumbers.add(t.number)
-    if (t.state === 'CLOSED' && t.stateReason === 'NOT_PLANNED') notPlannedNumbers.add(t.number)
-  }
-
-  const ignored = new Set([...heldNumbers, ...notPlannedNumbers])
-
-  // Build reverse edges
-  for (const t of tickets) {
-    if (!openNumbers.has(t.number)) continue
-    const deps = openDependencies(t, openNumbers, ignored)
-    for (const dep of deps) {
-      if (!graph[dep]) graph[dep] = []
-      graph[dep].push(t.number)
-    }
-  }
-
-  return graph
-}
-
-// BFS to find all tickets transitively unblocked by a given ticket
-export function transitiveUnblocks(number, repo, graph, tickets) {
-  const visited = new Set()
-  const queue = [number]
-  const items = []
-
-  while (queue.length > 0) {
-    const current = queue.shift()
-    if (visited.has(current)) continue
-    visited.add(current)
-
-    const dependents = graph[current] || []
-    for (const dep of dependents) {
-      if (!visited.has(dep)) {
-        queue.push(dep)
-        if (dep !== number) { // Don't include the starting node itself
-          const ticket = tickets.find((t) => t.number === dep)
-          if (ticket) {
-            items.push({ repo: ticket.repo, number: dep, title: ticket.title })
-          }
-        }
-      }
-    }
-  }
-
-  // Remove the starting number from items if it somehow got in there
-  const filtered = items.filter((i) => i.number !== number)
-  filtered.sort((a, b) => a.number - b.number)
-
-  return {
-    count: filtered.length,
-    items: filtered.slice(0, 3) // Top 3 only
-  }
-}
 
 // Extract priority label (p0-p3) from ticket labels (array of strings)
 // Matches both "priority:p0" and bare "p0" labels

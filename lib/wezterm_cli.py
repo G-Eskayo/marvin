@@ -179,6 +179,19 @@ class Wezterm:
             raise WeztermError(f"wezterm cli spawn didn't return a pane id: {out[:80]!r}")
         return int(out)
 
+    def split_pane(self, pane: int, program: list[str], cwd: Path | None = None, direction: str = "right",
+                   percent: int | None = None) -> int:
+        """Split the given pane, returning the new pane id. direction is "right", "left", "top", "bottom"; cwd defaults to the pane's own."""
+        args = ["--pane-id", _pane(pane), "--direction", direction]
+        if cwd is not None:
+            args.extend(["--cwd", str(cwd)])
+        if percent is not None:
+            args.extend(["--percent", str(percent)])
+        out = self._ok("split-pane", *args, "--", *program).strip()
+        if not out.isdigit():
+            raise WeztermError(f"wezterm cli split-pane didn't return a pane id: {out[:80]!r}")
+        return int(out)
+
     def set_tab_title(self, pane: int, title: str) -> None:
         self._ok("set-tab-title", "--pane-id", _pane(pane), *(["--", title] if title.startswith("-") else [title]))
 

@@ -7,6 +7,7 @@ import HealthDrilldown from './HealthDrilldown.jsx'
 import AgentsPanel from './AgentsPanel.jsx'
 import ProjectReadinessPanel from './ProjectReadinessPanel.jsx'
 import SafetyReviews from './SafetyReviews.jsx'
+import DeviceColumns from './DeviceColumns.jsx'
 import { healthFocus } from '../lib/boot_view.js'
 import { verdictAge, shownOverall } from '../lib/vitals_verdict.js'
 import { STALE_AFTER_MS, stalenessOpacity } from '../lib/staleness.js'
@@ -15,6 +16,8 @@ const SEVERITY_COLOR = {
   red: { bg: 'bg-red-950', border: 'border-red-900', dot: 'bg-red-500', text: 'text-red-300' },
   yellow: { bg: 'bg-amber-950', border: 'border-amber-900', dot: 'bg-amber-500', text: 'text-amber-300' },
   green: { bg: 'bg-emerald-950', border: 'border-emerald-900', dot: 'bg-emerald-500', text: 'text-emerald-300' },
+  // "unknown" = check couldn't be measured (exception, timeout, or malformed return) -- yellow-ish degraded
+  unknown: { bg: 'bg-amber-950', border: 'border-amber-900', dot: 'bg-amber-500', text: 'text-amber-300' },
   // "asleep" = a laptop that is simply closed/away (Tailscale offline, recent) -- neutral,
   // blue + moon, deliberately NOT red: red means "needs your immediate attention".
   asleep: { bg: 'bg-sky-950', border: 'border-sky-900', dot: 'bg-sky-400', text: 'text-sky-300' },
@@ -148,7 +151,7 @@ export function OverallBadge({ overall, generatedAt, refreshing, onRefresh, copy
   )
 }
 
-export default function HealthDashboard({ nav, onOpenTicket = null }) {
+export default function HealthDashboard({ nav, onOpenTicket = null, onOpenMr = null }) {
   const [status, setStatus] = useState(null)
   const [error, setError] = useState(null)
   const [selected, setSelected] = useState(null)
@@ -292,12 +295,13 @@ export default function HealthDashboard({ nav, onOpenTicket = null }) {
       ) : view === 'reviews' ? (
         <SafetyReviews data={reviews} reload={loadReviews} />
       ) : view === 'agents' ? (
-        <AgentsPanel agents={agents} />
+        <AgentsPanel agents={agents} onOpenTicket={onOpenTicket} onOpenMr={onOpenMr} />
       ) : view === 'readiness' ? (
         <ProjectReadinessPanel plans={readiness} profiles={profiles} loading={readinessLoading} onChanged={reloadReadinessAndProfiles} />
       ) : (
       <>
       <OverallBadge overall={status.overall} generatedAt={status.generated_at} refreshing={refreshing} onRefresh={handleRefresh} copy={status.copy} />
+      <DeviceColumns />
       <ReachRow />
       <AccountsPanel />
 
