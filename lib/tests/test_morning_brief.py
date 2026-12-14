@@ -324,6 +324,9 @@ def test_your_day_caps_events_and_reminders():
     text = mb.render(mb.gather(NOW, _sources(calendar_events=lambda: events, reminders=lambda: reminders)), NOW)
     assert "+5 more events" in text
     assert "+5 more reminders" in text
+    shown = [f"Event {i}" for i in range(10) if f"- Event {i}\n" in text]
+    assert shown == [f"Event {i}" for i in range(5)]
+    assert [i for i in range(10) if f"Reminder: Reminder {i}\n" in text] == list(range(5))
 
 
 def test_your_day_quiet_fallback():
@@ -407,34 +410,28 @@ def test_speak_today_returns_none_when_missing(tmp_path, monkeypatch):
     assert result is None
 
 
-def test_speak_cli_subcommand(tmp_path, monkeypatch, capsys):
-    """The 'speak' CLI subcommand exists and works."""
+def test_speak_cli_reads_todays_brief_from_the_sandbox(tmp_path, monkeypatch, capsys):
+    """`morning_brief.py speak` prints today's spoken brief from BRIEFS (never the real ~/.claude/briefs)."""
     import machine_profile
-    import runpy
     now = datetime(2026, 10, 22, 9, 45, tzinfo=timezone.utc)
-    briefs_dir = tmp_path / "briefs"
-    monkeypatch.setattr("morning_brief.BRIEFS", briefs_dir)
+    monkeypatch.setattr(mb, "BRIEFS", tmp_path / "briefs")
     monkeypatch.setattr(machine_profile, "machine_label", lambda: "mac-mini-1")
-
-    # Create a brief first
-    mb.write(now, _sources())
-
-    # Set sys.argv to run the speak subcommand
-    monkeypatch.setattr("sys.argv", ["morning_brief.py", "speak"])
-
-    # Mock speak_today to use the temp briefs_dir and provided now
-    original_speak = mb.speak_today
-    monkeypatch.setattr("morning_brief.speak_today", lambda n=None: original_speak(now))
-
-    # Run the module's main block
-    try:
-        runpy.run_module("morning_brief", run_name="__main__")
-    except SystemExit:
-        pass  # The __main__ block may call sys.exit
-
+    mb.write(now, _sources(weather=lambda: {"summary": "Snow showers, 18°"}))
+    assert mb.main(["speak"], now=now) == 0
     out = capsys.readouterr().out
-    # Should have some content from the brief (titles from _sources())
-    assert "MARVIN launcher" in out or "No brief" in out
+    assert "Snow showers" in out
+    assert "No brief" not in out
+
+
+def test_speak_cli_says_no_brief_when_today_has_none(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(mb, "BRIEFS", tmp_path / "briefs")
+    assert mb.main(["speak"], now=datetime(2026, 10, 22, 9, 45, tzinfo=timezone.utc)) == 0
+    assert capsys.readouterr().out.strip() == "No brief for today yet."
+
+
+def test_cli_refuses_an_unknown_command(capsys):
+    assert mb.main(["speek"]) == 2
+    assert "usage" in capsys.readouterr().err
 
 
 def test_calendar_events_with_commas_in_title(monkeypatch):
@@ -557,62 +554,101 @@ def test_cleanup_called_from_write(tmp_path, monkeypatch):
     assert cleanup_called[0][1].get("now") == now
 
 
-def test_calendar_events_applescript_syntax(monkeypatch):
-    """Calendar AppleScript uses correct syntax: 'set time of' not 'set time to'."""
-    # This test captures the script that gets passed to osascript
-    captured_scripts = []
-    def mock_run(cmd, *args, **kwargs):
-        import subprocess
-        if isinstance(cmd, list) and "osascript" in cmd:
-            # Capture the script
-            script_idx = cmd.index("-e") + 1 if "-e" in cmd else -1
-            if script_idx > 0 and script_idx < len(cmd):
-                captured_scripts.append(cmd[script_idx])
-            return subprocess.CompletedProcess(cmd, 0, "", "")
-        return subprocess.CompletedProcess(cmd, 1, "", "error")
-
-    monkeypatch.setattr("subprocess.run", mock_run)
-    try:
-        mb._calendar_events(NOW)
-    except Exception:
-        pass
-
-    assert len(captured_scripts) > 0
-    script = captured_scripts[0]
-    # Verify correct syntax is in the script
-    assert "set time of today_date to 0" in script, "Should use 'set time of ... to' syntax"
-    assert "set time to 0 of" not in script, "Should not use broken 'set time to ... of' syntax"
-    # Verify AppleScript delimiters are set correctly
-    assert "AppleScript's text item delimiters" in script, "Should use AppleScript's delimiters"
-    # Verify summary property (not title)
-    assert "summary of evt" in script, "Should use 'summary' property for events"
+def _capture_osascript(monkeypatch, stdout="", returncode=0, stderr=""):
+    calls = []
+    def fake_run(cmd, *args, **kwargs):
+        calls.append(cmd)
+        return subprocess.CompletedProcess(cmd, returncode, stdout, stderr)
+    monkeypatch.setattr("subprocess.run", fake_run)
+    return calls
 
 
-def test_reminders_applescript_syntax(monkeypatch):
-    """Reminders AppleScript uses correct syntax."""
-    captured_scripts = []
-    def mock_run(cmd, *args, **kwargs):
-        import subprocess
-        if isinstance(cmd, list) and "osascript" in cmd:
-            script_idx = cmd.index("-e") + 1 if "-e" in cmd else -1
-            if script_idx > 0 and script_idx < len(cmd):
-                captured_scripts.append(cmd[script_idx])
-            return subprocess.CompletedProcess(cmd, 0, "", "")
-        return subprocess.CompletedProcess(cmd, 1, "", "error")
+def test_calendar_asks_eventkit_for_the_day_so_recurring_events_count(monkeypatch):
+    """Calendar's AppleScript `whose start date` only sees a series' first date, so today's standup was missed.
+    EventKit's date-range predicate expands recurrences; the brief must use it."""
+    calls = _capture_osascript(monkeypatch, stdout="Standup")
+    assert mb._calendar_events(NOW) == [{"title": "Standup"}]
+    cmd = calls[0]
+    assert cmd[:3] == ["osascript", "-l", "JavaScript"]
+    script = cmd[-1]
+    assert "predicateForEventsWithStartDateEndDateCalendars" in script
+    assert "eventsMatchingPredicate" in script
+    assert "whose" not in script
 
-    monkeypatch.setattr("subprocess.run", mock_run)
-    try:
-        mb._reminders(NOW)
-    except Exception:
-        pass
 
-    assert len(captured_scripts) > 0
-    script = captured_scripts[0]
-    # Verify correct syntax
-    assert "set time of today_date to 0" in script, "Should use 'set time of ... to' syntax"
-    assert "set time to 0 of" not in script, "Should not use broken syntax"
-    # Verify AppleScript delimiters
-    assert "AppleScript's text item delimiters" in script, "Should use AppleScript's delimiters"
+def test_calendar_never_prompts_for_access_and_reports_a_missing_grant(monkeypatch):
+    """A headless Mac can't answer a permission prompt: check the status and fail with a named reason."""
+    calls = _capture_osascript(monkeypatch)
+    mb._calendar_events(NOW)
+    script = calls[0][-1]
+    assert "authorizationStatusForEntityType" in script
+    assert "requestAccess" not in script and "requestFullAccess" not in script
+
+
+@pytest.fixture
+def denver(monkeypatch):
+    import time
+    monkeypatch.setenv("TZ", "America/Denver")
+    time.tzset()
+    yield
+    monkeypatch.undo()
+    time.tzset()
+
+
+def _window(script):
+    import re
+    return [int(x) for x in re.findall(r"dateWithTimeIntervalSince1970\((\d+)\)", script)]
+
+
+def test_calendar_window_is_local_midnight_to_midnight(monkeypatch, denver):
+    calls = _capture_osascript(monkeypatch)
+    # 05:30 UTC on Oct 10 is still Oct 9 in Denver (UTC-6)
+    mb._calendar_events(datetime(2026, 10, 10, 5, 30, tzinfo=timezone.utc))
+    start, end = _window(calls[0][-1])
+    assert datetime.fromtimestamp(start, timezone.utc) == datetime(2026, 10, 9, 6, 0, tzinfo=timezone.utc)
+    assert end - start == 24 * 3600
+
+
+def test_calendar_window_follows_a_dst_day(monkeypatch, denver):
+    """2026-03-08 in Denver is 23 hours long; a fixed +24h window would take in 1am of the next day."""
+    calls = _capture_osascript(monkeypatch)
+    mb._calendar_events(datetime(2026, 3, 8, 18, 0, tzinfo=timezone.utc))
+    start, end = _window(calls[0][-1])
+    assert end - start == 23 * 3600
+
+
+@pytest.mark.parametrize("fn", ["_calendar_events", "_reminders"])
+def test_osascript_failure_names_the_reason(monkeypatch, fn):
+    _capture_osascript(monkeypatch, returncode=1, stderr="  Calendar access not granted  ")
+    with pytest.raises(OSError, match="^Calendar access not granted$"):
+        getattr(mb, fn)(NOW)
+
+
+@pytest.mark.parametrize("fn", ["_calendar_events", "_reminders"])
+def test_osascript_failure_without_stderr_still_says_so(monkeypatch, fn):
+    _capture_osascript(monkeypatch, returncode=1, stderr="")
+    with pytest.raises(OSError, match="^osascript failed$"):
+        getattr(mb, fn)(NOW)
+
+
+@pytest.mark.parametrize("fn", ["_calendar_events", "_reminders"])
+def test_osascript_failure_reason_is_cut_to_200_chars(monkeypatch, fn):
+    _capture_osascript(monkeypatch, returncode=1, stderr="x" * 500)
+    with pytest.raises(OSError) as err:
+        getattr(mb, fn)(NOW)
+    assert str(err.value) == "x" * 200
+
+
+def test_reminders_filters_by_due_date_inside_reminders_not_per_item(monkeypatch):
+    """One `whose` call per list with the due-date range in it; no per-reminder Apple Events (the 10s timeout)."""
+    calls = _capture_osascript(monkeypatch)
+    mb._reminders(NOW)
+    script = calls[0][-1]
+    assert "set time of today_date to 0" in script
+    assert "whose completed is false and due date ≥ today_date and due date < tomorrow_date" in script
+    assert "name of every reminder of l whose" in script
+    assert "repeat with rem" not in script
+    assert "due date of rem" not in script
 
 
 # Tests 1-20: new helper functions for research digest parsing

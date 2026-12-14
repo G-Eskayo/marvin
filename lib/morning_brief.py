@@ -284,95 +284,79 @@ def _regressions(now: datetime) -> list[dict]:
     return lines + ([{"kind": "needs-you", "line": shadow}] if shadow else [])
 
 
-def _calendar_events(now: datetime) -> list[dict]:
-    """Today's calendar events, oldest first. Caps at 10 events."""
-    local_now = now.astimezone()
-    year, month, day = local_now.year, local_now.month, local_now.day
-    script = f'''
-tell application "Calendar"
-    set today_date to current date
-    set year of today_date to {year}
-    set month of today_date to {month}
-    set day of today_date to {day}
-    set time of today_date to 0
-    set tomorrow_date to today_date + 1 * days
-    set matching_events to {{}}
+def _local_day_bounds(now: datetime) -> tuple[datetime, datetime]:
+    """Local midnight today and tomorrow, each placed by the local zone's own rules (a DST day is 23 or 25 hours)."""
+    day = now.astimezone().date()
+    return (datetime.combine(day, datetime.min.time()).astimezone(),
+            datetime.combine(day + timedelta(days=1), datetime.min.time()).astimezone())
 
-    repeat with c in calendars
-        try
-            set matching_events to matching_events & (get every event of c whose start date >= today_date and start date < tomorrow_date)
-        end try
-    end repeat
 
-    set event_list to {{}}
-    set AppleScript's text item delimiters to (ASCII character 30)
-    repeat with evt in matching_events
-        set event_list to event_list & (summary of evt)
-    end repeat
-    set AppleScript's text item delimiters to ""
-
-    return event_list as text
-end tell
-'''
-    cmd = ["osascript", "-e", script]
+def _osascript(cmd: list[str]) -> str:
     out = subprocess.run(cmd, capture_output=True, text=True, timeout=10)
     if out.returncode != 0:
         raise OSError(out.stderr.strip()[:200] or "osascript failed")
+    return out.stdout
 
-    # Parse osascript output (ASCII 30 separated list of event titles)
-    result = []
-    if out.stdout.strip():
-        for title in out.stdout.strip().split('\x1e'):
-            if title.strip():
-                result.append({"title": title.strip()})
-    return result[:10]
+
+def _titles(stdout: str) -> list[dict]:
+    """Titles separated by ASCII 30 (titles can hold commas), capped at 10."""
+    return [{"title": t.strip()} for t in stdout.strip().split("\x1e") if t.strip()][:10]
+
+
+def _calendar_events(now: datetime) -> list[dict]:
+    """Today's calendar events, earliest first, capped at 10.
+
+    EventKit's date-range query expands recurring events into today's occurrences; Calendar's AppleScript `whose
+    start date` only matches a series' first date, so it missed every standup and weekly 1:1. The script checks
+    access and never asks for it: a headless Mac can't answer a prompt, so no grant is a named gap in the brief."""
+    start, end = _local_day_bounds(now)
+    script = f'''
+ObjC.import("EventKit");
+function run() {{
+    const status = $.EKEventStore.authorizationStatusForEntityType(0);
+    if (status !== 3) throw new Error("Calendar access not granted to osascript (status " + status + ")");
+    const store = $.EKEventStore.alloc.init;
+    const calendars = store.calendarsForEntityType(0);
+    const predicate = store.predicateForEventsWithStartDateEndDateCalendars(
+        $.NSDate.dateWithTimeIntervalSince1970({int(start.timestamp())}),
+        $.NSDate.dateWithTimeIntervalSince1970({int(end.timestamp())}), calendars);
+    const events = store.eventsMatchingPredicate(predicate).sortedArrayUsingSelector("compareStartDateWithEvent:");
+    const titles = [];
+    for (let i = 0; i < events.count; i++) {{
+        const title = ObjC.unwrap(events.objectAtIndex(i).title);
+        if (title) titles.push(title);
+    }}
+    return titles.join(String.fromCharCode(30));
+}}
+'''
+    return _titles(_osascript(["osascript", "-l", "JavaScript", "-e", script]))
 
 
 def _reminders(now: datetime) -> list[dict]:
-    """Today's incomplete reminders. Caps at 10 reminders."""
-    local_now = now.astimezone()
-    year, month, day = local_now.year, local_now.month, local_now.day
+    """Incomplete reminders due today, capped at 10. Reminders filters each list itself (one `whose` call per list):
+    reading every reminder's due date one Apple Event at a time ran past the 10s timeout."""
+    day = now.astimezone().date()
     script = f'''
 tell application "Reminders"
     set today_date to current date
-    set year of today_date to {year}
-    set month of today_date to {month}
-    set day of today_date to {day}
+    set year of today_date to {day.year}
+    set month of today_date to {day.month}
+    set day of today_date to {day.day}
     set time of today_date to 0
     set tomorrow_date to today_date + 1 * days
-    set matching_reminders to {{}}
-
+    set reminder_list to {{}}
     repeat with l in lists
         try
-            set matching_reminders to matching_reminders & (get every reminder of l whose completed = false)
+            set reminder_list to reminder_list & (name of every reminder of l whose completed is false and due date ≥ today_date and due date < tomorrow_date)
         end try
     end repeat
-
-    set reminder_list to {{}}
     set AppleScript's text item delimiters to (ASCII character 30)
-    repeat with rem in matching_reminders
-        set rem_date to due date of rem
-        if rem_date is not missing value and rem_date >= today_date and rem_date < tomorrow_date then
-            set reminder_list to reminder_list & (name of rem)
-        end if
-    end repeat
+    set joined to reminder_list as text
     set AppleScript's text item delimiters to ""
-
-    return reminder_list as text
+    return joined
 end tell
 '''
-    cmd = ["osascript", "-e", script]
-    out = subprocess.run(cmd, capture_output=True, text=True, timeout=10)
-    if out.returncode != 0:
-        raise OSError(out.stderr.strip()[:200] or "osascript failed")
-
-    # Parse osascript output (ASCII 30 separated list of reminder names)
-    result = []
-    if out.stdout.strip():
-        for title in out.stdout.strip().split('\x1e'):
-            if title.strip():
-                result.append({"title": title.strip()})
-    return result[:10]
+    return _titles(_osascript(["osascript", "-e", script]))
 
 
 def _weather(now: datetime) -> dict | None:
@@ -735,14 +719,18 @@ def cleanup_old_json_sidecars(days_to_keep: int = 30, now: datetime | None = Non
             pass
 
 
-if __name__ == "__main__":
-    if sys.argv[1:] == ["build"]:
-        path = build()
-        print(path)
-    elif sys.argv[1:] == ["show"]:
+def main(argv: list[str], now: datetime | None = None) -> int:
+    if argv == ["build"]:
+        print(build())
+    elif argv == ["show"]:
         print(show_today() or "No brief for today yet.")
-    elif sys.argv[1:] == ["speak"]:
-        result = speak_today()
-        print(result if result else "No brief for today yet.")
+    elif argv == ["speak"]:
+        print(speak_today(now) or "No brief for today yet.")
     else:
-        sys.exit("usage: morning_brief.py build | show | speak")
+        print("usage: morning_brief.py build | show | speak", file=sys.stderr)
+        return 2
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
