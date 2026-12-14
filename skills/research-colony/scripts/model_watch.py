@@ -18,6 +18,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import sys
 import tempfile
 import urllib.parse
@@ -144,34 +145,28 @@ def http_json(url: str) -> object:
         raise SourceError(f"{url}: {exc}") from None
 
 
+SEARCH_EXPAND = ("author", "lastModified", "tags")   # a bare search carries neither author nor lastModified
+LARGE_CLASS_GB = 512                                   # the fixed "512 GB class" every fit line also reports
+RAM_HEADROOM = 0.8                                     # a model "fits" when it takes at most 80% of a machine's RAM
+
+
 def search_models(query: str, get_json: Callable[[str], object] = http_json) -> list[dict]:
-    """Search HuggingFace for models matching query."""
-    url = f"https://huggingface.co/api/models?search={urllib.parse.quote(query)}&limit=100"
-    try:
-        data = get_json(url)
-    except SourceError:
-        raise
-
-    if isinstance(data, dict):
-        data = data.get("data", [])
-    elif not isinstance(data, list):
-        raise SourceError(f"HF search returned unexpected shape: {type(data).__name__}")
-
+    """HF search: a JSON list of {id, author, lastModified, tags} (the expand[] fields; checked against the real API,
+    tests/fixtures/hf/)."""
+    expand = "".join(f"&expand[]={f}" for f in SEARCH_EXPAND)
+    data = get_json(f"https://huggingface.co/api/models?search={urllib.parse.quote(query)}&limit=100{expand}")
+    if not isinstance(data, list):
+        raise SourceError(f"HF search for {query!r} returned {type(data).__name__}, not a list")
     return data
 
 
 def fetch_tree(repo_id: str, get_json: Callable[[str], object] = http_json) -> list[dict]:
-    """Fetch recursive file tree for a model."""
-    url = f"https://huggingface.co/api/models/{urllib.parse.quote(repo_id)}/tree"
-    try:
-        data = get_json(url)
-    except SourceError:
-        raise
-
-    if not isinstance(data, dict):
-        raise SourceError(f"HF tree for {repo_id} returned non-dict shape")
-
-    return data.get("tree", [])
+    """Every file in the repo, one recursive call: a JSON list of {type, path, size}."""
+    url = f"https://huggingface.co/api/models/{urllib.parse.quote(repo_id, safe='/')}/tree/main?recursive=true"
+    data = get_json(url)
+    if not isinstance(data, list):
+        raise SourceError(f"HF tree for {repo_id} returned {type(data).__name__}, not a list")
+    return [f for f in data if isinstance(f, dict) and f.get("type", "file") == "file" and isinstance(f.get("path"), str)]
 
 
 # ── filtering and analysis ────────────────────────────────────────────────
@@ -187,63 +182,92 @@ def is_trusted_author(author: str, trusted_authors: list[str]) -> bool:
     return author.lower() in trusted_authors
 
 
-def has_wanted_format(files: list[dict], wanted_formats: list[str]) -> bool:
-    """Check if file list has any wanted format."""
-    extensions = {".gguf", ".mlx", ".exl3", ".nvfp4", ".awq", ".gptq"}
-    for fmt in wanted_formats:
-        for f in files:
-            if f.get("name", "").lower().endswith(f".{fmt}"):
-                return True
-    return False
+def _name_tokens(repo_id: str) -> set[str]:
+    return set(re.split(r"[-_./ ]+", repo_id.lower()))
 
 
-def get_format_from_files(files: list[dict]) -> str | None:
-    """Determine the format from files."""
-    for f in files:
-        name = f.get("name", "").lower()
-        if name.endswith(".gguf"):
-            return "gguf"
-        elif name.endswith(".mlx"):
-            return "mlx"
-        elif name.endswith(".exl3"):
-            return "exl3"
-        elif name.endswith(".nvfp4"):
-            return "nvfp4"
-        elif name.endswith(".awq"):
-            return "awq"
-        elif name.endswith(".gptq"):
-            return "gptq"
+def detect_format(repo_id: str, tags: list, files: list[dict], wanted: list[str]) -> str | None:
+    """The first of the entry's wanted formats this repo ships, or None. GGUF is its own file type; the rest ship as
+    .safetensors, so they're told by HF's tag ("mlx") or the repo's name ("...-AWQ-4bit", "...-exl3", "...-NVFP4").
+    A repo with only .bin/.pt weights is never a candidate."""
+    tags = {str(t).lower() for t in tags or []}
+    tokens = _name_tokens(repo_id)
+    has_gguf = any(f["path"].lower().endswith(".gguf") for f in files)
+    has_safetensors = any(f["path"].lower().endswith(".safetensors") for f in files)
+    for fmt in wanted:
+        if fmt == "gguf":
+            if has_gguf:
+                return fmt
+        elif has_safetensors and (fmt in tags or fmt in tokens):
+            return fmt
     return None
 
 
-def total_tree_size(files: list[dict]) -> int:
-    """Sum of all file sizes in tree."""
-    return sum(f.get("size", 0) for f in files if isinstance(f, dict))
+_SHARD = re.compile(r"-\d{5}-of-\d{5}$")
 
 
-def calculate_bpw(tree_size: int, total_params: int) -> float:
-    """Bits per weight from tree size and parameter count."""
+def weight_variants(files: list[dict], fmt: str) -> dict[str, int]:
+    """{variant: bytes} of the weights alone. A GGUF repo holds many quants (one file, shards of one, or a folder per
+    quant); each is its own variant, and mmproj (vision) files aren't weights. Other formats are one variant: the
+    .safetensors files. Config, tokenizer and README files never count."""
+    out: dict[str, int] = {}
+    for f in files:
+        path, size = f["path"], f.get("size")
+        if not isinstance(size, int) or isinstance(size, bool) or size < 0:
+            continue
+        low = path.lower()
+        if fmt == "gguf":
+            if not low.endswith(".gguf") or "mmproj" in low:
+                continue
+            key = path.rsplit("/", 1)[0] if "/" in path else _SHARD.sub("", path[:-5])
+        elif low.endswith(".safetensors"):
+            key = ""
+        else:
+            continue
+        out[key] = out.get(key, 0) + size
+    return out
+
+
+def calculate_bpw(size_bytes: int, total_params: int) -> float:
+    """Bits per weight from the weights' size and the parameter count."""
     if total_params <= 0:
         return 0
-    bytes_total = tree_size
-    bits_total = bytes_total * 8
-    return bits_total / total_params
+    return size_bytes * 8 / total_params
 
 
-def get_fit_text(tree_size: int, machines: dict) -> str:
-    """Text describing fit across machines."""
-    min_device_memory_gb = min(machines.values()) if machines else 16
-    model_size_gb = tree_size / (1024**3)
-
-    if model_size_gb <= min_device_memory_gb * 0.8:
-        return f"fits in {int(min_device_memory_gb)} GB RAM"
-    elif model_size_gb <= min_device_memory_gb:
-        return f"fits in {int(min_device_memory_gb)} GB with minimal overhead"
-    else:
-        return f"doesn't fit in {int(min_device_memory_gb)} GB (needs {int(model_size_gb)} GB)"
+def pick_variant(variants: dict[str, int], total_params: int, max_bpw: float) -> tuple[str, int, float] | None:
+    """The largest (best-quality) variant within max_bpw, as (name, bytes, bpw); None when none is small enough."""
+    fitting = [(size, name) for name, size in variants.items() if calculate_bpw(size, total_params) <= max_bpw]
+    if not fitting:
+        return None
+    size, name = max(fitting)
+    return name, size, calculate_bpw(size, total_params)
 
 
-def get_format_note(fmt: str, machines: dict) -> str:
+def fit_on(size_bytes: int, memory_gb: float, total_params: int, active_params: int) -> str:
+    """One machine's answer: fits in RAM; only by streaming experts from SSD (a MoE model whose active experts fit
+    when the whole doesn't); or doesn't fit."""
+    gb = size_bytes / 1024 ** 3
+    room = memory_gb * RAM_HEADROOM
+    if gb <= room:
+        return "fits in RAM"
+    if active_params < total_params and gb * active_params / total_params <= room:
+        return "only by streaming experts from SSD"
+    return f"doesn't fit (needs {gb:.0f} GB)"
+
+
+def get_fit_text(size_bytes: int, machines: dict, total_params: int, active_params: int) -> str:
+    """Fit on every registered machine plus the fixed 512 GB class, e.g.
+    "mac-mini-1 16 GB: only by streaming experts from SSD; 512 GB class: fits in RAM"."""
+    rows = sorted(machines.items()) + [(f"{LARGE_CLASS_GB} GB class", LARGE_CLASS_GB)]
+    parts = []
+    for name, mem in rows:
+        label = name if name.endswith("class") else f"{name} {mem:g} GB"
+        parts.append(f"{label}: {fit_on(size_bytes, mem, total_params, active_params)}")
+    return "; ".join(parts)
+
+
+def get_format_note(fmt: str, machines: dict | None = None) -> str:
     """Note about format compatibility."""
     if fmt in GPU_FORMATS:
         return "needs NVIDIA/CUDA"
@@ -303,6 +327,7 @@ def run(watchlist_path: Path, machines_path: Path, get_hf: Callable[[str], objec
     updated_models = []
     errors = []
 
+    seen_this_run: set[str] = set()
     for entry in watchlist:
         try:
             models = search_models(entry["query"], get_hf)
@@ -313,85 +338,63 @@ def run(watchlist_path: Path, machines_path: Path, get_hf: Callable[[str], objec
         for model in models:
             if not isinstance(model, dict):
                 continue
-
-            repo_id = model.get("modelId") or model.get("repo_id")
-            author = model.get("author")
-            model_name = model.get("modelName") or model.get("id", "")
+            repo_id = model.get("id") or model.get("modelId")
+            if not isinstance(repo_id, str) or "/" not in repo_id:
+                continue
+            author_name = model.get("author") or repo_id.split("/", 1)[0]
+            if isinstance(author_name, dict):
+                author_name = author_name.get("name") or repo_id.split("/", 1)[0]
+            model_name = repo_id.split("/", 1)[1]
             last_modified = model.get("lastModified") or today
 
-            if not repo_id or not author:
+            if repo_id in seen_this_run:      # matched by an earlier entry this run: one tree call per repo
                 continue
-
-            author_name = author.get("name") if isinstance(author, dict) else str(author)
-
-            # Exclude filtering
             if has_exclude_word(repo_id, model_name, entry["exclude"]):
                 continue
+            prev = state.get(repo_id, {})
+            if prev.get("told") and prev.get("last_modified") == last_modified:
+                seen_this_run.add(repo_id)    # told, and unchanged since: nothing to fetch, nothing to say
+                continue
 
-            # Trusted author check
-            is_trusted = is_trusted_author(author_name, entry["trusted_authors"])
-
-            # Fetch tree
+            is_trusted = is_trusted_author(str(author_name), entry["trusted_authors"])
             try:
                 files = fetch_tree(repo_id, get_hf)
             except SourceError:
-                # Skip this candidate, don't mark told; will retry next run
-                continue
+                continue                       # not marked told: retried next run
+            seen_this_run.add(repo_id)
 
-            if not files:
-                continue
-
-            # Format check
-            if not has_wanted_format(files, entry["want_formats"]):
-                continue
-
-            detected_format = get_format_from_files(files)
+            detected_format = detect_format(repo_id, model.get("tags") or [], files, entry["want_formats"])
             if not detected_format:
                 continue
-
-            # Calculate size and bpw
-            size = total_tree_size(files)
-            bpw = calculate_bpw(size, entry["total_params"])
-
-            # Check bpw fit
-            if bpw > entry["max_bpw"]:
+            picked = pick_variant(weight_variants(files, detected_format), entry["total_params"], entry["max_bpw"])
+            if not picked:
                 continue
+            variant, size, bpw = picked
 
-            # Build state entry
-            prev = state.get(repo_id, {})
             prev_modified = prev.get("last_modified")
-
-            trust_label = "trusted" if is_trusted else "unverified"
-            fit_text = get_fit_text(size, machines)
-            format_note = get_format_note(detected_format, machines)
-
             entry_data = {
                 "repo_id": repo_id,
                 "model_name": model_name,
-                "author": author_name,
-                "trust": trust_label,
+                "author": str(author_name),
+                "trust": "trusted" if is_trusted else "unverified",
                 "format": detected_format,
+                "variant": variant,
                 "size_bytes": size,
                 "bpw": round(bpw, 2),
-                "fit": fit_text,
-                "format_note": format_note,
+                "fit": get_fit_text(size, machines, entry["total_params"], entry["active_params"]),
+                "format_note": get_format_note(detected_format),
                 "last_modified": last_modified,
                 "told": prev.get("told", False),
                 "told_updated": prev.get("told_updated", False),
                 "first_seen": prev.get("first_seen", today),
             }
 
-            # Decide if we should tell
-            should_tell = False
             tell_label = ""
-
             if not entry_data["told"]:
-                should_tell = True
                 tell_label = "new"
                 entry_data["told"] = True
                 new_models.append(entry_data)
             elif prev_modified and prev_modified != last_modified and not entry_data["told_updated"]:
-                should_tell = True
                 tell_label = "updated"
                 entry_data["told_updated"] = True
                 updated_models.append(entry_data)
@@ -412,8 +415,9 @@ def run(watchlist_path: Path, machines_path: Path, get_hf: Callable[[str], objec
             n = len(new_models)
             parts.append(f"{n} new model{'s' if n != 1 else ''}")
             for m in new_models:
-                lines.append(f"  {m['repo_id']}: {m['model_name']} ({m['trust']}, {m['format']}, "
-                           f"{m['size_bytes']//1_000_000_000:.1f}B, {m['bpw']} bpw, {m['fit']})")
+                quant = f" {m['variant']}" if m.get("variant") else ""
+                lines.append(f"  {m['repo_id']}{quant}: {m['author']} ({m['trust']}), {m['format']}, "
+                             f"{m['size_bytes'] / 1024 ** 3:.1f} GB, {m['bpw']} bpw, {m['format_note']}; {m['fit']}")
 
         if updated_models:
             n = len(updated_models)
@@ -468,32 +472,36 @@ def default_machines() -> Path:
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    sub = ap.add_subparsers(dest="cmd", required=False, default="run")
+    """`run` (the default, also with no arguments) or `show`. Never raises and never exits: run_colony calls it
+    between its other steps. argv=None means no arguments, never the caller's sys.argv."""
+    ap = argparse.ArgumentParser(prog="model_watch.py", description=__doc__.splitlines()[0])
+    sub = ap.add_subparsers(dest="cmd")
     r = sub.add_parser("run", help="fetch, filter, alert about new models")
     r.add_argument("--watchlist", type=Path, default=None)
     r.add_argument("--machines", type=Path, default=None)
     sub.add_parser("show", help="current watched models")
-
-    a = ap.parse_args(argv)
+    try:
+        a = ap.parse_args([] if argv is None else argv)
+    except SystemExit as exc:
+        return exc.code if isinstance(exc.code, int) else 2
 
     if a.cmd == "show":
         print(show())
         return 0
 
     try:
-        watchlist_path = a.watchlist or default_watchlist()
-        machines_path = a.machines or default_machines()
+        watchlist_path = getattr(a, "watchlist", None) or default_watchlist()
+        machines_path = getattr(a, "machines", None) or default_machines()
         result = run(watchlist_path, machines_path)
         print(json.dumps(result))
         return 0 if not result.get("errors") else 1
     except WatchlistError as exc:
         print(f"model_watch: {exc}", file=sys.stderr)
         return 2
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 — one broken step never takes down the colony run
         print(f"model_watch: {exc}", file=sys.stderr)
         return 1
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(main(sys.argv[1:]))

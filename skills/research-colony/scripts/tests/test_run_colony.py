@@ -563,7 +563,7 @@ class TestModelWatchOrchestration:
         def mock_source_monitor_main():
             calls.append("source_monitor")
 
-        def mock_model_watch_main():
+        def mock_model_watch_main(argv=None):
             calls.append("model_watch")
 
         def mock_correlate():
@@ -604,7 +604,7 @@ class TestModelWatchOrchestration:
         def mock_source_monitor_main():
             calls.append("source_monitor")
 
-        def mock_model_watch_main():
+        def mock_model_watch_main(argv=None):
             calls.append("model_watch")
             raise Exception("model_watch error")
 
@@ -632,3 +632,27 @@ class TestModelWatchOrchestration:
         # Verify error was logged
         captured = capsys.readouterr()
         assert "model_watch error" in captured.err
+
+
+@pytest.mark.parametrize("failure", [SystemExit(2), RuntimeError("boom"), None])
+def test_model_watch_gets_run_and_its_failure_never_stops_the_digest(monkeypatch, tmp_path, failure):
+    """Review finding: model_watch.main() parsed run_colony's own argv, and a SystemExit from argparse got past
+    `except Exception`, so correlate and research_digest never ran. Now it's called as main(["run"]) and nothing
+    it raises stops the rest."""
+    import run_colony
+    calls = []
+
+    def watch(argv=None):
+        calls.append(("watch", argv))
+        if failure:
+            raise failure
+        return 0
+    monkeypatch.setattr(run_colony.brief_fallback, "should_run", lambda **k: brief_fallback.Decision(True, "test"))
+    monkeypatch.setattr(run_colony.brief_fallback, "usual_time", lambda name: (6, 0))
+    monkeypatch.setattr(run_colony.source_monitor, "main", lambda: calls.append(("source",)))
+    monkeypatch.setattr(run_colony.model_watch, "main", watch)
+    monkeypatch.setattr(run_colony.correlate, "correlate", lambda: calls.append(("correlate",)) or [])
+    monkeypatch.setattr(run_colony.research_digest, "generate", lambda correlated: calls.append(("digest",)) or tmp_path / "d.md")
+    monkeypatch.setattr(sys, "argv", ["run_colony.py", "--colony-only-flag"])
+    assert run_colony.main() == 0
+    assert calls == [("source",), ("watch", ["run"]), ("correlate",), ("digest",)]

@@ -32,8 +32,8 @@ def main() -> int:
 
     print("[colony] === model watch ===", file=sys.stderr)
     try:
-        model_watch.main()
-    except Exception as exc:
+        model_watch.main(["run"])   # never run_colony's own argv
+    except (Exception, SystemExit) as exc:
         print(f"[colony] model_watch error: {exc} — continuing", file=sys.stderr)
 
     print("[colony] === correlation engine ===", file=sys.stderr)
