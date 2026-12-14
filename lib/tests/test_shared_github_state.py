@@ -147,3 +147,90 @@ def test_merged_prs_fresh_per_entry_timestamp_returns_data(clock, monkeypatch, i
     assert result is not None
     assert len(result) == 2
     assert result[0]["number"] == 10
+
+
+# --- review round: the module's other edges (nothing here reads GitHub, ssh or the real ~/.claude) ---
+
+def test_the_peer_feed_comes_from_the_first_desktops_tailscale_name(monkeypatch):
+    asked = []
+    monkeypatch.setattr(sgs.brief_fallback, "read_remote", lambda path, host: asked.append(host) or "{}")
+    monkeypatch.setattr(sgs, "_registry", lambda: {"box": {"kind": "linux", "tailscale_hostname": "box"},
+                                                   "mini": {"kind": "desktop", "tailscale_hostname": "mini-ts"}})
+    assert sgs._real_peer_feed_text() == "{}" and asked == ["mini-ts"]
+    monkeypatch.setattr(sgs, "_registry", lambda: {"mini": {"kind": "desktop"}})
+    assert sgs._real_peer_feed_text() is None
+    monkeypatch.setattr(sgs, "_registry", lambda: {"box": {"kind": "linux", "tailscale_hostname": "box"}})
+    assert sgs._real_peer_feed_text() is None and asked == ["mini-ts"]
+
+
+class _R:
+    def __init__(self, rc=0, out="[]", err=None):
+        self.returncode, self.stdout, self.stderr = rc, out, err
+
+
+def test_a_failed_direct_pr_read_says_gh_last_line_or_its_exit_code(monkeypatch):
+    import gh_env
+    monkeypatch.setattr(gh_env, "run", lambda cmd, check: _R(1, "", "warning: x\nHTTP 502: Bad Gateway\n"))
+    with pytest.raises(sgs.gh_etag_cache.GhListError, match="failed: HTTP 502: Bad Gateway$"):
+        sgs._real_direct_prs(REPO, "merged")
+    monkeypatch.setattr(gh_env, "run", lambda cmd, check: _R(4, "", None))
+    with pytest.raises(sgs.gh_etag_cache.GhListError, match="failed: exit 4$"):
+        sgs._real_direct_prs(REPO, "merged")
+    monkeypatch.setattr(gh_env, "run", lambda cmd, check: _R(0, '{"not": "a list"}'))
+    with pytest.raises(sgs.gh_etag_cache.GhListError, match="expected a list, got dict"):
+        sgs._real_direct_prs(REPO, "open")
+    seen = []
+    monkeypatch.setattr(gh_env, "run", lambda cmd, check: seen.append(cmd) or _R(0, '[{"number": 3}]'))
+    assert sgs._real_direct_prs(REPO, "merged") == [{"number": 3}]
+    assert seen[0][-1] == "number,body,headRefName" and "merged" in seen[0]
+
+
+def test_the_feed_is_reparsed_when_the_file_changes(tmp_path):
+    p = tmp_path / "feed.json"
+    p.write_text(json.dumps({"repos": {"a": {}}}))
+    assert sgs._load_feed(p) == {"repos": {"a": {}}}
+    p.write_text(json.dumps({"repos": {"a": {}, "bb": {}}}))
+    assert sgs._load_feed(p) == {"repos": {"a": {}, "bb": {}}}
+    p.write_text("[1]")
+    assert sgs._load_feed(p) is None
+
+
+def test_open_prs_with_no_body_or_branch_read_as_empty_strings():
+    f = feed({REPO: {"prs": [{"number": 1, "body": None, "headRefName": None}]}})
+    assert sgs._from_feed(f, REPO, "open PRs") == [{"number": 1, "body": "", "headRefName": ""}]
+
+
+def test_records_are_one_file_per_key_and_only_items_or_an_error_count(isolated_paths, clock):
+    a, b = sgs._record_path("open PRs|o/a"), sgs._record_path("open PRs|o/b")
+    assert a != b and len(a.stem) == 20 and a.parent == sgs.STATE_DIR
+    sgs._write_record("open PRs|o/a", 60, items=[{"number": 1}])
+    assert sgs._read_record("open PRs|o/a")["items"] == [{"number": 1}]
+    sgs._write_record("open PRs|o/a", 60, something="else")
+    assert sgs._read_record("open PRs|o/a") is None
+    sgs._write_record("open PRs|o/a", 60, error={"message": "x"})
+    assert sgs._read_record("open PRs|o/a")["error"] == {"message": "x"}
+
+
+def test_a_lock_held_past_the_wait_is_an_error_not_a_second_reader(isolated_paths, monkeypatch):
+    import fcntl
+    monkeypatch.setattr(sgs, "LOCK_WAIT_S", 0.2)
+    path = sgs.STATE_DIR / f"{sgs._slug('k')}.lock"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "a") as holder:
+        fcntl.flock(holder, fcntl.LOCK_EX)
+        with pytest.raises(sgs.SharedStateError, match="over 0.2s"):
+            with sgs._locked("k"):
+                pass
+    with sgs._locked("k"):
+        pass  # free again: no error
+
+
+def test_a_repo_missing_from_a_fresh_feed_is_read_directly_not_from_the_peer(isolated_paths, clock, monkeypatch):
+    """The feed is fresh, so the peer's copy would be no newer: go straight to one direct read."""
+    sgs.FEED_PATH.write_text(json.dumps(feed({"other/repo": {}})))
+    sgs._parsed.clear()
+    monkeypatch.setattr(sgs, "_this_mac_is_producer", lambda: False)
+    peer = []
+    monkeypatch.setattr(sgs, "_from_peer", lambda repo, kind: peer.append(repo) or ([{"number": 7}], ""))
+    monkeypatch.setattr(sgs, "_direct_prs", lambda repo, state: [{"number": 8, "body": "", "headRefName": ""}])
+    assert sgs.prs(REPO, "merged") == [{"number": 8, "body": "", "headRefName": ""}] and peer == []
