@@ -70,7 +70,7 @@ Misuse the ticket's list didn't name:
 11. `min_sample` of 0 or negative (a person's mistake calling the CLI): treated as "no sample floor" is wrong — must require a positive minimum, defaulting sensibly, and reject/ignore a nonsensical value rather than recommending on N=1.
 12. A kind with exactly one model used: no candidate move possible (nothing cheaper to compare against) — reported plainly, not as an error.
 13. `--days` outside a sane range (0, negative, huge): bounded the same way `independence.py:_days` bounds its window, raising rather than silently reading the whole history or nothing.
-14. The new `purpose_metrics.MEASURES` entry this ticket's own Purpose metric needs: with no candidate moves yet (today's real state), the measure returns `0`, not an error — table test alongside `purpose_metrics`'s existing measure tests.
+14. The new `purpose_metrics.MEASURES` entry this ticket's own Purpose metric needs: with no candidate moves yet (today's real state), the measure raises (unknown, not `0`): no per-model quality exists, so zero unmoved moves would be a made-up result. The daily outcome check (`check_issue`) already reports a raising measure as "not measured" — tested alongside the measure.
 
 ## Task List
 

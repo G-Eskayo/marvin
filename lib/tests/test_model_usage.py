@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import sys
+
+import pytest
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -12,23 +14,34 @@ import model_usage as mu  # noqa: E402
 import independence  # noqa: E402
 
 
-def test_canonical_model_groups_renamed_ids():
+def test_canonical_model_keeps_a_name_that_does_not_say_its_generation_apart():
+    # A bare or major-only name could be any generation: it is never folded into a guessed one.
+    assert mu.canonical_model("claude-haiku") == "claude-haiku"
+    assert mu.canonical_model("claude-haiku-4") == "claude-haiku-4"
+    assert mu.canonical_model("claude-sonnet") == "claude-sonnet"
+    assert mu.canonical_model("claude-sonnet-5") == "claude-sonnet-5"
+    assert mu.canonical_model("claude-opus") == "claude-opus"
     assert mu.canonical_model("claude-haiku-4-5") == "claude-haiku-4-5"
-    assert mu.canonical_model("claude-haiku") == "claude-haiku-4-5"
-    assert mu.canonical_model("claude-sonnet") == "claude-sonnet-5-5"
-    assert mu.canonical_model("claude-sonnet-5-5") == "claude-sonnet-5-5"
-    assert mu.canonical_model("claude-opus") == "claude-opus-5-5"
-    assert mu.canonical_model("claude-opus-5-5") == "claude-opus-5-5"
+    assert mu.canonical_model("claude-haiku-5-5") == "claude-haiku-5-5"
     assert mu.canonical_model("?") == "unknown"
     assert mu.canonical_model("") == "unknown"
+    assert mu.canonical_model(None) == "unknown"
+
+
+def test_canonical_model_strips_only_a_date_snapshot():
+    assert mu.canonical_model("claude-haiku-5-5-20261101") == "claude-haiku-5-5"
+    assert mu.canonical_model("claude-fable-5-2-20261201") == "claude-fable-5-2"
+    assert mu.canonical_model("claude-sonnet-5-5-2026") == "claude-sonnet-5-5-2026"
+    assert mu.canonical_model("claude-sonnet-5-5-preview") == "claude-sonnet-5-5-preview"
+    assert mu.canonical_model("gpt-4o-2024-08-06") == "gpt-4o-2024-08-06"
 
 
 def test_usage_by_model_aggregates_by_kind_and_model():
     rows = [
-        {"day": "2026-10-05", "kind": "coding", "model": "claude-sonnet", "output": 100, "messages": 10},
-        {"day": "2026-10-05", "kind": "coding", "model": "claude-sonnet", "output": 200, "messages": 5},
-        {"day": "2026-10-05", "kind": "coding", "model": "claude-haiku", "output": 50, "messages": 20},
-        {"day": "2026-10-05", "kind": "research", "model": "claude-opus", "output": 1000, "messages": 2},
+        {"day": "2026-10-05", "kind": "coding", "model": "claude-sonnet-5-5", "output": 100, "messages": 10},
+        {"day": "2026-10-05", "kind": "coding", "model": "claude-sonnet-5-5", "output": 200, "messages": 5},
+        {"day": "2026-10-05", "kind": "coding", "model": "claude-haiku-4-5", "output": 50, "messages": 20},
+        {"day": "2026-10-05", "kind": "research", "model": "claude-opus-5-5", "output": 1000, "messages": 2},
     ]
     result = mu.usage_by_model(rows, days=30, end="2026-10-05")
     assert result["coding"]["claude-sonnet-5-5"]["output"] == 300
@@ -41,8 +54,8 @@ def test_usage_by_model_aggregates_by_kind_and_model():
 
 def test_usage_by_model_computes_share():
     rows = [
-        {"day": "2026-10-05", "kind": "coding", "model": "claude-sonnet", "output": 300, "messages": 15},
-        {"day": "2026-10-05", "kind": "coding", "model": "claude-haiku", "output": 50, "messages": 20},
+        {"day": "2026-10-05", "kind": "coding", "model": "claude-sonnet-5-5", "output": 300, "messages": 15},
+        {"day": "2026-10-05", "kind": "coding", "model": "claude-haiku-4-5", "output": 50, "messages": 20},
     ]
     result = mu.usage_by_model(rows, days=30, end="2026-10-05")
     total = 300 + 50
@@ -52,9 +65,9 @@ def test_usage_by_model_computes_share():
 
 def test_usage_by_model_filters_by_date_window():
     rows = [
-        {"day": "2026-10-01", "kind": "coding", "model": "claude-sonnet", "output": 100, "messages": 10},
-        {"day": "2026-10-05", "kind": "coding", "model": "claude-sonnet", "output": 200, "messages": 5},
-        {"day": "2026-10-10", "kind": "coding", "model": "claude-sonnet", "output": 50, "messages": 2},
+        {"day": "2026-10-01", "kind": "coding", "model": "claude-sonnet-5-5", "output": 100, "messages": 10},
+        {"day": "2026-10-05", "kind": "coding", "model": "claude-sonnet-5-5", "output": 200, "messages": 5},
+        {"day": "2026-10-10", "kind": "coding", "model": "claude-sonnet-5-5", "output": 50, "messages": 2},
     ]
     result = mu.usage_by_model(rows, days=7, end="2026-10-08")
     # Window: 2026-10-02 to 2026-10-08 (7 days), so includes only 10-05, not 10-01 and 10-10
@@ -276,11 +289,11 @@ def test_canonical_model_keeps_distinct_generations_apart():
 def test_usage_by_model_skips_malformed_rows():
     # Rows with non-numeric output/messages, negative counts, or missing days should be skipped
     rows = [
-        {"day": "2026-10-05", "kind": "coding", "model": "claude-sonnet", "output": 100, "messages": 10},
-        {"day": "2026-10-05", "kind": "coding", "model": "claude-haiku", "output": "not-a-number", "messages": 5},
-        {"day": "2026-10-05", "kind": "coding", "model": "claude-opus", "output": 50, "messages": "also-not-a-number"},
-        {"day": "2026-10-05", "kind": "research", "model": "claude-sonnet", "output": -100, "messages": 5},
-        {"kind": "research", "model": "claude-sonnet", "output": 200, "messages": 5},
+        {"day": "2026-10-05", "kind": "coding", "model": "claude-sonnet-5-5", "output": 100, "messages": 10},
+        {"day": "2026-10-05", "kind": "coding", "model": "claude-haiku-4-5", "output": "not-a-number", "messages": 5},
+        {"day": "2026-10-05", "kind": "coding", "model": "claude-opus-5-5", "output": 50, "messages": "also-not-a-number"},
+        {"day": "2026-10-05", "kind": "research", "model": "claude-sonnet-5-5", "output": -100, "messages": 5},
+        {"kind": "research", "model": "claude-sonnet-5-5", "output": 200, "messages": 5},
     ]
     result = mu.usage_by_model(rows, days=30, end="2026-10-05")
     # Only the first row (100 output, 10 messages) should be included
@@ -300,7 +313,7 @@ def test_usage_by_model_counts_exactly_days_days(monkeypatch):
         rows.append({
             "day": f"2026-10-{day:02d}",
             "kind": "coding",
-            "model": "claude-sonnet",
+            "model": "claude-sonnet-5-5",
             "output": 10,
             "messages": 1
         })
@@ -392,6 +405,70 @@ def test_usage_by_model_validates_days():
         assert False, "Should have raised ValueError for excessive days"
     except ValueError as e:
         assert "days must be <=" in str(e)
+
+
+def test_usage_by_model_accepts_up_to_a_hundred_years():
+    assert mu.usage_by_model([], days=36500, end="2026-10-05") == {}
+    with pytest.raises(ValueError):
+        mu.usage_by_model([], days=36501, end="2026-10-05")
+
+
+def test_quality_for_an_unknown_kind_is_not_measured():
+    assert mu.quality_for_kind("no-such-kind") == {"baseline": "unknown", "share": "not measured"}
+
+
+def test_report_accepts_a_minimum_sample_of_one(monkeypatch):
+    import independence
+    monkeypatch.setattr(mu, "quality_for_kind", lambda kind: {"baseline": "no_baseline", "share": "not measured"})
+    out = mu.report(min_sample=1, usage_report={"machines": []}, end="2026-10-05")
+    assert out["min_sample"] == 1 and out["candidate_moves"] == []
+    assert set(out["quality"]) == set(independence.KINDS)
+
+
+def test_no_candidate_moves_is_unknown_not_zero(monkeypatch):
+    import purpose_metrics as pm
+    asked = []
+    monkeypatch.setattr(mu, "report", lambda **kw: asked.append(kw) or {"candidate_moves": [], "cells": [{"output": 5}]})
+    with pytest.raises(ValueError, match="no candidate moves"):
+        pm._unmoved_candidate_model_share()
+    assert asked == [{"days": 30, "min_sample": 20}]
+
+
+def test_a_raising_measure_is_reported_not_measured_by_the_daily_check(monkeypatch, capsys):
+    import purpose_metrics as pm
+
+    def measure(name):
+        raise ValueError("no candidate moves: per-model quality not yet available")
+    issue = {"number": 1087, "body": "## Purpose metric\nmeasure: unmoved-candidate-model-share\ntarget: <= 0.1\n"}
+    monkeypatch.setattr(pm, "parse", lambda body: {"measure": "unmoved-candidate-model-share"})
+    out = pm.check_issue("o/r", issue, now=None, measure=measure,
+                         comment=lambda *a: pytest.fail("no comment"), label=lambda *a: pytest.fail("no label"))
+    assert out == {"number": 1087, "met": None}
+    assert "not measured" in capsys.readouterr().err
+
+
+def test_only_the_replaced_models_cell_in_that_kind_counts(monkeypatch):
+    import purpose_metrics as pm
+    monkeypatch.setattr(mu, "report", lambda **kw: {
+        "candidate_moves": [{"kind": "coding", "model": "claude-haiku-5-5", "saves_vs": "claude-sonnet-5-5"},
+                            {"kind": "coding", "model": "claude-haiku-4-5", "saves_vs": "claude-sonnet-5-5"}],
+        "cells": [{"kind": "coding", "model": "claude-haiku-5-5", "output": 100},
+                  {"kind": "research", "model": "claude-sonnet-5-5", "output": 300},
+                  {"kind": "coding", "model": "claude-sonnet-5-5", "output": 200},
+                  {"kind": "coding", "model": "claude-opus-5-5", "output": 400}]})
+    assert pm._unmoved_candidate_model_share() == 0.2
+
+
+def test_a_row_or_cell_without_output_counts_as_none(monkeypatch):
+    rows = [{"day": "2026-10-05", "kind": "coding", "model": "claude-haiku-5-5", "messages": 3},
+            {"day": "2026-10-05", "kind": "coding", "model": "claude-sonnet-5-5", "output": 10, "messages": 1}]
+    out = mu.usage_by_model(rows, days=1, end="2026-10-05")["coding"]
+    assert out["claude-haiku-5-5"] == {"output": 0, "messages": 3, "share": 0}
+    import purpose_metrics as pm
+    monkeypatch.setattr(mu, "report", lambda **kw: {
+        "candidate_moves": [{"kind": "coding", "saves_vs": "claude-sonnet-5-5"}],
+        "cells": [{"kind": "coding", "model": "claude-sonnet-5-5", "output": 10}, {"kind": "coding", "model": "x"}]})
+    assert pm._unmoved_candidate_model_share() == 1.0
 
 
 def test_report_validates_min_sample():

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -18,47 +19,22 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 
-# Model costs (output tokens per dollar, inverted so we can compare: lower cost = more expensive).
-# Source: Claude pricing documentation as of the ticket's context.
-COSTS: dict[str, float] = {
-    "claude-haiku-4-5": 0.80,       # cheapest
-    "claude-sonnet-5-5": 3.0,
-    "claude-opus-5-5": 15.0,        # most expensive
-    "claude-opus": 15.0,            # older alias
-    "claude-sonnet": 3.0,           # older alias
-    "claude-haiku": 0.80,           # older alias
-}
+# A dated snapshot of a full major-minor ID: claude-<family>-<major>-<minor>-YYYYMMDD.
+_SNAPSHOT = re.compile(r"^(claude-[a-z]+-\d+-\d+)-\d{8}$")
 
 
-def canonical_model(model_id: str) -> str:
-    """Pure function: group renamed model IDs into families.
+def canonical_model(model_id: str | None) -> str:
+    """Pure function: the model a usage row belongs to.
 
-    Claude model IDs are renamed across versions (e.g., claude-sonnet → claude-sonnet-5-5).
-    Maps legacy names and timestamped variants to their canonical form.
+    Only a dated snapshot folds into its model (claude-sonnet-5-5-20261001 -> claude-sonnet-5-5). A bare or
+    major-only name (claude-haiku, claude-haiku-4, claude-sonnet-5) doesn't say which generation it was, so it
+    stays as written rather than being credited to a guessed one; distinct generations are never merged.
     """
     if not model_id or model_id == "?":
         return "unknown"
     s = str(model_id)
-
-    for base, canonical in [
-        ("haiku-4-5", "claude-haiku-4-5"),
-        ("haiku-4", "claude-haiku-4-5"),
-        ("haiku", "claude-haiku-4-5"),
-        ("sonnet-5-5", "claude-sonnet-5-5"),
-        ("sonnet-5", "claude-sonnet-5-5"),
-        ("sonnet", "claude-sonnet-5-5"),
-        ("opus-5-5", "claude-opus-5-5"),
-        ("opus-5", "claude-opus-5-5"),
-        ("opus", "claude-opus-5-5"),
-    ]:
-        # Exact match for canonical or legacy (non-versioned) names
-        if s == canonical or s == f"claude-{base}":
-            return canonical
-        # For versioned bases (containing hyphen), also match timestamped variants
-        if "-" in base and s.startswith(f"{canonical}-"):
-            return canonical
-
-    return s
+    m = _SNAPSHOT.match(s)
+    return m.group(1) if m else s
 
 
 def usage_by_model(rows: list[dict], days: int = 30, end: str | None = None) -> dict:
@@ -213,25 +189,9 @@ def candidate_moves(cells: list[dict], min_sample: int = 20) -> list[dict]:
             ...
         ]
     """
-    # Group cells by kind
-    by_kind = {}
-    for cell in cells:
-        kind = cell["kind"]
-        if kind not in by_kind:
-            by_kind[kind] = []
-        by_kind[kind].append(cell)
-
-    moves = []
-    for kind, kind_cells in by_kind.items():
-        if len(kind_cells) < 2:
-            continue
-        # Filter to cells with sufficient samples
-        sufficient = [c for c in kind_cells if c.get("sample_sufficient")]
-        if len(sufficient) < 2:
-            continue
-        # TODO: When per-model quality is available, implement the logic.
-        # For now, return empty since no cell has model-attributed quality.
-    return moves
+    # No source attributes quality to a model yet (independence measures per kind only), so no move can be
+    # shown to hold the bar: the honest answer is none. Fill this in when per-model quality exists.
+    return []
 
 
 def report(days: int = 30, min_sample: int = 20, usage_report: dict | None = None,

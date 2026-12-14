@@ -46,7 +46,7 @@
 
 - [x] 7. Register `"unmoved-candidate-model-share"` in `lib/purpose_metrics.MEASURES`
   - Reads model_usage.report()'s candidate moves
-  - Returns 0.0 when no candidates exist
+  - Raises ValueError when no candidates exist (unknown, not 0.0): the daily check reports it as "not measured"
 
 ## Mock-ups
 
