@@ -59,19 +59,20 @@ launchctl bootstrap "gui/$(id -u)" "$PLIST_DEST"
 # The old daily 4 a.m. kill (com.marvin.desktoplive-restart) is gone: the app
 # now reloads a page that stops drawing by itself (#176). Remove it wherever
 # an earlier install left it.
-# Only suppress "not loaded" (normal when the old job was never installed or already removed).
-# Real failures (permissions, etc.) should be visible.
-out=$(launchctl bootout "gui/$(id -u)/com.marvin.desktoplive-restart" 2>&1)
-rc=$?
-# Exit code 0: successfully unloaded.
-# Non-zero: either not loaded (expected) or a real error. Check if it's just "not loaded".
-if [ $rc -ne 0 ] && ! echo "$out" | grep -qE "(No such process|Could not find service|not in a loaded state)"; then
-    # It's a real error, not just "not loaded"
-    echo "ERROR: Failed to unload com.marvin.desktoplive-restart (a real error, not just 'not loaded')"
-    echo "$out"
-    exit 1
-fi
-rm -f "$OLD_RESTART_PLIST"
+# "Not loaded" is normal (a fresh Mac never had it); any other failure stops the install and says why. Under
+# set -e the exit code is caught with `|| rc=$?`, so launchctl's failure can't end the script before it is read.
+# Tested by brain-map/tests/test_install_old_restart.py.
+remove_old_restart_job() {
+    local out rc=0
+    out=$(launchctl bootout "gui/$(id -u)/com.marvin.desktoplive-restart" 2>&1) || rc=$?
+    if [ "$rc" -ne 0 ] && ! printf '%s\n' "$out" | grep -qE "No such process|Could not find (specified )?service|not in a loaded state"; then
+        echo "ERROR: could not unload com.marvin.desktoplive-restart (exit $rc):" >&2
+        echo "$out" >&2
+        return 1
+    fi
+    rm -f "$OLD_RESTART_PLIST"
+}
+remove_old_restart_job
 
 echo "✓ com.marvin.desktoplive installed."
 echo "  Runs at every login, restarts on crash. Logs → $LOG_DIR/desktoplive*.log"
