@@ -751,8 +751,13 @@ def _live_runs() -> set[tuple[str, int]] | None:
 
 
 def _auto_merge_shadow(step) -> None:
-    """ADR 0064 (#341): what auto-merge would do with each open PR, recorded until Gil switches it on."""
+    """ADR 0064 (#341): what auto-merge would do with each open PR, recorded until Gil switches it on. Only on the
+    primary (marvin#1724): a standby's own copy went stale and made its session report nag after the switch-on."""
     try:
+        import machine_profile
+        if not machine_profile.is_primary():
+            step("Auto-merge shadow", "skipped: only the primary Mac records it")
+            return
         import auto_merge_shadow
         seen = auto_merge_shadow.run()
         would = sum(1 for s in seen if s["current"]["verdict"] == "auto")
