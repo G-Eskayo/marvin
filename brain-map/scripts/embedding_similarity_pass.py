@@ -128,15 +128,16 @@ def cosine_similarity(vec_a: list[float], vec_b: list[float]) -> float:
 def load_embedding_cache() -> dict:
     """Load embedding cache from disk.
 
-    Returns {} if file missing or corrupted, never raises.
+    Returns {} if the file is missing, corrupted or not a {key: vector} object; never raises.
+    Entries whose value isn't a list are dropped (they'd be re-embedded).
     """
-    if not CACHE_PATH.exists():
-        return {}
-
     try:
-        return json.loads(CACHE_PATH.read_text(encoding="utf-8"))
+        data = json.loads(CACHE_PATH.read_text(encoding="utf-8"))
     except (ValueError, OSError):
         return {}
+    if not isinstance(data, dict):
+        return {}
+    return {k: v for k, v in data.items() if isinstance(v, list) and v}
 
 
 def save_embedding_cache(cache: dict) -> None:
@@ -157,40 +158,38 @@ def save_embedding_cache(cache: dict) -> None:
         raise
 
 
-def compute_embeddings_batch(texts: list[str], embed_fn=None) -> dict[str, list[float]] | None:
-    """Embed a batch of texts via POST http://localhost:11434/api/embed.
+def desc_key(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8", "surrogateescape")).hexdigest()
 
-    Args:
-        texts: List of text strings to embed
-        embed_fn: Injected embedding function for testability (default: Ollama POST)
 
-    Returns:
-        Dict mapping sha256(text) → vector, or None on network error
+def _ollama_post(payload: bytes) -> object:
+    req = urllib.request.Request(OLLAMA_URL, data=payload, headers={"Content-Type": "application/json"},
+                                 method="POST")
+    with urllib.request.urlopen(req, timeout=30) as resp:
+        return json.loads(resp.read())
+
+
+def compute_embeddings_batch(texts: list[str], post=_ollama_post) -> dict[str, list[float]] | None:
+    """Embed every text in one POST to Ollama's /api/embed.
+
+    Returns {sha256(text): vector} with exactly one vector per text, or None when the service can't be
+    reached or its answer isn't a full set of vectors (an {"error": ...} body, a short list, a non-dict),
+    so a partial answer is never mistaken for a clean scan. `post` takes the request body and returns the
+    parsed JSON answer; tests inject it.
     """
-    if embed_fn is not None:
-        return embed_fn(texts)
-
     if not texts:
         return {}
-
-    payload = json.dumps({"model": EMBED_MODEL, "input": texts}, ensure_ascii=False)
-
+    payload = json.dumps({"model": EMBED_MODEL, "input": texts}, ensure_ascii=False).encode("utf-8")
     try:
-        req = urllib.request.Request(
-            OLLAMA_URL,
-            data=payload.encode("utf-8"),
-            headers={"Content-Type": "application/json"},
-            method="POST",
-        )
-        with urllib.request.urlopen(req, timeout=30) as resp:
-            response = json.loads(resp.read())
-            embeddings = {}
-            for text, embedding in zip(texts, response.get("embeddings", [])):
-                key = hashlib.sha256(text.encode("utf-8", "surrogateescape")).hexdigest()
-                embeddings[key] = embedding
-            return embeddings
-    except (urllib.error.URLError, urllib.error.HTTPError, OSError, json.JSONDecodeError):
+        response = post(payload)
+    except (urllib.error.URLError, OSError, ValueError):
         return None
+    vectors = response.get("embeddings") if isinstance(response, dict) else None
+    if not isinstance(vectors, list) or len(vectors) != len(texts):
+        return None
+    if not all(isinstance(v, list) and v for v in vectors):
+        return None
+    return {desc_key(text): vector for text, vector in zip(texts, vectors)}
 
 
 def find_similarity_gaps(
@@ -262,7 +261,23 @@ def find_similarity_gaps(
     return sorted(unique_by_pair.values(), key=lambda f: (f["node_a"], f["node_b"]))
 
 
-def main() -> None:
+def _queue_to_inbox(findings: list[Finding]) -> None:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "lib"))
+    import inbox  # noqa: E402
+
+    items = [inbox.queue_item(
+        entry=f"{f['node_a']} ~ {f['node_b']}",
+        kind=f["kind"],
+        message=f"[{f['kind']}] {f['reason']}",
+        path=f"{f['node_a']} ~ {f['node_b']}",
+        project="marvin",
+        added=date.today().isoformat(),
+        source="embedding-similarity-pass",
+    ) for f in findings]
+    inbox.add_many("improvement-queue", items)
+
+
+def main(post=_ollama_post, registry=model_registry, queue=_queue_to_inbox) -> None:
     if not TREE_DATA_PATH.exists():
         print(
             f"ERROR: {TREE_DATA_PATH} not found. Run brain-map/generate.py first.",
@@ -270,88 +285,47 @@ def main() -> None:
         )
         sys.exit(1)
 
-    # Load tree and synapses
     data = json.loads(TREE_DATA_PATH.read_text(encoding="utf-8"))
     tree, synapses = data["tree"], data["synapses"]
-
-    # Flatten tree
     embeddable, skipped = flatten_tree(tree)
 
-    # Check Ollama availability
-    available_models = model_registry.pulled_models()
+    available_models = registry.pulled_models()
     if available_models is None:
         print("ERROR: Ollama is not available. Start Ollama and ensure localhost:11434 is accessible.", file=sys.stderr)
         sys.exit(1)
-
-    if not model_registry.model_present(available_models, EMBED_MODEL):
+    if not registry.model_present(available_models, EMBED_MODEL):
         print(
             f"ERROR: Model '{EMBED_MODEL}' is not available. Pull it with: ollama pull {EMBED_MODEL}",
             file=sys.stderr,
         )
         sys.exit(1)
 
-    # Load cache
     cache = load_embedding_cache()
+    embeddable_keys = {desc_key(node["desc"]) for node in embeddable}
+    texts_to_embed = sorted({node["desc"] for node in embeddable if desc_key(node["desc"]) not in cache})
 
-    # Collect texts needing embedding
-    texts_to_embed = []
-    for node in embeddable:
-        key = hashlib.sha256(node["desc"].encode("utf-8", "surrogateescape")).hexdigest()
-        if key not in cache:
-            texts_to_embed.append(node["desc"])
-
-    # Embed new texts
     if texts_to_embed:
-        new_embeddings = compute_embeddings_batch(texts_to_embed)
+        new_embeddings = compute_embeddings_batch(texts_to_embed, post=post)
         if new_embeddings is None:
-            print("ERROR: Failed to contact embedding service.", file=sys.stderr)
+            print("ERROR: The embedding service failed or returned an incomplete answer; no scan result.",
+                  file=sys.stderr)
             sys.exit(1)
+        cache.update(new_embeddings)
 
-        for text, embedding in new_embeddings.items():
-            cache[text] = embedding
-
-        # Prune cache to only current embeddable keys before saving (remove stale entries)
-        embeddable_keys = {
-            hashlib.sha256(node["desc"].encode("utf-8", "surrogateescape")).hexdigest()
-            for node in embeddable
-        }
-        cache = {k: v for k, v in cache.items() if k in embeddable_keys}
-
+    # Prune to the current descriptions (stale entries go), then save if anything changed.
+    pruned = {k: v for k, v in cache.items() if k in embeddable_keys}
+    if texts_to_embed or len(pruned) != len(cache):
         try:
-            save_embedding_cache(cache)
+            save_embedding_cache(pruned)
         except OSError as e:
             print(f"WARNING: Failed to save embedding cache: {e}", file=sys.stderr)
             # Continue with in-memory vectors; cache is an optimization, not a requirement
+    cache = pruned
 
-    # Find gaps
     findings = find_similarity_gaps(embeddable, synapses, cache)
-
-    # Queue findings to inbox (if any)
     if findings:
-        # Import inbox here to avoid circular deps if not needed
-        sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "lib"))
-        import inbox  # noqa: E402
+        queue(findings)
 
-        items = []
-        for finding in findings:
-            entry = f"{finding['node_a']} ~ {finding['node_b']}"
-            message = f"[{finding['kind']}] {finding['reason']}"
-            path = f"{finding['node_a']} ~ {finding['node_b']}"
-
-            item = inbox.queue_item(
-                entry=entry,
-                kind=finding["kind"],
-                message=message,
-                path=path,
-                project="marvin",
-                added=date.today().isoformat(),
-                source="embedding-similarity-pass",
-            )
-            items.append(item)
-
-        inbox.add_many("improvement-queue", items)
-
-    # Print summary
     print(f"Embedded {len(embeddable)}, skipped {len(skipped)}, cached {len(cache)}, findings {len(findings)}")
 
 

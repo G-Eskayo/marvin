@@ -11,7 +11,7 @@ Coverage includes:
 5. Cache: load/save, hits, misses, corrupted recovery
 6. Cache errors are non-fatal (optimization, not required)
 7. Ollama availability check (unavailable → exit non-zero)
-8. Batched embedding call (single POST request)
+8. Batched embedding call: one POST, and an incomplete answer is an error, never a partial scan
 9. Model unavailable signal with clear exit code
 10. Real-use case: multiple categories with mixed edges
 """
@@ -274,59 +274,6 @@ def test_find_similarity_gaps_deduplication_by_pair():
     assert pair_count <= 1
 
 
-def test_cache_hit_behavior():
-    """Embedding cache: load existing cache and retrieve vectors on hit."""
-    with tempfile.TemporaryDirectory() as tmpdir:
-        cache_path = Path(tmpdir) / "cache.json"
-        vec = [0.5, 0.5, 0.0]
-        key = hashlib.sha256("test desc".encode()).hexdigest()
-
-        # Write test cache
-        cache_path.write_text(json.dumps({key: vec}))
-
-        # Load it
-        loaded = json.loads(cache_path.read_text())
-        assert loaded[key] == vec
-
-
-def test_cache_miss_behavior():
-    """Missing key in cache gracefully skipped (doesn't crash)."""
-    cache_data = {}
-    key = hashlib.sha256("not in cache".encode()).hexdigest()
-
-    # Graceful miss: key not found is expected
-    assert key not in cache_data
-
-
-def test_corrupted_cache_recovery():
-    """Corrupted cache.json is treated as empty, never fatal."""
-    with tempfile.TemporaryDirectory() as tmpdir:
-        cache_path = Path(tmpdir) / "cache.json"
-
-        # Write corrupted JSON
-        cache_path.write_text("{ invalid json ")
-
-        # load_embedding_cache should handle this gracefully
-        # (Simulate what load_embedding_cache does)
-        try:
-            loaded = json.loads(cache_path.read_text())
-        except (ValueError, json.JSONDecodeError):
-            loaded = {}
-
-        # Should treat as empty, not crash
-        assert loaded == {}
-
-
-def test_cache_save_error_non_fatal():
-    """Cache save errors are logged and don't stop the pass."""
-    # This is covered in integration: main() catches OSError from save_embedding_cache
-    # and continues with in-memory vectors. Here we just verify the behavior structure.
-
-    # If save fails, embeddings are still computed in-memory and can be used
-    # for find_similarity_gaps. This is tested by main() with mocked filesystem.
-    pass  # Integration test in main() validates this
-
-
 def test_ollama_unavailable_signal_via_main():
     """main() exits non-zero when Ollama unavailable, with clear error message."""
     # Create a minimal tree for testing
@@ -475,74 +422,231 @@ def test_model_unavailable_with_clear_exit():
                 assert e.code == 1
 
 
-def test_batched_embed_call_single_post():
-    """compute_embeddings_batch makes one POST request for all texts."""
-    texts = ["desc one", "desc two", "desc three"]
+# ── cache: the real load/save functions ────────────────────────────────────────
 
-    # Mock the POST request
-    mock_response = {
-        "embeddings": [
-            [0.1, 0.2, 0.3],
-            [0.4, 0.5, 0.6],
-            [0.7, 0.8, 0.9],
-        ]
-    }
+import pytest  # noqa: E402
+import urllib.error  # noqa: E402
 
-    # Inject a custom embed function that tracks call count
-    call_count = [0]
-    def mock_embed_fn(texts_input):
-        call_count[0] += 1
-        result = {}
-        for text, emb in zip(texts_input, mock_response["embeddings"]):
-            key = hashlib.sha256(text.encode()).hexdigest()
-            result[key] = emb
-        return result
-
-    result = compute_embeddings_batch(texts, embed_fn=mock_embed_fn)
-
-    # Should make exactly one call (batched)
-    assert call_count[0] == 1
-    # Should return dict with all embeddings
-    assert len(result) == 3
+esp = embedding_similarity_pass
 
 
-def test_cache_pruning_removes_stale_entries():
-    """Cache pruning before save removes stale keys from previous runs."""
-    # This behavior is tested in main():
-    # - Load cache with old entries
-    # - Current embeddable set has fewer nodes (some deleted)
-    # - After pruning, cache should only have keys for current embeddable
+@pytest.fixture
+def cache_at(tmp_path, monkeypatch):
+    d = tmp_path / "var" / "brain-map"
+    monkeypatch.setattr(esp, "CACHE_DIR", d)
+    monkeypatch.setattr(esp, "CACHE_PATH", d / "embedding-cache.json")
+    return d / "embedding-cache.json"
 
-    # Simulate the scenario
-    embeddable = [
-        {"id": "node-a", "cat": "skill", "desc": "desc a"},
-        {"id": "node-b", "cat": "memory", "desc": "desc b"},
-    ]
 
-    # Cache has stale entries
-    key_a = hashlib.sha256("desc a".encode()).hexdigest()
-    key_b = hashlib.sha256("desc b".encode()).hexdigest()
-    key_stale = hashlib.sha256("old stale desc".encode()).hexdigest()
+def test_a_missing_cache_loads_empty(cache_at):
+    assert esp.load_embedding_cache() == {}
 
-    cache_before = {
-        key_a: [0.1, 0.2],
-        key_b: [0.3, 0.4],
-        key_stale: [0.5, 0.6],  # Stale entry from deleted node
-    }
 
-    # Prune to current embeddable
-    embeddable_keys = {
-        hashlib.sha256(node["desc"].encode()).hexdigest()
-        for node in embeddable
-    }
-    cache_after = {k: v for k, v in cache_before.items() if k in embeddable_keys}
+@pytest.mark.parametrize("text", ["{not json", "[]", "null", '"a string"', "42", "[1, 2]"])
+def test_a_corrupt_or_wrong_shaped_cache_loads_empty(cache_at, text):
+    cache_at.parent.mkdir(parents=True)
+    cache_at.write_text(text)
+    assert esp.load_embedding_cache() == {}
 
-    # Should have removed stale key
-    assert len(cache_before) == 3
-    assert len(cache_after) == 2
-    assert key_stale not in cache_after
-    assert key_a in cache_after
-    assert key_b in cache_after
+
+def test_entries_that_are_not_vectors_are_dropped(cache_at):
+    cache_at.parent.mkdir(parents=True)
+    cache_at.write_text(json.dumps({"a": [0.1, 0.2], "b": "x", "c": None, "d": [], "e": {"v": 1}}))
+    assert esp.load_embedding_cache() == {"a": [0.1, 0.2]}
+
+
+def test_save_creates_missing_dirs_and_round_trips(cache_at):
+    esp.save_embedding_cache({"k": [1.0, 2.0]})
+    assert esp.load_embedding_cache() == {"k": [1.0, 2.0]}
+    assert [p.name for p in cache_at.parent.iterdir()] == ["embedding-cache.json"]
+
+
+def test_a_failed_save_raises_and_leaves_no_temp_file(cache_at, monkeypatch):
+    cache_at.parent.mkdir(parents=True)
+
+    def boom(*a, **k):
+        raise OSError("disk full")
+    monkeypatch.setattr(esp.os, "replace", boom)
+    with pytest.raises(OSError):
+        esp.save_embedding_cache({"k": [1.0]})
+    assert list(cache_at.parent.iterdir()) == []
+
+
+def test_zero_vectors_have_zero_similarity():
+    assert esp.cosine_similarity([0.0, 0.0], [1.0, 0.0]) == 0.0
+    assert esp.cosine_similarity([], [1.0]) == 0.0
+    assert esp.cosine_similarity([1.0, 0.0], [1.0, 0.0]) == 1.0
+
+
+# ── the one POST to Ollama ─────────────────────────────────────────────────────
+
+_UNSET = object()
+
+
+class FakeOllama:
+    """Answers like /api/embed: one vector per input unless told otherwise."""
+
+    def __init__(self, answer=_UNSET, vectors=None):
+        self.bodies = []
+        self.answer = answer
+        self.vectors = vectors or {}
+
+    def __call__(self, payload: bytes):
+        body = json.loads(payload)
+        self.bodies.append(body)
+        if self.answer is not _UNSET:
+            if isinstance(self.answer, Exception):
+                raise self.answer
+            return self.answer
+        return {"embeddings": [self.vectors.get(t, [1.0, 0.0]) for t in body["input"]]}
+
+
+def test_every_text_goes_in_one_post_and_comes_back_keyed_by_hash():
+    post = FakeOllama(vectors={"alpha text": [1.0, 0.0], "beta text": [0.0, 1.0]})
+    out = compute_embeddings_batch(["alpha text", "beta text"], post=post)
+    assert len(post.bodies) == 1
+    assert post.bodies[0] == {"model": esp.EMBED_MODEL, "input": ["alpha text", "beta text"]}
+    assert out == {esp.desc_key("alpha text"): [1.0, 0.0], esp.desc_key("beta text"): [0.0, 1.0]}
+
+
+def test_nothing_to_embed_makes_no_request():
+    post = FakeOllama()
+    assert compute_embeddings_batch([], post=post) == {}
+    assert post.bodies == []
+
+
+@pytest.mark.parametrize("answer", [
+    {"embeddings": [[1.0]]},                    # fewer vectors than inputs
+    {"embeddings": [[1.0], [1.0], [1.0]]},      # more
+    {"error": "model not found"},               # a 200 with an error body
+    {"embeddings": [[1.0], []]},                # an empty vector
+    {"embeddings": [[1.0], "x"]},               # not a vector
+    ["not", "a", "dict"],
+    None,
+    urllib.error.URLError("refused"),
+    ConnectionResetError("reset"),
+    ValueError("bad json"),
+])
+def test_an_incomplete_or_failed_answer_is_none_never_partial(answer):
+    assert compute_embeddings_batch(["one text", "two text"], post=FakeOllama(answer=answer)) is None
+
+
+# ── main(): the shipped flow, end to end with fakes at the edges ───────────────
+
+class Registry:
+    def __init__(self, present=True, up=True):
+        self.present, self.up = present, up
+
+    def pulled_models(self):
+        return ["nomic-embed-text:latest"] if self.up else None
+
+    def model_present(self, models, name):
+        return self.present
+
+
+def _tree(tmp_path, monkeypatch, nodes, synapses=()):
+    path = tmp_path / "tree-data.json"
+    path.write_text(json.dumps({"tree": {"id": "", "children": nodes}, "synapses": list(synapses)}))
+    monkeypatch.setattr(esp, "TREE_DATA_PATH", path)
+    return path
+
+
+A = {"id": "a", "cat": "skills", "desc": "Captures QA patterns into the knowledge base"}
+B = {"id": "b", "cat": "lib", "desc": "Stores QA patterns in the knowledge base store"}
+C = {"id": "c", "cat": "hooks", "desc": "Unrelated description about thermal sensors"}
+VECS = {A["desc"]: [1.0, 0.1], B["desc"]: [1.0, 0.12], C["desc"]: [0.0, 1.0]}
+
+
+def test_main_embeds_once_queues_the_gap_and_reuses_the_cache(tmp_path, monkeypatch, cache_at, capsys):
+    _tree(tmp_path, monkeypatch, [A, B, C])
+    queued = []
+    post = FakeOllama(vectors=VECS)
+    esp.main(post=post, registry=Registry(), queue=queued.extend)
+    assert len(post.bodies) == 1 and sorted(post.bodies[0]["input"]) == sorted(VECS)
+    assert [(f["node_a"], f["node_b"]) for f in queued] == [("a", "b")]
+    assert "findings 1" in capsys.readouterr().out
+    assert set(esp.load_embedding_cache()) == {esp.desc_key(d) for d in VECS}
+
+    queued.clear()
+    esp.main(post=post, registry=Registry(), queue=queued.extend)
+    assert len(post.bodies) == 1, "a warm cache should make no request"
+    assert len(queued) == 1
+
+
+def test_a_short_answer_exits_non_zero_and_queues_nothing(tmp_path, monkeypatch, cache_at, capsys):
+    _tree(tmp_path, monkeypatch, [A, B, C])
+    queued = []
+    with pytest.raises(SystemExit) as exc:
+        esp.main(post=FakeOllama(answer={"embeddings": [[1.0, 0.1]]}), registry=Registry(), queue=queued.extend)
+    assert exc.value.code == 1
+    assert queued == []
+    assert "incomplete" in capsys.readouterr().err
+    assert not cache_at.exists()
+
+
+def test_stale_cache_entries_are_pruned_even_with_nothing_new_to_embed(tmp_path, monkeypatch, cache_at):
+    _tree(tmp_path, monkeypatch, [A, B])
+    esp.save_embedding_cache({esp.desc_key(A["desc"]): VECS[A["desc"]], esp.desc_key(B["desc"]): VECS[B["desc"]],
+                              "stale-key": [9.0, 9.0]})
+    post = FakeOllama()
+    esp.main(post=post, registry=Registry(), queue=lambda f: None)
+    assert post.bodies == []
+    assert "stale-key" not in esp.load_embedding_cache()
+    assert len(esp.load_embedding_cache()) == 2
+
+
+def test_a_cache_that_cannot_be_saved_still_gives_findings(tmp_path, monkeypatch, capsys):
+    blocker = tmp_path / "file-not-dir"
+    blocker.write_text("x")
+    monkeypatch.setattr(esp, "CACHE_DIR", blocker / "brain-map")
+    monkeypatch.setattr(esp, "CACHE_PATH", blocker / "brain-map" / "embedding-cache.json")
+    _tree(tmp_path, monkeypatch, [A, B])
+    queued = []
+    esp.main(post=FakeOllama(vectors=VECS), registry=Registry(), queue=queued.extend)
+    out = capsys.readouterr()
+    assert "WARNING: Failed to save embedding cache" in out.err
+    assert len(queued) == 1 and "findings 1" in out.out
+
+
+@pytest.mark.parametrize("registry, message", [(Registry(up=False), "Ollama is not available"),
+                                               (Registry(present=False), "is not available. Pull it")])
+def test_no_ollama_or_no_model_exits_before_any_request(tmp_path, monkeypatch, cache_at, capsys, registry, message):
+    _tree(tmp_path, monkeypatch, [A, B])
+    post = FakeOllama()
+    with pytest.raises(SystemExit) as exc:
+        esp.main(post=post, registry=registry, queue=lambda f: None)
+    assert exc.value.code == 1 and post.bodies == []
+    assert message in capsys.readouterr().err
+
+
+def test_an_edge_counts_in_either_direction():
+    edges = [{"a": "x", "b": "y"}]
+    assert esp.has_direct_edge("x", "y", edges) and esp.has_direct_edge("y", "x", edges)
+    assert not esp.has_direct_edge("x", "z", edges)
+    assert not esp.has_direct_edge("x", "x", [{"a": "x", "b": "y"}])
+
+
+def test_a_pair_found_twice_keeps_its_highest_score():
+    lo, hi = "first description of node a here", "second description of node a here"
+    b = "description of node b in another cat"
+    nodes = [{"id": "a", "cat": "x", "desc": lo}, {"id": "a", "cat": "x", "desc": hi},
+             {"id": "b", "cat": "y", "desc": b}]
+    vecs = {esp.desc_key(lo): [1.0, 0.7], esp.desc_key(hi): [1.0, 0.05], esp.desc_key(b): [1.0, 0.0]}
+    (finding,) = find_similarity_gaps(nodes, [], vecs)
+    assert finding["score"] == pytest.approx(esp.cosine_similarity(vecs[esp.desc_key(hi)], [1.0, 0.0]))
+    nodes[0], nodes[1] = nodes[1], nodes[0]
+    (finding,) = find_similarity_gaps(nodes, [], vecs)
+    assert finding["score"] > 0.99
+
+
+def test_the_script_finds_marvins_lib_by_itself(tmp_path):
+    import subprocess
+    script_dir = Path(esp.__file__).resolve().parent
+    out = subprocess.run([sys.executable, "-I", "-c", "import sys; sys.path.insert(0, sys.argv[1]); "
+                          "import embedding_similarity_pass as m; print(m.model_registry.__file__)", str(script_dir)],
+                         cwd=tmp_path, capture_output=True, text=True, timeout=60)
+    assert out.returncode == 0, out.stderr
+    assert Path(out.stdout.strip()) == script_dir.parents[1] / "lib" / "model_registry.py"
 
 
 if __name__ == "__main__":
