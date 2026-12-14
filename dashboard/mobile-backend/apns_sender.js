@@ -1,6 +1,9 @@
 import { createPrivateKey, sign } from 'crypto'
 import { readFileSync } from 'fs'
 
+// Reuse a provider token for 50 minutes: past Apple's 20-minute refresh floor, inside its 60-minute expiry.
+export const TOKEN_REUSE_S = 50 * 60
+
 export function createApnsSender(opts = {}) {
   const { keyId, teamId, bundleId, host, keyPath, readKey = readFileSync, transport = null, timeoutMs = 10000 } = opts
 
@@ -11,7 +14,9 @@ export function createApnsSender(opts = {}) {
   let cachedToken = null
   let cachedTokenExpiry = 0
 
-  // Build a cached ES256 JWT token (expires every hour)
+  // Build a cached ES256 JWT provider token. Apple rejects a token issued over an hour ago (ExpiredProviderToken)
+  // and refuses refreshes more often than every 20 minutes (TooManyProviderTokenUpdates), so it is reused for
+  // TOKEN_REUSE_S and re-signed well inside the hour. A cache bound read on send, not a timer.
   function getToken() {
     const now = Date.now() / 1000
     if (cachedToken && cachedTokenExpiry > now) {
@@ -33,7 +38,7 @@ export function createApnsSender(opts = {}) {
     const signingInput = `${header}.${payload}`
     const signature = sign('sha256', Buffer.from(signingInput), { key: privateKey, dsaEncoding: 'ieee-p1363' }).toString('base64url')
     cachedToken = `${signingInput}.${signature}`
-    cachedTokenExpiry = Math.floor(now) + 3600
+    cachedTokenExpiry = Math.floor(now) + TOKEN_REUSE_S
     return cachedToken
   }
 
@@ -123,29 +128,25 @@ export function createApnsSender(opts = {}) {
         headers['apns-collapse-id'] = String(collapseId).slice(0, 64)
       }
 
-      req = actualTransport.request({ ':path': path, ':method': 'POST', ...headers }, (res) => {
-        let data = ''
-        res.on('data', (chunk) => { data += chunk })
-        res.on('end', () => {
-          actualTransport.removeListener('error', sessionErrorHandler)
-          if (closeSessionAfter) {
-            actualTransport.close()
-          }
-          try {
-            const result = JSON.parse(data)
-            if (res.statusCode === 200) {
-              finish(resolve, 'sent')
-            } else {
-              finish(reject, new Error(`APNS error (${res.statusCode}): ${result.reason || data}`))
-            }
-          } catch {
-            if (res.statusCode === 200) {
-              finish(resolve, 'sent')
-            } else {
-              finish(reject, new Error(`APNS error (${res.statusCode}): ${data}`))
-            }
-          }
-        })
+      // Node's http2 client: request(headers) returns the stream; the status arrives in its 'response' event
+      // and the body as the stream's own data. (It takes no response callback.)
+      req = actualTransport.request({ ':path': path, ':method': 'POST', ...headers })
+      let status = 0
+      let data = ''
+      req.on('response', (resHeaders) => { status = Number(resHeaders[':status']) })
+      req.on('data', (chunk) => { data += chunk })
+      req.on('end', () => {
+        actualTransport.removeListener('error', sessionErrorHandler)
+        if (closeSessionAfter) {
+          actualTransport.close()
+        }
+        if (status === 200) {
+          finish(resolve, 'sent')
+          return
+        }
+        let reason = data
+        try { reason = JSON.parse(data).reason || data } catch {}
+        finish(reject, new Error(`APNS error (${status}): ${reason}`))
       })
 
       req.on('error', (err) => {

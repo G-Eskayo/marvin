@@ -72,29 +72,18 @@ describe('createApnsSender', () => {
   })
 
   it('truncates oversized title and body to 200 chars', async () => {
-    // Fake HTTP/2 transport that records what was sent
+    // Fake HTTP/2 transport shaped like Node's client: request(headers) returns the stream, which emits
+    // 'response' (the status headers) and then 'end'. Records what was sent.
     let sentPayload = null
-    let streamEndHandler = null
     const mockTransport = {
-      request: (headers, onResponse) => {
-        const mockRes = {
-          statusCode: 200,
-          on: (event, handler) => {
-            if (event === 'data') {
-              // No data needed for 200 OK
-            } else if (event === 'end') {
-              // Store handler to call later
-              streamEndHandler = handler
-            }
-          }
-        }
-        onResponse(mockRes)
-        // Trigger stream end after a tick
+      request: () => {
+        const handlers = {}
         setTimeout(() => {
-          if (streamEndHandler) streamEndHandler()
+          handlers.response?.({ ':status': 200 })
+          handlers.end?.()
         }, 0)
         return {
-          on: () => {}, // Stream error handler
+          on: (event, handler) => { handlers[event] = handler },
           write: (data) => { sentPayload = JSON.parse(data) },
           end: () => {}
         }
