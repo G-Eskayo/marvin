@@ -24,6 +24,7 @@ from typing import Callable
 
 HOME = Path.home()
 LEDGER_PATH = HOME / ".claude" / "logs" / "outside-deps-ledger.jsonl"
+NOT_ENOUGH_DATA = "not enough data yet"
 
 
 @dataclass
@@ -41,7 +42,7 @@ DEPENDENCIES = [
         id="github",
         label="GitHub",
         hosts=["github.com"],
-        clis=["gh "],
+        clis=["gh"],
         cost="$0 (free public, $4/mo private repos)",
         fallback="No fallback; GitHub is non-negotiable for the engine repo",
     ),
@@ -80,73 +81,65 @@ DEPENDENCIES = [
 ]
 
 
-def _git_grep(strings: list[str], run: Callable = subprocess.run) -> list[str]:
-    """Files matching any literal string via git grep, excluding common exclusions."""
-    if not strings:
-        return []
+REPO_ROOT = Path(__file__).resolve().parent.parent
 
-    args = ["git", "grep", "-l", "-F"]
+# Where a mention is not a dependent: this catalog itself (it names every host and CLI), tests, docs and other
+# prose (*.md anywhere), and vendored code.
+EXCLUDE = [
+    ":(exclude)lib/outside_dependencies.py",
+    ":(exclude)lib/tests/",
+    ":(exclude)dashboard/test/",
+    ":(exclude)docs/",
+    ":(exclude)*.md",
+    ":(exclude)node_modules/",
+]
+
+
+def _grep(flags: list[str], strings: list[str], run: Callable, root: Path) -> set[str]:
+    if not strings:
+        return set()
+    args = ["git", "grep", "-l", "-F", *flags]
     for s in strings:
         args.extend(["-e", s])
-
-    # Pathspec exclusions (git grep doesn't have --exclude-dir)
-    args.extend([
-        ":(exclude)lib/tests/",
-        ":(exclude)dashboard/test/",
-        ":(exclude)node_modules/",
-        ":(exclude).git/",
-    ])
-
-    repo_root = Path(__file__).resolve().parent.parent
     try:
-        result = run(args, capture_output=True, text=True, timeout=30, cwd=str(repo_root))
-        if result.returncode == 0:
-            return sorted(set(result.stdout.strip().split("\n")))
-        return []
-    except (subprocess.TimeoutExpired, FileNotFoundError, Exception):
-        return []
+        result = run([*args, "--", *EXCLUDE], capture_output=True, text=True, timeout=30, cwd=str(root))
+    except (subprocess.TimeoutExpired, OSError):
+        return set()
+    if result.returncode != 0:
+        return set()
+    return {line for line in result.stdout.splitlines() if line}
 
 
-def _catalog_jobs(dep: Dependency) -> list[dict]:
-    """Find job_catalog entries mentioning this dependency by label/hosts/clis."""
-    import sys
-    sys.path.insert(0, str(Path(__file__).resolve().parent))
-    try:
-        import job_catalog
-    except ImportError:
-        return []
-
-    def term_matches(text: str, term: str) -> bool:
-        """Match term in text with word boundaries for clis, exact for hosts."""
-        term_lower = term.lower()
-        text_lower = text.lower()
-        # For hosts (domains): exact substring match
-        if "." in term or term.startswith("developer."):
-            return term_lower in text_lower
-        # For clis and labels: word-boundary match
-        pattern = r"\b" + re.escape(term_lower) + r"\b"
-        return bool(re.search(pattern, text_lower))
-
-    search_terms = [dep.label] + dep.hosts + dep.clis
-    jobs = []
-
-    for job_name, job_spec in job_catalog.JOBS.items():
-        job_text = json.dumps(job_spec)
-        if any(term_matches(job_text, term) for term in search_terms):
-            jobs.append({"job": job_name, "machine": job_spec.get("machine", "?")})
-
-    return jobs
+def _git_grep(hosts: list[str], clis: list[str], run: Callable = subprocess.run, root: Path = REPO_ROOT) -> list[str]:
+    """Code files naming one of the hosts (a literal substring) or CLIs (a whole word, so `gh` is not
+    'through' or 'high'). Labels are not searched: 'GitHub' and 'Hosting' are prose words."""
+    return sorted(_grep([], hosts, run, root) | _grep(["-w"], clis, run, root))
 
 
-def dependents(dep: Dependency) -> dict:
+def _mentions(text: str, dep: Dependency) -> bool:
+    text = text.lower()
+    return (any(h.lower() in text for h in dep.hosts)
+            or any(re.search(rf"(?<![\w-]){re.escape(c.strip().lower())}(?![\w-])", text) for c in dep.clis))
+
+
+def _catalog_jobs(dep: Dependency, jobs: dict | None = None) -> list[dict]:
+    """job_catalog entries whose spec names this dependency's host or CLI (not its label, for the same reason)."""
+    if jobs is None:
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        try:
+            import job_catalog
+        except ImportError:
+            return []
+        jobs = job_catalog.JOBS
+    return [{"job": name, "machine": spec.get("machine", "?")}
+            for name, spec in jobs.items() if _mentions(json.dumps(spec), dep)]
+
+
+def dependents(dep: Dependency, grep: Callable = _git_grep, jobs: dict | None = None) -> dict:
     """Return union of files and jobs mentioning this dependency, sorted and deduped."""
-    search_terms = [dep.label] + dep.hosts + dep.clis
-    files = _git_grep(search_terms)
-    jobs = _catalog_jobs(dep)
-
     return {
-        "files": sorted(set(files)),
-        "jobs": sorted(jobs, key=lambda j: (j["job"], j["machine"])),
+        "files": sorted(set(grep(dep.hosts, dep.clis))),
+        "jobs": sorted(_catalog_jobs(dep, jobs), key=lambda j: (j["job"], j["machine"])),
     }
 
 
@@ -160,7 +153,7 @@ def usage(dep: Dependency) -> dict:
             refused = sum(h["refused"] for h in report.get("hours", []))
             # If no calls recorded yet, say so rather than fabricating zero
             if calls == 0 and refused == 0:
-                return {"calls": "not enough data yet"}
+                return {"calls": NOT_ENOUGH_DATA}
             return {
                 "calls_30d": calls,
                 "refused_30d": refused,
@@ -169,7 +162,7 @@ def usage(dep: Dependency) -> dict:
         except (ImportError, Exception):
             pass
 
-    return {"calls": "not enough data yet"}
+    return {"calls": NOT_ENOUGH_DATA}
 
 
 def catalog() -> list[dict]:
@@ -187,12 +180,14 @@ def catalog() -> list[dict]:
     return result
 
 
-def record_day(date: str | None = None, path: Path = LEDGER_PATH, prune_days: int = 90, cat: list[dict] | None = None) -> None:
+def record_day(date: str | None = None, path: Path = LEDGER_PATH, prune_days: int = 90, cat: list[dict] | None = None,
+               now: datetime | None = None) -> None:
     """Write today's dependents count: same-day overwrite, different-day append.
 
     Prunes rows older than prune_days (default 90) to prevent unbounded growth.
     """
-    date = date or datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    now = now or datetime.now(timezone.utc)
+    date = date or now.strftime("%Y-%m-%d")
     path.parent.mkdir(parents=True, exist_ok=True)
 
     if cat is None:
@@ -214,7 +209,7 @@ def record_day(date: str | None = None, path: Path = LEDGER_PATH, prune_days: in
             rows = []
 
         # Remove same-day entry and prune old entries
-        cutoff = (datetime.now(timezone.utc) - timedelta(days=prune_days)).strftime("%Y-%m-%d")
+        cutoff = (now - timedelta(days=prune_days)).strftime("%Y-%m-%d")
         rows = [r for r in rows if r.get("date") != date and r.get("date", "") >= cutoff]
         rows.append(entry)
 
@@ -238,23 +233,22 @@ def _load_rows(path: Path = LEDGER_PATH) -> list[dict]:
         return []
 
 
-def trend(days: int = 30, path: Path = LEDGER_PATH) -> dict:
-    """Trend over the last N days: total and per-dependency."""
-    rows = _load_rows(path)
-    cutoff = (datetime.now(timezone.utc) - timedelta(days=days)).strftime("%Y-%m-%d")
-    rows = [r for r in rows if r.get("date", "") >= cutoff]
-
-    result = {
-        "days": days,
-        "total": sum(r.get("count", 0) for r in rows) / max(len(rows), 1) if rows else 0,
-        "by_dependency": defaultdict(list),
-    }
-
+def trend(days: int = 30, path: Path = LEDGER_PATH, now: datetime | None = None) -> dict:
+    """Trend over the last N days: the average dependents count per recorded day, and each dependency's series.
+    With no rows in the window it says so, never a made-up zero."""
+    now = now or datetime.now(timezone.utc)
+    cutoff = (now - timedelta(days=days)).strftime("%Y-%m-%d")
+    rows = [r for r in _load_rows(path) if r.get("date", "") >= cutoff]
+    by_dependency: dict[str, list] = defaultdict(list)
     for row in rows:
         for dep_id, count in row.get("by_dependency", {}).items():
-            result["by_dependency"][dep_id].append({"date": row.get("date"), "count": count})
-
-    return {k: (dict(v) if isinstance(v, defaultdict) else v) for k, v in result.items()}
+            by_dependency[dep_id].append({"date": row.get("date"), "count": count})
+    return {
+        "days": days,
+        "recorded_days": len(rows),
+        "daily_average": sum(r.get("count", 0) for r in rows) / len(rows) if rows else NOT_ENOUGH_DATA,
+        "by_dependency": dict(by_dependency),
+    }
 
 
 def main(argv: list[str]) -> int:
