@@ -315,10 +315,7 @@ A native iOS/macOS Shortcut that acts as the voice input layer for MARVIN on iPh
 - Dashboard port (default `8788`)
 - Device name (`iphone`, `watch`, or `homepod`)
 
-**Input fields** (run once manually from home screen, then add to Siri):
-1. User runs the Shortcut from the home screen on iPhone to configure address, port, and device.
-2. After configuration, the user adds the Shortcut to Siri (Shortcuts app → ⓘ menu → Add to Siri) and sets a voice phrase (e.g., "MARVIN").
-3. Future "Hey Siri, MARVIN" activations use the configured values.
+**Configuration** lives in three Text actions inside the Shortcut (address, port, device), never in run-time prompts, which a "Hey Siri" or HomePod run couldn't answer. Whoever builds it types them in. A shared iCloud link asks for them once, at import, through Import Questions. Then add it to Siri (Shortcuts app → ⓘ → Add to Siri) with a phrase such as "MARVIN".
 
 **Enabling Personal Requests**: Before building, enable Siri's "Personal Requests" on your device:
 - **iPhone**: Settings > Siri & Search > Personal Requests (enable toggle)

@@ -34,118 +34,73 @@ Watch app > Siri section, enable **Personal Requests** or the equivalent setting
 
 Build the Shortcut in the iOS Shortcuts app (iPhone/iPad) or macOS Shortcuts (Mac). Each action below is a step in the visual editor; use the exact names given (they vary between app versions).
 
-### Part 0: One-Time Configuration (Before Adding to Siri)
+### Part 0: Configuration, stored in the Shortcut itself
 
-**Before you add this Shortcut to Siri, you must configure it once from the home screen.** This runs the setup steps below, which save your Tailscale address, port, and device name as input variables. These persist as part of the Shortcut and are reused on every "Hey Siri, MARVIN" invocation, so you only run this setup step once.
+The address, port and device are **Text actions inside the Shortcut**, never `Ask for Text`/`Ask for Number`: those prompt on every run, and a "Hey Siri" or HomePod run can't type anything. A Text action's contents are saved in the Shortcut, so every run, including hands-free ones, reuses them.
 
-**Step 1 (run once, manually from home screen)**: Use a "Comment" action to label this section: `"=== SETUP (run once, then can invoke via Siri) ==="`
+**Step 1**: `Text` → `100.x.x.x` (the Mini's Tailscale address or name, e.g. `marvin.ts.net`) → `Set Variable` `address`
+**Step 2**: `Text` → `8788` → `Set Variable` `port`
+**Step 3**: `Text` → `iphone` (or `watch` / `homepod`) → `Set Variable` `device`
 
-**Step 2**: Create input variables that will be reused:
-- **Tailscale address input**: `Ask for Text` → Prompt: `"Tailscale address (e.g., 100.x.x.x or marvin.ts.net)"` → Save to: `address`
-- **Port input**: `Ask for Number` → Prompt: `"Port (default 8788)"` → Save to: `port`
-- **Device input**: `Ask for Text` → Prompt: `"Device: iphone, watch, or homepod"` → Save to: `device`
+- **Building it yourself:** type your own values into the three Text actions. That's the whole setup.
+- **Sharing it (the install link, Decision below):** in the Shortcut's details, add one **Import Question** per Text action ("What's your Mini's Tailscale address?", "Which port?", "Which device is this: iphone, watch or homepod?"). Shortcuts asks these once, when someone imports the iCloud link, and writes the answers into the Text actions. Nothing is asked at run time. (Confirm the exact name and place of the Import Questions setting on the build device; it has moved between OS versions.)
 
-After Step 2, **these values are saved as part of the Shortcut and will be retained on every invocation**, including hands-free "Hey Siri" calls. You will not be prompted again.
+### Part 1: Listen, and decide whether to stop, before anything is sent
 
-**After completing setup**, proceed to add the Shortcut to Siri (Shortcuts app → ⓘ menu → Add to Siri) so that "Hey Siri, MARVIN" triggers it without further configuration.
+Shortcuts has no unbounded loop and no `Continue` or `Break` action. The loop is a capped `Repeat`, and every way out is `Stop This Shortcut`, which is safe because nothing follows the loop except the cap message.
 
-### Part 1: Voice Input Loop
+**Step 4**: `Repeat` **20** times. That is the most turns in one conversation, and a hard cap, so a stuck loop can't run on.
 
-**Step 3**: Create a loop control variable  
-- `Set "loop_active" to true` (you'll check this at the bottom of the loop to exit)
+**Step 5** (inside): `Dictate Text` → save to `voice_text`. Set "Stop Listening" to **After Pause**, so silence ends the dictation.
 
-**Step 4**: Repeat Action  
-- Choose: `Repeat` with `Repeat Index` → Set N times to a large number (e.g., `1000`), which acts as the loop until we break it manually
+**Step 6** (inside): silence ends the conversation, exactly as "that's all" does.
+- `If` `voice_text` **does not have any value**:
+  - `Speak Text`: `Talk to you later.`
+  - `Stop This Shortcut`
+- `End If`
 
-(The loop will iterate up to 1000 times; inside, we'll break when the user says "that's all" or stays silent through a timeout.)
+**Step 7** (inside): the exit phrase, checked **before** anything is sent, so "that's all" never costs a brain turn or lands in the Thread.
+- `Match Text` in `voice_text`, pattern (Case Sensitive **off**):
+  `^\W*(ok(ay)?\W+)?(that['’]?s|that is)\W+all(\W+(for now|thanks|thank you))*\W*$`
+- `If` `Matches` **has any value**:
+  - `Speak Text`: `Done. Talk to you later.`
+  - `Stop This Shortcut`
+- `End If`
 
-**Step 5** (inside the loop): Dictate Text Action  
-- Choose: **Dictate Text** (this is the native voice capture action in Shortcuts)
-- Prompt: (leave blank, or enter "Listening..." as a UI hint)
-- Language: (your language, e.g., English)
-- Save result to: `voice_text`
+The pattern matches the straight and curly apostrophes iOS dictation produces ("that's all", "that’s all", "thats all", "that is all"), with an optional "okay" before it and "for now" / "thanks" / "thank you" after it. It must be the **whole** utterance, so a real question that merely contains the words ("is that all the PRs?") is sent as normal.
 
-(This is the **only voice capture step**. The older "Ask for Text with Voice Input" may not exist in your Shortcuts version; use "Dictate Text" or "Ask for Input" with language option, depending on your OS version. Test it manually first to confirm voice input works.)
+### Part 2: Send it
 
-**Step 6** (inside the loop): If Condition — handle silence/timeout  
-- **If** `voice_text` is empty (user was silent, or dictation timed out)  
-  - **Then** `Speak Text: "I didn't catch that. Try again."`  
-  - Then `Continue` (back to Step 5 to try again)  
-- **Otherwise**: Continue to Step 7
+**Step 8** (inside): `Get Contents of URL`
+- URL: `http://` `address` `:` `port` `/voice`
+- Method: `POST`, Request Body: `JSON`, with fields `text` = `voice_text`, `source` = `device`, `stream` = `false` (Boolean)
+- Save to `api_response`
 
-(This guards against 1000 silent iterations and ensures the loop only advances when there's actual input.)
+**Step 9** (inside): the Mini didn't answer.
+- `If` `api_response` **does not have any value** (connection refused, timeout, no Tailscale):
+  - `Speak Text`: `MARVIN's Mac mini isn't answering.` (exactly this phrase: the design's device check listens for it)
+  - `Stop This Shortcut`
+- `End If`
 
-**Step 7** (inside the loop): If Condition  
-- **If** `device` is "homepod"  
-  - **Then**: `Set variable "source" to "homepod"`
-- **Otherwise, if** `device` is "watch"  
-  - **Then**: `Set variable "source" to "watch"`
-- **Otherwise**  
-  - **Then**: `Set variable "source" to "iphone"`
+On the build device, confirm that an unreachable Mini reaches this branch. Some OS versions stop the Shortcut with their own error before it. The device checklist below checks it.
 
-(This translates the user's input into the official device names for the endpoint.)
+### Part 3: Speak the reply
 
-### Part 2: Network Request & Error Handling
+The `/voice` contract (`dashboard/mobile-backend/voice_api.js`; README, "Response (not streaming, for the Siri doorway)"): success is `200 { "ok": true, "data": { "speech": … } }`, with `speech` **inside `data`**. A refusal or failure is `{ "ok": false, "speech": … }`, with `speech` at the **top level**, except the device gate's 403, which has no `speech` at all.
 
-**Step 8** (inside the loop): Get Contents of URL  
-- URL: Use `address` and `port` variables to build: `http://<address>:<port>/voice` (e.g., `http://100.x.x.x:8788/voice`)
-- Method: `POST`
-- Headers: (none needed; Shortcuts adds Content-Type automatically)
-- Request body: 
+**Step 10** (inside): `Get Dictionary Value` `ok` from `api_response`.
+- `If` `ok` **is** `true` (use `Get Dictionary Value` `data`, then `speech` from that):
+  - `Speak Text` the `speech`, **Wait Until Finished: on**
+  - (the Repeat goes round to Step 5 for the next turn)
+- `Otherwise`:
+  - `Get Dictionary Value` `speech` from `api_response`
+  - `If` it **has any value**: `Speak Text` it. `Otherwise`: `Speak Text`: `MARVIN didn't accept that request. Check that this device is on its list.`
+  - `Stop This Shortcut`
+- `End If`
 
-Create a dictionary with:
-```
-{
-  "text": <voice_text>,
-  "source": <source>,
-  "stream": false
-}
-```
-(The variables will be substituted.)
+### Part 4: After the loop
 
-- Save result to: `api_response`
-- **On Error** (network timeout, connection refused, DNS failure, etc.):
-  - `Speak Text: "Sorry, I can't reach MARVIN right now. Check your Tailscale and try again."`
-  - `Set "loop_active" to false` (to exit the loop on the next check)
-  - Continue to Step 11 (the final exit check at the bottom of the loop)
-
-(Do NOT retry in a loop — one network failure and stop.)
-
-### Part 3: Extract and Speak the Reply
-
-**Step 9** (inside the loop): If Condition — check response structure  
-- **If** `api_response` contains a key `"ok"`  
-  - (Dictionary values in Shortcuts: use "Get Dictionary Value" to extract)
-  - **Then** continue to Step 10
-  - **Otherwise** (response is malformed or null):
-    - `Speak Text: "I got a reply but couldn't understand it. Try again."`
-    - Continue to Step 11 (exit check)
-
-**Step 10** (inside the loop): If Condition — handle response status  
-- **If** `api_response["ok"]` equals `true`:
-  - **Then** extract `result_data` from `api_response["data"]` (Get Dictionary Value)
-  - Then extract `reply_text` from `result_data["speech"]` (Get Dictionary Value)
-  - Then `Speak Text` with `reply_text`, **Wait until done: Yes**
-  - **Otherwise** (error response: device not registered, empty text, text too long, internal error, etc.):
-    - Extract `speech` from `api_response["speech"]` (Get Dictionary Value)
-    - **If** `speech` is not empty:
-      - **Then** `Speak Text` with `speech`, **Wait until done: Yes**
-    - **Otherwise** (no speech field, e.g., from the device-gate 403):
-      - `Speak Text: "Your device isn't registered. Add it to your phone's settings."`
-    - Then `Set "loop_active" to false` (exit loop on any error)
-
-### Part 4: Check for Exit Condition
-
-**Step 11** (inside the loop): If Condition — check for exit phrase  
-- **If** `voice_text` contains `"that's all"` (match case-insensitively):
-  - **Then** `Speak Text: "Done. Talk to you later."`
-  - Then `Set "loop_active" to false`
-  - Otherwise: Continue (loop will check the exit flag below)
-
-**Step 12** (inside the loop): If Condition — exit the loop  
-- **If** `loop_active` is `false`:
-  - **Then** use a "Stop Shortcut" action to break out of the loop
-  - Otherwise: Continue (loop repeats to Step 5 for the next voice input)
+**Step 11**: `End Repeat`, then `Speak Text`: `That's twenty turns. Say "Hey Siri, MARVIN" to start again.` (only reached at the cap)
 
 ---
 
@@ -172,10 +127,12 @@ User: "Merge the first one"
   → Shortcut loops back
 
 User: "that's all"
-  → Shortcut sends the final request
-  → MARVIN replies with acknowledgment
-  → Shortcut loop exits
-  → Shortcut ends
+  → matched before anything is sent: nothing goes to MARVIN or the Thread
+  → Shortcut speaks: "Done. Talk to you later." and ends
+
+(silence)
+  → dictation ends on the pause with no text
+  → Shortcut speaks: "Talk to you later." and ends
 ```
 
 ---
@@ -183,15 +140,10 @@ User: "that's all"
 ## Testing the Shortcut (Before Gil Builds)
 
 1. **Build the Shortcut step-by-step** in the Shortcuts app following the steps above.
-2. **Run it manually from home screen** (not via "Hey Siri" first):
-   - Tap the Shortcut icon and run it
-   - You will be prompted to enter your Tailscale address (e.g., `100.x.x.x` or `marvin.ts.net`)
-   - You will be prompted to enter the port (usually `8788` for the dashboard)
-   - You will be prompted to enter the device name (`iphone`, `watch`, or `homepod`)
-   - Speak a simple question: "What time is it?" when prompted to listen
-   - Confirm MARVIN replies and the Shortcut loops back to listen for the next question
-3. **Test silence/timeout**: Stay silent when the Shortcut prompts you to listen (or wait for dictation timeout). The Shortcut should speak "I didn't catch that. Try again." and loop back for another attempt.
-4. **Test exit condition**: Say "that's all" on any turn. The Shortcut should speak "Done. Talk to you later." and exit the loop.
+2. **Run it manually from the home screen** (not via "Hey Siri" first). It should go straight to listening, with no questions: the address, port and device are in the Text actions.
+   - Speak a simple question ("What time is it?"), confirm MARVIN's reply is spoken and the Shortcut listens again.
+3. **Test silence**: stay silent when it listens. It should say "Talk to you later." and end, with no retry loop.
+4. **Test the exit**: say "that's all" (also try "that is all" and "okay, that's all, thanks"). It should say "Done. Talk to you later.", end, and add nothing to the Thread. Then ask "is that all the PRs?": that must be sent as a question.
 5. **Add to Siri** (once manual testing works):
    - In Shortcuts, tap the ⓘ menu on the Shortcut
    - Add to Siri (record a phrase like "MARVIN")
@@ -205,13 +157,13 @@ User: "that's all"
 
 | Symptom | Cause | Fix |
 |---------|-------|-----|
-| "I didn't catch that. Try again." repeatedly | Voice input failed, silence detected, or dictation timed out | Speak clearly and loudly when the Shortcut says "Listening..."; test voice input manually in Shortcuts app first |
-| Configuration prompts appear every time I say "Hey Siri, MARVIN" | The initial setup (Part 0) was not properly saved as input variables | Re-run the Shortcut from the home screen and carefully complete Steps 1–2. After confirming it asks only once, add it to Siri. If prompts still appear, the Shortcut's input variable handling may need adjustment based on your iOS/macOS version. |
-| Network error immediately on first question | Tailscale not running, wrong address, or port unreachable | On your host, run `tailscale status` to confirm Tailscale is up; verify the address and port you entered in Step 2 match your Tailscale IP and dashboard port |
-| "Your device isn't registered..." after network worked | Device is not in `~/.claude/mobile-allowlist.json` on the host, or device name is incorrect | Verify you entered the correct device name (`iphone`, `watch`, or `homepod`) in Step 2. On your host, add your device's Tailscale node name to `~/.claude/mobile-allowlist.json` in the `devices` array and restart the mobile-backend service. |
-| Shortcut doesn't loop back after MARVIN speaks | Loop structure broken or missing loop-break check | Verify Steps 11–12 are inside the loop; check that "loop_active" is set to false when "that's all" is detected or on error |
+| It says "Talk to you later." as soon as it starts | Dictation heard nothing (silence ends the conversation by design) | Speak once it is listening; test `Dictate Text` on its own in the Shortcuts app first |
+| It asks for the address, port or device when run | `Ask for Text`/`Ask for Number` actions were used for Part 0 | Replace them with Text actions (Part 0); only Import Questions may ask, and only at import |
+| "MARVIN's Mac mini isn't answering." on the first question | Tailscale not running, wrong address, or port unreachable | On the Mini, run `tailscale status` to confirm Tailscale is up; check the Text actions in Part 0 hold its Tailscale address and the dashboard port |
+| "MARVIN didn't accept that request..." after the network worked | Device is not in `~/.claude/mobile-allowlist.json` on the host, or the device name is incorrect | Check the `device` Text action in Part 0 holds `iphone`, `watch` or `homepod`. On your host, add your device's Tailscale node name to `~/.claude/mobile-allowlist.json` in the `devices` array and restart the mobile-backend service. |
+| Shortcut doesn't listen again after MARVIN speaks | Steps 5–10 aren't inside the Repeat, or a `Stop This Shortcut` sits on the success path | Steps 5–10 go between `Repeat` and `End Repeat`; only the silence, exit, unreachable and refused branches stop |
 | Personal Requests not enabled | Siri > Personal Requests toggle is off on device | Enable it in Settings > Siri (iPhone), or Home app > HomePod settings (HomePod) — exact path varies by OS version (see Setup section) |
-| "I don't know this device" (from MARVIN) | Device name doesn't match registered names or the router's list | Verify you entered a device name exactly matching one of: `iphone`, `watch`, `homepod` (lowercase) |
+| "I don't know this device" (from MARVIN) | Device name doesn't match registered names or the router's list | The `device` Text action must be exactly one of `iphone`, `watch`, `homepod` |
 
 ---
 
@@ -223,7 +175,11 @@ After the Shortcut is built and exported, run this checklist on the actual devic
 - [ ] Voice capture works ("Listening..." prompt appears)
 - [ ] MARVIN replies are spoken aloud
 - [ ] Loop continues after first reply
-- [ ] Saying "that's all" exits the loop
+- [ ] Saying "that's all" (and "that’s all", "that is all") ends it, and nothing new appears in the Thread
+- [ ] "is that all the PRs?" is sent as a question, not taken as the exit
+- [ ] Staying silent ends it ("Talk to you later.")
+- [ ] With the Mini unreachable, it says exactly "MARVIN's Mac mini isn't answering." and nothing else
+- [ ] It never asks for the address, port or device when run
 - [ ] "Hey Siri, MARVIN" activates via voice automation
 - [ ] Shortcut runs from Siri (not from home screen tap)
 - [ ] At least one side-effect request flows through (e.g., "merge PR 123" gets a plan, then confirmed on phone)

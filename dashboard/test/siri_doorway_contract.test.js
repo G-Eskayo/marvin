@@ -68,3 +68,62 @@ describe('Siri doorway contract — the homepod endpoint and device resolution',
     expect(watch.abilities).toContain('speak')
   })
 })
+
+// The spec is what gets built by hand on a phone, so its load-bearing parts are pinned here against the design doc,
+// the README and what the voice API actually returns (review round, 2026-12-14).
+import { readFileSync } from 'fs'
+import { join, dirname } from 'path'
+import { fileURLToPath } from 'url'
+
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..')
+const SPEC = readFileSync(join(ROOT, 'docs', 'siri-doorway-shortcut-spec.md'), 'utf8')
+const DESIGN = readFileSync(join(ROOT, 'docs', 'design', 'pipeline-g-eskayo-marvin-671.md'), 'utf8')
+const README = readFileSync(join(ROOT, 'dashboard', 'mobile-backend', 'README.md'), 'utf8')
+const exitPattern = () => new RegExp(SPEC.match(/pattern \(Case Sensitive \*\*off\*\*\):\n\s+`([^`]+)`/)[1], 'i')
+
+describe('Siri doorway spec: what the review found, held to the contract', () => {
+  it('the exit phrase matches how dictation writes it, and only as the whole utterance', () => {
+    const exit = exitPattern()
+    for (const said of ["that's all", 'That’s all.', 'thats all', 'That is all', 'Okay, that’s all, thanks.', "that's all for now", ' that is all! ']) {
+      expect(exit.test(said), said).toBe(true)
+    }
+    for (const said of ['is that all the PRs?', "that's all wrong", 'what is all this', 'all', "that's", 'merge them all']) {
+      expect(exit.test(said), said).toBe(false)
+    }
+  })
+
+  it('silence and the exit phrase are both handled before anything is sent', () => {
+    const send = SPEC.indexOf('`Get Contents of URL`')
+    expect(send).toBeGreaterThan(0)
+    expect(SPEC.indexOf('**does not have any value**:\n  - `Speak Text`: `Talk to you later.`')).toBeGreaterThan(0)
+    expect(SPEC.indexOf('`Match Text` in `voice_text`')).toBeLessThan(send)
+    expect(SPEC.indexOf('`Speak Text`: `Talk to you later.`')).toBeLessThan(send)
+  })
+
+  it('the unreachable phrase is exactly the one the design checks for', () => {
+    const phrase = DESIGN.match(/speaks exactly "([^"]+)"/)[1]
+    expect(phrase).toBe("MARVIN's Mac mini isn't answering")
+    expect(SPEC).toContain(`\`Speak Text\`: \`${phrase}.\``)
+    expect(SPEC).not.toMatch(/can't reach MARVIN/)
+  })
+
+  it('configuration is stored in the Shortcut, never asked at run time', () => {
+    const part0 = SPEC.slice(SPEC.indexOf('### Part 0'), SPEC.indexOf('### Part 1'))
+    expect(part0.match(/\*\*Step \d\*\*: `Text` →/g)).toHaveLength(3)
+    expect(part0).not.toMatch(/\*\*Step \d\*\*: `Ask for/)
+    expect(part0).toMatch(/Import Question/)
+  })
+
+  it('the loop is bounded and uses only actions Shortcuts has', () => {
+    const n = Number(SPEC.match(/`Repeat` \*\*(\d+)\*\* times/)[1])
+    expect(n).toBeGreaterThan(1)
+    expect(n).toBeLessThanOrEqual(50)
+    expect(SPEC).not.toMatch(/Then `Continue`|loop_active/)
+  })
+
+  it('a success reply is read from data.speech, as the API and README answer it', () => {
+    expect(README).toMatch(/200 \{ "ok": true, "data": \{ [^}]*speech/)
+    expect(SPEC).toMatch(/success is `200 \{ "ok": true, "data": \{ "speech": … \} \}`/)
+    expect(SPEC).toContain('`Get Dictionary Value` `data`, then `speech` from that')
+  })
+})
