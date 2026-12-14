@@ -322,61 +322,39 @@ export function queueLines(prs, { queue = null, issuesFor = () => [], sentBackKe
 
 export async function listPipelinePrs(listOpenPrs, { canMerge = canMergeFromDashboard, sentBackTickets = null, reworkStatus = null, rebaseStatus = null, closedTickets = null, autoMergeShadow = null, uiPathsFor = () => [], mergeQueue = null, issuesFor = null } = {}) {
   const prs = await listOpenPrs()
-  // The webhook's post-merge rebase results, by PR url (#225). Best effort: without them a card just doesn't say.
-  let rebased = {}
-  if (rebaseStatus) {
+  const repos = [...new Set(prs.map((p) => p.repo || MARVIN_REPO))]
+  // Every lookup below is best effort (a failing one never hides a PR, it just means the card doesn't say) and they are
+  // independent, so they are asked together (marvin#1739: in turn, a click waited for the sum of them).
+  //  - rebased: the webhook's post-merge rebase results, by PR url (#225)
+  //  - sentBackKeys: tickets sent back for rework ("repo#number"); the merge webhook refuses sent-back PRs on its own
+  //  - shadow: auto-merge's shadow verdicts by PR url (#341), from the Mini's merge server
+  //  - closedKeys: tickets already closed: a PR still open for one is probably a duplicate (#326)
+  //  - queue: the merge queue, for each PR's line (marvin#231)
+  const orFallback = async (ask, fallback) => {
+    if (!ask) return fallback
     try {
-      rebased = (await rebaseStatus()) || {}
+      return (await ask()) ?? fallback
     } catch {
-      rebased = {}
+      return fallback
     }
   }
-  // Which tickets were sent back for rework ("repo#number" keys), asked once for the repos that have PRs. A failing
-  // lookup never hides a PR: it just means nothing is flagged (the merge webhook refuses sent-back PRs on its own).
-  let sentBackKeys = new Set()
-  if (sentBackTickets) {
-    try {
-      sentBackKeys = await sentBackTickets([...new Set(prs.map((p) => p.repo || MARVIN_REPO))])
-    } catch {
-      sentBackKeys = new Set()
-    }
-  }
-  // Auto-merge's shadow verdicts by PR url (#341), from the mini's merge server. Best effort.
-  let shadow = {}
-  if (autoMergeShadow) {
-    try {
-      shadow = ((await autoMergeShadow()) || {}).prs || {}
-    } catch {
-      shadow = {}
-    }
-  }
-  // Tickets already closed ("repo#number"): a PR still open for one is probably a duplicate (#326). Best effort.
-  let closedKeys = new Set()
-  if (closedTickets) {
-    try {
-      closedKeys = await closedTickets([...new Set(prs.map((p) => p.repo || MARVIN_REPO))])
-    } catch {
-      closedKeys = new Set()
-    }
-  }
-  // Where each sent-back ticket's rework stands (running, queued at position N, paused and why, held, needs a person).
-  // Best effort: without it the card still says it was sent back.
-  let rework = {}
-  if (reworkStatus && sentBackKeys.size) {
-    try {
-      rework = (await reworkStatus()) || {}
-    } catch {
-      rework = {}
-    }
-  }
+  const [rebased, sentBackKeys, shadowReport, closedKeys, queue] = await Promise.all([
+    orFallback(rebaseStatus, {}),
+    orFallback(sentBackTickets && (() => sentBackTickets(repos)), new Set()),
+    orFallback(autoMergeShadow, {}),
+    orFallback(closedTickets && (() => closedTickets(repos)), new Set()),
+    orFallback(mergeQueue, null)
+  ])
+  const shadow = shadowReport?.prs || {}
+  // Where each sent-back ticket's rework stands (running, queued at position N, paused and why, held, needs a person):
+  // asked only when something was sent back. Without it the card still says it was sent back.
+  const rework = reworkStatus && sentBackKeys.size ? await orFallback(reworkStatus, {}) : {}
   // Each PR with the facts that decide whether it can be waited on (sent back for rework; conflicts), so merge order skips the
   // ones that cannot merge as they stand.
   const withState = markBlocked(markSentBack(prs, sentBackKeys), uiPathsFor)
   // The merge queue's line for each PR (marvin#231). Best effort, like the rebase results.
   let lines = {}
   if (mergeQueue) {
-    let queue = null
-    try { queue = await mergeQueue() } catch { queue = null }
     try { lines = queueLines(prs, { queue, issuesFor: issuesFor || (() => []), sentBackKeys, rebased }) } catch { lines = {} }
   }
   return prs.map((pr) => {
