@@ -249,6 +249,8 @@ class LoggedRun(FakeRun):
 
     def __call__(self, cmd, cwd=None, **kw):
         self.log.append(("run", list(cmd)))
+        if cmd[:2] == ["ffmpeg", "-version"]:
+            self.log.append(("version-kwargs", kw))
         if cmd[:2] == ["ffmpeg", "-version"] and self.ffmpeg_missing == "not-found":
             raise FileNotFoundError("ffmpeg")
         if cmd[:2] == ["ffmpeg", "-version"] and self.ffmpeg_missing == "fails":
@@ -389,3 +391,21 @@ def test_looks_like_a_video(tmp_path, data, ok):
     p.write_bytes(data)
     assert ec._looks_like_a_video(p) is ok
     assert ec._looks_like_a_video(tmp_path / "missing.mov") is False
+
+
+def test_the_ffmpeg_check_is_quiet_and_checked(tmp_path):
+    """The version banner stays out of the capture log, and a non-zero exit counts as missing."""
+    log = []
+    ec.capture_ios_simulator(tmp_path, REC, run=LoggedRun(log, tmp_path=tmp_path), sleep=lambda s: None, popen=_logged_popen(log))
+    kwargs = [k for tag, k in log if tag == "version-kwargs"]
+    assert kwargs and all(k.get("capture_output") is True and k.get("check") is True for k in kwargs)
+
+
+def test_a_failed_launch_before_any_video_was_written_still_raises_the_launch_error(tmp_path, monkeypatch):
+    """recordVideo may not have written a byte yet: cleaning up a missing MOV must not hide the real failure."""
+    monkeypatch.setattr(ec, "_kill_group", lambda proc: None)
+    class Silent(FakePopen):
+        def wait(self, timeout=None):
+            return 0
+    with pytest.raises(RuntimeError, match="launch failed"):
+        ec.capture_ios_simulator(tmp_path, REC, run=FakeRun(fail_on="launch", tmp_path=tmp_path), sleep=lambda s: None, popen=Silent)
