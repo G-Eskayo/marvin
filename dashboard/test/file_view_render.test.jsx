@@ -62,6 +62,12 @@ describe('FileView', () => {
     expect(code).toMatch(/id="line-2"[^>]*> </)  // has a space inside
   })
 
+  it('each line id is used once: the gutter numbers carry none (an id must be unique in the page)', () => {
+    const code = render({ kind: 'code', name: 'a.js', content: 'a\nb\nc' }, { line: 2 })
+    for (const n of [1, 2, 3]) expect(code.split(`id="line-${n}"`).length - 1).toBe(1)
+    expect(code.match(/bg-amber-900/g)).toHaveLength(1)
+  })
+
   it('highlights a specified line and scrolls to it', () => {
     const code = render({ kind: 'code', name: 'a.js', content: 'line1\nline2\nline3' }, { line: 2 })
     expect(code).toContain('id="line-2"')

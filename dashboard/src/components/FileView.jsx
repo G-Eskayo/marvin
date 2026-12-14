@@ -32,7 +32,7 @@ function CodeView({ content, line }) {
       <div className="flex">
         <div className="mr-4 select-none whitespace-pre border-r border-neutral-700 pr-3 text-neutral-500">
           {lines.map((_, i) => (
-            <div key={i} id={`line-${i + 1}`} ref={i + 1 === targetLine ? lineRef : null}>
+            <div key={i}>
               {i + 1}
             </div>
           ))}
