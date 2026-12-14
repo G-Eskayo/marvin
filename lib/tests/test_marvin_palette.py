@@ -63,6 +63,17 @@ def test_show_action_returns_error_when_no_chat():
     assert "no ticket" in result.get("message", "").lower()
 
 
+def test_show_action_reports_a_delivery_crash_as_a_failure():
+    """If delivering to the dashboard raises, show_action says so instead of crashing the palette."""
+    import marvin_palette as mp
+    def boom(request):
+        raise ConnectionRefusedError("dashboard down")
+    result = mp.show_action(5, list_chats=lambda: [{"pane": 5, "mac": "m", "ticket": 9, "repo": "G-Eskayo/marvin"}],
+                            mac=lambda: "m", read_catalog=lambda: {}, build_request=lambda t, u, p: {"t": t},
+                            deliver=boom)
+    assert result == {"ok": False, "message": "error: dashboard down"}
+
+
 def test_show_action_builds_github_issue_url():
     """show_action builds a GitHub issue URL from the chat's ticket and repo."""
     import marvin_palette as mp
