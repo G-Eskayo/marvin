@@ -112,29 +112,77 @@ def format_issue(entry: dict) -> str:
         kind, msg, filepath = m.group(1), m.group(2), m.group(3).strip()
         # trim trailing "Suggestion: ..." from msg
         msg = re.sub(r"\s*Suggestion:.*$", "", msg).strip()
-        return f"- **[{kind}]** {msg} (`{filepath}`)"
+        return f"- **[{kind}]** {_without_line_ref(msg)} (`{filepath}`)"
     return f"- {doc[:120]}"
 
 
 # ── queue writer ───────────────────────────────────────────────────────────────
 
-_BLOCK_HEADING_RE = re.compile(r"^## \d{4}-\d{2}-\d{2} — (.+)$")
+_BLOCK_HEADING_RE = re.compile(r"^## (\d{4}-\d{2}-\d{2}) — (.+)$")
+# "at line 148" moves every time the file above it is edited, so it is never part of a finding's identity (#1565).
+_LINE_REF_RE = re.compile(r" at line \d+\b")
+_MARK_SEP = " — auto-fix: "
+_FOOTER = "*{n} item(s). Run `qa_scan.py <project> --dry-run` for the full list.*"
 
 
-def _last_block_issue_lines(project_name: str) -> list[str] | None:
-    """The issue bullet lines from the most recently appended queue block for
-    this project, or None if this project has never had a block written
-    (the file doesn't exist yet, or just never mentions it)."""
+def _without_line_ref(text: str) -> str:
+    return _LINE_REF_RE.sub("", text)
+
+
+def _identity(bullet: str) -> str:
+    """What makes two queue bullets the same finding: the bullet without its auto-fix mark or line number."""
+    return _without_line_ref(bullet.split(_MARK_SEP, 1)[0]).rstrip()
+
+
+def _sections(text: str) -> list[tuple[str | None, str | None, str]]:
+    """(date, project, section text) per `---`-separated section; date/project None for the header or anything else."""
+    out = []
+    for section in text.split("\n---\n"):
+        m = _BLOCK_HEADING_RE.match(section.splitlines()[0]) if section.strip() else None
+        out.append((m.group(1), m.group(2), section) if m else (None, None, section))
+    return out
+
+
+def _queued_identities(project_name: str) -> set[str]:
+    """Every finding ever queued for this project, in any block, whatever its mark or line number. O(file)."""
     if not QUEUE_FILE.exists():
-        return None
-    for section in reversed(QUEUE_FILE.read_text().split("\n---\n")):
-        section_lines = section.splitlines()
-        if not section_lines:
+        return set()
+    return {_identity(line)
+            for _, project, section in _sections(QUEUE_FILE.read_text())
+            if project == project_name
+            for line in section.splitlines() if line.startswith("- ")}
+
+
+def _render_block(date_str: str, project_name: str, bullets: list[str]) -> str:
+    return f"## {date_str} — {project_name}\n\n" + "\n".join(bullets) + "\n\n" + _FOOTER.format(n=len(bullets)) + "\n"
+
+
+def compact_queue(text: str) -> str:
+    """The queue with each finding kept once per project, in the block where it first appeared, line numbers dropped.
+    A later copy's auto-fix mark moves to the first copy if that had none; blocks left empty are dropped. Idempotent.
+    One-time cleanup of the repeats written before #1565 (run: improvement_sweep.py --compact)."""
+    rendered: list[tuple[str, str, list[str]] | str] = []
+    first: dict[tuple[str, str], tuple[list[str], int]] = {}
+    for date_str, project, section in _sections(text):
+        if project is None:
+            rendered.append(section)
             continue
-        m = _BLOCK_HEADING_RE.match(section_lines[0])
-        if m and m.group(1) == project_name:
-            return [line for line in section_lines if line.startswith("- ")]
-    return None
+        bullets: list[str] = []
+        for line in section.splitlines():
+            if not line.startswith("- "):
+                continue
+            key = (project, _identity(line))
+            if key in first:
+                where, i = first[key]
+                if _MARK_SEP in line and _MARK_SEP not in where[i]:
+                    where[i] = _identity(line) + _MARK_SEP + line.split(_MARK_SEP, 1)[1]
+                continue
+            first[key] = (bullets, len(bullets))
+            bullets.append(_without_line_ref(line.split(_MARK_SEP, 1)[0]).rstrip()
+                           + (_MARK_SEP + line.split(_MARK_SEP, 1)[1] if _MARK_SEP in line else ""))
+        rendered.append((date_str, project, bullets))
+    return "\n---\n".join(r if isinstance(r, str) else _render_block(*r) for r in rendered
+                           if isinstance(r, str) or r[2])
 
 
 def _use_inbox() -> bool:
@@ -152,7 +200,7 @@ def append_to_queue(project_name: str, issues: list[dict]) -> bool:
     """Returns True if the block was appended (or skipped as a pure repeat of
     the last one queued for this project), False if safety-monitor
     quarantined it instead (garbled/mismatched entry — see rubrics/improvement_sweep.md)."""
-    issue_lines = [format_issue(issue) for issue in issues]
+    issue_lines = list(dict.fromkeys(format_issue(issue) for issue in issues))
     date_str = datetime.now(timezone.utc).strftime("%Y-%m-%d")
     use_inbox = _use_inbox()
     if use_inbox:
@@ -160,16 +208,13 @@ def append_to_queue(project_name: str, issues: list[dict]) -> bool:
         known = {i.get("key") for i in inbox.list_items(PILE)["items"]}
         if all(i["key"] in known for i in items):
             return True  # every finding is already queued (or already handled)
-    elif issue_lines == _last_block_issue_lines(project_name):
-        return True
+    else:
+        queued = _queued_identities(project_name)
+        issue_lines = [line for line in issue_lines if _identity(line) not in queued]
+        if not issue_lines:
+            return True  # every finding was queued before, in some block, under some mark or line number
 
-    lines = [f"\n---\n## {date_str} — {project_name}\n"]
-    lines.extend(issue_lines)
-    lines.append(
-        f"\n*{len(issues)} item(s). "
-        f"Run `qa_scan.py <project> --dry-run` for the full list.*\n"
-    )
-    block = "\n".join(lines)
+    block = "\n---\n" + _render_block(date_str, project_name, issue_lines)
 
     # No LLM generates this content (it's a deterministic regex/sort over the
     # scan output), so there's no hallucination risk in the generative sense —
@@ -202,7 +247,20 @@ def _report_outcome(appended: bool, before: str, after: str, project_name: str, 
 
 # ── main ───────────────────────────────────────────────────────────────────────
 
+def compact_file() -> None:
+    """Rewrite the queue file compacted, keeping the original beside it as improvement-queue.md.bak."""
+    text = QUEUE_FILE.read_text()
+    compacted = compact_queue(text)
+    QUEUE_FILE.with_name(QUEUE_FILE.name + ".bak").write_text(text)
+    QUEUE_FILE.write_text(compacted)
+    count = lambda t: sum(1 for line in t.splitlines() if line.startswith("- "))  # noqa: E731
+    print(f"[improve] compacted {QUEUE_FILE}: {count(text)} → {count(compacted)} bullet(s); original kept as .bak")
+
+
 def main() -> None:
+    if sys.argv[1:] == ["--compact"]:
+        compact_file()
+        return
     try:
         payload = json.load(sys.stdin)
     except Exception as e:

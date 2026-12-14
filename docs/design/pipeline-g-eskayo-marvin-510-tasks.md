@@ -1,0 +1,5 @@
+1. Edit `claude-config/CLAUDE.md` line 13: replace `| \`zoom-out\` | Unfamiliar with code area, need higher-level architectural map |` with `| \`zoom-out\` | Manual only (\`/zoom-out\`). Suggest when unfamiliar with a code area or a higher-level map is needed. |`.
+2. Re-run `rg -l "disable-model-invocation: true" skills/*/SKILL.md` to reconfirm only zoom-out and setup-matt-pocock-skills match, and leave the setup-matt-pocock-skills row untouched (deferred to #508) so AC3 holds.
+3. `git diff claude-config/CLAUDE.md` to confirm the diff is exactly that one line.
+4. Call out in the PR description that the live `~/.claude/CLAUDE.md` on both Macs still needs this same one-line edit applied by hand post-merge — `setup.sh` won't overwrite an existing live file, and this box build never writes to `~/.claude` (ADR 0069), so it's not part of this diff.
+5. No test files added or changed — ticket's "Docs-only: exempt" applies; the checks in the Tests section above are the verification.

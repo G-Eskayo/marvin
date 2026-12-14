@@ -25,7 +25,7 @@ def test_a_deferred_list_waits_out_the_pause_and_reads(monkeypatch):
         return [{"number": 1, "title": "t", "labels": []}]
 
     monkeypatch.setattr(gh_etag_cache, "cached_issue_list", mock_list)
-    monkeypatch.setattr(tp.time, "sleep", slept.append)
+    monkeypatch.setattr(tp, "_sleep", slept.append)
     tp._UNREADABLE.clear()
     assert tp._open_issues("G-Eskayo/marvin") == [{"number": 1, "title": "t", "labels": []}]
     assert len(attempts) == 2 and slept and 60 <= slept[0] <= 180
@@ -40,7 +40,7 @@ def test_still_deferred_after_the_retries_is_unreadable_not_empty(monkeypatch):
         raise gh_etag_cache.GhListError("deferred", 75, DEFERRED_SAID)
 
     monkeypatch.setattr(gh_etag_cache, "cached_issue_list", mock_list)
-    monkeypatch.setattr(tp.time, "sleep", lambda s: None)
+    monkeypatch.setattr(tp, "_sleep", lambda s: None)
     tp._UNREADABLE.clear()
     assert tp._open_issues("G-Eskayo/marvin") is None
     assert len(attempts) == 1 + tp.LIST_RETRIES
@@ -55,7 +55,7 @@ def test_a_non_rate_failure_is_not_retried_but_is_unreadable(monkeypatch):
         raise gh_etag_cache.GhListError("failed", 1, "gh: HTTP 502")
 
     monkeypatch.setattr(gh_etag_cache, "cached_issue_list", mock_list)
-    monkeypatch.setattr(tp.time, "sleep", lambda s: (_ for _ in ()).throw(AssertionError("slept on a non-rate failure")))
+    monkeypatch.setattr(tp, "_sleep", lambda s: (_ for _ in ()).throw(AssertionError("slept on a non-rate failure")))
     tp._UNREADABLE.clear()
     assert tp._open_issues("G-Eskayo/marvin") is None and len(attempts) == 1
     assert "502" in tp._UNREADABLE["G-Eskayo/marvin"]
@@ -68,7 +68,7 @@ def test_the_wait_never_exceeds_its_cap(monkeypatch):
         raise gh_etag_cache.GhListError("deferred", 75, DEFERRED_SAID)
 
     monkeypatch.setattr(gh_etag_cache, "cached_issue_list", mock_list)
-    monkeypatch.setattr(tp.time, "sleep", slept.append)
+    monkeypatch.setattr(tp, "_sleep", slept.append)
     tp._open_issues("G-Eskayo/marvin")
     assert sum(slept) <= tp.LIST_WAIT_CAP_S
 
@@ -110,7 +110,7 @@ if a == "502":
 sys.stdout.write('HTTP/2.0 200 OK\nEtag: "x"\n\n[{"number": 1, "title": "t", "labels": [], "created_at": "2026-10-01T00:00:00Z", "updated_at": "2026-10-01T00:00:00Z", "body": null}]')
 '''
 ONE = [{"number": 1, "title": "t", "labels": [], "createdAt": "2026-10-01T00:00:00Z",
-        "updatedAt": "2026-10-01T00:00:00Z", "body": ""}]
+        "updatedAt": "2026-10-01T00:00:00Z", "closedAt": None, "body": ""}]
 
 
 @pytest.fixture
@@ -132,14 +132,14 @@ def real_gh(tmp_path, monkeypatch):
 def test_real_path_a_gate_deferral_waits_and_then_reads(real_gh, monkeypatch):
     calls = real_gh("deferred", "ok")
     slept = []
-    monkeypatch.setattr(tp.time, "sleep", slept.append)
+    monkeypatch.setattr(tp, "_sleep", slept.append)
     assert tp._open_issues("G-Eskayo/marvin") == ONE
     assert len(calls()) == 2 and slept == [tp.LIST_WAIT_S] and tp._UNREADABLE == {}
 
 
 def test_real_path_still_deferred_is_unreadable_never_empty(real_gh, monkeypatch, capsys):
     calls = real_gh("deferred")
-    monkeypatch.setattr(tp.time, "sleep", lambda s: None)
+    monkeypatch.setattr(tp, "_sleep", lambda s: None)
     assert tp._open_issues("G-Eskayo/marvin") is None
     assert len(calls()) == 1 + tp.LIST_RETRIES
     why = tp._UNREADABLE["G-Eskayo/marvin"]
@@ -151,7 +151,7 @@ def test_real_path_still_deferred_is_unreadable_never_empty(real_gh, monkeypatch
 
 def test_real_path_a_502_is_unreadable_and_not_retried(real_gh, monkeypatch):
     calls = real_gh("502")
-    monkeypatch.setattr(tp.time, "sleep", lambda s: (_ for _ in ()).throw(AssertionError("slept on a 502")))
+    monkeypatch.setattr(tp, "_sleep", lambda s: (_ for _ in ()).throw(AssertionError("slept on a 502")))
     assert tp._open_issues("G-Eskayo/marvin") is None and len(calls()) == 1
     assert "502" in tp._UNREADABLE["G-Eskayo/marvin"]
 
@@ -160,7 +160,7 @@ def test_running_out_of_wait_budget_still_records_why(real_gh, monkeypatch, caps
     # pause <= 0: the wait cap is spent before the retries are. That path must say why too, never a silent None.
     calls = real_gh("deferred")
     monkeypatch.setattr(tp, "LIST_WAIT_CAP_S", 0)
-    monkeypatch.setattr(tp.time, "sleep", lambda s: (_ for _ in ()).throw(AssertionError("slept past the cap")))
+    monkeypatch.setattr(tp, "_sleep", lambda s: (_ for _ in ()).throw(AssertionError("slept past the cap")))
     assert tp._open_issues("G-Eskayo/marvin") is None and len(calls()) == 1
     why = tp._UNREADABLE["G-Eskayo/marvin"]
     assert "rate limit" in why and "still paused" in why

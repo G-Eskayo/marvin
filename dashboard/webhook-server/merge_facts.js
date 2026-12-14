@@ -38,12 +38,12 @@ export const readRepairFailures = () => {
 // network, malformed output) THROWS: the caller says "unreachable" and waits; it never guesses green.
 export async function fetchMainCiStatus(exec, repo, headSha, { required = requiredCheckNames() } = {}) {
   if (!headSha) throw new Error("main's head commit is unknown")
-  const { stdout } = await exec('gh', ['api', `repos/${repo}/commits/${headSha}/check-runs`, '--paginate', '--jq', '.check_runs[] | {name, status, conclusion}'], { timeout: 30_000 })
+  const { stdout } = await exec('gh', ['api', `repos/${repo}/commits/${headSha}/check-runs`, '--paginate', '--jq', '.check_runs[] | {name, status, conclusion, completed_at}'], { timeout: 30_000 })
   const runs = String(stdout || '').split('\n').map((l) => l.trim()).filter(Boolean).map((l) => JSON.parse(l))
   const want = new Set(Array.isArray(required) ? required : [])
   const rollup = runs
     .filter((r) => r && typeof r === 'object' && (!want.size || want.has(r.name)))
-    .map((r) => ({ __typename: 'CheckRun', name: r.name, status: String(r.status || '').toUpperCase(), conclusion: String(r.conclusion || '').toUpperCase() }))
+    .map((r) => ({ __typename: 'CheckRun', name: r.name, status: String(r.status || '').toUpperCase(), conclusion: String(r.conclusion || '').toUpperCase(), completedAt: r.completed_at || null }))
   return ciState(rollup)
 }
 

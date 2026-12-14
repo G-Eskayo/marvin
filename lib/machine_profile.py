@@ -183,17 +183,42 @@ def registry_id() -> str:
     return machine_label()  # not registered yet — fall back to the plain label
 
 
+def primary() -> tuple[str, str] | None:
+    """The primary Mac (id, Tailscale hostname): the first macOS desktop with a hostname in marvin-network.json (the
+    Mini). None when there is none, or the registry can't be read: a one-Mac install, which is its own primary.
+    The same rule as skills/safety-monitor/scripts/shared_labels.primary()."""
+    try:
+        devices = json.loads(NETWORK_PATH.read_text()).get("devices", {})
+    except (OSError, ValueError, AttributeError):
+        return None
+    if not isinstance(devices, dict):
+        return None
+    for dev, info in devices.items():
+        if isinstance(info, dict) and info.get("kind") == "desktop" and info.get("os", "macos") == "macos" \
+                and info.get("tailscale_hostname"):
+            return dev, info["tailscale_hostname"]
+    return None
+
+
+def is_primary() -> bool:
+    """Whether this Mac is the primary (marvin#1724: one source of truth for state only the primary keeps)."""
+    p = primary()
+    return p is None or registry_id() == p[0]
+
+
 def pull_only() -> bool:
     """True on a pull-only node (ADR 0069: mac-mini-2012): it mirrors code, never pushes, never writes GitHub or the
-    synced ~/.claude, and holds no secrets. ADR 0069 rule 6 is the registry's mark of it: only full nodes accept
-    untagged ("general") work. An entry with no `accepts` predates the field and is a Mac. An unregistered machine is
-    pull-only unless it is a Mac, so an unknown Linux box is never trusted by default; scheduled jobs (marvin#911)
+    synced ~/.claude, and holds no secrets. The registry tracks this via an explicit `pull_only` bool on each
+    registered entry; an entry with no explicit bool falls back to its own `os` field, and an unregistered machine
+    falls back to the unregistered-platform rule (pull-only unless it is a Mac). Scheduled jobs (marvin#911)
     use this to skip their GitHub and sync writes."""
     me = _load_registry().get(registry_id())
     if me is None:
         return host_os.os_name() != "macos"
-    accepts = me.get("accepts", ["general"])
-    return not isinstance(accepts, list) or "general" not in accepts
+    if "pull_only" in me and isinstance(me["pull_only"], bool):
+        return me["pull_only"]
+    os_field = me.get("os", "macos")
+    return os_field != "macos"
 
 
 def remote_devices() -> dict:

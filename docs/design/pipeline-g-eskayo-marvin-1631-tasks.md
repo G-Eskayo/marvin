@@ -1,0 +1,8 @@
+1. `lib/tests/test_helper_tab.py`: in both `test_run_helper_strips_claude_env_vars_by_default` and `test_run_helper_keeps_claude_env_vars_when_flag_set`, add `monkeypatch.delenv("WEZTERM_PANE", raising=False)` and `monkeypatch.delenv("WEZTERM_UNIX_SOCKET", raising=False)` (reusing the convention from lines 229/287).
+2. Same file: change `capture_env` in both tests to append only the four watched keys (`CLAUDE_CODE_FOO`, `CLAUDECODE`, `CLAUDE_EFFORT`, `NORMAL_VAR`) instead of `k['env'].copy()`.
+3. Same file: change the `"KEY" not in seen_env[0]` assertions (lines 336-338) to `seen_env[0]["KEY"] is None`, matching the `.get()` style already used in the second test.
+4. `lib/tests/test_build_type_measure.py`: in `_fake_pytest`'s `fake()`, capture `"env": {k: env.get(k) for k in btm._SELECTION_ENV}` instead of `dict(env)`.
+5. Same file: update the three affected assertions (447, 519, 520) from `"KEY" not in r["env"]` to `r["env"]["KEY"] is None`.
+6. `lib/tests/test_wezterm_cli.py`: in `Rec.__call__`, capture only `{"WEZTERM_UNIX_SOCKET": (k.get("env") or {}).get("WEZTERM_UNIX_SOCKET")}` instead of the whole env dict.
+7. Same file: update line 143's assertion from `"WEZTERM_UNIX_SOCKET" not in r.envs[0]` to `r.envs[0]["WEZTERM_UNIX_SOCKET"] is None`.
+8. Run `pytest lib/tests/test_helper_tab.py lib/tests/test_build_type_measure.py lib/tests/test_wezterm_cli.py -v` from inside this WezTerm tab (the actual repro environment) to confirm all green, then run the full `lib` suite once to check for any other regressions before opening the PR.

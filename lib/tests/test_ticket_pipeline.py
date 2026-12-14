@@ -60,26 +60,37 @@ def _issue(number, created, labels=(), title="a ticket", body=""):
 
 
 def test_unclaimed_ready_tickets_filters_out_claimed(monkeypatch):
+    import json
+    import gh_env
     issues = [
         _issue(1, "2026-01-01T00:00:00Z", labels=["ready-for-agent", "claimed:mac-mini"]),
         _issue(2, "2026-01-02T00:00:00Z", labels=["ready-for-agent"]),
     ]
-    result = tp._unclaimed_ready_tickets(issues=issues)
+    mock = _mock_github_response(issues)
+    monkeypatch.setattr(tp.subprocess, "run", mock)
+    monkeypatch.setattr(gh_env.subprocess, "run", mock)
+    result = tp._unclaimed_ready_tickets()
     assert [i["number"] for i in result] == [2]
 
 
 def test_unclaimed_ready_tickets_sorted_oldest_first(monkeypatch):
+    import json
+    import gh_env
     issues = [
         _issue(5, "2026-03-01T00:00:00Z", labels=["ready-for-agent"]),
         _issue(3, "2026-01-01T00:00:00Z", labels=["ready-for-agent"]),
         _issue(4, "2026-02-01T00:00:00Z", labels=["ready-for-agent"]),
     ]
-    result = tp._unclaimed_ready_tickets(issues=issues)
+    mock = _mock_github_response(issues)
+    monkeypatch.setattr(tp.subprocess, "run", mock)
+    monkeypatch.setattr(gh_env.subprocess, "run", mock)
+    result = tp._unclaimed_ready_tickets()
     assert [i["number"] for i in result] == [3, 4, 5]
 
 
 def test_unclaimed_ready_tickets_returns_empty_on_gh_failure(monkeypatch):
-    monkeypatch.setattr(tp, "_open_issues", lambda *a, **kw: None)
+    monkeypatch.setattr(tp.subprocess, "run", lambda *a, **kw: SimpleNamespace(
+        returncode=1, stdout="", stderr="not authenticated"))
     assert tp._unclaimed_ready_tickets() == []
 
 
@@ -89,8 +100,12 @@ def test_label_for_device():
 
 
 def test_main_dry_run_does_not_claim_or_dispatch(monkeypatch, capsys):
+    import json
+    import gh_env
     issues = [_issue(20, "2026-01-01T00:00:00Z", labels=["ready-for-agent"])]
-    monkeypatch.setattr(tp, "_unclaimed_ready_tickets", lambda: issues)
+    mock = _mock_github_response(issues)
+    monkeypatch.setattr(tp.subprocess, "run", mock)
+    monkeypatch.setattr(gh_env.subprocess, "run", mock)
     monkeypatch.setattr(tp, "select_machine", lambda target=None, **_: ("mac-mini-1", {"is_self": True}))
     claim_calls = []
     monkeypatch.setattr(tp, "_claim", lambda n, l, **kw: claim_calls.append((n, l)) or True)
@@ -253,7 +268,10 @@ def test_onboarding_refresh_failure_does_not_abort_scan(monkeypatch):
 # ── what the dispatcher will and will not pick ──────────────────────────────
 
 def _fake_gh(monkeypatch, issues):
-    monkeypatch.setattr(tp, "_open_issues", lambda *a, **kw: issues)
+    import gh_env
+    mock = _mock_github_response(issues)
+    monkeypatch.setattr(tp.subprocess, "run", mock)
+    monkeypatch.setattr(gh_env.subprocess, "run", mock)
 
 
 def test_a_ticket_with_an_open_blocker_is_not_dispatched(monkeypatch):
@@ -336,8 +354,11 @@ CC_PROFILE = {"repo": CC, "base_branch": "main", "dispatch": "on", "machines": [
               "verify": [{"id": "core", "label": "Core", "command": ["swift", "test"], "required": True, "requires": ["swift"], "parser": "swift-test"}]}
 
 
-def _ticket(n, created="2026-02-01T00:00:00Z", labels=(), title="t"):
-    return {"number": n, "title": title, "createdAt": created, "labels": [{"name": l} for l in labels]}
+def _ticket(n, created="2026-02-01T00:00:00Z", labels=(), title="t", body=None):
+    t = {"number": n, "title": title, "createdAt": created, "labels": [{"name": l} for l in labels]}
+    if body is not None:
+        t["body"] = body
+    return t
 
 
 def _setup_projects(monkeypatch, marvin=(), cc=(), profile=CC_PROFILE, missing_here=()):
@@ -585,10 +606,14 @@ def test_the_process_check_looks_for_run_ticket_and_treats_an_error_as_busy(monk
 
 
 def test_unclaimed_ready_skips_tickets_that_already_have_work(monkeypatch):
+    import json
+    import gh_env
     issues = [_issue(1, "2026-01-01T00:00:00Z", labels=["ready-for-agent"]),
               _issue(2, "2026-01-02T00:00:00Z", labels=["ready-for-agent"]),
               _issue(3, "2026-01-03T00:00:00Z", labels=["ready-for-agent"])]
-    monkeypatch.setattr(tp, "_open_issues", lambda *a, **kw: issues)
+    mock = _mock_github_response(issues)
+    monkeypatch.setattr(tp.subprocess, "run", mock)
+    monkeypatch.setattr(gh_env.subprocess, "run", mock)
     monkeypatch.setattr(tp, "_evidence_facts", lambda repo: {
         "prs": [{"number": 9, "body": "Closes #1", "headRefName": "x"}], "branches": [], "rescue": [],
         "commits": [("abc", "Add thing (issue #2)")]})
@@ -596,14 +621,49 @@ def test_unclaimed_ready_skips_tickets_that_already_have_work(monkeypatch):
 
 
 def test_unclaimed_ready_still_dispatches_when_evidence_unreadable(monkeypatch):
+    import json
+    import gh_env
     issues = [_issue(1, "2026-01-01T00:00:00Z", labels=["ready-for-agent"])]
-    monkeypatch.setattr(tp, "_open_issues", lambda *a, **kw: issues)
+    mock = _mock_github_response(issues)
+    monkeypatch.setattr(tp.subprocess, "run", mock)
+    monkeypatch.setattr(gh_env.subprocess, "run", mock)
     monkeypatch.setattr(tp, "_evidence_facts", lambda repo: None)
     assert [i["number"] for i in tp._unclaimed_ready_tickets()] == [1]
 
 
+def _mock_github_response(issues):
+    """Create a mock subprocess.run response with proper HTTP headers for gh api --include calls.
+
+    The etag cache expects REST format (created_at/updated_at), but tests pass caller format
+    (createdAt/updatedAt). Convert for the HTTP response."""
+    import json
+    def mock_response(*a, **kw):
+        # Convert caller format (createdAt/updatedAt) to REST format (created_at/updated_at) for the HTTP body
+        rest_issues = []
+        for issue in issues:
+            rest_issue = {
+                "number": issue.get("number"),
+                "title": issue.get("title", ""),
+                "created_at": issue.get("createdAt"),
+                "updated_at": issue.get("updatedAt"),
+                "body": issue.get("body", ""),
+                "labels": [{"name": l["name"]} if isinstance(l, dict) else {"name": str(l)}
+                           for l in (issue.get("labels") or [])],
+            }
+            rest_issues.append(rest_issue)
+        body = json.dumps(rest_issues)
+        # gh api --include outputs HTTP status line, headers, blank line, then body
+        stdout = 'HTTP/2.0 200 OK\nEtag: "stub"\n\n' + body
+        return SimpleNamespace(returncode=0, stdout=stdout, stderr="")
+    return mock_response
+
+
 def _stub_issues(monkeypatch, issues):
-    monkeypatch.setattr(tp, "_open_issues", lambda *a, **kw: issues)
+    import gh_etag_cache
+    import gh_env
+    mock_response = _mock_github_response(issues)
+    monkeypatch.setattr(tp.subprocess, "run", mock_response)
+    monkeypatch.setattr(gh_env.subprocess, "run", mock_response)
 
 
 PR_FACTS = {"prs": [{"number": 30, "body": "Closes #7", "headRefName": "pipeline/x-7"}],
@@ -880,25 +940,34 @@ def _ready(number, created, labels=()):
 
 
 def test_a_newer_ticket_on_a_hard_deadline_project_is_picked_before_older_plain_work(monkeypatch):
+    import gh_env
     issues = [_ready(1, "2026-09-20T00:00:00Z"), _ready(2, "2026-10-05T00:00:00Z")]
+    mock = _mock_github_response(issues)
+    monkeypatch.setattr(tp.subprocess, "run", mock)
+    monkeypatch.setattr(gh_env.subprocess, "run", mock)
     monkeypatch.setattr(tp, "_due_for", lambda repo: {"date": "2026-10-25", "hard": True} if repo == "G-Eskayo/captions" else None)
-    import copy  # each project reads its own list; scoring writes _score onto the dicts it is given
-    plain = tp._unclaimed_ready_tickets(repo="G-Eskayo/other", issues=copy.deepcopy(issues))
-    deadline = tp._unclaimed_ready_tickets(repo="G-Eskayo/captions", issues=copy.deepcopy(issues))
+    plain = tp._unclaimed_ready_tickets(repo="G-Eskayo/other")
+    deadline = tp._unclaimed_ready_tickets(repo="G-Eskayo/captions")
     candidates = [("G-Eskayo/other", plain[0]), ("G-Eskayo/captions", deadline[-1])]  # its NEWEST ticket
     assert min(candidates, key=lambda c: tp._order_key(c[1]))[0] == "G-Eskayo/captions"
 
 
 def test_a_priority_label_a_person_set_still_wins_over_a_deadline(monkeypatch):
+    import gh_env
     issues = [_ready(1, "2026-10-05T00:00:00Z", labels=("priority:p0",)), _ready(2, "2026-09-01T00:00:00Z")]
-    monkeypatch.setattr(tp, "_open_issues", lambda repo="G-Eskayo/marvin": issues)
+    mock = _mock_github_response(issues)
+    monkeypatch.setattr(tp.subprocess, "run", mock)
+    monkeypatch.setattr(gh_env.subprocess, "run", mock)
     monkeypatch.setattr(tp, "_due_for", lambda repo: {"date": "2026-10-08", "hard": True})
     assert [i["number"] for i in tp._unclaimed_ready_tickets()] == [1, 2]
 
 
 def test_ordering_survives_an_unreadable_deadline_source(monkeypatch):
+    import gh_env
     issues = [_ready(4, "2026-02-01T00:00:00Z"), _ready(3, "2026-01-01T00:00:00Z")]
-    monkeypatch.setattr(tp, "_open_issues", lambda repo="G-Eskayo/marvin": issues)
+    mock = _mock_github_response(issues)
+    monkeypatch.setattr(tp.subprocess, "run", mock)
+    monkeypatch.setattr(gh_env.subprocess, "run", mock)
     def boom(repo):
         raise OSError("catalog unreadable")
     monkeypatch.setattr(tp, "_due_for", boom)
@@ -927,7 +996,7 @@ def _parallel(monkeypatch, marvin=(), cc=(), total=2, per_project=1, local_used=
     settings = {**tp.dispatch_concurrency.DEFAULTS, "parallel": True, "max_total": total, "max_per_project": per_project}
     monkeypatch.setattr(tp.dispatch_concurrency, "load", lambda path=None: settings)
     monkeypatch.setattr(tp, "_local_slots_used", lambda: local_used)
-    monkeypatch.setattr(tp, "_remote_slots_used", lambda: {"macbook-pro-1": 0})   # the laptop is reachable and idle
+    monkeypatch.setattr(tp, "_remote_reads", lambda: ({"macbook-pro-1": 0}, {"macbook-pro-1": float(disk)}))   # the laptop is reachable and idle
     monkeypatch.setattr(tp, "_inflight_by_repo", lambda repos: dict(inflight or {}))
     monkeypatch.setattr(tp, "_free_disk_gb", lambda: disk)
     monkeypatch.setattr(tp, "_github_budget_pct", lambda: budget)
@@ -2024,7 +2093,30 @@ def _no_mac_box(monkeypatch, marvin, routes):
 
 
 def _linux(t):
-    return (True, None) if any(l["name"] == "linux-ok" for l in t.get("labels", [])) else (False, f"#{t['number']} isn't labelled linux-ok")
+    # Mock for box_build.routes that checks label first, then auto-decides if needed (AC 2).
+    if any(l["name"] == "linux-ok" for l in t.get("labels", [])):
+        return (True, None)
+    # Auto-decide: check if ticket text looks Mac-only. For test purposes, any ticket with backtick-quoted
+    # files or no Mac keywords is considered linux-safe; otherwise it needs a Mac.
+    import re
+    text = " ".join(str(v or "") for v in [t.get("title"), t.get("body")])
+    text_lower = text.lower()
+    # Check for Mac keywords
+    for keyword in ("macos", "xcode", "swift", "launchd", "electron"):
+        if re.search(r"\b" + keyword + r"\b", text_lower):
+            return (False, f"#{t['number']} looks Mac-only: mentions '{keyword}'")
+    # Check for planned files (backtick-quoted)
+    planned_files = [m.group(1) for m in re.finditer(r"`([^`]+)`", text)]
+    if planned_files:
+        # Has files: check if all are safe (simple heuristic: .py, .sh, .md, .json are safe)
+        safe_exts = (".py", ".sh", ".md", ".json", ".yml", ".yaml", ".txt", ".cfg", ".ini", ".toml")
+        for f in planned_files:
+            if not any(f.lower().endswith(ext) for ext in safe_exts):
+                return (False, f"#{t['number']} looks Mac-only: names file {f}")
+        # All planned files are safe
+        return (True, None)
+    # No files named and no Mac keywords: needs a Mac (conservative)
+    return (False, f"#{t['number']} looks Mac-only: no specific files mentioned")
 
 
 def test_when_no_mac_can_take_the_first_ticket_the_box_builds_a_later_linux_ok_one(monkeypatch):
@@ -2035,10 +2127,20 @@ def test_when_no_mac_can_take_the_first_ticket_the_box_builds_a_later_linux_ok_o
     assert got["dispatches"] == []
 
 
-def test_the_search_only_asks_the_box_about_tickets_labelled_linux_ok(monkeypatch):
-    got, asked, starts = _no_mac_box(monkeypatch, [_ticket(5), _ticket(6, "2026-02-02T00:00:00Z"), _ticket(7, "2026-02-03T00:00:00Z")], _linux)
+def test_box_fallback_now_asks_about_unlabelled_tickets_too(monkeypatch):
+    # AC 2 test 10: _box_fallback now auto-decides linux-safety from text instead of requiring the linux-ok label.
+    # The head ticket (5) is Mac-only (mentions xcode), so _dispatch_one tries it and fails, calling _box_fallback.
+    # _box_fallback auto-decides tickets 6 and 7 as safe (Python files in backticks).
+    # With parallel dispatch, both 6 and 7 are eventually dispatched in separate iterations.
+    got, asked, starts = _no_mac_box(monkeypatch,
+                                      [_ticket(5, title="Fix xcode build", body="xcode issue in `ios/app.swift`"),
+                                       _ticket(6, "2026-02-02T00:00:00Z", body="update `lib/y.py`"),
+                                       _ticket(7, "2026-02-03T00:00:00Z", body="add `lib/z.py`")],
+                                      _linux)
     tp.main()
-    assert asked == [5] and starts == [] and got["claims"] == []
+    # _dispatch_one asks about 5 in each iteration; _box_fallback asks about 6, then 7.
+    # Parallel dispatch allows both 6 and 7 to be dispatched.
+    assert asked == [5, 6, 5, 7, 5] and len(starts) == 2 and all(s in ["G-Eskayo/marvin#6", "G-Eskayo/marvin#7"] for s in starts)
 
 
 def test_a_box_wide_refusal_stops_the_search_instead_of_asking_about_every_ticket(monkeypatch):
@@ -2261,7 +2363,7 @@ def test_with_parallel_off_the_busy_flag_still_decides(monkeypatch):
 
 def test_remote_slots_used_counts_live_tickets_per_reachable_mac(monkeypatch):
     import running_tickets
-    def current(unreadable=None):
+    def current(unreadable=None, disk=None):
         unreadable.append("macbook-air-1")
         return [{"machine": "macbook-pro-1", "repo": "r", "number": 1}, {"machine": "macbook-pro-1", "repo": "r", "number": 2},
                 {"machine": "mac-mini-1", "repo": "r", "number": 3}]
@@ -2272,7 +2374,7 @@ def test_remote_slots_used_counts_live_tickets_per_reachable_mac(monkeypatch):
 
 def test_remote_slots_used_is_empty_when_nothing_can_be_read(monkeypatch):
     import running_tickets
-    def boom(unreadable=None):
+    def boom(unreadable=None, disk=None):
         raise OSError("no network")
     monkeypatch.setattr(running_tickets, "current", boom)
     monkeypatch.setattr(tp, "_remote_macs", lambda: ["macbook-pro-1"])
@@ -2369,6 +2471,102 @@ def test_the_scan_retries_queued_box_settles_and_says_what_happened(monkeypatch,
     assert tp._retry_box_settles().startswith("skipped")
 
 
+# ── disk-free GB monitoring ──────────────────────────────────────────────────
+
+def test_remote_reads_gets_tickets_and_disk_from_one_read_per_mac(monkeypatch):
+    """#960 review: one ssh per remote Mac per scan gives both its live tickets and its free disk; the dispatch-state
+    read (a second ssh, 10 s timeout each when the laptop sleeps) is never made."""
+    import running_tickets
+    import task_dispatch
+    calls = []
+
+    def current(unreadable=None, disk=None):
+        calls.append(1)
+        unreadable.append("macbook-air-1")
+        disk["macbook-pro-1"] = 120.0
+        return [{"machine": "macbook-pro-1", "repo": "r", "number": 1}]
+    monkeypatch.setattr(running_tickets, "current", current)
+    monkeypatch.setattr(task_dispatch, "_read_remote_dispatch_state", lambda host: (_ for _ in ()).throw(AssertionError("second ssh")))
+    monkeypatch.setattr(tp, "_remote_macs", lambda: ["macbook-pro-1", "macbook-air-1"])
+    used, disk = tp._remote_reads()
+    assert calls == [1]
+    assert used == {"macbook-pro-1": 1}
+    assert disk == {"macbook-pro-1": 120.0}   # the asleep air has no entry: the selector reads None and refuses it
+
+
+def test_remote_reads_nothing_readable(monkeypatch):
+    import running_tickets
+    monkeypatch.setattr(running_tickets, "current", lambda unreadable=None, disk=None: 1 / 0)
+    monkeypatch.setattr(tp, "_remote_macs", lambda: ["macbook-pro-1"])
+    assert tp._remote_reads() == ({}, {})
+
+
+def test_select_for_profile_parallel_refuses_low_remote_disk(monkeypatch):
+    """In parallel mode, a remote machine with low disk should be refused."""
+    monkeypatch.setattr(tp, "select_machine", lambda target=None, **_: (target, {"is_self": False}))
+    refusals = []
+    result = tp._select_for_profile(
+        {"machines": ["macbook-pro-1"]},
+        settings={
+            "parallel": True,
+            "max_total": 2,
+            "machine_slots": {"mac-mini-1": 2, "macbook-pro-1": 1},
+            "remote_disk_gb": {"macbook-pro-1": 2.0},
+            "guards": {"min_disk_gb": 15, "min_github_budget_pct": 20},
+        },
+        refusals=refusals
+    )
+    assert result is None
+    assert any("macbook-pro-1" in r and "disk" in r for r in refusals)
+
+
+def test_select_for_profile_parallel_self_unaffected_by_remote_disk(monkeypatch):
+    """When picking self in parallel mode, remote disk status doesn't matter."""
+    monkeypatch.setattr(tp, "select_machine", lambda target=None, **_: ("mac-mini-1", {"is_self": True}))
+    monkeypatch.setattr(tp, "_local_busy", lambda: False)
+    monkeypatch.setattr(tp, "_free_disk_gb", lambda: 50.0)
+    monkeypatch.setattr(tp.pp, "missing_here", lambda p: [])
+    result = tp._select_for_profile(
+        {"machines": ["mac-mini-1"]},
+        settings={
+            "parallel": True,
+            "max_total": 2,
+            "machine_slots": {"mac-mini-1": 2, "macbook-pro-1": 1},
+            "remote_disk_gb": {"macbook-pro-1": 0.5},
+            "guards": {"min_disk_gb": 15, "min_github_budget_pct": 20},
+        }
+    )
+    assert result[0] == "mac-mini-1"
+
+
+def test_select_for_profile_parallel_both_machines_low_leaves_pool_unclaimed(monkeypatch):
+    """When all machines have low disk, neither should be selected."""
+    def mock_select_machine(target=None, **_):
+        if target == "mac-mini-1":
+            return (target, {"is_self": True})
+        elif target == "macbook-pro-1":
+            return (target, {"is_self": False, "tailscale_hostname": "laptop.ts"})
+        return None
+
+    monkeypatch.setattr(tp, "select_machine", mock_select_machine)
+    monkeypatch.setattr(tp, "_local_busy", lambda: False)
+    monkeypatch.setattr(tp, "_free_disk_gb", lambda: 10.0)
+    monkeypatch.setattr(tp.pp, "missing_here", lambda p: [])
+
+    result = tp._select_for_profile(
+        {"machines": ["mac-mini-1", "macbook-pro-1"]},
+        settings={
+            "parallel": True,
+            "max_total": 2,
+            "machine_slots": {"mac-mini-1": 2, "macbook-pro-1": 1},
+            "remote_disk_gb": {"macbook-pro-1": 1.0},
+            "guards": {"min_disk_gb": 15, "min_github_budget_pct": 20},
+        },
+        refusals=[]
+    )
+    assert result is None
+
+
 # --- _open_issues with gh_etag_cache integration ---
 
 def test_open_issues_calls_cached_issue_list(monkeypatch, tmp_path):
@@ -2426,7 +2624,7 @@ def test_open_issues_retries_on_rate_limit(monkeypatch, tmp_path):
 
     monkeypatch.setattr(gh_etag_cache, "cached_issue_list", mock_list)
     # Mock time.sleep to avoid waiting in tests
-    monkeypatch.setattr(time, "sleep", lambda s: None)
+    monkeypatch.setattr(tp, "_sleep", lambda s: None)
 
     result = tp._open_issues(repo="o/test")
 
@@ -2448,7 +2646,7 @@ def test_open_issues_gives_up_after_retries(monkeypatch, tmp_path):
         raise gh_etag_cache.GhListError("deferred", 75, "gh-gate: API rate limit: background call deferred")
 
     monkeypatch.setattr(gh_etag_cache, "cached_issue_list", mock_list)
-    monkeypatch.setattr(time, "sleep", lambda s: None)
+    monkeypatch.setattr(tp, "_sleep", lambda s: None)
 
     result = tp._open_issues(repo="o/test")
 
@@ -2476,3 +2674,38 @@ def test_open_issues_clears_unreadable_on_success(monkeypatch, tmp_path):
 
     assert result == [{"number": 1}]
     assert "o/test" not in tp._UNREADABLE
+
+
+def test_the_conflict_resolver_may_actually_edit_in_dont_ask(monkeypatch, tmp_path):
+    """#1670: tools="Read,Edit" in dontAsk without Edit allowed refused every edit, so every repair failed."""
+    import marvin_launcher
+    seen = {}
+
+    class R:
+        cost_usd, text, exit_code = 0.0, "", 0
+
+    def fake_launch(kind, prompt, **kw):
+        seen.update(kw)
+        return R()
+
+    monkeypatch.setattr(marvin_launcher, "launch", fake_launch)
+    tp._resolve_hunks_with_model(str(tmp_path), "resolve")
+    allowed = {t.strip().split("(")[0] for t in (seen.get("allowed_tools") or "").split(",")}
+    assert "Edit" in allowed or seen.get("permission_mode") in (None, "acceptEdits")
+
+
+def test_the_low_priority_wrapper_command_really_runs_with_its_run_id(tmp_path, monkeypatch):
+    # #1479 review: the draft built `nice -n 10 MARVIN_RUN_ID=x python …`; nice can't exec an assignment, so every
+    # dispatched ticket died with 127. Run the real built command with stand-ins for python and the script.
+    import subprocess
+    fake_py = tmp_path / "python"
+    fake_py.write_text('#!/bin/sh\necho "RUN:$MARVIN_RUN_ID:$2"\n')
+    fake_py.chmod(0o755)
+    monkeypatch.setattr(tp, "VENV_PYTHON", str(fake_py))
+    monkeypatch.setattr(tp, "RUN_TICKET_SCRIPT", "run_ticket.py")
+    command = tp._build_wrapper_command(20, run_id="abc123")
+    home = tmp_path / "home"; home.mkdir()
+    r = subprocess.run(["/bin/bash", "-c", command], capture_output=True, text=True, timeout=30,
+                       env={"PATH": "/usr/bin:/bin:/usr/sbin", "HOME": str(home)})
+    assert r.returncode == 0, r.stderr
+    assert (home / "dispatch_issue20.log").read_text().strip() == "RUN:abc123:20"

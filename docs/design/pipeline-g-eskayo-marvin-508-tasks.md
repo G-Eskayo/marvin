@@ -1,0 +1,4 @@
+1. Edit `claude-config/CLAUDE.md` line 19: replace `| \`setup-matt-pocock-skills\` | First use in new repo. Activates: triage, to-issues, to-prd. |` with `| \`setup-matt-pocock-skills\` | Manual only (\`/setup-matt-pocock-skills\`). Suggest on first use in a new repo, before \`to-issues\`, \`to-prd\`, \`triage\`, \`diagnose\`, \`tdd\`, \`improve-codebase-architecture\` or \`zoom-out\`. |`
+2. Verify no other line in `claude-config/CLAUDE.md` changed (`git diff` shows a single-line diff).
+3. Verify the seven skill names in the new row match `skills/setup-matt-pocock-skills/SKILL.md`'s frontmatter `description`, same order.
+4. Write the PR description noting the scope limitation above: `~/.claude/CLAUDE.md` and "apply on both Macs" are out of scope for this PR (separate self-hosted repo, unreachable from a box build per ADR 0069 Amendment 2) and remain a manual follow-up for Gil.

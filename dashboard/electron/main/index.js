@@ -134,7 +134,7 @@ import { createSavedDocs } from './docs_saved.js'
 import { readMergeableRepos, readUiPaths, listProfiles, setDispatch, setMergeFromDashboard, readGoals, PROFILES_DIR } from './profiles.js'
 import { searchFiles, isRevealable, isLinkable, linkAction } from './files_search.js'
 import { safeExternalUrl } from '../../src/lib/pdf_nav.js'
-import { openLink, windowOpenHandler } from './external_links.js'
+import { openLink, windowOpenHandler, navigationGuard } from './external_links.js'
 import { readOutboxFile, readOutboxImage, outboxRevealPath, outboxOpenPath, outboxRoot, listOutboxDir, summarizeOutbox, outboxPreview } from './outbox.js'
 import { createDeliverables } from './deliverables.js'
 import { createThumbs } from './thumbs.js'
@@ -161,7 +161,7 @@ import { listJobs } from './jobs.js'
 import { readTicketAgents, readTicketAgentsFresh } from './ticket_agents.js'
 import { getUsageReport } from './usage_report.js'
 import { startRefreshServer, parseRefreshPort } from './refresh_server.js'
-import { isEvidenceCapture, installCaptureGuard } from './capture_mode.js'
+import { isEvidenceCapture, hiddenCapture, installCaptureGuard } from './capture_mode.js'
 import { adoptLoginShellPath, adoptSharedGhToken, useGhGate } from './path.js'
 import { postTicketInput } from './ticket_input.js'
 import { createImageLoader, mediaFileFor } from './pr_images.js'
@@ -175,8 +175,8 @@ import { readFileForView, fileFromBuffer } from './outbox.js'
 import { resolveLocalClone } from './docs_local.js'
 import { resolveServiceDefaults, resolveDeviceId, peerHosts, primaryDeviceId, isPrimaryHost, primaryHostTailscaleName } from './device_identity.js'
 import { createHelpersReader } from './chat_helpers.js'
-import { createChatsReader, createChatSender } from './chat_tabs.js'
-import { isPullOnlyNode, createFeedSource, createRemoteFeedSource, feedOnlyGh, readNetworkRegistry, assertActsHere as assertPullOnlyActs, canMergeHere, withReadOnlyReason } from './github_feed.js'
+import { createChatsReader, createChatSender, createOriginOf } from './chat_tabs.js'
+import { isPullOnlyNode, createFeedSource, createRemoteFeedSource, feedOnlyGh, readNetworkRegistry, assertActsHere as assertPullOnlyActs, canMergeHere, withReadOnlyReason, FALLBACK_STALE_MS } from './github_feed.js'
 import { createGithubReads, readOpenPrsList, createFollowUp } from './github_reads.js'
 import { createAccounts } from './accounts.js'
 import { createAlerts } from './alerts.js'
@@ -184,6 +184,7 @@ import { createLoops } from './loops.js'
 
 // The pipeline's screenshot copy runs unattended beside the real dashboard: log, never show a modal (#384).
 if (isEvidenceCapture(process.env)) installCaptureGuard(process)
+if (hiddenCapture(process.env)) app.dock?.hide()
 
 // Every IPC handler below is timed into ~/.claude/logs/dashboard-timing.jsonl (#236); must run before any is registered.
 instrumentIpc(ipcMain)
@@ -202,8 +203,10 @@ const loopsView = createLoops({ execFile: execFileAsync, renew: (account) => acc
 // relaunches the app.
 const pullOnly = isPullOnlyNode({ deviceId: resolveDeviceId(), registry: readNetworkRegistry() })
 const githubFeed = pullOnly ? createFeedSource() : null
+const localFeed = !pullOnly && isPrimaryHost() && process.env.MARVIN_PEER_FEED !== '0' ? createFeedSource({ staleMs: FALLBACK_STALE_MS, from: 'local' }) : null
 const peerFeedHost = !pullOnly && process.env.MARVIN_PEER_FEED !== '0' && !isPrimaryHost() ? primaryHostTailscaleName() : null
 const peerFeed = peerFeedHost ? createRemoteFeedSource({ host: peerFeedHost }) : null
+const activeFeed = localFeed || peerFeed
 // Every `gh` this process runs, as its stdout.
 const ghOut = pullOnly ? feedOnlyGh : async (args, opts) => (await execFileAsync('gh', args, opts)).stdout
 
@@ -233,7 +236,7 @@ const ghListOpenPrs = (light) => async (repo) => JSON.parse(await ghOut(prListAr
 // state of its repo until the change watch says that repo changed, the person's own action needs fresh data, or a
 // 30-minute safety refresh. Tab switches and timers never reach GitHub on their own.
 const githubState = createGithubState()
-const githubReads = createGithubReads({ githubState, feed: peerFeed, ghList: ghListOpenPrs })
+const githubReads = createGithubReads({ githubState, feed: activeFeed, ghList: ghListOpenPrs, onBackgroundRefresh: () => mainWindow?.webContents.send('mr:refresh') })
 // Health ▸ Safety reviews (approved 2026-10-26): runs the safety monitor's own script; read on open and on the
 // 'quarantine' file trigger below, never polled.
 const QUARANTINE_REVIEWS_SCRIPT = join(homedir(), '.agents', 'skills', 'safety-monitor', 'scripts', 'process_quarantine_reviews.py')
@@ -257,12 +260,12 @@ function githubChanged(source) {
 // here -- see mr_repos.js). A failing repo is logged and skipped, never fatal to the list. Each repo's list comes
 // from memory unless that repo changed, so the status dot (every 2 min) and the MR list cost nothing while idle.
 // A full listing also answers a light one. `fresh` (a merge) re-reads every repo.
-async function fetchOpenPrs(light, fresh = false) {
+async function fetchOpenPrs(light, fresh = false, background = false) {
   if (githubFeed) return fetchOpenPrsFromMini(light)
   const repos = readRegistry().map((b) => b.repo)
   // marvin#1466: on the laptop each repo comes from the Mini's feed while it is fresh (listedAt is the Mini's read time,
   // always a number); `fresh` reads GitHub directly on every path.
-  const listed = await readOpenPrsList({ repos, reads: githubReads, light, fresh, previous: prFetch })
+  const listed = await readOpenPrsList({ repos, reads: githubReads, light, fresh, background, previous: prFetch })
   const errors = listed.errors
   // A merge running here whose PR is no longer in its repo's open list (and that repo was read fine) was closed or
   // merged elsewhere: ask GitHub about just those (marvin#568).
@@ -292,12 +295,12 @@ let prFetch = { errors: [], projects: 0, lastGoodAt: null }
 let lastPeerVia = null
 // marvin#1466: a change ping on the laptop arrives about when the Mini re-reads that repo, so the read the ping causes can
 // still get the Mini's older copy. One more look 30 s after a burst of pings picks up its new one (no timer otherwise).
-const peerFeedListeners = []
-const peerFeedFollowUp = createFollowUp({
+const feedListeners = []
+const feedFollowUp = createFollowUp({
   delayMs: 30_000,
   run: () => {
-    peerFeed?.refresh()
-    for (const l of peerFeedListeners) l()
+    activeFeed?.refresh()
+    for (const l of feedListeners) l()
     mainWindow?.webContents.send('mr:refresh')
   }
 })
@@ -336,10 +339,12 @@ function startPrCheckWatch() {
     skip: () => Date.now() < gateCooldownUntil()
   })
 }
-const listOpenPrs = ({ light = false, fresh = false } = {}) => fetchOpenPrs(light, fresh)
+const listOpenPrs = ({ light = false, fresh = false, background = false } = {}) => fetchOpenPrs(light, fresh, background)
 // Sent-back tickets' rework status spans every project (lib/rework_status.py reads GitHub): same rule as the queue.
 // #324: at most one run every 5 minutes, however many change pings arrive (each run reads every project).
-const reworkFromMemory = () => githubState.get('rework', null, () => { clearReworkCache(); return getReworkStatus() }, { safetyMs: 10 * 60_000, minIntervalMs: 5 * 60_000 })
+// marvin#1739: answered from memory and re-read behind (MR Review redraws when it lands), so a click never waits on the
+// rework script reading GitHub; only the first read after launch waits.
+const reworkFromMemory = () => githubState.get('rework', null, () => { clearReworkCache(); return getReworkStatus() }, { safetyMs: 10 * 60_000, minIntervalMs: 5 * 60_000, background: true, onBackground: (value) => { if (value) mainWindow?.webContents.send('mr:refresh') } })
 
 async function ghIssueView(issueNumber, repo = MARVIN_REPO) {
   return JSON.parse(await ghOut(['issue', 'view', String(issueNumber), '--repo', repo, '--json', 'number,title,body']))
@@ -390,6 +395,7 @@ function loadAppPage(win, hash = '') {
 }
 
 function createWindow() {
+  const hidden = hiddenCapture(process.env)
   mainWindow = new BrowserWindow({
     width: 1280,
     height: 820,
@@ -400,16 +406,18 @@ function createWindow() {
     backgroundColor: '#0f1117',
     vibrancy: 'under-window',
     show: false,
+    ...(hidden && { paintWhenInitiallyHidden: true }),
     webPreferences: {
       preload: preloadPath(),
       nodeIntegration: false,
       contextIsolation: true,
-      sandbox: false
+      sandbox: false,
+      ...(hidden && { backgroundThrottling: false })
     }
   })
 
   mainWindow.on('ready-to-show', () => {
-    mainWindow.show()
+    if (!hidden) mainWindow.show()
   })
   // Closed while the app keeps running (macOS; a `marvin show` window still open, #715): every later
   // `mainWindow?.webContents.send` must find no window, not a destroyed one ("Object has been destroyed").
@@ -419,6 +427,9 @@ function createWindow() {
   })
   // Links that would open a new window go to Chrome, where Gil is signed in (external_links.js).
   mainWindow.webContents.setWindowOpenHandler(windowOpenHandler((url) => openLink(url, { openExternal: shell.openExternal })))
+  // Frame navigation to external URLs: blocked and opened in the browser instead.
+  const guard = navigationGuard((url) => openLink(url, { openExternal: shell.openExternal }))
+  mainWindow.webContents.on('will-navigate', guard)
 
   const devUrl = process.env['ELECTRON_RENDERER_URL']
   if (devUrl) {
@@ -441,7 +452,7 @@ function registerDispatchHandlers() {
   ipcMain.handle('devices:status', () => getDeviceStatuses())
   // The queue and running list span every project and come from GitHub labels: from memory until anything changes,
   // with a 10-minute safety refresh (the Python helper keeps its own 60 s cache, so it is cleared before a real read).
-  ipcMain.handle('queue:list', () => githubState.get('queue', null, () => { clearQueueCache(); return getQueue() }, { safetyMs: 10 * 60_000 }))
+  ipcMain.handle('queue:list', () => githubState.get('queue', null, () => { clearQueueCache(); return getQueue() }, { safetyMs: 10 * 60_000, ignoreGen: true, background: true, onBackground: () => triggerHub.emit('queue', 'background-refresh') }))
   ipcMain.handle('dispatch:getConcurrency', () => getConcurrency())
   ipcMain.handle('dispatch:setConcurrency', (_event, settings) => setConcurrency(settings))
   ipcMain.handle('dispatch:scanNow', () => scanNow())
@@ -720,7 +731,7 @@ function registerDocsHandlers() {
   // local clones when there are any, else the GitHub index; the cache is dropped on the same triggers
   // that refresh the boards and docs.
   const ghForRelations = (args) => ghOut(args, { maxBuffer: 50 * 1024 * 1024 })
-  peerFeedListeners.push(() => relations.invalidate())
+  feedListeners.push(() => relations.invalidate())
   const relations = createRelationsService({
     getRepos: () => readRegistry().map((b) => b.repo),
     getBoardData: (repo) => getBoardData(repo, ghForRelations),
@@ -1134,7 +1145,7 @@ function registerMrReviewHandlers() {
     return cards.find((p) => p.url === url) || null
   }
   const mrList = coalesce(
-    () => listPipelinePrs(fixturePrs || listOpenPrs, { canMerge: (repo) => canMergeHere(pullOnly, canMergeFromDashboard(repo, readMergeableRepos())), sentBackTickets, reworkStatus: reworkFromMemory, rebaseStatus: getRebaseStatus, closedTickets, autoMergeShadow: getAutoMergeShadow, uiPathsFor: (repo) => readUiPaths(repo), mergeQueue: getMergeQueue, issuesFor: boardIssuesFor })
+    () => listPipelinePrs(fixturePrs || (() => listOpenPrs({ background: true })), { canMerge: (repo) => canMergeHere(pullOnly, canMergeFromDashboard(repo, readMergeableRepos())), sentBackTickets, reworkStatus: reworkFromMemory, rebaseStatus: getRebaseStatus, closedTickets, autoMergeShadow: getAutoMergeShadow, uiPathsFor: (repo) => readUiPaths(repo), mergeQueue: getMergeQueue, issuesFor: boardIssuesFor })
       .then((prs) => withReadOnlyReason(prs, pullOnly)),
     () => `${githubState.localSeq()}:${githubState._genOf(null)}`
   )
@@ -1144,7 +1155,8 @@ function registerMrReviewHandlers() {
     .map(({ id, name, catalogName, repo, status, aliases }) => ({ id, name, catalogName, repo, status, aliases })))
   ipcMain.handle('mr:helperTabs', () => readHelperTabs())
   ipcMain.handle('mr:list', async () => {
-    if (!fixturePrs && !pullOnly) listOpenPrs().then((prs) => stackRetarget.check(prs)).catch(() => {})
+    // From memory like the list itself (marvin#1739): this check must not send its own read to GitHub on every click.
+    if (!fixturePrs && !pullOnly) listOpenPrs({ background: true }).then((prs) => stackRetarget.check(prs)).catch(() => {})
     const list = await mrList()
     catchUpMerges(list)
     return list
@@ -1302,6 +1314,23 @@ function registerMrReviewHandlers() {
 // reached through the local refresh server's POST /show. lib/marvin_show.py is the CLI.
 function registerShowHandlers() {
   const projects = () => readCatalog({ deviceId: deviceId() })?.projects || []
+  const originOf = createOriginOf()
+  const focusChat = (id) => {
+    const marvinSessionPy = join(homedir(), '.agents/lib/marvin_session.py')
+    return new Promise((resolve, reject) => {
+      execFile(join(homedir(), '.agents/venv/bin/python'), [marvinSessionPy, 'focus', '--id', String(id)],
+        { timeout: 5000 }, (err, stdout) => {
+          if (err) return reject(err)
+          try {
+            const result = JSON.parse(String(stdout).trim().split('\n').pop())
+            if (result.ok) resolve()
+            else reject(new Error(result.error || 'Focus failed'))
+          } catch (e) {
+            reject(e)
+          }
+        })
+    })
+  }
   const showWindows = createShowWindows({
     BrowserWindow,
     session,
@@ -1321,7 +1350,7 @@ function registerShowHandlers() {
     },
     readFileForView,
     fileFromBuffer,
-    focusApp: () => app.focus({ steal: true }),
+    focusApp: hiddenCapture(process.env) ? () => {} : () => app.focus({ steal: true }),
     devOrigin: process.env['ELECTRON_RENDERER_URL'] || null,
     // Each project's earlier items (the history strip), per machine: ~/.agents/var/show-history.json.
     history: {
@@ -1337,13 +1366,16 @@ function registerShowHandlers() {
     // was moved to.
     WebContentsView,
     bounds: createBoundsStore(join(app.getPath('userData'), 'show-window-bounds.json')),
-    screenAreas: () => screen.getAllDisplays().map((d) => d.workArea)
+    screenAreas: () => screen.getAllDisplays().map((d) => d.workArea),
+    originOf,
+    focusChat
   })
   ipcMain.handle('show:current', (event) => showWindows.current(event.sender))
   ipcMain.handle('show:read', (event) => showWindows.read(event.sender))
   ipcMain.handle('show:select', (event, id) => showWindows.select(event.sender, String(id || '')))
   ipcMain.handle('show:image', (event, src) => showWindows.image(event.sender, src))
   ipcMain.handle('show:webBounds', (event, rect) => showWindows.setWebBounds(event.sender, rect))
+  ipcMain.handle('show:jumpBack', (event) => showWindows.jumpBack(event.sender))
   ipcMain.handle('show:openLink', (_event, url) => openLink(String(url || ''), { openExternal: shell.openExternal }))
   // "Open in Docs": the main window comes forward on the Docs tab at this item (an outbox file as its deliverable, a
   // clone file as its doc, anything else at its project).
@@ -1369,6 +1401,20 @@ function registerShowHandlers() {
     else send()
     return { ok: true }
   })
+  ipcMain.handle('show:openInWorkshop', (event) => {
+    const item = showWindows.itemOf(event.sender)
+    if (!item?.pr?.number) return { ok: false }
+    const target = { repo: item.pr.repo, pr: item.pr.number }
+    if (!mainWindow || mainWindow.isDestroyed()) createWindow()
+    const win = mainWindow
+    if (win.isMinimized()) win.restore()
+    win.show()
+    win.focus()
+    const send = () => { if (!win.isDestroyed()) win.webContents.send('show:openInWorkshop', target) }
+    if (win.webContents.isLoading()) win.webContents.once('did-finish-load', send)
+    else send()
+    return { ok: true }
+  })
   return showWindows
 }
 
@@ -1380,6 +1426,14 @@ protocol.registerSchemesAsPrivileged([
   // PR mock-ups (mockup_window.js): standard so the page's relative files resolve; handled only on the mock-up partition.
   { scheme: MOCKUP_SCHEME, privileges: { standard: true, secure: true, stream: true, supportFetchAPI: true } }
 ])
+
+function onGithubChangeSignal(source) {
+  activeFeed?.refresh()
+  feedFollowUp()
+  githubChanged(source)
+  mainWindow?.webContents.send('mr:refresh')
+  checkMergedElsewhere(repoOfSource(source))
+}
 
 app.whenReady().then(() => {
   protocol.handle('prmedia', (request) => {
@@ -1445,14 +1499,13 @@ app.whenReady().then(() => {
   // External pings (webhook-server): bare = the legacy "MR list changed"; with topics = what changed.
   // Port already taken (another dashboard running) = one log line, not a crash (#384).
   startPrCheckWatch()
+  // 5-min backstop resend of mr:refresh for when the webhook-server's relay ping is lost, FALLBACK_STALE_MS (marvin#1463).
+  setInterval(() => mainWindow?.webContents.send('mr:refresh'), FALLBACK_STALE_MS)
   startRefreshServer((payload = {}) => {
     const topics = Array.isArray(payload.topics) ? payload.topics : ['mr']
     for (const topic of topics) {
       if (topic === 'mr') {
-        if (peerFeed) { peerFeed.refresh(); peerFeedFollowUp() }
-        githubChanged(payload.source)
-        mainWindow?.webContents.send('mr:refresh')
-        checkMergedElsewhere(repoOfSource(payload.source))
+        onGithubChangeSignal(payload.source)
       } else if (topic === 'merge-host') {
         // marvin#762: a merge machine's webhook just started (its own announcement, relayed by the webhook here).
         retryApprovals(`merge-host-up:${payload.machine || 'unknown'}`)

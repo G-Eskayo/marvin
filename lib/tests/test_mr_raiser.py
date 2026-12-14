@@ -910,3 +910,54 @@ def test_an_existing_pr_on_the_branch_is_turned_back_into_a_draft(monkeypatch):
     url = mrr._default_open_draft_pr("G-Eskayo/marvin#7", "pipeline/b", comparison, ["x"], None, None)
     assert url == "http://pr/3"
     assert any(c[:4] == ["gh", "pr", "ready", "http://pr/3"] and "--undo" in c for c in calls)
+
+
+# ── the builder formats the dashboard lines it changed before committing (marvin#1679) ─────────────────────────────────
+
+_REAL_DASH = Path(__file__).resolve().parents[2] / "dashboard"
+
+
+def _with_checker(wt: Path, script: str | None = None) -> None:
+    """Give the worktree the dashboard style checker (committed on main, as in the real repo) and installed eslint."""
+    import os
+    import shutil
+    (wt / "dashboard" / "scripts").mkdir(parents=True)
+    if script is None:
+        shutil.copy(_REAL_DASH / "scripts" / "style_check.mjs", wt / "dashboard" / "scripts")
+    else:
+        (wt / "dashboard" / "scripts" / "style_check.mjs").write_text(script)
+    shutil.copy(_REAL_DASH / "eslint.style.config.mjs", wt / "dashboard")
+    os.symlink(_REAL_DASH / "node_modules", wt / "dashboard" / "node_modules")
+    (wt / ".gitignore").write_text("node_modules\n")
+    _run(["git", "add", "-A"], cwd=wt)
+    _run(["git", "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "-m", "checker"], cwd=wt)
+    _run(["git", "update-ref", "refs/remotes/origin/main", "HEAD"], cwd=wt)  # the checker is on main; the ticket adds to it
+
+
+@pytest.mark.skipif(not (_REAL_DASH / "node_modules" / "eslint").exists(), reason="dashboard/node_modules not installed")
+def test_the_builder_fixes_the_style_of_dashboard_lines_it_added_before_committing(repo_with_worktree):
+    wt = repo_with_worktree
+    _with_checker(wt)
+    (wt / "dashboard" / "src").mkdir()
+    (wt / "dashboard" / "src" / "new.js").write_text('export const a = "x";\n')
+    mrr._commit_and_push(wt, "G-Eskayo/marvin#1")
+    committed = subprocess.run(["git", "show", "HEAD:dashboard/src/new.js"], cwd=wt, capture_output=True, text=True).stdout
+    assert committed == "export const a = 'x'\n"
+    assert subprocess.run(["git", "status", "--porcelain"], cwd=wt, capture_output=True, text=True).stdout.strip() == ""
+
+
+def test_a_broken_style_checker_never_blocks_the_commit(repo_with_worktree):
+    wt = repo_with_worktree
+    if not (_REAL_DASH / "eslint.style.config.mjs").exists():
+        pytest.skip("no style config in this checkout")
+    _with_checker(wt, script="process.exit(2)\n")
+    (wt / "dashboard" / "src").mkdir()
+    (wt / "dashboard" / "src" / "new.js").write_text('export const a = "x";\n')
+    mrr._commit_and_push(wt, "G-Eskayo/marvin#1")
+    committed = subprocess.run(["git", "show", "HEAD:dashboard/src/new.js"], cwd=wt, capture_output=True, text=True).stdout
+    assert committed == 'export const a = "x";\n'
+
+
+def test_a_project_without_the_dashboard_checker_commits_as_before(repo_with_worktree):
+    mrr._commit_and_push(repo_with_worktree, "G-Eskayo/marvin#1")
+    assert subprocess.run(["git", "show", "HEAD:new_file.txt"], cwd=repo_with_worktree, capture_output=True, text=True).stdout == "a change\n"

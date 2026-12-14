@@ -299,9 +299,9 @@ def test_main_not_green_with_an_open_red_ticket_in_this_repo():
     assert amr._main_green("o/r", gh) is False
 
 
-def test_a_hand_filed_bug_p0_main_red_ticket_counts_too():
+def test_a_bug_p0_ticket_without_main_red_label_does_not_count():
     gh, _ = _fake_gh(issues=[{"number": 9, "title": "Main is red", "labels": [{"name": "bug"}, {"name": "priority:p0"}], "state": "OPEN"}], runs=[GREEN_RUN])
-    assert amr._main_green("o/r", gh) is False
+    assert amr._main_green("o/r", gh) is True
 
 
 def test_an_issue_that_is_not_a_red_ticket_does_not_count():

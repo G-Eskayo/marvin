@@ -7,21 +7,16 @@ import HealthDrilldown from './HealthDrilldown.jsx'
 import AgentsPanel from './AgentsPanel.jsx'
 import ProjectReadinessPanel from './ProjectReadinessPanel.jsx'
 import SafetyReviews from './SafetyReviews.jsx'
+import DeviceColumns from './DeviceColumns.jsx'
 import { healthFocus } from '../lib/boot_view.js'
-
-// How long a check is trusted at full color before it starts visually
-// greying out (ADR 0033's Staleness gradient term). All v1 checks run in
-// one sweep every 15 minutes (see com.marvin.health-check), so one shared
-// tolerance is honest about what this build actually does -- true
-// per-check tolerance (a daily check staying "fresh" far longer than a
-// storm-detection check) is a real extension for whenever checks start
-// running on genuinely different schedules, not simulated here.
-const STALE_AFTER_MS = 30 * 60 * 1000
+import { STALE_AFTER_MS, stalenessOpacity } from '../lib/staleness.js'
 
 const SEVERITY_COLOR = {
   red: { bg: 'bg-red-950', border: 'border-red-900', dot: 'bg-red-500', text: 'text-red-300' },
   yellow: { bg: 'bg-amber-950', border: 'border-amber-900', dot: 'bg-amber-500', text: 'text-amber-300' },
   green: { bg: 'bg-emerald-950', border: 'border-emerald-900', dot: 'bg-emerald-500', text: 'text-emerald-300' },
+  // "unknown" = check couldn't be measured (exception, timeout, or malformed return) -- yellow-ish degraded
+  unknown: { bg: 'bg-amber-950', border: 'border-amber-900', dot: 'bg-amber-500', text: 'text-amber-300' },
   // "asleep" = a laptop that is simply closed/away (Tailscale offline, recent) -- neutral,
   // blue + moon, deliberately NOT red: red means "needs your immediate attention".
   asleep: { bg: 'bg-sky-950', border: 'border-sky-900', dot: 'bg-sky-400', text: 'text-sky-300' },
@@ -39,16 +34,6 @@ export function MoonIcon({ className = '' }) {
       <path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z" />
     </svg>
   )
-}
-
-function stalenessOpacity(checkedAt) {
-  if (!checkedAt) return 0.35 // never checked at all -- near-fully grey
-  const ageMs = Date.now() - new Date(checkedAt).getTime()
-  if (ageMs <= STALE_AFTER_MS) return 1
-  // Linear fade from full color at STALE_AFTER_MS to mostly-grey by 4x that.
-  const fadeRange = STALE_AFTER_MS * 3
-  const fraction = Math.min(1, (ageMs - STALE_AFTER_MS) / fadeRange)
-  return 1 - fraction * 0.65
 }
 
 function CheckCard({ check, onClick }) {
@@ -146,7 +131,7 @@ function OverallBadge({ overall, generatedAt, refreshing, onRefresh }) {
   )
 }
 
-export default function HealthDashboard({ nav, onOpenTicket = null }) {
+export default function HealthDashboard({ nav, onOpenTicket = null, onOpenMr = null }) {
   const [status, setStatus] = useState(null)
   const [error, setError] = useState(null)
   const [selected, setSelected] = useState(null)
@@ -290,12 +275,13 @@ export default function HealthDashboard({ nav, onOpenTicket = null }) {
       ) : view === 'reviews' ? (
         <SafetyReviews data={reviews} reload={loadReviews} />
       ) : view === 'agents' ? (
-        <AgentsPanel agents={agents} />
+        <AgentsPanel agents={agents} onOpenTicket={onOpenTicket} onOpenMr={onOpenMr} />
       ) : view === 'readiness' ? (
         <ProjectReadinessPanel plans={readiness} profiles={profiles} loading={readinessLoading} onChanged={reloadReadinessAndProfiles} />
       ) : (
       <>
       <OverallBadge overall={status.overall} generatedAt={status.generated_at} refreshing={refreshing} onRefresh={handleRefresh} />
+      <DeviceColumns />
       <ReachRow />
       <AccountsPanel />
 

@@ -113,7 +113,8 @@ class Rec:
 
     def __call__(self, cmd, **k):
         self.calls.append(cmd)
-        self.envs.append(k.get("env") or {})
+        env = k.get("env") or {}
+        self.envs.append({"WEZTERM_UNIX_SOCKET": env.get("WEZTERM_UNIX_SOCKET")})
         sub = wz.subcommand(cmd)
         a = self.answers.get(sub, (0, "", ""))
         if isinstance(a, Exception):
@@ -140,7 +141,7 @@ def test_without_a_socket_the_inherited_one_is_dropped_so_nothing_is_aimed_by_ac
     monkeypatch.setenv("WEZTERM_UNIX_SOCKET", "/s/someone-elses")
     r = Rec({"list": (0, "[]", "")})
     wz.Wezterm(binary="/x/w", socket=None, run=r).list()
-    assert "WEZTERM_UNIX_SOCKET" not in r.envs[0]
+    assert r.envs[0]["WEZTERM_UNIX_SOCKET"] is None
 
 
 def test_list_returns_panes():
@@ -203,6 +204,31 @@ def test_spawn_refuses_both_a_window_and_a_new_window():
 def test_a_failed_or_odd_spawn_is_an_error(answer):
     with pytest.raises(wz.WeztermError, match="spawn"):
         wz.Wezterm(binary="/x/w", socket="/s", run=Rec({"spawn": answer})).spawn(Path("/w"), ["zsh"], window_id=5)
+
+
+def test_split_pane_returns_the_new_pane_and_passes_pane_direction_and_program():
+    r = Rec({"split-pane": (0, "99\n", "")})
+    pane = wz.Wezterm(binary="/x/w", socket="/s", run=r).split_pane(5, ["zsh", "-c", "echo hi"], direction="right")
+    assert pane == 99
+    assert r.calls[0][3:] == ["split-pane", "--pane-id", "5", "--direction", "right", "--", "zsh", "-c", "echo hi"]
+
+
+def test_split_pane_includes_cwd_when_given():
+    r = Rec({"split-pane": (0, "10", "")})
+    wz.Wezterm(binary="/x/w", socket="/s", run=r).split_pane(5, ["zsh"], cwd=Path("/tmp"), direction="bottom")
+    assert "--cwd" in r.calls[0] and "/tmp" in r.calls[0]
+
+
+def test_split_pane_includes_percent_when_given():
+    r = Rec({"split-pane": (0, "10", "")})
+    wz.Wezterm(binary="/x/w", socket="/s", run=r).split_pane(5, ["zsh"], percent=30, direction="left")
+    assert "--percent" in r.calls[0] and "30" in r.calls[0]
+
+
+@pytest.mark.parametrize("answer", [(1, "", "no pane 5"), (0, "not a number", "")])
+def test_a_failed_or_odd_split_pane_is_an_error(answer):
+    with pytest.raises(wz.WeztermError, match="split-pane"):
+        wz.Wezterm(binary="/x/w", socket="/s", run=Rec({"split-pane": answer})).split_pane(5, ["zsh"], direction="right")
 
 
 def test_title_activate_get_text_and_send_text_shape_their_commands():
