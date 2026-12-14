@@ -1,9 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { buildNow, durationText, stripFor } from '../lib/next_step.js'
-import { itemTarget, targetKey } from '../lib/workshop_item.js'
+import { itemTarget, targetKey, prKeyTarget } from '../lib/workshop_item.js'
 import WorkshopItem from './WorkshopItem.jsx'
+import ParallelToggle from './ParallelToggle.jsx'
+import ChatHelpers from './ChatHelpers.jsx'
 import { NOW_TOPICS, SHOWN_ROWS, loadSaved, readEvents, patchSectionState, readSectionState, readSources, save, shownRows, writeSectionState, filterSections, readLastLooked, writeLastLooked, newSinceLastLooked, lastLookedSession } from '../lib/workshop_feed.js'
-import { FetchBanner, CorrectionNotice, AutoMergeBanner, ParitySummary, ApproveDenyActions } from './MrReview.jsx'
+import { helperFor, helperNames } from '../lib/mr_groups.js'
+import { FetchBanner, CorrectionNotice, AutoMergeBanner, ParitySummary, ApproveDenyActions, verdictGlyph } from './MrReview.jsx'
 import ActivityBanner from './ActivityBanner.jsx'
 
 // Workshop (ADR 0080, #862): the merge of Activity and MR Review. Only its Now view is built; Projects, Shipped and
@@ -19,7 +22,7 @@ const storage = () => {
 export function useWorkshopNow() {
   const [state, setState] = useState(() => {
     const saved = loadSaved(storage())
-    return saved ? { value: saved.value, events: saved.events, at: saved.at, failed: [], loaded: false, saved: true } : { value: null, events: new Map(), at: null, failed: [], loaded: false, saved: false }
+    return saved ? { value: saved.value, events: saved.events, at: saved.at, failed: [], loaded: false, saved: true, projects: null, helperTabs: [] } : { value: null, events: new Map(), at: null, failed: [], loaded: false, saved: false, projects: null, helperTabs: [] }
   })
   const [correction, setCorrection] = useState(null)
   const latest = useRef(state)
@@ -42,7 +45,17 @@ export function useWorkshopNow() {
         // marvin#1466: GitHub unreachable with nothing read or saved before: no list at all ("can't reach GitHub yet"),
         // never an empty one that reads as "nothing waiting".
         const neverRead = !latest.current.value && failed.some((f) => f === 'pull requests' || f === 'tickets')
-        setState({ value: neverRead ? null : value, events: events.size || !failed.length ? events : latest.current.events, at, failed, causes, loaded: true, saved: latest.current.saved })
+
+        // Fetch projects and helperTabs
+        let projects = null
+        let helperTabs = []
+        try { projects = await api.mr.projects?.() } catch { projects = null }
+        try {
+          const result = await api.mr.helperTabs?.()
+          helperTabs = Array.isArray(result) ? result : []
+        } catch { helperTabs = [] }
+
+        setState({ value: neverRead ? null : value, events: events.size || !failed.length ? events : latest.current.events, at, failed, causes, loaded: true, saved: latest.current.saved, projects, helperTabs })
       } catch {
         setState((s) => ({ ...s, failed: ['everything'], loaded: true }))
       } finally {
@@ -61,7 +74,7 @@ export function useWorkshopNow() {
     return () => { offMr(); offTrigger(); offCorrected() }
   }, [load])
 
-  const now = state.value ? buildNow({ ...state.value, events: state.events }) : null
+  const now = state.value ? buildNow({ ...state.value, events: state.events, projects: state.projects }) : null
   return { ...state, now, reload: load, correction, dismissCorrection }
 }
 
@@ -164,7 +177,10 @@ export function metaFor(item, section, now = Date.now()) {
     parts.push('proposal')
   }
   if (section === 'yours') {
-    if (item.type === 'ticket') parts.push('ticket', (item.step.verb === 'Give info' || /^Answer \d+ decision/.test(item.step.verb)) ? 'needs-info' : 'ready-for-human')
+    if (item.type === 'ticket') {
+      parts.push('ticket', (item.step.verb === 'Give info' || /^Answer \d+ decision/.test(item.step.verb)) ? 'needs-info' : 'ready-for-human')
+      if (item.unblocks?.count > 0) parts.push(`unblocks ${item.unblocks.count}`)
+    }
     if (pr?.checks?.state === 'passing') parts.push('checks passed')
     if (pr?.mockups?.length) parts.push('mock-up')
     if (queueReason(pr) && item.step.verb !== 'Approve') parts.push(queueReason(pr))
@@ -206,8 +222,10 @@ function rightLabel(item, section, now) {
   return null
 }
 
-function Row({ item, section, onOpen, reload, now }) {
+function Row({ item, section, onOpen, reload, now, projects = [], helperTabs = [] }) {
   const strip = section === 'marvin' ? stripFor(item, now) : []
+  const helper = item.type === 'pr' && item.pr ? helperFor(item.pr, helperNames(projects.find((p) => p.id === item.project)), helperTabs) : null
+  const verdict = item.type === 'pr' && item.pr ? verdictGlyph(item.pr) : null
   const isPrRow = item.type === 'pr' && item.pr
   const Wrapper = isPrRow ? 'div' : 'button'
   const wrapperProps = isPrRow ? {
@@ -225,30 +243,42 @@ function Row({ item, section, onOpen, reload, now }) {
   }
 
   return (
-    <Wrapper {...wrapperProps} data-testid="now-row" data-section={section} data-key={item.key}
-      className={`flex w-full min-w-0 flex-col gap-2 px-4 py-3 text-left hover:bg-white/[0.03] lg:flex-row lg:items-center lg:gap-0 ${isPrRow ? 'cursor-pointer' : ''}`}>
-      <span className={`shrink-0 text-sm font-semibold lg:w-[164px] ${VERB_TONE[section]}`}>{leftLabel(item, section, now)}</span>
-      <span className="flex w-full min-w-0 flex-1 items-center gap-4 lg:w-auto">
-        <span className="min-w-0 flex-1">
-          <span className="block break-words text-sm text-neutral-100 [overflow-wrap:anywhere]">{item.title}</span>
-          <span className="mt-0.5 block break-words text-xs text-neutral-500 [overflow-wrap:anywhere]">
-            <Chip project={item.project} />
-            {metaFor(item, section, now).join(' · ')}
-          </span>
-          {strip.length > 0 && (
-            <span className="mt-1.5 flex gap-1" aria-label="stages">
-              {strip.map((s, i) => <span key={i} className={`h-[3px] w-[22px] rounded-sm ${BAR[s] || BAR.pending}`} />)}
+    <div>
+      <Wrapper {...wrapperProps} data-testid="now-row" data-section={section} data-key={item.key}
+        className={`flex w-full min-w-0 flex-col gap-2 px-4 py-3 text-left hover:bg-white/[0.03] lg:flex-row lg:items-center lg:gap-0 ${isPrRow ? 'cursor-pointer' : ''}`}>
+        <span className={`shrink-0 text-sm font-semibold lg:w-[164px] ${VERB_TONE[section]}`}>{leftLabel(item, section, now)}</span>
+        <span className="flex w-full min-w-0 flex-1 items-center gap-4 lg:w-auto">
+          <span className="min-w-0 flex-1">
+            <span className="block break-words text-sm text-neutral-100 [overflow-wrap:anywhere]">{item.title}</span>
+            <span className="mt-0.5 block break-words text-xs text-neutral-500 [overflow-wrap:anywhere]">
+              <Chip project={item.project} />
+              {metaFor(item, section, now).join(' · ')}{verdict ? ` · ${verdict}` : ''}{helper ? ` · ${helper.label}` : ''}
             </span>
-          )}
-          {isPrRow && section === 'yours' && (
-            <div onClick={(e) => e.stopPropagation()} onKeyDown={(e) => e.stopPropagation()} className="mt-3">
-              <ApproveDenyActions pr={item.pr} onApproved={reload} onDenied={reload} />
-            </div>
-          )}
+            {strip.length > 0 && (
+              <span className="mt-1.5 flex gap-1" aria-label="stages">
+                {strip.map((s, i) => <span key={i} className={`h-[3px] w-[22px] rounded-sm ${BAR[s] || BAR.pending}`} />)}
+              </span>
+            )}
+            {isPrRow && section === 'yours' && (
+              <div onClick={(e) => e.stopPropagation()} onKeyDown={(e) => e.stopPropagation()} className="mt-3">
+                <ApproveDenyActions pr={item.pr} onApproved={reload} onDenied={reload} />
+              </div>
+            )}
+          </span>
+          <span className="shrink-0 text-xs text-neutral-400">{rightLabel(item, section, now)}</span>
         </span>
-        <span className="shrink-0 text-xs text-neutral-400">{rightLabel(item, section, now)}</span>
-      </span>
-    </Wrapper>
+      </Wrapper>
+      {section === 'yours' && item.unblocks?.count > 0 && (
+        <div className="border-t border-neutral-800 px-4 py-2 text-xs text-neutral-400">
+          <p className="font-medium">Unblocks {item.unblocks.count}:</p>
+          <ul className="ml-2 space-y-0.5">
+            {item.unblocks.items.map((u) => (
+              <li key={u.number} className="truncate">• {u.title}</li>
+            ))}
+          </ul>
+        </div>
+      )}
+    </div>
   )
 }
 
@@ -270,7 +300,9 @@ const storageOf = () => {
   try { return globalThis.localStorage } catch { return null }
 }
 
-export function WorkshopNow({ feed, onOpen, now = Date.now(), store = storageOf(), defaultQuery = '' }) {
+const ACTIVITY_BANNER_IDS = ['pipeline:breaker', 'deploy:missing:']
+
+export function WorkshopNow({ feed, onOpen, onOpenMr, onOpenTicket, now = Date.now(), store = storageOf(), defaultQuery = '' }) {
   const [sectionState, setSectionState] = useState(() => readSectionState(store))
   const [query, setQuery] = useState(defaultQuery)
   const inputRef = useRef(null)
@@ -303,11 +335,21 @@ export function WorkshopNow({ feed, onOpen, now = Date.now(), store = storageOf(
       return next
     })
   }
+
+  // Mark PR items as seen only when WorkshopNow is actually rendered
+  useEffect(() => {
+    const api = globalThis.window?.api
+    if (feed?.value?.prs && api?.mr?.markSeen) {
+      const prKeys = feed.value.prs.map((pr) => pr.key).filter(Boolean)
+      if (prKeys.length) api.mr.markSeen?.(prKeys).catch(() => {})
+    }
+  }, [feed?.value?.prs])
   const data = feed.now
   const stale = feed.failed?.length > 0
   if (!data) {
+    const failedList = [...(feed.failed || []), ...(feed.causes || [])].join(', ')
     return feed.loaded
-      ? <p className="mt-6 text-sm text-red-400">Can’t reach GitHub yet ({[...(feed.failed || []), ...(feed.causes || [])].join(', ')}), and nothing is saved from an earlier read.</p>
+      ? <p className="mt-6 text-sm text-red-400">{`Can’t reach GitHub yet (${failedList}), and nothing is saved from an earlier read.`}</p>
       : <p className="mt-6 text-sm text-neutral-500">Loading…</p>
   }
 
@@ -319,7 +361,9 @@ export function WorkshopNow({ feed, onOpen, now = Date.now(), store = storageOf(
   const noMatches = active && totalMatches === 0
 
   const asOf = feed.at ? new Date(feed.at).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false }) : null
-  const rows = (list, section) => list.map((item) => <Row key={item.key} item={item} section={section} onOpen={onOpen} reload={feed.reload} now={now} />)
+  const projects = Array.isArray(feed.projects) ? feed.projects : []
+  const helperTabs = Array.isArray(feed.helperTabs) ? feed.helperTabs : []
+  const rows = (list, section) => list.map((item) => <Row key={item.key} item={item} section={section} onOpen={onOpen} reload={feed.reload} now={now} projects={projects} helperTabs={helperTabs} />)
   const long = (list, section) => (
     <>
       {rows(shownRows(list, !!sectionState[section]?.all), section)}
@@ -331,7 +375,7 @@ export function WorkshopNow({ feed, onOpen, now = Date.now(), store = storageOf(
 
   return (
     <div className="flex flex-col gap-4 p-6">
-      <ActivityBanner />
+      <ActivityBanner ids={ACTIVITY_BANNER_IDS} />
       <AutoMergeBanner report={feed.value?.amReport} />
       <FetchBanner status={feed.value?.prStatus} />
       {feed.correction && <CorrectionNotice notice={feed.correction} onDismiss={feed.dismissCorrection} />}
@@ -388,6 +432,8 @@ export function WorkshopNow({ feed, onOpen, now = Date.now(), store = storageOf(
               Can’t read {feed.failed.join(', ')} right now{feed.causes?.length ? ` (${feed.causes.join('; ')})` : ''}: showing the last known list{asOf ? `, as of ${asOf}` : ''}.
             </p>
           )}
+          <ParallelToggle />
+          <ChatHelpers onOpenTicket={onOpenTicket} onOpenMr={onOpenMr} />
 
           {/* New since last looked group */}
           {!active && (() => {
@@ -467,7 +513,7 @@ export function WorkshopNow({ feed, onOpen, now = Date.now(), store = storageOf(
               </Box>
             </section>
           )}
-          <p className="mt-3 text-xs text-neutral-500">Machines, helpers’ health and the parallel toggle: Health.</p>
+          <p className="mt-3 text-xs text-neutral-500">Device columns and machine health: Health tab.</p>
         </>
       )}
       </div>
@@ -509,6 +555,13 @@ export default function WorkshopTab({ feed, navigate, nav = null }) {
     else if (item.type === 'ticket') setTarget({ repo: item.repo, ticket: item.number })
     else navigate('mr-review', { view: 'proposals' })
   }
+  const onOpenMr = (prKey) => {
+    const target = prKeyTarget(prKey)
+    if (target) setTarget(target)
+  }
+  const onOpenTicket = (repo, number) => {
+    setTarget({ repo, ticket: number })
+  }
   if (target) {
     return (
       <WorkshopItem key={targetKey(target)} target={target} feed={feed} onBack={() => setTarget(null)} onOpenItem={setTarget}
@@ -518,7 +571,7 @@ export default function WorkshopTab({ feed, navigate, nav = null }) {
   return (
     <div className="max-w-[1100px] px-4 py-5 lg:px-6" data-testid="workshop">
       <WorkshopControl onPick={pick} />
-      <WorkshopNow feed={feed} onOpen={open} />
+      <WorkshopNow feed={feed} onOpen={open} onOpenMr={onOpenMr} onOpenTicket={onOpenTicket} />
     </div>
   )
 }

@@ -28,7 +28,7 @@ function Row({ relation, children, onClick, status }) {
 }
 
 // What this ticket / doc / MR is related to, derived from the text of all of them (relations.js).
-// Clicking an item goes to it: a doc opens in Docs, a ticket on its board, an MR in MR Review.
+// Clicking an item goes to it: a doc opens in Docs, a ticket on its board, an MR in Workshop.
 export function useRelated(loader, deps) {
   const [rel, setRel] = useState(null)
   useEffect(() => {

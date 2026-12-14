@@ -4,6 +4,7 @@ import path from 'path'
 import { createServer } from 'http'
 import { mergePr, baselineFailsOnMain, mergesAhead, execWithGroupTimeout, runDiskFirstAid, memoryGuardCheck, withMergeMark, forgetQueuedMerge, readMergeReady, sweepGateClones, repoJobsDone, repoJobsBusy, triggerTicketPipeline } from './merge.js'
 import { createMergeQueue, createQueueStore } from './merge_queue.js'
+import { runQueued } from './auto_merge_recheck.js'
 import { createUnbuiltCache, createFixTicketsCache, createQueueLoader, createBaseLookup, createFollowUpRequester, readMainHealth, readRepairFailures } from './merge_facts.js'
 import { pendingCheckHeads } from '../electron/main/mr_repos.js'
 import { snapshotExec } from './pr_snapshot.js'
@@ -33,6 +34,7 @@ import { gateCooldownUntil } from '../electron/main/github_state.js'
 import { readRegistry } from '../electron/main/boards.js'
 import { execFile } from 'child_process'
 import { promisify } from 'util'
+import { draftMockupCheck, handleDraftMockupApproval } from './draft_mockup.js'
 import { createPortfolio } from '../electron/main/portfolio.js'
 import { handlePortfolioRequest } from '../electron/main/portfolio_remote.js'
 import { resolveServiceDefaults } from '../electron/main/device_identity.js'
@@ -68,6 +70,7 @@ function readBody(req, limit) {
     req.on('error', reject)
   })
 }
+
 // The Electron app's own tiny local server (electron/main/index.js),
 // separate from this process -- see refresh_relay.js for why the hop
 // exists at all.
@@ -339,6 +342,14 @@ const server = createServer(async (req, res) => {
       reply.result(status, body)
       return
     }
+
+    // marvin#729: Approve on a draft mock-up PR starts the build on it instead of merging (draft_mockup.js).
+    {
+      const ghExec = promisify(execFile)
+      const check = await draftMockupCheck(prUrl, ghExec)
+      if (check.refuse) { reply.result(check.refuse.status, check.refuse.body); return }
+      if (check.mockup) { await handleDraftMockupApproval(prUrl, payload?.by, reply, { exec: ghExec, trigger: triggerTicketPipeline }); return }
+    }
     // marvin#766: a PR this process is already merging is not started again (a retry after a dropped stream).
     if (mergeQueue.isRunning(prUrl)) {
       reply.result(409, alreadyMergingBody(machineId))
@@ -503,9 +514,10 @@ const queueStore = createQueueStore()
 const mergeQueue = createMergeQueue({
   store: queueStore,
   load: createQueueLoader({ exec: execAsync, unbuilt: () => unbuiltCache.get(), baseOf: createBaseLookup({ exec: execAsync }) }),
-  run: async (url, attach) => {
+  // marvin#343: a PR the auto-merge executor queued is re-checked right before it merges, and recorded as 'auto'.
+  run: async (url, attach, item) => {
     attach?.ran()
-    const { status, body } = await runMerge(url, { by: 'you', reply: attach?.reply || null })
+    const { status, body } = await runQueued(url, item, { merge: (u, by) => runMerge(u, { by, reply: attach?.reply || null }) })
     if (attach) attach.reply.result(status, body)
     return status === 200 ? { result: body } : { body }
   },

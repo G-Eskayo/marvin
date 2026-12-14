@@ -61,7 +61,7 @@ describe('AgentsPanel', () => {
   ]
 
   it('shows every agent, its schedule, and says plainly which ones are not reporting steps', () => {
-    const html = renderToStaticMarkup(<AgentsPanel agents={agents} />)
+    const html = renderToStaticMarkup(<AgentsPanel agents={agents} onOpenTicket={() => {}} onOpenMr={() => {}} />)
     expect(html).toContain('Health check sweep')
     expect(html).toContain('every 15 min')
     expect(html).toContain('Not reporting steps yet')

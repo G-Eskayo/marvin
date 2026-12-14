@@ -1,6 +1,10 @@
 import { hasEvidenceSchema, parseTicketRef } from './mr_review.js'
 import { ticketLinked } from './ticket_refs.js'
 import { latestRevisit } from '../../src/lib/revisit.js'
+import { isHeld } from '../../src/lib/hold_labels.js'
+import { dependencyRefs, openDependencies } from '../../src/lib/ticket_dependencies.js'
+
+export { dependencyRefs, openDependencies }
 
 // Jira-style project board (CONTEXT.md "Project boards"). A board is never
 // stored: columns are derived live from the tracker's issues + PRs plus the
@@ -63,22 +67,6 @@ function closingPrs(issue, prs, repo) {
 // "PR #6" for this repo's own PR, "PR marvin-instance#6" for another project's.
 const prLabel = (p) => (p.repo ? `PR ${p.repo.split('/')[1]}#${p.number}` : `PR #${p.number}`)
 
-// Dependencies come from either inline "Blocked by #n" or the to-issues
-// template's "## Blocked by" section (bullets of #n refs, or "None ...").
-export function dependencyRefs(issue) {
-  const body = issue.body || ''
-  const refs = []
-  for (const m of body.matchAll(/\bBlocked by\s+(?:[\w.-]+\/[\w.-]+)?#(\d+)/gi)) refs.push(Number(m[1]))
-  const sec = body.match(/##\s*Blocked by\s*\n([\s\S]*?)(?=\n##\s|$)/i)
-  if (sec) for (const m of sec[1].matchAll(/#(\d+)/g)) refs.push(Number(m[1]))
-  return [...new Set(refs)]
-}
-
-// A ticket that is on hold, or was closed as not planned, will not be finished soon (or ever), so waiting on
-// it would park the dependent forever. Those are not blockers; the dependent's card says it is ignoring them.
-export function openDependencies(issue, openNumbers, ignored = new Set()) {
-  return dependencyRefs(issue).filter((n) => openNumbers.has(n) && !ignored.has(n))
-}
 
 const refList = (nums) => nums.map((n) => `#${n}`).join(', ')
 
@@ -175,8 +163,8 @@ export function buildBoard({ repo, issues, prs, eventsByNumber = {}, liveNumbers
     const evidence = ev ? { verdict: ev.verdict, items: ev.evidence } : null
     const idle = d.column === 'ready' || d.column === 'backlog'
     const reason = ev && idle ? `Work already exists (${ev.verdict === 'in-flight' ? 'in flight' : 'commit mentions it'}: ${ev.evidence[0].ref}) - ${d.reason}` : d.reason
-    const isHeld = names.includes('hold')
-    const revisit = isHeld ? latestRevisit(holdComments[issue.number] || []) : undefined
+    const held = isHeld(names)
+    const revisit = held ? latestRevisit(holdComments[issue.number] || []) : undefined
     const card = {
       number: issue.number,
       title: issue.title,
@@ -198,7 +186,7 @@ export function buildBoard({ repo, issues, prs, eventsByNumber = {}, liveNumbers
       prs: d.prs,
       hasTimeline: events.length > 0,
       isLive: liveNumbers.has(issue.number),
-      ...(isHeld && { revisit })
+      ...(held && { revisit })
     }
     // Closed long ago -> archive (never deleted, just out of the way). A closed ticket with no date stays visible.
     const closedMs = Date.parse(issue.closedAt)
