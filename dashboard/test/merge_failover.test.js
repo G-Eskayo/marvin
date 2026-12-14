@@ -38,14 +38,15 @@ async function closedPortUrl() {
   return `http://127.0.0.1:${port}/approve`
 }
 const merging = (calls, body = { merged: true, reengaged: false, reason: null }) => (req, res, raw) => {
-  calls.push(JSON.parse(raw).pr_url)
+  if (req.method === 'GET') { res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({})); return }
+  if (req.method === 'POST' && raw) calls.push(JSON.parse(raw).pr_url)
   const reply = approveResponder(res, { streaming: true })
   reply.event({ id: 'x', seq: 1, stage: 'queued', state: 'running', at: 1 })
   reply.result(200, body)
 }
 const MINI = (url) => ({ id: 'mac-mini-1', label: 'Mac mini', url, here: false })
 const BOOK = (url) => ({ id: 'macbook-pro-1', label: 'MacBook Pro', url, here: true })
-const send = (prUrl, url) => approveMrStream(prUrl, url, { connectTimeoutMs: 300 })
+const send = (prUrl, url) => approveMrStream(prUrl, url, { connectTimeoutMs: 300, followMaxMs: 100, sleep: (ms) => new Promise((r) => setTimeout(r, 1)) })
 
 describe('approveMrStream: telling "could not reach it" from "it answered"', () => {
   it('a refused connection (webhook stopped) is marked unreachable: nothing was sent', async () => {
@@ -398,7 +399,8 @@ describe('interrupted merges are retried by themselves (owner decision on #766),
   const flowOn = (get) => createApproveFlow({ mergeOps: ops, ledger, machines: get, send: (u, url, o) => approveMrStream(u, url, { ...o, connectTimeoutMs: 300 }) })
   // A webhook that takes the request, says it started, then goes away (restarted, crashed, slept).
   const dropping = (calls) => (req, res, raw) => {
-    calls.push(JSON.parse(raw).pr_url)
+    if (req.method === 'GET') { res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({})); return }
+    if (req.method === 'POST' && raw) calls.push(JSON.parse(raw).pr_url)
     approveResponder(res, { streaming: true }).event({ id: 'x', seq: 1, stage: 'tests', state: 'running', at: 1 })
     setTimeout(() => res.socket.destroy(), 10)
   }
@@ -494,6 +496,8 @@ describe('interrupted merges are retried by themselves (owner decision on #766),
     const gateRuns = []
     let finish
     const mini = await serve((req, res, raw) => {
+      if (req.method === 'GET') { res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({})); return }
+      if (req.method !== 'POST' || !raw) { res.writeHead(400).end(); return }
       const url = JSON.parse(raw).pr_url
       const reply = approveResponder(res, { streaming: true })
       if (!latch.take(url)) { reply.result(409, alreadyMergingBody('mac-mini-1')); return }

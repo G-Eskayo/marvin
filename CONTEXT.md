@@ -915,8 +915,10 @@ unbounded: any chat, either machine, raw `gh`, the GitHub UI). Polling stays onl
 - **Merge progress** (marvin#568, 2026-10-21; replaces MR Review's 2 s `mergeState` re-read): the merge gate reports
   each stage (queued, fetching, rebasing, installing, tests with a live count, merging, after-merge checks, done) and
   the webhook pushes it on the Approve request's own response, streamed (it reaches the dashboard on whichever Mac
-  clicked, and a webhook restart drops it, which reads as "interrupted" at once), plus the local refresh port for a
-  merge started elsewhere. The main process folds the events into the merge op (`src/lib/merge_progress.js`, the same
+  clicked, plus the local refresh port for a merge started elsewhere). When the stream ends with no result (a webhook
+  restart, crash, or Mac sleep), a 30 s keepalive-backed dead-socket detection fires: the dashboard shows "Lost contact…
+  checking" and probes GET /merge-progress and /inflight for up to 45 minutes; if an outcome is found, it ends with that
+  result, else "interrupted". The main process folds the events into the merge op (`src/lib/merge_progress.js`, the same
   reducer the webhook uses) and pushes `mr:mergeEvent`; a card reads once on mount. A PR merged by hand on GitHub mid-
   merge ends as "Merged on GitHub" on the next change trigger (one `gh pr view` per merging op, none otherwise).
 - **Coverage guard**: the 60s backstop poll compares what it fetched with what it last showed; a change

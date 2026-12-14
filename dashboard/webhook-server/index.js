@@ -219,6 +219,12 @@ const server = createServer(async (req, res) => {
     return
   }
 
+  // marvin#766: in-flight merges for probes checking whether a merge is still running after a lost stream.
+  if (req.method === 'GET' && req.url === '/inflight') {
+    res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(inflight.read()))
+    return
+  }
+
   // marvin#231: the merge queue, for MR Review on either Mac and the phone: what is queued per repo (in approval order),
   // what left it failing, what runs now, and the facts the order is worked out from that only this Mac has.
   if (req.method === 'GET' && req.url === '/merge-queue') {

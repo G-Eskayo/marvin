@@ -91,13 +91,13 @@ export function createApproveFlow({ mergeOps, ledger, machines, send, push = () 
 
     let outcome
     try {
-      outcome = await approveOnAnyMachine(url, targets, { send: (prUrl, target) => send(prUrl, target, { onEvent }), onSwitch })
+      outcome = await approveOnAnyMachine(url, targets, { send: (prUrl, target) => send(prUrl, target, { onEvent, onProgress: (p) => p?.progress && push(url, mergeOps.adopt(url, p.progress)), onLostContact: () => push(url, mergeOps.notice(url, 'Lost contact with the Mac mini; checking whether the merge is still running')) }), onSwitch })
     } catch (err) {
       const busy = err?.machine
       const later = busy && !pin && ready && forget ? targets.slice(targets.indexOf(busy) + 1) : []
       if (err?.payload?.code === 'MEMORY_PRESSURE' && err.payload.action === 'retry' && later.length) {
         try {
-          outcome = await backupForMemory(url, busy, later, { ready, forget, send: (prUrl, m) => send(prUrl, m.url, { onEvent }), onSwitch })
+          outcome = await backupForMemory(url, busy, later, { ready, forget, send: (prUrl, m) => send(prUrl, m.url, { onEvent, onProgress: (p) => p?.progress && push(url, mergeOps.adopt(url, p.progress)), onLostContact: () => push(url, mergeOps.notice(url, 'Lost contact with the Mac mini; checking whether the merge is still running')) }), onSwitch })
         } catch (err2) {
           return refused(err2)
         }

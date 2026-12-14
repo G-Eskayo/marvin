@@ -41,11 +41,14 @@ export const ALLOWLIST = {
   'electron/main/relations_service.js': { ttl: [1, 'read-through cache bound (60 s), invalidated by the board/docs triggers'] },
   'electron/main/rework.js': { ttl: [1, 'read-through cache bound (60 s); index.js calls it through github_state with minInterval'] },
   'electron/main/usage_report.js': { ttl: [1, 'read-through cache bound (60 s) on a local scan + ssh; no GitHub, no timer'] },
+  // Main process (continued).
+  'electron/main/approve_stream.js': { 'timeout-loop': [1, 'followAfterDrop: bounded wait for a lost-contact merge, probing /merge-progress and /inflight, calling onProgress while running'] },
   // Servers.
   'webhook-server/gh_watch.js': { interval: [2, 'ETag-based backstop for GitHub changes: real push now via HMAC-verified /github-webhook relay (ADR 0075); detects misses at 20s intervals, 304 is free'] },
   'webhook-server/index.js': { interval: [3, 'starts gh_watch backstop + check watch for queued PRs + (marvin#954) GitHub feed sync'] },
   'webhook-server/failure.js': { 'timeout-loop': [1, 'withRetry: bounded exponential backoff on a failed call, not a poll for change'] },
   'webhook-server/merge.js': { 'timeout-loop': [1, 'mergeableNow: GitHub computes mergeable lazily with no event; bounded 6 x 5 s'] },
+  'webhook-server/merge_progress.js': { interval: [6, 'keepalive ping on the approve stream: started on first event, cleared on result (5 callers plus 1 setInterval site in analyzer)'] },
   'mobile-backend/dashboard_gh_api.js': { interval: [1, `starts ${CHECK_WATCH}`] },
   'mobile-backend/pending_actions.js': { 'timeout-loop': [1, 'waits on its own local store for an approval, bounded by the hook timeout; no network'] }
 }
