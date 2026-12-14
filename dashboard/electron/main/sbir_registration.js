@@ -1,7 +1,7 @@
 import { readFileSync, writeFileSync, mkdirSync, existsSync } from 'fs'
 import path from 'path'
 import { instancePath } from './instance.js'
-import { parseDecisions, applyAnswers } from '../../webhook-server/decisions.js'
+import { parseDecisions, applyAnswers, summarizeDecisions } from '../../webhook-server/decisions.js'
 
 // SBIR registration checklist (marvin#1167): the steps before a company can submit an SBIR proposal, each with its
 // state, what it needs, its typical lead time and, for renewable ones, when it renews. MARVIN only tracks what the
@@ -188,7 +188,7 @@ export function view(now = new Date()) {
       renewalOverdue: renewsOn !== null && Date.parse(renewsOn) < now.getTime()
     }
   }
-  return { enabled: true, order: STEP_ORDER, steps, next, helpLinks: HELP_LINKS, decisions: parseDecisions(data.decisionsBody) }
+  return { enabled: true, order: STEP_ORDER, steps, next, helpLinks: HELP_LINKS, decisions: summarizeDecisions(data.decisionsBody) }
 }
 
 // The 'sbir' file watch. The directory is made first so the watch is live before the pack is turned on; profile.json

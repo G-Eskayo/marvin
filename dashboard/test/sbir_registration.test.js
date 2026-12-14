@@ -268,6 +268,14 @@ describe('12: Decisions go through the real parser and writer', () => {
     expect(qs.find((q) => q.id === 'entity-type').options.filter((o) => o.checked).map((o) => o.label)).toEqual(['LLC'])
   })
 
+  it('the view lists the required questions still unanswered, so the panel never says all are answered too early', () => {
+    expect(sbir.view().decisions.pending).toEqual(['entity-type', 'state'])
+    sbir.submitDecisionAnswers({ 'entity-type': { choices: ['LLC'] } })
+    expect(sbir.view().decisions.pending).toEqual(['state'])
+    sbir.submitDecisionAnswers({ state: { text: 'Colorado' } })
+    expect(sbir.view().decisions.pending).toEqual([])
+  })
+
   it('a second answer replaces the first', () => {
     sbir.submitDecisionAnswers({ 'entity-type': { choices: ['LLC'] } })
     sbir.submitDecisionAnswers({ 'entity-type': { choices: ['C-Corp'] } })
