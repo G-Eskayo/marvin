@@ -66,7 +66,7 @@ describe('handleDraftMockupApproval: starts the build once', () => {
     expect(w.reply.result).toHaveBeenCalledWith(200, expect.objectContaining({ buildStarted: true }))
   })
 
-  it("a ticket in another repo is labelled in that repo", async () => {
+  it('a ticket in another repo is labelled in that repo', async () => {
     const w = world({ body: 'Part of G-Eskayo/clarity-captions#12' })
     await handleDraftMockupApproval(PR, 'you', w.reply, { exec: w.exec, trigger: w.trigger })
     expect(w.calls).toContain('issue edit 12 --repo G-Eskayo/clarity-captions --add-label approved-look')
