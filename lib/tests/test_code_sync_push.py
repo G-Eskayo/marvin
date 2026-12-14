@@ -435,3 +435,42 @@ def test_a_tracked_gitlink_whose_worktree_was_removed_can_still_be_deleted(tmp_p
     cs.push(clone)
 
     assert _tracked_gitlinks(clone) == []
+
+
+# ── PR-based push tests ────────────────────────────────────────────────
+
+def test_requires_pr_checks_for_pre_push_guard_script(tmp_path, monkeypatch):
+    """_requires_pr() returns True when bin/pre-push-guard exists, False otherwise."""
+    log = tmp_path / "sync-log.md"
+    _quiet(monkeypatch, log)
+    clone = _make_origin_and_clone(tmp_path)
+
+    # Initially, no guard script
+    assert cs._requires_pr(clone) is False
+
+    # Create guard script
+    guard = clone / "bin" / "pre-push-guard"
+    guard.parent.mkdir(exist_ok=True)
+    guard.write_text("#!/bin/sh\nexit 0\n")
+    guard.chmod(0o755)
+
+    # Now it should return True
+    assert cs._requires_pr(clone) is True
+
+
+def test_backward_compatibility_without_pre_push_guard(tmp_path, monkeypatch):
+    """When no pre-push-guard exists, behavior is unchanged from before (direct main push)."""
+    log = tmp_path / "sync-log.md"
+    _quiet(monkeypatch, log)
+    clone = _make_origin_and_clone(tmp_path)
+
+    # Verify no guard script exists
+    assert not (clone / "bin" / "pre-push-guard").exists()
+
+    (clone / "file.md").write_text("v2\n")
+    cs.push(clone)
+
+    # Verify file was pushed to main as before
+    assert _origin_head(tmp_path) == subprocess.run(["git", "rev-parse", "HEAD"], cwd=clone, capture_output=True, text=True).stdout.strip()
+    text = log.read_text()
+    assert "pushed 1 file(s)" in text

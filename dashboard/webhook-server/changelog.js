@@ -42,7 +42,7 @@ export function formatChangelogEntry(title, prUrl) {
 }
 
 export async function applyVersionBump(
-  { ticketNumber, prUrl },
+  { ticketNumber, prUrl, headRefName },
   exec = execFileAsync,
   repoPath
 ) {
@@ -51,12 +51,15 @@ export async function applyVersionBump(
   if (!prMatch) throw new Error(`Invalid PR URL: ${prUrl}`)
   const prNumber = prMatch[1]
 
+  // If no headRefName provided, default to main (backward compatibility)
+  const targetBranch = headRefName || 'main'
+
   let tmpDir = null
   try {
     // Check if this PR is already in CHANGELOG (idempotency guard) - do this first to avoid unnecessary gh calls
     let changelogContent = ''
     try {
-      const result = await exec('git', ['show', 'origin/main:CHANGELOG.md'], { cwd: repoPath })
+      const result = await exec('git', ['show', `origin/${targetBranch}:CHANGELOG.md`], { cwd: repoPath })
       changelogContent = result.stdout
     } catch {
       // CHANGELOG doesn't exist yet, which is fine
@@ -81,11 +84,11 @@ export async function applyVersionBump(
     for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
       const currentWorktreePath = path.join(tmpDir, `worktree-${attempt}`)
       try {
-        // Fetch the latest main to get the current tip before creating the worktree
-        await exec('git', ['fetch', 'origin', 'main'], { cwd: repoPath })
+        // Fetch the latest branch to get the current tip before creating the worktree
+        await exec('git', ['fetch', 'origin', targetBranch], { cwd: repoPath })
 
         // Create a fresh worktree from the fetched tip
-        await exec('git', ['worktree', 'add', '--detach', currentWorktreePath, 'origin/main'], { cwd: repoPath })
+        await exec('git', ['worktree', 'add', '--detach', currentWorktreePath, `origin/${targetBranch}`], { cwd: repoPath })
 
         try {
           // Configure git in the worktree
@@ -95,7 +98,7 @@ export async function applyVersionBump(
           // Re-read VERSION and CHANGELOG from the fresh tip
           let updatedVersion = '0.0.0'
           try {
-            const { stdout: vContent } = await exec('git', ['show', 'origin/main:VERSION'], { cwd: repoPath })
+            const { stdout: vContent } = await exec('git', ['show', `origin/${targetBranch}:VERSION`], { cwd: repoPath })
             updatedVersion = vContent.trim()
           } catch {
             // Doesn't exist yet
@@ -103,7 +106,7 @@ export async function applyVersionBump(
 
           let changelogContent_fresh = ''
           try {
-            const result = await exec('git', ['show', 'origin/main:CHANGELOG.md'], { cwd: repoPath })
+            const result = await exec('git', ['show', `origin/${targetBranch}:CHANGELOG.md`], { cwd: repoPath })
             changelogContent_fresh = result.stdout
           } catch {
             // Doesn't exist yet
@@ -137,7 +140,7 @@ export async function applyVersionBump(
           // Stage, commit, and push
           await exec('git', ['add', 'VERSION', 'CHANGELOG.md'], { cwd: currentWorktreePath })
           await exec('git', ['commit', '-m', `Version ${bumpedVersion}`], { cwd: currentWorktreePath })
-          await exec('git', ['push', 'origin', 'HEAD:main'], { cwd: currentWorktreePath })
+          await exec('git', ['push', 'origin', `HEAD:${targetBranch}`], { cwd: currentWorktreePath })
 
           return // Success
         } finally {

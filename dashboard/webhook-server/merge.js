@@ -1157,9 +1157,40 @@ async function mergePrUnqueued(
   // No code review here: it runs in the build loop before the PR opens (sandbox_orchestration.execute_ticket).
   // Approve only checks the PR merges cleanly: CI, conflicts, retest after a rebase.
 
+  await closeTicketOnMerge(prUrl, headRefName, body, exec)   // marvin#1702: a hand-finished pipeline draft closes its ticket
+
+  if (!ctx && ticketNumber !== null) {
+    stage('versioning', 'started', '')
+    let versionBumpSha = null
+    try {
+      await applyVersionBump({ ticketNumber, prUrl, headRefName }, exec, REPO_PATH)
+      // Get the new commit SHA after the bump
+      const { stdout: newSha } = await exec('git', ['rev-parse', `origin/${headRefName}:HEAD`], { cwd: REPO_PATH }).catch(() => ({ stdout: '' }))
+      versionBumpSha = newSha.trim()
+
+      // Wait for required checks to pass on the bumped commit before proceeding to merge
+      if (versionBumpSha) {
+        try {
+          await waitForRequiredChecks(prUrl, exec, requiredChecks(REPO_PATH), {
+            sha: versionBumpSha,
+            preSha: null,
+            sleep
+          })
+        } catch (e) {
+          // Non-blocking: checks failed but we proceed anyway, logging the failure
+          stage('versioning', 'warn', `VERSION_BUMP_CHECKS_FAILED: ${String(e?.message || e).slice(0, 300)}`)
+          recordFailureFn({ ticket: ticketNumber, code: 'VERSION_BUMP_CHECKS_FAILED', message: String(e?.message || e), project: repo, prUrl, stage: 'versioning' })
+        }
+      }
+      stage('versioning', 'passed', '')
+    } catch (e) {
+      stage('versioning', 'failed', `VERSION_BUMP_FAILED: ${String(e?.message || e).slice(0, 300)}`)
+      recordFailureFn({ ticket: ticketNumber, code: 'VERSION_BUMP_FAILED', message: String(e?.message || e), project: repo, prUrl, stage: 'versioning' })
+    }
+  }
+
   stage('merging', 'started', '')
   progress('merging', 'running')
-  await closeTicketOnMerge(prUrl, headRefName, body, exec)   // marvin#1702: a hand-finished pipeline draft closes its ticket
   let mergeError = null
   // "Not mergeable" straight after our own rebase push is usually GitHub still recomputing the PR, not a conflict
   // (finance-os, clarity #66: a good PR was denied and its ticket wrongly sent back). So when merging says that, ask
@@ -1206,16 +1237,6 @@ async function mergePrUnqueued(
   stage('merging', 'passed', '')
   progress('merging', 'done')
   progress('after', 'running')
-  if (!ctx && ticketNumber !== null) {
-    stage('versioning', 'started', '')
-    try {
-      await applyVersionBump({ ticketNumber, prUrl }, exec, REPO_PATH)
-      stage('versioning', 'passed', '')
-    } catch (e) {
-      stage('versioning', 'failed', `VERSION_BUMP_FAILED: ${String(e?.message || e).slice(0, 300)}`)
-      recordFailureFn({ ticket: ticketNumber, code: 'VERSION_BUMP_FAILED', message: String(e?.message || e), project: repo, prUrl, stage: 'versioning' })
-    }
-  }
   if (!ctx) {
     // marvin-only: the dashboard app is rebuilt when a merged PR touched dashboard/.
     stage('rebuilding', 'started', 'triggered if the PR touched dashboard/')

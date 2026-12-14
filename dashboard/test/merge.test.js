@@ -205,7 +205,7 @@ describe('mergePr', () => {
     expect(result).toEqual({ merged: true, reengaged: false, reason: null })
   })
 
-  it('records a stage timeline for a clean gated merge: gate started/passed, merging, versioning, rebuilding, done', async () => {
+  it('records a stage timeline for a clean gated merge: gate started/passed, versioning, merging, rebuilding, done', async () => {
     const exec = execWithCodeReviewDefaults(vi.fn().mockResolvedValue({ stdout: '', stderr: '' }))
     const shouldGateMerge = vi.fn().mockResolvedValue({ gate: true, headRefName: 'pipeline/g-eskayo/marvin#5', body: 'Closes G-Eskayo/marvin#5' })
     const rebaseAndRetestFn = vi.fn().mockResolvedValue({ ok: true, sha: PUSHED })
@@ -217,7 +217,7 @@ describe('mergePr', () => {
     )
 
     const stages = recordStageFn.mock.calls.map(([, stage, status]) => `${stage}:${status}`)
-    expect(stages).toEqual(['gate:started', 'gate:passed', 'merging:started', 'merging:passed', 'versioning:started', 'versioning:passed', 'rebuilding:started', 'done:passed'])
+    expect(stages).toEqual(['gate:started', 'gate:passed', 'versioning:started', 'versioning:passed', 'merging:started', 'merging:passed', 'rebuilding:started', 'done:passed'])
     expect(recordStageFn.mock.calls.every(([ticketNumber]) => ticketNumber === '5')).toBe(true)
   })
 

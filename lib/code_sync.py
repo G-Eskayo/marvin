@@ -1126,6 +1126,16 @@ def _excluded_pathspecs() -> list[str]:
     return [f":(exclude,glob){pat}" for pat in NEVER_COMMIT]
 
 
+def _requires_pr(repo: Path) -> bool:
+    """Check if this repo requires PR-based pushes (uses pre-push-guard signal from ADR 0071).
+
+    Returns True if the repo has a bin/pre-push-guard script, indicating it requires
+    branch-targeted pushes with PR creation instead of direct main pushes.
+    """
+    guard = repo / "bin" / "pre-push-guard"
+    return guard.exists()
+
+
 def _guard_refusal(repo: Path) -> str | None:
     """ADR 0071: run the repo's own bin/pre-push-guard on what `push origin main` would publish.
 
@@ -1201,7 +1211,12 @@ def _push(repo: Path, now: float | None) -> None:
         if refused:
             _refuse_push(repo, refused)
             return
-        push_ok, push_out = _git_ok(repo, ["push", "origin", "main"])
+
+        if _requires_pr(repo):
+            push_ok, push_out = _push_to_pr(repo)
+        else:
+            push_ok, push_out = _git_ok(repo, ["push", "origin", "main"])
+
         if push_ok:
             _log(repo, "push", f"pushed {ahead} already-committed change(s) found on a clean working tree")
             notify("MARVIN code-sync", f"Pushed {ahead} pending commit(s) from {label} [{repo.name}]")
@@ -1229,7 +1244,12 @@ def _push(repo: Path, now: float | None) -> None:
     if refused:
         _refuse_push(repo, refused, committed)
         return
-    push_ok, push_out = _git_ok(repo, ["push", "origin", "main"])
+
+    if _requires_pr(repo):
+        push_ok, push_out = _push_to_pr(repo)
+    else:
+        push_ok, push_out = _git_ok(repo, ["push", "origin", "main"])
+
     if push_ok:
         _pushed(repo, f"committed + pushed {len(committed)} file(s){_held_note(leased)}", committed, broken)
         return
@@ -1237,6 +1257,43 @@ def _push(repo: Path, now: float | None) -> None:
     _push_after_merge(repo, f"committed + pushed {len(committed)} file(s) (merged remote changes first){_held_note(leased)}",
                       committed, "CONFLICT merging remote after push rejection — committed locally, NOT pushed "
                       f"(origin/main does not have it); local commit preserved, needs manual resolution:\n{push_out}", broken)
+
+
+def _pr_branch_name() -> str:
+    """Generate a stable per-machine branch name for auto-sync PRs."""
+    return f"auto-sync/{machine_label()}"
+
+
+def _push_to_pr(repo: Path) -> tuple[bool, str]:
+    """Push to a per-machine branch and create a PR if needed.
+
+    Returns (success, output_or_error_message).
+    """
+    branch = _pr_branch_name()
+    push_ok, push_out = _git_ok(repo, ["push", "origin", f"HEAD:{branch}"])
+    if not push_ok:
+        return False, push_out
+
+    # Try to create PR; if it already exists, that's fine
+    try:
+        result = subprocess.run(
+            ["gh", "pr", "create", "--base", "main", f"--head", branch,
+             "--title", f"Auto-sync from {machine_label()}",
+             "--body", "Automated code sync via code_sync.py"],
+            cwd=repo, capture_output=True, text=True, timeout=10
+        )
+        if result.returncode == 0:
+            return True, result.stdout.strip()
+        # Check if PR already exists
+        if "already exists" in (result.stderr or ""):
+            return True, f"PR already exists on {branch}"
+        return False, result.stderr or "PR creation failed"
+    except subprocess.TimeoutExpired:
+        # If gh pr create times out but push succeeded, still consider it a success
+        return True, f"Push succeeded; PR creation timed out"
+    except Exception as e:
+        # If gh pr create fails but push succeeded, still consider it a success
+        return True, f"Push succeeded; PR creation failed: {str(e)}"
 
 
 def _refuse_markers(repo: Path, broken: list[str], n_pushed: int) -> None:
@@ -1265,7 +1322,12 @@ def _push_after_merge(repo: Path, summary: str, files: list[str], conflict_summa
         _log(repo, "push", f"{conflict_summary}\n{merge_output}", files)
         return
     _after_push_merge(repo, before_merge, resolved)
-    retry_ok, retry_out = _git_ok(repo, ["push", "origin", "main"])
+
+    if _requires_pr(repo):
+        retry_ok, retry_out = _push_to_pr(repo)
+    else:
+        retry_ok, retry_out = _git_ok(repo, ["push", "origin", "main"])
+
     if retry_ok:
         _pushed(repo, summary, files, list(broken))
     else:
