@@ -243,3 +243,48 @@ def test_moving_an_empty_stage_log_onto_an_existing_one_keeps_its_events(tmp_pat
     dst.write_text(json.dumps([{"ts": "t1", "stage": "x"}]))
     mts.apply_move(src, dst)
     assert not src.exists() and json.loads(dst.read_text()) == [{"ts": "t1", "stage": "x"}]
+
+
+def test_a_sync_hands_its_own_action_and_repo_to_the_migration_hook(monkeypatch, tmp_path):
+    import code_sync
+    import job_events
+    import machine_profile
+    seen = []
+    monkeypatch.setattr(machine_profile, "pull_only", lambda: False)
+    monkeypatch.setattr(job_events, "step", lambda *a, **k: None)
+    monkeypatch.setattr(code_sync, "pull", lambda repo: None)
+    monkeypatch.setattr(code_sync, "peer_care_after_sync", lambda *a: None)
+    monkeypatch.setattr(code_sync, "run_due_migrations_after_sync", lambda action, repo: seen.append((action, repo)))
+    monkeypatch.setattr(sys, "argv", ["code_sync.py", "pull", str(tmp_path)])
+    code_sync.main()
+    assert seen == [("pull", tmp_path)]
+
+
+def test_out_of_order_names_the_two_migrations_involved():
+    with pytest.raises(mr.InvalidMigrationError) as e:
+        mr._validate_discovery([{"id": i} for i in ("0001_a", "0003_b", "0002_c")])
+    assert "0003_b (=3) before 0002_c (=2)" in str(e.value)
+
+
+def test_cli_run_prints_a_summary_unless_json_is_asked_for(monkeypatch, capsys):
+    monkeypatch.setattr(mr, "run_due_migrations", lambda allow=None: {"applied": ["0001_a"], "skipped": [], "failed": []})
+    monkeypatch.setattr(sys, "argv", ["migration_runner.py", "run"])
+    mr.main()
+    assert capsys.readouterr().out.startswith("Applied: ['0001_a']")
+    monkeypatch.setattr(sys, "argv", ["migration_runner.py", "run", "--json"])
+    mr.main()
+    assert json.loads(capsys.readouterr().out)["applied"] == ["0001_a"]
+
+
+def test_0004_writes_the_instance_with_sorted_keys(mig, monkeypatch, tmp_path):
+    f = _instance(monkeypatch, tmp_path)
+    f.write_text(json.dumps({"zeta": 1, "alpha": 2}))
+    mig["0004_addon_legacy_grant"]["execute"](None)
+    keys = list(json.loads(f.read_text()))
+    assert keys == sorted(keys)
+
+
+def test_moving_a_stage_log_that_is_already_gone_is_a_no_op(tmp_path):
+    import migrate_ticket_stages as mts
+    mts.apply_move(tmp_path / "1.json", tmp_path / "new.json")
+    assert list(tmp_path.iterdir()) == []
