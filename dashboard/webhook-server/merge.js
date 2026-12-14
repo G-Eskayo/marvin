@@ -1157,6 +1157,19 @@ async function mergePrUnqueued(
   // No code review here: it runs in the build loop before the PR opens (sandbox_orchestration.execute_ticket).
   // Approve only checks the PR merges cleanly: CI, conflicts, retest after a rebase.
 
+  // Version bump before merge (pushed onto the PR's headRefName)
+  if (!ctx && ticketNumber !== null) {
+    stage('versioning', 'started', '')
+    try {
+      await applyVersionBump({ ticketNumber, prUrl, headRefName }, exec, REPO_PATH)
+      stage('versioning', 'passed', '')
+    } catch (e) {
+      stage('versioning', 'failed', `VERSION_BUMP_FAILED: ${String(e?.message || e).slice(0, 300)}`)
+      recordFailureFn({ ticket: ticketNumber, code: 'VERSION_BUMP_FAILED', message: String(e?.message || e), project: repo, prUrl, stage: 'versioning' })
+      throw e
+    }
+  }
+
   stage('merging', 'started', '')
   progress('merging', 'running')
   await closeTicketOnMerge(prUrl, headRefName, body, exec)   // marvin#1702: a hand-finished pipeline draft closes its ticket
@@ -1206,16 +1219,6 @@ async function mergePrUnqueued(
   stage('merging', 'passed', '')
   progress('merging', 'done')
   progress('after', 'running')
-  if (!ctx && ticketNumber !== null) {
-    stage('versioning', 'started', '')
-    try {
-      await applyVersionBump({ ticketNumber, prUrl }, exec, REPO_PATH)
-      stage('versioning', 'passed', '')
-    } catch (e) {
-      stage('versioning', 'failed', `VERSION_BUMP_FAILED: ${String(e?.message || e).slice(0, 300)}`)
-      recordFailureFn({ ticket: ticketNumber, code: 'VERSION_BUMP_FAILED', message: String(e?.message || e), project: repo, prUrl, stage: 'versioning' })
-    }
-  }
   if (!ctx) {
     // marvin-only: the dashboard app is rebuilt when a merged PR touched dashboard/.
     stage('rebuilding', 'started', 'triggered if the PR touched dashboard/')

@@ -110,3 +110,18 @@ def test_apply_puts_the_settings_when_it_is_safe(tmp_path):
     bp.apply("o/r", s, repo_dir=_repo_with(tmp_path, ["feature"], True), gh=gh)
     put = [c for c in gh.calls if c[0][:3] == ["api", "-X", "PUT"]]
     assert put == [(["api", "-X", "PUT", "repos/o/r/branches/main/protection", "--input", "-"], json.dumps(s))]
+
+
+def test_direct_pushes_on_a_merge_only_history(tmp_path):
+    """When main's history consists only of merge commits (each one a PR merged cleanly),
+    there are no direct pushes even if the working tree was never on a feature branch."""
+    r = _repo_with(tmp_path, [], via_pr=True)  # Start with a root commit via PR
+    # Add more commits all via PR merges (never direct pushes)
+    for i in range(1, 4):
+        subprocess.run(["git", "checkout", "-q", "-b", f"f{i}"], cwd=r, check=True, capture_output=True)
+        subprocess.run(["git", "commit", "-q", "--allow-empty", "-m", f"feature {i}"], cwd=r, check=True, capture_output=True)
+        subprocess.run(["git", "checkout", "-q", "main"], cwd=r, check=True, capture_output=True)
+        subprocess.run(["git", "merge", "-q", "--no-ff", f"f{i}", "-m", f"Merge pull request #{i+1} from o/f{i}"], cwd=r, check=True, capture_output=True)
+        subprocess.run(["git", "branch", "-q", "-D", f"f{i}"], cwd=r, check=True, capture_output=True)
+    subprocess.run(["git", "update-ref", "refs/remotes/origin/main", "HEAD"], cwd=r, check=True, capture_output=True)
+    assert bp.direct_pushes(r, since="1.year") == []

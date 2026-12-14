@@ -1,0 +1,11 @@
+1. `lib/tests/test_branch_protection.py`: add test 21 (direct_pushes on a merge-only history).
+2. `dashboard/test/changelog.test.js`: add tests 2, 4, 6, 8 for `applyVersionBump`'s new branch-target behavior.
+3. `dashboard/webhook-server/changelog.js`: retarget `applyVersionBump` to push onto the PR's `headRefName` (worktree from `origin/<headRefName>`, idempotency check against that branch's own tip); drop the 3-attempt non-fast-forward retry loop.
+4. `dashboard/test/merge.test.js`: add tests 1, 3, 5, 7, 9, 10 for the reordered merge sequence.
+5. `dashboard/webhook-server/merge.js`: move the `versioning` stage to run before `stage('merging', 'started', '')`, after the gate's own `waitForRequiredChecks` (or, for an ungated merge, right before the merge attempt); on success push the bump then call `waitForRequiredChecks` again on its SHA before `gh pr merge`.
+6. `lib/tests/test_code_sync_push.py`: add tests 11, 12, 19, 20 (no-PR-needed cases, union-repo regression, size).
+7. `lib/code_sync.py`: add a `gh`-calling seam (fake-able IO, mirroring `auto_merge_executor.RealIO`) and `_sync_branch_name`/`_open_or_update_sync_pr` helpers; wire them into `_push`'s engine-repo branch in place of `git push origin main`, reusing `_commit_local`'s summary for the PR title/body and setting `MARVIN_NO_TICKET`.
+8. `lib/tests/test_code_sync_push.py`: add tests 13, 14, 15, 16, 17, 18 (concurrency, dependency failure, ticket-rule, stale state) against the new seam.
+9. `lib/code_sync.py`: remove `_push_after_merge`'s conflict-retry-against-`main` path for the engine repo (now dead — a PR branch is never force-fast-forwarded against main); keep it for `.claude`.
+10. Run the full Python + dashboard suites (not just the touched files) before this becomes a PR — `lib/code_sync.py` and `dashboard/webhook-server/merge.js` are both listed `core` in `config/auto_merge.json`, so this PR will always wait for Gil's own Approve regardless.
+11. Write a short ADR recording this decision (doc-first process) alongside the PR, referencing #826 and #869.

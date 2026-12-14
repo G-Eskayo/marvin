@@ -147,6 +147,39 @@ describe('applyVersionBump', () => {
     }
   })
 
+  it('pushes version bump onto the PR\'s headRefName (branch target), not main', async () => {
+    const { root, repoDir } = makeGitFixture()
+    try {
+      // Create a feature branch first
+      sh('git', ['checkout', '-q', '-b', 'feature/bump-test'], repoDir)
+      writeFileSync(path.join(repoDir, 'VERSION'), '1.0.0\n')
+      writeFileSync(path.join(repoDir, 'CHANGELOG.md'), '# Changelog\n\n')
+      sh('git', ['add', '.'], repoDir)
+      sh('git', ['commit', '-q', '-m', 'init versioning'], repoDir)
+      sh('git', ['push', '-u', 'origin', 'feature/bump-test'], repoDir)
+
+      const mockGh = vi.fn(async (cmd, args, ...rest) => {
+        if (args[0] === 'issue' && args[1] === 'view') {
+          return { stdout: JSON.stringify({ labels: [{ name: 'enhancement' }], title: 'Add feature' }), stderr: '' }
+        }
+        return realExec(cmd, args, ...rest)
+      })
+
+      await applyVersionBump(
+        { ticketNumber: 100, prUrl: 'https://github.com/G-Eskayo/marvin/pull/100', headRefName: 'feature/bump-test' },
+        mockGh,
+        repoDir
+      )
+
+      sh('git', ['fetch', 'origin', 'feature/bump-test'], repoDir)
+      const versionContent = sh('git', ['show', 'origin/feature/bump-test:VERSION'], repoDir).trim()
+
+      expect(versionContent).toBe('1.1.0')
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
   it('bumps version correctly from existing VERSION file', async () => {
     const { root, repoDir } = makeGitFixture()
     try {
@@ -173,6 +206,38 @@ describe('applyVersionBump', () => {
       const versionContent = sh('git', ['show', 'origin/main:VERSION'], repoDir).trim()
 
       expect(versionContent).toBe('2.0.0')
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  it('idempotency check works when target branch is not main', async () => {
+    const { root, repoDir } = makeGitFixture()
+    try {
+      sh('git', ['checkout', '-q', '-b', 'feature/idempotent'], repoDir)
+      writeFileSync(path.join(repoDir, 'VERSION'), '0.5.0\n')
+      writeFileSync(path.join(repoDir, 'CHANGELOG.md'), '# Changelog\n\n- Existing entry ([#99](https://github.com/G-Eskayo/marvin/pull/99))\n')
+      sh('git', ['add', '.'], repoDir)
+      sh('git', ['commit', '-q', '-m', 'init'], repoDir)
+      sh('git', ['push', '-u', 'origin', 'feature/idempotent'], repoDir)
+
+      const mockGh = vi.fn(async (cmd, args, ...rest) => {
+        if (args[0] === 'issue' && args[1] === 'view') {
+          throw new Error('Should not fetch issue when already in changelog')
+        }
+        return realExec(cmd, args, ...rest)
+      })
+
+      await applyVersionBump(
+        { ticketNumber: 103, prUrl: 'https://github.com/G-Eskayo/marvin/pull/99', headRefName: 'feature/idempotent' },
+        mockGh,
+        repoDir
+      )
+
+      sh('git', ['fetch', 'origin', 'feature/idempotent'], repoDir)
+      const versionContent = sh('git', ['show', 'origin/feature/idempotent:VERSION'], repoDir).trim()
+
+      expect(versionContent).toBe('0.5.0')
     } finally {
       rmSync(root, { recursive: true, force: true })
     }
@@ -209,6 +274,38 @@ describe('applyVersionBump', () => {
     }
   })
 
+  it('retargets push to the headRefName when it differs from main', async () => {
+    const { root, repoDir } = makeGitFixture()
+    try {
+      sh('git', ['checkout', '-q', '-b', 'pipeline/task-123'], repoDir)
+      writeFileSync(path.join(repoDir, 'VERSION'), '1.0.0\n')
+      writeFileSync(path.join(repoDir, 'CHANGELOG.md'), '# Changelog\n\n')
+      sh('git', ['add', '.'], repoDir)
+      sh('git', ['commit', '-q', '-m', 'init'], repoDir)
+      sh('git', ['push', '-u', 'origin', 'pipeline/task-123'], repoDir)
+
+      const mockGh = vi.fn(async (cmd, args, opts) => {
+        if (args[0] === 'issue' && args[1] === 'view') {
+          return { stdout: JSON.stringify({ labels: [{ name: 'bug' }], title: 'Fix bug' }), stderr: '' }
+        }
+        return realExec(cmd, args, opts)
+      })
+
+      await applyVersionBump(
+        { ticketNumber: 123, prUrl: 'https://github.com/G-Eskayo/marvin/pull/150', headRefName: 'pipeline/task-123' },
+        mockGh,
+        repoDir
+      )
+
+      sh('git', ['fetch', 'origin', 'pipeline/task-123'], repoDir)
+      const versionContent = sh('git', ['show', 'origin/pipeline/task-123:VERSION'], repoDir).trim()
+
+      expect(versionContent).toBe('1.0.1')
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
   it('handles malformed CHANGELOG heading by inserting after the heading line', async () => {
     const { root, repoDir } = makeGitFixture()
     try {
@@ -238,6 +335,52 @@ describe('applyVersionBump', () => {
       expect(versionContent).toBe('1.0.1')
       expect(changelogContent).toContain('Bug fix')
       expect(changelogContent).toMatch(/# Changelog[\s\S]*Bug fix/)
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  it('idempotency check against the branch\'s own tip, not main', async () => {
+    const { root, repoDir } = makeGitFixture()
+    try {
+      sh('git', ['checkout', '-q', '-b', 'feature/advanced'], repoDir)
+      writeFileSync(path.join(repoDir, 'VERSION'), '2.0.0\n')
+      writeFileSync(path.join(repoDir, 'CHANGELOG.md'), '# Changelog\n\n- Earlier work ([#88](https://github.com/G-Eskayo/marvin/pull/88))\n')
+      sh('git', ['add', '.'], repoDir)
+      sh('git', ['commit', '-q', '-m', 'init versioning'], repoDir)
+      sh('git', ['push', '-u', 'origin', 'feature/advanced'], repoDir)
+
+      // Meanwhile, main gets updated with something that shouldn't affect this branch
+      sh('git', ['checkout', '-q', 'main'], repoDir)
+      writeFileSync(path.join(repoDir, 'other.txt'), 'main content\n')
+      sh('git', ['add', '.'], repoDir)
+      sh('git', ['commit', '-q', '-m', 'main update'], repoDir)
+      sh('git', ['push', 'origin', 'main'], repoDir)
+
+      // Back to the feature branch to apply the bump
+      sh('git', ['checkout', '-q', 'feature/advanced'], repoDir)
+
+      let ghCallCount = 0
+      const spy = vi.fn(async (cmd, args, opts) => {
+        if (args[0] === 'issue' && args[1] === 'view') {
+          ghCallCount++
+          return { stdout: JSON.stringify({ labels: [{ name: 'enhancement' }], title: 'New feature' }), stderr: '' }
+        }
+        return realExec(cmd, args, opts)
+      })
+
+      // Apply version bump with this PR — idempotency should be based on checking feature/advanced's tip
+      await applyVersionBump(
+        { ticketNumber: 88, prUrl: 'https://github.com/G-Eskayo/marvin/pull/88', headRefName: 'feature/advanced' },
+        spy,
+        repoDir
+      )
+
+      sh('git', ['fetch', 'origin', 'feature/advanced'], repoDir)
+      const versionContent = sh('git', ['show', 'origin/feature/advanced:VERSION'], repoDir).trim()
+
+      // Even though main is different, the branch's own tip already has this PR in the changelog, so no bump
+      expect(versionContent).toBe('2.0.0')
     } finally {
       rmSync(root, { recursive: true, force: true })
     }
