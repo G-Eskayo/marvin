@@ -1,5 +1,83 @@
 # Changelog
 
+- MARVIN commands in the WezTerm command palette ([#1589](https://github.com/G-Eskayo/marvin/pull/1589))
+
+- Auto-merge mode: one source of truth on the Mini, not a stale copy per Mac ([#1728](https://github.com/G-Eskayo/marvin/pull/1728))
+
+- A command catalog, and a check that `--help` never runs the command ([#1560](https://github.com/G-Eskayo/marvin/pull/1560))
+
+- MR Review opens instantly: saved list first, list served from memory ([#1741](https://github.com/G-Eskayo/marvin/pull/1741))
+
+- Approve on a draft mock-up PR starts the build on the same PR instead of merging ([#1666](https://github.com/G-Eskayo/marvin/pull/1666))
+
+- Workshop screenshot script: render the Now view from sample data for PR evidence ([#1730](https://github.com/G-Eskayo/marvin/pull/1730))
+
+- Auto-merge executor + safety brake: one at a time after main-health, pause on red, one auto-revert (ADR 0064) ([#1726](https://github.com/G-Eskayo/marvin/pull/1726))
+
+- Dispatch: an unreachable Mac reads as idle, and dark-wake scans log false hook errors ([#1727](https://github.com/G-Eskayo/marvin/pull/1727))
+
+- Safety monitor never loosens: 91 'Fine' answers leave every threshold at the floor ([#1716](https://github.com/G-Eskayo/marvin/pull/1716))
+
+- Workshop: a ticket or PR visibly moves when it changes section (mock-ups first) ([#1673](https://github.com/G-Eskayo/marvin/pull/1673))
+
+- Vitals foundation: every check carries its reason, fix, confidence, age and reporting Mac ([#1653](https://github.com/G-Eskayo/marvin/pull/1653))
+
+- Vitals: measure Independence per kind of work, with the quality and latency bars ([#1649](https://github.com/G-Eskayo/marvin/pull/1649))
+
+- Docs tab uses the install's GitHub owner instead of hard-coded G-Eskayo ([#1633](https://github.com/G-Eskayo/marvin/pull/1633))
+
+- Honest status for held tickets: say "On hold", and no ticket can be held and ready at once ([#1627](https://github.com/G-Eskayo/marvin/pull/1627))
+
+- Box builds use the API credit when the plan is limited (as Mac builds do) ([#1624](https://github.com/G-Eskayo/marvin/pull/1624))
+
+- Workshop carry-over 4: pipeline controls move to the Workshop, stale MR Review wording goes ([#1619](https://github.com/G-Eskayo/marvin/pull/1619))
+
+- Workshop carry-over 1: Now banners (fetch error, corrections, auto-merge, health, parity) and the panel checklist test ([#1618](https://github.com/G-Eskayo/marvin/pull/1618))
+
+- Workshop carry-over 3: item page links (Decisions, parent PRD, Docs, Board) and deep links ([#1617](https://github.com/G-Eskayo/marvin/pull/1617))
+
+- Evidence captures run the dashboard hidden: no window pops up over Gil's work ([#1612](https://github.com/G-Eskayo/marvin/pull/1612))
+
+- Cold mover: idle Developer clones, parked worktrees and model caches move to MARVIN-Cold ([#1610](https://github.com/G-Eskayo/marvin/pull/1610))
+
+- Merges survive a dropped connection or an app restart: follow the merge server's in-flight list ([#1562](https://github.com/G-Eskayo/marvin/pull/1562))
+
+- Conflict repair: a test timeout is remembered as a permanent failure, and repair runs the full suite ([#1706](https://github.com/G-Eskayo/marvin/pull/1706))
+
+- Use the 2012 box's build lane: find why it has never run, decide linux-ok automatically, two slots ([#1609](https://github.com/G-Eskayo/marvin/pull/1609))
+
+- Main is red at b8cfe72: fix forward ([#1722](https://github.com/G-Eskayo/marvin/pull/1722))
+
+- Vitals replaces Activity Monitor and TMOG: every process on every machine, live and recorded, with the menu bar meter ([#1597](https://github.com/G-Eskayo/marvin/pull/1597))
+
+- Splits: helper progress beside its chat, a worktree shell, tests in a split ([#1590](https://github.com/G-Eskayo/marvin/pull/1590))
+
+- Status line: Mac, ticket, chats waiting on you, health, plan usage, session time ([#1588](https://github.com/G-Eskayo/marvin/pull/1588))
+
+- Readability keys: glass/solid toggle and crisp font sizes ([#1587](https://github.com/G-Eskayo/marvin/pull/1587))
+
+- Vitals: failures with one cause fold into one row ([#1584](https://github.com/G-Eskayo/marvin/pull/1584))
+
+- Merge gate waits for the required checks on the rebased commit before merging (blocks branch protection, part of #826) ([#1580](https://github.com/G-Eskayo/marvin/pull/1580))
+
+- Real push from GitHub: webhooks to the dashboard (Tailscale Funnel), so changes arrive without asking ([#1572](https://github.com/G-Eskayo/marvin/pull/1572))
+
+- disk_reclaim --dry-run prompts for each delete and crashes with no terminal ([#1537](https://github.com/G-Eskayo/marvin/pull/1537))
+
+- A ticket's test run makes its Mac unreachable: run builds at low priority, size pytest -n to free cores ([#1533](https://github.com/G-Eskayo/marvin/pull/1533))
+
+- Triage has been propose-only since 10-21: 562 proposals pile up unapplied, so untriaged tickets (e.g. portfolio #17) hide in Waiting ([#1707](https://github.com/G-Eskayo/marvin/pull/1707))
+
+- A failed pipeline run keeps its claim: the dashboard says 'running' for hours and the ticket is never retried ([#1705](https://github.com/G-Eskayo/marvin/pull/1705))
+
+- Shipped tickets come back: a hand-finished pipeline draft merges with "Part of", so its ticket reopens to the queue and is rebuilt ([#1703](https://github.com/G-Eskayo/marvin/pull/1703))
+
+- Dashboard code style enforced on the files each PR changes ([#1697](https://github.com/G-Eskayo/marvin/pull/1697))
+
+- Measure: open PRs that conflict with main, counted daily ([#1695](https://github.com/G-Eskayo/marvin/pull/1695))
+
+- Footprint: a ticket's expected files, a PR's actual files, and one overlap check ([#1696](https://github.com/G-Eskayo/marvin/pull/1696))
+
 - Tests overwrite the real session-start report (~/.agents/var/session-start-report.md) on every suite run ([#1693](https://github.com/G-Eskayo/marvin/pull/1693))
 
 - Health turns red when conflict repair keeps failing ([#1691](https://github.com/G-Eskayo/marvin/pull/1691))

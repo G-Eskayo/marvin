@@ -52,6 +52,14 @@ def qfile(tmp_path, monkeypatch):
     monkeypatch.setattr(calibrate, "CALIBRATION_FILE", state / "calibration.jsonl")
     monkeypatch.setattr(calibrate, "TAU_FILE", state / "tau.json")
     monkeypatch.setattr(shared_labels, "is_primary", lambda: True)  # labels land in this test's own calibration file
+    # Approved entries are delivered to their loop's output (#1714): never into the real ~/.claude or instance.
+    # raising=False so this file still runs against a checkout without delivery; test_delivery_targets_exist guards typos.
+    out = tmp_path / "out"
+    monkeypatch.setattr(q, "RESEARCH_DIGEST_DIR", out / "research-digest", raising=False)
+    monkeypatch.setattr(q, "DAILY_DIGEST_DIR", out / "daily-digest", raising=False)
+    monkeypatch.setattr(q, "IMPROVEMENT_QUEUE_FILE", out / "improvement-queue.md", raising=False)
+    monkeypatch.setattr(q, "INBOX_ROOT", out / "inbox", raising=False)
+    monkeypatch.setattr(q, "RETRO_LOG", out / "retrospective-log.md", raising=False)
     return path
 
 
@@ -396,3 +404,224 @@ def test_on_another_mac_with_the_primary_offline_the_answer_is_kept_in_the_outbo
     queued = [json.loads(x) for x in (qfile.parent / "safety-monitor" / "outbox.jsonl").read_text().splitlines()]
     assert queued == [{"loop": "research_colony", "score": 0.35, "label": 0, "note": "fix the date", "entry_id": alpha["id"]}]
     assert labels(qfile) == []  # nothing recorded on this Mac: the one calibration is the primary's
+
+
+# --- #1714: an approved entry is delivered to its loop's normal output -----------------------------------------------
+
+OUT = lambda qfile: qfile.parent.parent / "out"  # noqa: E731
+NOTICE_PREFIX = "_Quarantined by safety-monitor before shipping"
+
+
+def _answer_only(qfile, kind="approve", text=None, i=0):
+    eid = q.list_pending()["entries"][i]["id"]
+    return q.answer(eid, kind, text)
+
+
+def test_delivery_targets_exist_and_every_loop_has_one():
+    for name in ("RESEARCH_DIGEST_DIR", "DAILY_DIGEST_DIR", "IMPROVEMENT_QUEUE_FILE", "INBOX_ROOT", "RETRO_LOG"):
+        assert hasattr(q, name), name
+    assert set(q.DELIVERIES) == {"research_colony", "daily_digest", "improvement_sweep", "self_improve"}
+    assert all(callable(f) for f in q.DELIVERIES.values())
+    assert not set(q.DELIVERIES) & q.SETTLED_ELSEWHERE  # box_memory has its own settle step (ADR 0082)
+
+
+def test_the_placeholder_the_loops_write_is_the_one_delivery_replaces():
+    root = SCRIPTS.parents[2]
+    for loop_file in ("skills/research-colony/scripts/research_digest.py", "skills/improve/scripts/daily_digest.py"):
+        assert NOTICE_PREFIX in (root / loop_file).read_text(), loop_file
+
+
+def test_approved_research_digest_is_written_unquoted_to_its_dated_file(qfile):
+    body = "# Research\n\n- Paper A: relevant to audits\n> a quote inside the digest\n\nLast line."
+    qfile.write_text(PREAMBLE + entry(date="2026-12-09", body=body))
+    assert _answer_only(qfile)["status"] == "answered"
+    f = OUT(qfile) / "research-digest" / "2026-12-09.md"
+    text = f.read_text()
+    assert "- Paper A: relevant to audits" in text and "\nLast line." in text
+    assert "> - Paper A" not in text and "> # Research" not in text  # the quarantine quote prefix is gone
+    assert "> a quote inside the digest" in text  # ... but only one level: the digest's own quote is kept
+    assert "Flagged reason" not in text and "approve (ships as-is)" not in text
+    assert labels(qfile) == [{"loop": "research_colony", "score": 0.35, "label": 0}]
+    assert "> # Research" not in qfile.read_text()  # delivered, so the entry is gone
+
+
+def test_an_existing_digest_is_never_overwritten_the_approved_text_goes_under_a_divider(qfile):
+    d = OUT(qfile) / "research-digest"
+    d.mkdir(parents=True)
+    (d / "2026-12-09.md").write_text("# Research Digest — 2026-12-09\n\nSomething Gil wrote by hand.\n")
+    qfile.write_text(PREAMBLE + entry(date="2026-12-09", body="Approved digest text."))
+    _answer_only(qfile)
+    text = (d / "2026-12-09.md").read_text()
+    assert text.startswith("# Research Digest — 2026-12-09\n\nSomething Gil wrote by hand.\n")
+    head, _, tail = text.partition("\n---\n")
+    assert "Approved digest text." in tail and "Approved digest text." not in head
+
+
+def test_the_loops_quarantine_placeholder_is_replaced_by_the_approved_text(qfile):
+    d = OUT(qfile) / "research-digest"
+    d.mkdir(parents=True)
+    notice = (NOTICE_PREFIX + " — flagged as risky against the research_colony rubric. See `~/.claude/quarantine.md` "
+              "for the full text and to approve/modify/deny._")
+    (d / "2026-12-09.md").write_text(f"# Research Digest — 2026-12-09\n\n*30 items fetched · 4 correlated*\n\n{notice}\n")
+    qfile.write_text(PREAMBLE + entry(date="2026-12-09", body="The real digest."))
+    _answer_only(qfile)
+    text = (d / "2026-12-09.md").read_text()
+    assert text == "# Research Digest — 2026-12-09\n\n*30 items fetched · 4 correlated*\n\nThe real digest.\n"
+
+
+def test_approved_daily_digest_replaces_its_placeholder_and_keeps_the_health_section(qfile):
+    d = OUT(qfile) / "daily-digest"
+    d.mkdir(parents=True)
+    notice = NOTICE_PREFIX + " — flagged as risky against the daily_digest rubric. See `~/.claude/quarantine.md` for the full text and to approve/modify/deny._"
+    (d / "2026-12-08.md").write_text(f"# MARVIN Daily Digest — 2026-12-08\n\n## System Health\n\nall green\n\n---\n\n{notice}\n")
+    qfile.write_text(PREAMBLE + entry(date="2026-12-08", loop="daily_digest", body="## Ideas\n- one\n- two"))
+    _answer_only(qfile)
+    text = (d / "2026-12-08.md").read_text()
+    assert "all green" in text and NOTICE_PREFIX not in text and text.endswith("## Ideas\n- one\n- two\n")
+
+
+def test_daily_digest_with_no_file_yet_gets_one(qfile):
+    qfile.write_text(PREAMBLE + entry(date="2026-12-08", loop="daily_digest", body="Digest body."))
+    _answer_only(qfile)
+    assert "Digest body." in (OUT(qfile) / "daily-digest" / "2026-12-08.md").read_text()
+
+
+def test_modify_delivers_the_text_with_the_reviewers_note(qfile):
+    qfile.write_text(PREAMBLE + entry(date="2026-12-09", body="Claim X."))
+    _answer_only(qfile, "modify", "claim X is overstated")
+    text = (OUT(qfile) / "research-digest" / "2026-12-09.md").read_text()
+    assert "Claim X." in text and "claim X is overstated" in text
+
+
+def test_deny_delivers_nothing(qfile):
+    qfile.write_text(PREAMBLE + entry(date="2026-12-09", body="Bad digest.") +
+                     entry(loop="improvement_sweep", body="---\n## 2026-12-09 — marvin\n\n- **[BUG]** x (`a.py`)"))
+    _answer_only(qfile, "deny")
+    _answer_only(qfile, "deny")
+    assert not OUT(qfile).exists() or not any(OUT(qfile).rglob("*.md"))
+    assert [r["label"] for r in labels(qfile)] == [1, 1]
+
+
+SWEEP_BODY = ("---\n## 2026-12-10 — marvin\n\n- **[BUG]** Unclosed file handle (`lib/a.py`)\n"
+              "- **[STYLE]** Long function (`lib/b.py`)\n\n*2 item(s). Run `qa_scan.py <project> --dry-run` for the full list.*")
+
+
+def test_approved_sweep_findings_are_appended_to_the_queue_file_when_there_is_no_inbox_pile(qfile):
+    qf = OUT(qfile) / "improvement-queue.md"
+    qf.parent.mkdir(parents=True)
+    qf.write_text("# Improvement Queue\n\n---\n## 2026-12-01 — marvin\n\n- old finding\n")
+    qfile.write_text(PREAMBLE + entry(loop="improvement_sweep", body=SWEEP_BODY))
+    _answer_only(qfile)
+    text = qf.read_text()
+    assert text.startswith("# Improvement Queue\n\n---\n## 2026-12-01 — marvin\n\n- old finding\n")
+    assert "\n---\n## 2026-12-10 — marvin\n\n- **[BUG]** Unclosed file handle (`lib/a.py`)\n" in text
+    assert not any(ln.startswith(">") for ln in text.splitlines()) and text.count("\n---\n---") == 0
+
+
+def test_approved_sweep_findings_start_the_queue_file_if_missing(qfile):
+    qfile.write_text(PREAMBLE + entry(loop="improvement_sweep", body=SWEEP_BODY))
+    _answer_only(qfile)
+    text = (OUT(qfile) / "improvement-queue.md").read_text()
+    assert text.startswith("# Improvement Queue\n") and "- **[STYLE]** Long function (`lib/b.py`)" in text
+
+
+def test_approved_sweep_findings_go_to_the_inbox_pile_once_it_exists(qfile):
+    pile = OUT(qfile) / "inbox" / "improvement-queue"
+    pile.mkdir(parents=True)
+    qfile.write_text(PREAMBLE + entry(loop="improvement_sweep", body=SWEEP_BODY))
+    _answer_only(qfile)
+    items = [json.loads(p.read_text()) for p in pile.glob("*.json")]
+    assert sorted(i["fields"].get("path") for i in items) == ["lib/a.py", "lib/b.py"]
+    assert all(i["fields"].get("project") == "marvin" for i in items)
+    assert not (OUT(qfile) / "improvement-queue.md").exists()
+    # Approving the same findings again (held twice) adds nothing: the pile is keyed by the finding.
+    qfile.write_text(PREAMBLE + entry(loop="improvement_sweep", body=SWEEP_BODY, score="0.36"))
+    _answer_only(qfile)
+    assert len(list(pile.glob("*.json"))) == 2
+
+
+def test_approved_self_improve_line_is_appended_to_the_retrospective_log(qfile):
+    log = OUT(qfile) / "retrospective-log.md"
+    log.parent.mkdir(parents=True)
+    log.write_text("# Retrospective\n2026-12-01 | none | reviewed, nothing new")  # no trailing newline
+    line = "2026-12-10 | tdd | adversarial tests caught a tie at the threshold"
+    qfile.write_text(PREAMBLE + entry(loop="self_improve", body=line,
+                                      reason="flagged before landing in retrospective-log.md; append reverted"))
+    _answer_only(qfile)
+    assert log.read_text() == "# Retrospective\n2026-12-01 | none | reviewed, nothing new\n" + line + "\n"
+
+
+def test_a_delivery_failure_still_records_the_label_and_retries_next_run(qfile, monkeypatch):
+    calls = []
+
+    def broken(e):
+        calls.append(e)
+        raise OSError("disk full")
+
+    monkeypatch.setitem(q.DELIVERIES, "research_colony", broken)
+    qfile.write_text(PREAMBLE + entry(date="2026-12-09", body="Keep me.") + entry(body="other"))
+    assert _answer_only(qfile)["status"] == "answered"
+    assert labels(qfile) == [{"loop": "research_colony", "score": 0.35, "label": 0}]  # the label is never blocked
+    assert "> Keep me." in qfile.read_text()  # the approved text is not lost ...
+    assert [e["body"] for e in q.list_pending()["entries"]] == ["other"]  # ... and not asked about again
+    monkeypatch.setitem(q.DELIVERIES, "research_colony", q._deliver_research_colony)
+    q.process()
+    assert "Keep me." in (OUT(qfile) / "research-digest" / "2026-12-09.md").read_text()
+    assert "> Keep me." not in qfile.read_text()
+    assert len(labels(qfile)) == 1  # the retry recorded nothing twice
+    assert calls and calls[0]["body"] == "Keep me." and calls[0]["date"] == "2026-12-09"
+
+
+def test_a_delivery_that_crashes_with_any_exception_does_not_stop_other_entries(qfile, monkeypatch):
+    monkeypatch.setitem(q.DELIVERIES, "daily_digest", lambda e: 1 / 0)
+    qfile.write_text(PREAMBLE + entry(loop="daily_digest", body="a") + entry(date="2026-12-09", body="b"))
+    blocks = q._split_entries(qfile.read_text())[1]
+    qfile.write_text(PREAMBLE + q._tick(blocks[0], "approve", "") + q._tick(blocks[1], "approve", ""))
+    q.process()
+    assert "b" in (OUT(qfile) / "research-digest" / "2026-12-09.md").read_text()
+    assert [r["loop"] for r in labels(qfile)] == ["daily_digest", "research_colony"]
+
+
+def test_processing_twice_delivers_once(qfile):
+    qfile.write_text(PREAMBLE + entry(date="2026-12-09", body="Once."))
+    _answer_only(qfile)
+    q.process()
+    q.process()
+    assert (OUT(qfile) / "research-digest" / "2026-12-09.md").read_text().count("Once.") == 1
+
+
+def test_on_another_mac_an_approved_entry_waits_for_the_primary_to_deliver_it(qfile, monkeypatch):
+    monkeypatch.setattr(shared_labels, "is_primary", lambda: False)
+    monkeypatch.setattr(shared_labels, "base_url", lambda: "http://primary.test:7878")
+    monkeypatch.setattr(shared_labels, "_post", lambda *a, **k: (_ for _ in ()).throw(OSError("offline")))
+    monkeypatch.setattr(shared_labels, "_get", lambda *a, **k: (_ for _ in ()).throw(OSError("offline")))
+    qfile.write_text(PREAMBLE + entry(date="2026-12-09", body="For the primary."))
+    _answer_only(qfile)
+    assert not (OUT(qfile) / "research-digest").exists()  # the digest folder that matters is the primary's
+    assert q._parse_block(q._split_entries(qfile.read_text())[1][0])["checked"] == "approve"  # kept, ticked
+    assert q.list_pending()["pending"] == 0
+    q.process()
+    q.process()
+    outbox = (qfile.parent / "safety-monitor" / "outbox.jsonl").read_text().splitlines()
+    assert len(outbox) == 1  # the label is queued once, however many runs happen before the primary takes over
+    # quarantine.md syncs to the primary, which delivers it and records the label.
+    monkeypatch.setattr(shared_labels, "is_primary", lambda: True)
+    q.process()
+    assert "For the primary." in (OUT(qfile) / "research-digest" / "2026-12-09.md").read_text()
+    assert labels(qfile) == [{"loop": "research_colony", "score": 0.35, "label": 0}]
+    assert "For the primary." not in qfile.read_text()
+
+
+def test_a_loop_with_no_delivery_is_removed_as_before(qfile):
+    qfile.write_text(PREAMBLE + entry(loop="some_new_loop", body="x"))
+    _answer_only(qfile)
+    assert q.list_pending()["pending"] == 0 and "> x" not in qfile.read_text()
+    assert labels(qfile) == [{"loop": "some_new_loop", "score": 0.35, "label": 0}]
+
+
+def test_a_hostile_entry_date_cannot_escape_the_digest_folder(qfile):
+    # The header regex only takes \d{4}-\d{2}-\d{2}; this proves a crafted entry can't name another path.
+    qfile.write_text(PREAMBLE + "\n---\n## ../../etc — research_colony [SAFETY, score 0.4, tau 0.3]\n> x\n\n" + FOOTER)
+    assert q.list_pending()["pending"] == 0
+    q.process()
+    assert not OUT(qfile).exists()

@@ -5,6 +5,8 @@
 // answer. What this adds is the missing second half: a ticket that was WAITING (needs-info, or parked after repeated
 // failures) is put back in the queue, otherwise nothing would ever look at the answer.
 
+import { isHeld } from './hold_labels.js'
+
 export const HUMAN_INPUT_MARKER = '<!-- marvin:human-input -->'
 
 const claims = (labels) => labels.filter((l) => l.startsWith('claimed:'))
@@ -18,6 +20,9 @@ export function planInput(labels, state = 'OPEN') {
   }
   if (has('ready-for-human') || has('wontfix')) {
     return { ...none, effect: 'This one stays with you (it is marked for a person, not the agent): your comment is posted, nothing is queued.' }
+  }
+  if (isHeld(labels)) {
+    return { ...none, effect: 'This ticket is on hold: your comment is posted, but the pipeline is not running until the hold is lifted.' }
   }
   if (has('needs-info')) {
     return { requeue: true, add: ['ready-for-agent'], remove: ['needs-info', ...claims(labels)], effect: 'It was waiting on you: sending this puts it back to ready, and the agent will read your answer.' }

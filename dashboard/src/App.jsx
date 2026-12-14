@@ -16,6 +16,7 @@ import WorkshopTab, { useWorkshopNow } from '@components/WorkshopTab.jsx'
 import { visibleTabs } from './lib/tabs.js'
 import { ScrollArea, useScrollArea } from '@components/ScrollPlaces.jsx'
 import { reviewDotStatus } from './lib/pr_fetch_status.js'
+import { prKeyTarget } from './lib/workshop_item.js'
 
 
 const DOT_COLOR = {
@@ -47,7 +48,7 @@ const HEALTH_DOT_COLOR = {
 export default function App() {
   const [activeTab, setActiveTab] = useState('metrics')
   // Cross-tab links by project: { tab, ...target, at } -- the target tab reads what it needs
-  // (prKey for MR Review, projectId for Docs, repo for Activity) and acts once per `at`.
+  // (prKey for workshop, projectId for Docs, repo for Activity) and acts once per `at`.
   const [nav, setNav] = useState(null)
   const navigate = (tab, target = {}) => {
     setNav({ ...target, tab, at: Date.now() })
@@ -56,8 +57,8 @@ export default function App() {
   // The Workshop's item page (#863): every cross-tab link to a ticket or a PR opens its one page.
   const openItem = (repo, number, kind) => navigate('workshop', { item: { repo, [kind]: Number(number) } })
   const openPrKey = (prKey) => {
-    const m = /^(.+)#(\d+)$/.exec(String(prKey || ''))
-    if (m) openItem(m[1], m[2], 'pr')
+    const target = prKeyTarget(prKey)
+    if (target) openItem(target.repo, target.pr, 'pr')
   }
   const [reviewStatus, setReviewStatus] = useState(null)
   const [healthOverall, setHealthOverall] = useState(null)
@@ -65,6 +66,7 @@ export default function App() {
   // Workshop ▸ Now (#862): read on triggers, here so the tab's count shows from any tab.
   const workshop = useWorkshopNow()
   const yourMove = workshop.now?.count ?? 0
+  const neverRead = !workshop.now && (workshop.failed?.length ?? 0) > 0
   // Each tab, and each list or item inside it, opens where it was last left, or at its top (#755).
   const main = useScrollArea('main', activeTab)
 
@@ -76,8 +78,9 @@ export default function App() {
     const offFocus = window.api.support?.onFocus?.((target) => navigate('support', target)) || (() => {})
     // `marvin show` windows' "Open in Docs" (#715): this window comes forward on the Docs tab at that item.
     const offShow = window.api.show?.onOpenInDocs?.((target) => navigate('docs', target)) || (() => {})
+    const offShowWorkshop = window.api.show?.onOpenInWorkshop?.((target) => navigate('workshop', { item: target })) || (() => {})
     const offTrigger = window.api.triggers.on((t) => t.topic === 'support' && load())
-    return () => { offFocus(); offShow(); offTrigger() }
+    return () => { offFocus(); offShow(); offShowWorkshop(); offTrigger() }
   }, [])
 
   // Docs speed budget (#570): pdf.js and the markdown renderer are warmed once, when the app is idle after boot.
@@ -153,8 +156,8 @@ export default function App() {
               >
                 {dot && <span className={`h-2 w-2 shrink-0 rounded-full ${dotColorMap[dot]}`} />}
                 {tab.label}
-                {tab.id === 'workshop' && yourMove > 0 && (
-                  <span className="rounded-full bg-amber-500 px-1.5 text-xs font-semibold text-black" title="Your move">{yourMove}</span>
+                {tab.id === 'workshop' && (neverRead || yourMove > 0) && (
+                  <span className="rounded-full bg-amber-500 px-1.5 text-xs font-semibold text-black" title={neverRead ? 'Failed to load' : 'Your move'}>{neverRead ? '?' : yourMove}</span>
                 )}
                 {tab.id === 'support' && support.badge > 0 && (
                   <span className="rounded-full bg-red-600 px-1.5 text-xs font-semibold text-white">{support.badge}</span>
@@ -167,7 +170,7 @@ export default function App() {
           <MarvinButton />
           {support.role === 'helped' && <ItButton onOpen={(r) => navigate('support', { repo: r.repo, number: r.number })} />}
           <ActivityHover>
-            <DispatchStatusBadge onClick={() => navigate('health', { view: 'agents' })} />
+            <DispatchStatusBadge onClick={() => navigate('workshop')} />
           </ActivityHover>
         </div>
       </header>
@@ -178,7 +181,7 @@ export default function App() {
           ) : activeTab === 'mr-review' ? (
             <MrReview nav={nav} onOpenDocs={(projectId, path) => navigate('docs', { projectId, path })} onOpenBoard={(repo) => navigate('activity', { repo })} onOpenTicket={(repo, number) => openItem(repo, number, 'ticket')} />
           ) : activeTab === 'health' ? (
-            <HealthDashboard nav={nav} onOpenTicket={(repo, number) => openItem(repo, number, 'ticket')} />
+            <HealthDashboard nav={nav} onOpenTicket={(repo, number) => openItem(repo, number, 'ticket')} onOpenMr={openPrKey} />
           ) : activeTab === 'docs' ? (
             <DocsExplorer nav={nav} onOpenBoard={(repo) => navigate('activity', { repo })} onOpenTicket={(repo, number) => openItem(repo, number, 'ticket')} onOpenPr={(repo, number) => openItem(repo, number, 'pr')} />
           ) : activeTab === 'workshop' ? (
@@ -188,7 +191,7 @@ export default function App() {
           ) : activeTab === 'portfolio' ? (
             <PortfolioHubGate />
           ) : (
-            <ActivityBoard nav={nav} onOpenMr={openPrKey} onOpenDocs={(projectId, path) => navigate('docs', { projectId, path })} onOpenTicket={(repo, number) => openItem(repo, number, 'ticket')} onOpenProject={(repo) => navigate('activity', { repo })} />
+            <ActivityBoard nav={nav} onOpenWorkshop={() => navigate('workshop')} onOpenMr={openPrKey} onOpenDocs={(projectId, path) => navigate('docs', { projectId, path })} onOpenTicket={(repo, number) => openItem(repo, number, 'ticket')} onOpenProject={(repo) => navigate('activity', { repo })} />
           )}
         </ScrollArea>
       </main>

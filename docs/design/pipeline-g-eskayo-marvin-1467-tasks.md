@@ -1,0 +1,8 @@
+1. In `dashboard/electron/main/capture_mode.js`: add `isEvidenceVisible(env)` and `hiddenCapture(env)`, following `isEvidenceCapture`'s exact trim-and-equal pattern.
+2. Write/extend the pure-logic tests in `dashboard/test/capture_mode.test.js` for both new functions (tests 1-2 above) — must fail before step 1/3-6, pass after.
+3. In `dashboard/electron/main/index.js`: import `hiddenCapture`; guard `app.dock?.hide()` next to the existing `installCaptureGuard(process)` call (~line 186).
+4. In `createWindow()` (`index.js:392`): compute `const hidden = hiddenCapture(process.env)`; conditionally add `paintWhenInitiallyHidden: true` to the `BrowserWindow` options and `backgroundThrottling: false` to `webPreferences` when `hidden`; change the `ready-to-show` handler to call `mainWindow.show()` only `if (!hidden)`.
+5. In the `createShowWindows(...)` wiring (`index.js:1324`): make `focusApp` a no-op when `hiddenCapture(process.env)` is true, else keep `() => app.focus({ steal: true })`.
+6. Write the source-presence wiring tests (test 4 above) against the updated `index.js`.
+7. Build the app and run the manual verification pass (test 6 above): hidden capture shows no window/no frontmost change, hidden screenshot is non-blank, timers aren't frozen, normal launch still shows, `MARVIN_EVIDENCE_VISIBLE=1` still shows. Attach results as PR evidence.
+8. Run the full existing dashboard test suite (not just the new/changed files) to confirm nothing else regressed, per the full-suite-before-merge rule.

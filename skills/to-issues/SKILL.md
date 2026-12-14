@@ -86,6 +86,10 @@ A concise description of this vertical slice. Describe the end-to-end behavior, 
 
 Avoid specific file paths or code snippets — they go stale fast. Exception: if a prototype produced a snippet that encodes a decision more precisely than prose can (state machine, reducer, schema, type shape), inline it here and note briefly that it came from a prototype. Trim to the decision-rich parts — not a working demo, just the important bits.
 
+## Files
+
+The files this slice expects to change, one per line: a path, a folder ending in `/`, or a glob (`dashboard/test/*.test.js`). This is the one place file paths belong in a ticket. `lib/footprint.py` reads it (marvin#1677): planning chains sibling slices that share files, and pickup won't start a slice beside open work on the same files. Best guess is fine, and the build's design doc adds what it missed. Leave it out only when you truly can't tell; the slice is then "unknown", never "touches nothing".
+
 ## North-star fit
 
 Short, against `docs/north-stars.md` (MARVIN repo): what it reuses before adding anything, why it's the simplest sufficient approach, where it saves or spends tokens, what it does for the phone-OS direction, and whether it leaves the user more capable or just more passive. If a north star argues against the slice, say so. Scaffolding other work will build on gets the `foundation` label.
