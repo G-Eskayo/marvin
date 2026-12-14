@@ -2,6 +2,7 @@
     ~/.agents/venv/bin/python -m pytest lib/tests/test_conflict_repair.py -v
 """
 from __future__ import annotations
+import json
 import subprocess
 import sys
 from pathlib import Path
@@ -319,3 +320,32 @@ def test_a_crash_inside_repair_still_falls_back_to_a_rebuild(monkeypatch, tmp_pa
     monkeypatch.setattr(cr, "repair", boom)
     res = REAL_TRY_CONFLICT_REPAIR("o/r", {"number": 1, "headRefName": "h", "headRefOid": "s"})
     assert res["outcome"] == "rebuild" and "boom" in res["reason"]
+
+
+@pytest.mark.parametrize("reason", ["model resolution verification failed", "rebase could not continue after model fix"])
+def test_a_model_failure_from_before_the_resolver_could_edit_is_retried(tmp_path, monkeypatch, reason):
+    """#1670: 39 repairs failed because the model was not allowed to edit; their memory must not block a retry."""
+    monkeypatch.setattr(cr, "where", lambda repo: ("/clone", "main"))
+    state = tmp_path / "s.json"
+    state.write_text(json.dumps({"o/r#5": {"failed_sha": "sha1", "files": ["a.py"], "reason": reason}}))
+    calls = []
+
+    def fake(repo, head, clone, base, pr=None):
+        calls.append(head)
+        return {"outcome": "rebuild", "files": ["a.py"], "reason": reason, "cost_usd": 0.0}
+
+    pr = {"number": 5, "headRefName": "h", "headRefOid": "sha1"}
+    cr.attempt("o/r", pr, cr.Budget(5), state, fake)
+    assert calls == ["h"]                              # old memory ignored: tried again
+    cr.attempt("o/r", pr, cr.Budget(5), state, fake)
+    assert calls == ["h"]                              # a failure with today's resolver is remembered
+
+
+def test_a_non_model_failure_from_before_is_still_remembered(tmp_path, monkeypatch):
+    monkeypatch.setattr(cr, "where", lambda repo: ("/clone", "main"))
+    state = tmp_path / "s.json"
+    state.write_text(json.dumps({"o/r#5": {"failed_sha": "sha1", "files": ["a.py"], "reason": "tests fail after resolving"}}))
+    calls = []
+    cr.attempt("o/r", {"number": 5, "headRefName": "h", "headRefOid": "sha1"}, cr.Budget(5), state,
+               lambda *a, **k: calls.append(1) or {"outcome": "rebuild", "files": [], "reason": "x", "cost_usd": 0.0})
+    assert calls == []

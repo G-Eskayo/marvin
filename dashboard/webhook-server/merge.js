@@ -14,7 +14,7 @@ import { sendFeedback } from './deny.js'
 import { parseTicketRef } from '../electron/main/mr_review.js'
 import { repoFromPrUrl, MARVIN_REPO } from '../electron/main/mr_repos.js'
 import { recordStage } from './ticket_stages.js'
-import { assertChecksGreen, gateCheckNames, postGateStatus } from './ci_status.js'
+import { assertChecksGreen, gateCheckNames, postGateStatus, requiredCheckNames, waitForRequiredChecks } from './ci_status.js'
 import { checkOpenPrs } from './post_merge_rebase.js'
 import { applyVersionBump } from './changelog.js'
 import { createCountParser, gateExtension, machineLoad } from './merge_progress.js'
@@ -128,8 +128,30 @@ export async function mainChanges(headRef, exec = execFileAsync, repoPath = REPO
   }
 }
 
+// marvin#1677: regenerated and stamped files (lockfiles, VERSION, graphify-out/, bench/metrics/) say nothing about
+// whether two changes interact, so the shared-files retest leaves them out, by the same list lib/footprint.py reads.
+// A pattern with no '/' is a file name anywhere, one ending in '/' a folder, else a glob on the whole path.
+const FOOTPRINT_IGNORE_FILE = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'config', 'footprint-ignore.json')
+let footprintIgnore = null
+function footprintIgnoreList() {
+  if (footprintIgnore === null) {
+    try { footprintIgnore = JSON.parse(readFileSync(FOOTPRINT_IGNORE_FILE, 'utf8')) } catch { footprintIgnore = { patterns: [] } }
+  }
+  return footprintIgnore
+}
+const globToRegExp = (glob) => new RegExp('^' + glob.replace(/[.+^${}()|\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.') + '$')
+export function isFootprintIgnored(file, list = footprintIgnoreList()) {
+  const patterns = Array.isArray(list?.patterns) ? list.patterns : []
+  return patterns.some((p) => {
+    if (typeof p !== 'string' || !p) return false
+    if (p.endsWith('/')) return file.startsWith(p)
+    if (!p.includes('/')) return globToRegExp(p).test(file.split('/').pop())
+    return globToRegExp(p).test(file)
+  })
+}
+
 export async function sharedFiles(headRef, exec = execFileAsync, repoPath = REPO_PATH, base = 'main') {
-  return (await mainChanges(headRef, exec, repoPath, base)).shared
+  return (await mainChanges(headRef, exec, repoPath, base)).shared.filter((f) => !isFootprintIgnored(f))
 }
 
 // Would the PR still merge onto main? Answered by git merge-tree: no checkout, no tests, no push, seconds. Exit 1 is
@@ -334,14 +356,20 @@ function testOutputOf(err) {
 //   - named with this process's pid, and listed in `live` while its merge runs;
 //   - removed in a finally (git's record, then the folder, with retries), on success, failure, a throw or the gate's
 //     time limit;
-//   - and, if the process died first (a restart mid-merge never runs the finally), removed by sweepGateClones when the
-//     webhook next starts: anything older than GATE_CLONE_MAX_AGE_MS that is not in flight here and does not name
-//     another live process.
+//   - and, if the process died first (a restart mid-merge never runs the finally), removed by sweepGateClones, which
+//     runs when the webhook starts AND before every new gate copy (marvin#1556; triggers, not a timer): a clone goes
+//     as soon as nothing owns it. Owned = in flight here, or named for a live process that started BEFORE the clone was made (a pid the
+//     OS has since reused for something else is not the owner). Only a name with no pid falls back to the
+//     GATE_CLONE_MAX_AGE_MS age limit. marvin#1556: the age limit used to apply to every clone, so a restart loop
+//     (one young clone per dead pid, ~670 MB each, 57 in 2 h on 2026-12-03) kept them all and the disk filled.
 // The in-flight record (merge_progress.js, ~/.claude/logs/merge-inflight.json) is per PR and holds no folder; it is
 // emptied at startup by takeInterruptedMerges, so `live` (this process) plus the pid in the name (any other) is what
 // says a clone is still in use. `root` is the seam tests point at a temp folder; never the real $TMPDIR there.
 export const GATE_CLONE_PREFIXES = ['mr-merge-gate-', 'mr-baseline-']
 export const GATE_CLONE_MAX_AGE_MS = 2 * 60 * 60_000
+// A clone named for this process but not (yet) in `live` is being made by a concurrent run (mkdtemp has returned, the
+// add to `live` hasn't); younger than this, the sweep leaves it.
+const GATE_CLONE_BEING_MADE_MS = 60_000
 export const gateClones = { root: () => tmpdir(), live: new Set() }
 const PID_IN_NAME = /^mr-(?:merge-gate|baseline)-(\d+)-/
 
@@ -368,8 +396,22 @@ const pidAlive = (pid) => {
   try { process.kill(pid, 0); return true } catch (e) { return e?.code === 'EPERM' }
 }
 
+// When process `pid` started (ms since the epoch), or null when it can't be told. `ps -o lstart=` prints a local
+// time to the second ("Sat Dec  6 00:25:02 2026"), on macOS and Linux alike.
+export async function pidStartedAt(pid, exec = execFileAsync) {
+  try {
+    const { stdout } = await exec('ps', ['-o', 'lstart=', '-p', String(pid)], { timeout: 5_000 })
+    const t = Date.parse(String(stdout || '').trim().replace(/\s+/g, ' '))
+    return Number.isFinite(t) ? t : null
+  } catch {
+    return null
+  }
+}
+// ps prints whole seconds: a process that made its clone within the same second must still count as the owner.
+const START_CLOCK_SLACK_MS = 2_000
+
 // O(entries in the temp folder) plus one rm per stale clone. Never throws; never follows a link.
-export async function sweepGateClones({ root = gateClones.root(), live = gateClones.live, now = Date.now(), maxAgeMs = GATE_CLONE_MAX_AGE_MS, isAlive = pidAlive, repoPath = REPO_PATH, exec = execFileAsync, log = console.log } = {}) {
+export async function sweepGateClones({ root = gateClones.root(), live = gateClones.live, now = Date.now(), maxAgeMs = GATE_CLONE_MAX_AGE_MS, isAlive = pidAlive, startedAt = pidStartedAt, repoPath = REPO_PATH, exec = execFileAsync, log = console.log, label = 'sweep' } = {}) {
   const removed = [], kept = []
   let names = []
   try { names = await readdir(root) } catch { return { removed, kept } }
@@ -382,8 +424,15 @@ export async function sweepGateClones({ root = gateClones.root(), live = gateClo
     const pid = Number((name.match(PID_IN_NAME) || [])[1]) || null
     let why = null
     if (live.has(dir)) why = 'its merge is running'
-    else if (pid && pid !== process.pid && isAlive(pid)) why = `gate process ${pid} is still running`
-    else if (now - st.mtimeMs < maxAgeMs) why = 'younger than the age limit'
+    else if (pid && pid !== process.pid && isAlive(pid)) {
+      // The owner made the clone after it started. A process that started later only reuses the pid (marvin#1556).
+      const made = Math.min(Number.isFinite(st.birthtimeMs) && st.birthtimeMs > 0 ? st.birthtimeMs : Infinity, st.mtimeMs)
+      let began = null
+      try { began = await startedAt(pid) } catch { began = null }
+      if (!Number.isFinite(began) || began <= made + START_CLOCK_SLACK_MS) why = `gate process ${pid} is still running`
+    }
+    else if (pid === process.pid && now - st.mtimeMs < GATE_CLONE_BEING_MADE_MS) why = 'being made by a run in this process'
+    else if (!pid && now - st.mtimeMs < maxAgeMs) why = 'younger than the age limit (no pid in its name)'
     if (why) { kept.push({ name, reason: why }); continue }
     try {
       await rm(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 200 })
@@ -393,8 +442,18 @@ export async function sweepGateClones({ root = gateClones.root(), live = gateClo
     }
   }
   if (removed.length && repoPath) await exec('git', ['worktree', 'prune'], { cwd: repoPath }).catch(() => {})
-  if (removed.length) log(`[merge] startup sweep removed ${removed.length} leftover gate cop${removed.length === 1 ? 'y' : 'ies'}: ${removed.join(', ')}`)
+  if (removed.length) log(`[merge] ${label} removed ${removed.length} leftover gate cop${removed.length === 1 ? 'y' : 'ies'}: ${removed.join(', ')}`)
   return { removed, kept }
+}
+
+// marvin#1556: before a new gate copy, clear what dead processes left (a long-lived process would otherwise only clear
+// them at its next start). Triggers over polling: this and the startup sweep, no timer. Never throws.
+async function sweepBeforeNewClone(exec, repoPath) {
+  try {
+    await sweepGateClones({ exec, repoPath, label: 'sweep before a new gate copy' })
+  } catch (e) {
+    console.warn(`[merge] sweep of gate copies before a new one failed: ${e?.message || e}`)
+  }
 }
 
 // Which of these failing tests ALSO fail on a clean checkout of the base branch? If they do, the PR did not break them:
@@ -402,6 +461,7 @@ export async function sweepGateClones({ root = gateClones.root(), live = gateClo
 // ("cannot tell"), and the caller behaves as before. Used by the webhook; tests inject their own.
 export async function baselineFailsOnMain(names, exec = execFileAsync, repoPath = REPO_PATH, base = 'main') {
   if (!names.length || names.some((n) => !n.includes('::'))) return null
+  await sweepBeforeNewClone(exec, repoPath)
   const dir = await makeGateClone('mr-baseline-')
   try {
     await exec('git', ['fetch', 'origin', base], { cwd: repoPath })
@@ -527,6 +587,7 @@ export async function mergeInstead(exec, dir, headRef, base) {
 }
 
 export async function rebaseAndRetest(headRef, exec = execFileAsync, repoPath = REPO_PATH, runTests = _defaultRunTests, base = 'main', resolveConflicts = null, sleep = null, progress = noProgress, freeBytes = freeDiskBytes, firstAid = null, rerun = null) {
+  await sweepBeforeNewClone(exec, repoPath)   // first, so the space it frees counts toward the disk check
   let free = await freeBytes(tmpdir()).catch(() => null) // unreadable: carry on, as before this check
   const gb = (n) => `${(n / 1024 ** 3).toFixed(1)} GB`
   let aidNote = ''
@@ -552,6 +613,16 @@ export async function rebaseAndRetest(headRef, exec = execFileAsync, repoPath = 
     progress('rebasing', 'running', { detail: `onto ${base}` })   // inside the try: a throw here must not leak the clone
     await exec('git', ['fetch', 'origin', base, headRef], { cwd: repoPath })
     await exec('git', ['worktree', 'add', '--detach', scratchDir, `origin/${headRef}`], { cwd: repoPath })
+
+    // The PR head before the rebase (preSha): while the CI wait runs, a head that is neither this nor what we push
+    // means someone else pushed (HEAD_MOVED). It is the head ref, not the base: main's tip never equals the PR head.
+    let preSha = null
+    try {
+      const { stdout } = await exec('git', ['rev-parse', `origin/${headRef}`], { cwd: repoPath })
+      preSha = String(stdout).trim()
+    } catch {
+      // If we can't get preSha, HEAD-moved detection is skipped; don't fail the merge over it
+    }
 
     let merged = false   // marvin#1183: main merged in instead of a rebase; pushed without force
     try {
@@ -589,6 +660,15 @@ export async function rebaseAndRetest(headRef, exec = execFileAsync, repoPath = 
     }
     progress('tests', 'done')
 
+    // Capture the scratch HEAD SHA right before the push (sha: what GitHub checks run on)
+    let sha = null
+    try {
+      const { stdout } = await exec('git', ['rev-parse', 'HEAD'], { cwd: scratchDir })
+      sha = String(stdout).trim()
+    } catch {
+      // If we can't get sha, the merge still proceeds (the caller may skip waitForRequiredChecks)
+    }
+
     // The retest above may have taken many minutes; a GitHub blip on the push must not discard it.
     // A merge keeps the branch's history, so a plain push: if the branch moved meanwhile, it is refused, not overwritten.
     const pushArgs = merged ? ['push', 'origin', `HEAD:${headRef}`] : ['push', '--force-with-lease', 'origin', `HEAD:${headRef}`]
@@ -596,7 +676,7 @@ export async function rebaseAndRetest(headRef, exec = execFileAsync, repoPath = 
       classify: (e) => classifyFailure({ stage: 'gate', error: e }),
       ...(sleep ? { sleep } : {})
     })
-    return { ok: true, ...(flaky ? { flaky } : {}), ...(merged ? { merged: true } : {}) }
+    return { ok: true, ...(flaky ? { flaky } : {}), ...(merged ? { merged: true } : {}), ...(sha ? { sha } : {}), ...(preSha ? { preSha } : {}) }
   } finally {
     await dropGateClone(scratchDir, exec, repoPath)
   }
@@ -702,6 +782,11 @@ function inRepoQueue(key, fn) {
   return run
 }
 
+// #998: any merge or post-merge job queued or running, in any repo (the webhook-restart check waits for none).
+export function repoJobsBusy() {
+  return queueDepth.size > 0
+}
+
 // marvin#231: resolves once every job queued so far for this repo (a merge's post-merge checks and stacked-PR moves)
 // has finished, so the merge queue decides its next step on the repo as those left it.
 export function repoJobsDone(repo) {
@@ -766,6 +851,35 @@ export async function assertNotSentBack(prUrl, exec) {
     throw new MergeFailure(refusal('SENT_BACK', 'request',
       'this PR\'s ticket was sent back for rework, so the work in this PR was rejected and a reworked version is on its way',
       'Wait for the reworked PR. If the rework is already in and the "needs-reengagement" label is just stale, remove that label from the ticket and approve again. The PR was not changed.'))
+  }
+}
+
+// A review-held pipeline draft says "Part of #N" so its ticket stays open while it's unfinished (mr_raiser). The
+// automated finishing round rewrites that to "Closes", but a draft finished by hand keeps "Part of", merges, and its
+// ticket goes back to the queue (marvin#1702: six tickets on 2026-12-10). The ticket's own pipeline branch builds the
+// whole ticket, so on that branch the line naming the ticket becomes "Closes". A hand-made branch is left alone: "Part
+// of" there is partial work. Returns the new body, or null when nothing changes.
+export function partOfToCloses(headRefName, body, repo) {
+  if (typeof headRefName !== 'string' || typeof body !== 'string' || typeof repo !== 'string') return null
+  const m = headRefName.match(/^pipeline\/([\w.-]+\/[\w.-]+)#(\d+)$/)
+  if (!m || m[1] !== repo.toLowerCase()) return null
+  const n = m[2]
+  const ref = `(?:${repo.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')})?#${n}(?!\\d)`
+  if (new RegExp(`\\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\\s+${ref}`, 'i').test(body)) return null
+  const partOf = new RegExp(`Part of(\\s+${ref})`, 'i')
+  return partOf.test(body) ? body.replace(partOf, 'Closes$1') : null
+}
+
+// Rewrites the PR's body before the merge when partOfToCloses says so. One `gh pr edit`, only when needed; a refused
+// edit never blocks the merge, because the ticket scan closes shipped tickets anyway (ticket_pipeline._close_shipped).
+export async function closeTicketOnMerge(prUrl, headRefName, body, exec) {
+  const next = partOfToCloses(headRefName, body, repoFromPrUrl(prUrl))
+  if (next === null) return false
+  try {
+    await exec('gh', ['pr', 'edit', prUrl, '--body', next])
+    return true
+  } catch {
+    return false
   }
 }
 
@@ -858,7 +972,7 @@ async function mergePrUnqueued(
   deps = {}
 ) {
   const { sleep, recordFailureFn = recordFailure, gateContext = defaultGateContext, baselineFails = null, gateTimeoutMs = GATE_TIMEOUT_MS, rebaseOpen = checkOpenPrs, uiEvidence = assertUiEvidence, decisions = assertDecisions, ownerDecisionsBuilt = assertOwnerDecisionsBuilt,
-    progress: report = noProgress, loadNow = () => machineLoad(), now = Date.now, diskFirstAid = null, memoryCheck = null } = deps
+    progress: report = noProgress, loadNow = () => machineLoad(), now = Date.now, diskFirstAid = null, memoryCheck = null, requiredChecks = requiredCheckNames } = deps
   if (typeof prUrl !== 'string' || !prUrl.startsWith('https://github.com/')) {
     throw new MergeFailure(classifyFailure({ stage: 'request', error: new Error(`Not a GitHub PR URL: ${prUrl}`) }))
   }
@@ -1011,6 +1125,33 @@ async function mergePrUnqueued(
     } else {
       stage('gate', 'passed', 'rebased and retested clean')
     }
+
+    // Wait for all required checks to pass on the pushed commit (marvin#1094)
+    try {
+      await waitForRequiredChecks(prUrl, exec, requiredChecks(ctx ? ctx.clone : REPO_PATH), {
+        sha: result.sha,
+        preSha: result.preSha,
+        sleep: sleep ?? null
+      })
+    } catch (e) {
+      if (e instanceof MergeFailure) {
+        const code = e.payload?.code
+        if (code === 'CI_FAILED' && ticketNumber !== null) {
+          stage('gate', 'failed', `CI_FAILED: ${e.payload.message}`)
+          recordFailureFn({ ticket: ticketNumber, code: 'CI_FAILED', message: e.payload.message, project: repo, prUrl, stage: 'gate' })
+          const comment = `**CI: failing checks**\n\n${e.payload.message}\n\nFix what these report, then the ticket will be rebuilt.`
+          await reengage({ prUrl, ticketNumber, reasons: ['Regression/quality'], comment }, exec)
+          return { merged: false, reengaged: true, code: 'CI_FAILED', stage: 'gate', action: 'reengage', reason: comment }
+        }
+        // Everything else (CI_TIMEOUT, HEAD_MOVED, CI_UNVERIFIED, or CI_FAILED with no ticket to send back): the gate
+        // already said "passed", so record that it failed after all, then refuse (escalate, don't reengage) (#1580).
+        stage('gate', 'failed', `${code || 'CI wait'}: ${e.payload?.message || ''}`.slice(0, 300))
+        recordFailureFn({ ticket: ticketNumber ?? prNumberOf(prUrl), code: code || 'CI_WAIT_FAILED', message: e.payload?.message || String(e.message || e), project: repo, prUrl, stage: 'gate' })
+        throw e
+      }
+      throw e
+    }
+
     await postGateStatus(prUrl, exec, gateCheckNames(ctx ? ctx.clone : REPO_PATH))   // marvin#1099: the gate is the check
   }
 
@@ -1019,6 +1160,7 @@ async function mergePrUnqueued(
 
   stage('merging', 'started', '')
   progress('merging', 'running')
+  await closeTicketOnMerge(prUrl, headRefName, body, exec)   // marvin#1702: a hand-finished pipeline draft closes its ticket
   let mergeError = null
   // "Not mergeable" straight after our own rebase push is usually GitHub still recomputing the PR, not a conflict
   // (finance-os, clarity #66: a good PR was denied and its ticket wrongly sent back). So when merging says that, ask

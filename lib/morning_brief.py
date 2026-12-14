@@ -25,7 +25,13 @@ from typing import Callable
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+try:
+    import requests
+except ImportError:
+    requests = None
+
 CLAUDE = Path.home() / ".claude"
+_QUARANTINE_MARKER = "_Quarantined by safety-monitor"
 BRIEFS = CLAUDE / "briefs"
 HEALTH_STATUS = CLAUDE / "logs" / "health-status.json"
 OVERRIDES = CLAUDE / "catalog" / "overrides.json"
@@ -126,6 +132,93 @@ def _top_tickets() -> list[dict]:
     return sorted(out, key=lambda t: t["priority"])[:6]
 
 
+def _is_mini() -> bool:
+    """Check if running on the primary machine (Mini). Wraps scanner_role.is_primary(),
+    catches any exception, returns False."""
+    try:
+        import scanner_role
+        import machine_profile
+        return scanner_role.is_primary(machine_profile.registry_id())
+    except Exception:
+        return False
+
+
+def _read_text(path: Path) -> str | None:
+    """Safe file read: returns file content, or None on missing/OSError/UnicodeDecodeError."""
+    try:
+        return path.read_text()
+    except (OSError, UnicodeDecodeError):
+        return None
+
+
+def _digest_texts(dirpath: Path, day: str) -> list[str]:
+    """Read digest files for the given day: appends local {day}-merged.md, then remote fallback
+    (unless on Mini), then local {day}.md. Skips any text containing the quarantine marker.
+    Returns non-None, non-empty strings only."""
+    import brief_fallback
+    result = []
+
+    merged_path = dirpath / f"{day}-merged.md"
+    merged_text = _read_text(merged_path)
+    if merged_text and merged_text.strip() and _QUARANTINE_MARKER not in merged_text:
+        result.append(merged_text)
+
+    if not _is_mini():
+        remote_path = brief_fallback._infer_remote_path(dirpath / f"{day}.md")
+        remote_text = brief_fallback.read_remote(remote_path)
+        if remote_text and remote_text.strip() and _QUARANTINE_MARKER not in remote_text:
+            result.append(remote_text)
+
+    local_path = dirpath / f"{day}.md"
+    local_text = _read_text(local_path)
+    if local_text and local_text.strip() and _QUARANTINE_MARKER not in local_text:
+        result.append(local_text)
+
+    return result
+
+
+_ITEM_PREFIX_RE = re.compile(r"^(\s*[-*]|\s*\d+\.)\s+")
+_BOLD_ITEM_RE = re.compile(r"^\s*\*\*(.+?)\*\*:?\s*")
+_LOOKS_LIKE_ITEM_RE = re.compile(r"^(\s*[-*]|\s*\d+\.|\s*\*\*)")
+
+
+def _first_item(paragraph: str) -> str | None:
+    """Extract the first item from a paragraph, tolerating bullet/number prefixes and bold titles.
+    Returns the item text without prefix but keeping bold title as plain text, or None if not an item."""
+    if not paragraph or not _LOOKS_LIKE_ITEM_RE.match(paragraph):
+        return None
+
+    text = paragraph.strip()
+
+    text = _ITEM_PREFIX_RE.sub("", text, count=1)
+
+    m = _BOLD_ITEM_RE.match(text)
+    if m:
+        bold_title = m.group(1)
+        rest = text[m.end():].strip()
+        text = (bold_title + ": " + rest) if rest else bold_title
+
+    return text if text else None
+
+
+_RESEARCH_SECTIONS = ("Directly Relevant", "Lateral Finds", "Tools & Repos")
+
+
+def _research_item(text: str) -> str | None:
+    """Find the first research item in text, scanning each research section heading.
+    Looks for items (bullet, number, or bold prefix) in lines/paragraphs under the section headings."""
+    for section in _RESEARCH_SECTIONS:
+        m = re.search(rf"^## {re.escape(section)}\s*$\n+(.+?)(?:\n## |\Z)", text, re.M | re.S)
+        if not m:
+            continue
+        section_body = m.group(1)
+        for paragraph in re.split(r"\n\n+", section_body):
+            for line in paragraph.split("\n"):
+                if item := _first_item(line):
+                    return item
+    return None
+
+
 def _first_paragraph(path: Path, heading: str | None) -> str | None:
     if not path.exists():
         return None
@@ -149,7 +242,10 @@ def _digest_idea(now: datetime) -> str | None:
 
 def _research_idea(now: datetime) -> str | None:
     day = now.astimezone().strftime("%Y-%m-%d")
-    return _first_paragraph(CLAUDE / "research-digest" / f"{day}.md", None)
+    for text in _digest_texts(CLAUDE / "research-digest", day):
+        if item := _research_item(text):
+            return item
+    return None
 
 
 def _late_night(now: datetime) -> str | None:
@@ -188,6 +284,114 @@ def _regressions(now: datetime) -> list[dict]:
     return lines + ([{"kind": "needs-you", "line": shadow}] if shadow else [])
 
 
+def _local_day_bounds(now: datetime) -> tuple[datetime, datetime]:
+    """Local midnight today and tomorrow, each placed by the local zone's own rules (a DST day is 23 or 25 hours)."""
+    day = now.astimezone().date()
+    return (datetime.combine(day, datetime.min.time()).astimezone(),
+            datetime.combine(day + timedelta(days=1), datetime.min.time()).astimezone())
+
+
+def _osascript(cmd: list[str]) -> str:
+    out = subprocess.run(cmd, capture_output=True, text=True, timeout=10)
+    if out.returncode != 0:
+        raise OSError(out.stderr.strip()[:200] or "osascript failed")
+    return out.stdout
+
+
+def _titles(stdout: str) -> list[dict]:
+    """Titles separated by ASCII 30 (titles can hold commas), capped at 10."""
+    return [{"title": t.strip()} for t in stdout.strip().split("\x1e") if t.strip()][:10]
+
+
+def _calendar_events(now: datetime) -> list[dict]:
+    """Today's calendar events, earliest first, capped at 10.
+
+    EventKit's date-range query expands recurring events into today's occurrences; Calendar's AppleScript `whose
+    start date` only matches a series' first date, so it missed every standup and weekly 1:1. The script checks
+    access and never asks for it: a headless Mac can't answer a prompt, so no grant is a named gap in the brief."""
+    start, end = _local_day_bounds(now)
+    script = f'''
+ObjC.import("EventKit");
+function run() {{
+    const status = $.EKEventStore.authorizationStatusForEntityType(0);
+    if (status !== 3) throw new Error("Calendar access not granted to osascript (status " + status + ")");
+    const store = $.EKEventStore.alloc.init;
+    const calendars = store.calendarsForEntityType(0);
+    const predicate = store.predicateForEventsWithStartDateEndDateCalendars(
+        $.NSDate.dateWithTimeIntervalSince1970({int(start.timestamp())}),
+        $.NSDate.dateWithTimeIntervalSince1970({int(end.timestamp())}), calendars);
+    const events = store.eventsMatchingPredicate(predicate).sortedArrayUsingSelector("compareStartDateWithEvent:");
+    const titles = [];
+    for (let i = 0; i < events.count; i++) {{
+        const title = ObjC.unwrap(events.objectAtIndex(i).title);
+        if (title) titles.push(title);
+    }}
+    return titles.join(String.fromCharCode(30));
+}}
+'''
+    return _titles(_osascript(["osascript", "-l", "JavaScript", "-e", script]))
+
+
+def _reminders(now: datetime) -> list[dict]:
+    """Incomplete reminders due today, capped at 10. Reminders filters each list itself (one `whose` call per list):
+    reading every reminder's due date one Apple Event at a time ran past the 10s timeout."""
+    day = now.astimezone().date()
+    script = f'''
+tell application "Reminders"
+    set today_date to current date
+    set year of today_date to {day.year}
+    set month of today_date to {day.month}
+    set day of today_date to {day.day}
+    set time of today_date to 0
+    set tomorrow_date to today_date + 1 * days
+    set reminder_list to {{}}
+    repeat with l in lists
+        try
+            set reminder_list to reminder_list & (name of every reminder of l whose completed is false and due date ≥ today_date and due date < tomorrow_date)
+        end try
+    end repeat
+    set AppleScript's text item delimiters to (ASCII character 30)
+    set joined to reminder_list as text
+    set AppleScript's text item delimiters to ""
+    return joined
+end tell
+'''
+    return _titles(_osascript(["osascript", "-e", script]))
+
+
+def _weather(now: datetime) -> dict | None:
+    """One-line weather summary from weather.gov. Returns None if unavailable."""
+    if requests is None:
+        raise OSError("requests not available")
+
+    try:
+        # Get user's location via IP geolocation (weather.gov points API)
+        resp = requests.get("https://api.weather.gov/points/40.1672,-105.1019", timeout=5,
+                           headers={"User-Agent": "MARVIN morning-brief"})
+        if resp.status_code != 200:
+            raise OSError(f"weather.gov failed: {resp.status_code}")
+
+        data = resp.json()
+        forecast_url = data.get("properties", {}).get("forecast")
+        if not forecast_url:
+            raise OSError("no forecast URL")
+
+        resp = requests.get(forecast_url, timeout=5, headers={"User-Agent": "MARVIN morning-brief"})
+        if resp.status_code != 200:
+            raise OSError(f"forecast failed: {resp.status_code}")
+
+        forecast_data = resp.json()
+        periods = forecast_data.get("properties", {}).get("periods", [])
+        if not periods:
+            raise OSError("no periods in forecast")
+
+        period = periods[0]
+        summary = f"{period.get('shortForecast', 'unknown')}, {period.get('temperature', '?')}°"
+        return {"summary": summary}
+    except Exception as exc:
+        raise OSError(f"weather query failed: {str(exc)[:100]}")
+
+
 def _revisited(now: datetime) -> list[dict]:
     """Tickets returned from hold in the last day (revisit agent)."""
     import ticket_agents
@@ -204,19 +408,43 @@ def _revisited(now: datetime) -> list[dict]:
     return out
 
 
+def _conflicts(now: datetime) -> dict | None:
+    """Today's open PRs conflicting with main, recorded once a day, with the last earlier day's (marvin#1678)."""
+    import purpose_metrics
+    return purpose_metrics.record_conflicting(now=now)
+
+
+def _conflict_line(c: dict | None) -> str | None:
+    if not c or not isinstance(c.get("today"), dict):
+        return None
+    t, p = c["today"], c.get("previous")
+    line = f"- Open PRs that conflict with main: {t['conflicting']} of {t['open']}"
+    if p:
+        d = t["conflicting"] - p["conflicting"]
+        move = f"↓ {-d}" if d < 0 else f"↑ {d}" if d > 0 else "no change"
+        line += f" ({move} since {c.get('previous_day')}; lower is better)"
+    if t.get("unknown"):
+        line += f"; {t['unknown']} not yet checked by GitHub"
+    return line
+
+
 def default_sources(now: datetime) -> dict[str, Callable]:
     return {"open_prs": _open_prs, "red_checks": _red_checks, "human_tickets": _human_tickets,
             "launches": lambda: _launches(now), "merged": lambda: _merged(now), "revisited": lambda: _revisited(now),
             "deadlines": lambda: _deadlines(now), "top_tickets": _top_tickets, "digest_idea": lambda: _digest_idea(now),
             "research_idea": lambda: _research_idea(now), "late_night": lambda: _late_night(now),
-            "auto_merge": _auto_merge_report, "regressions": lambda: _regressions(now)}
+            "auto_merge": _auto_merge_report, "regressions": lambda: _regressions(now),
+            "conflicts": lambda: _conflicts(now),
+            "calendar_events": lambda: _calendar_events(now), "reminders": lambda: _reminders(now),
+            "weather": lambda: _weather(now)}
 
 
 _SOURCE_NAMES = {"open_prs": "open PRs", "red_checks": "Health", "human_tickets": "tickets waiting on you",
                  "launches": "the launch log", "merged": "merged PRs", "revisited": "the revisit agent",
                  "deadlines": "deadlines", "top_tickets": "top tickets", "digest_idea": "the daily digest",
                  "research_idea": "the research digest", "late_night": "last night's sessions", "auto_merge": "auto-merge's shadow report",
-                 "regressions": "the incident ladder"}
+                 "regressions": "the incident ladder", "conflicts": "the PR cache (open PRs conflicting with main)",
+                 "calendar_events": "Calendar", "reminders": "Reminders", "weather": "weather"}
 
 
 def gather(now: datetime, sources: dict[str, Callable] | None = None) -> dict:
@@ -235,6 +463,57 @@ def gather(now: datetime, sources: dict[str, Callable] | None = None) -> dict:
 def _ref(item: dict, pr: bool = False) -> str:
     repo = f"{item['repo']} " if item.get("repo") and item["repo"] != "marvin" else ""
     return f"{repo}{'PR ' if pr else ''}#{item['number']} {item['title']}"
+
+
+def render_spoken(brief: dict, now: datetime) -> str:
+    """Plain-text spoken version of the brief. Strips Markdown, caps at 5 lines."""
+    def strip_markdown(text: str) -> str:
+        """Remove Markdown syntax and URLs from text."""
+        if not text:
+            return ""
+        # Remove URLs
+        text = re.sub(r'https?://[^\s]+', '', text)
+        # Remove Markdown formatting
+        text = re.sub(r'[*_`#~\[\]()]+', '', text)
+        return text.strip()
+
+    lines = []
+
+    # Weather first if available
+    if brief.get("weather") and isinstance(brief["weather"], dict):
+        summary = brief["weather"].get("summary")
+        if summary and len(lines) < 5:
+            lines.append(strip_markdown(summary))
+
+    # Ordered sections
+    for section_data in [
+        brief.get("open_prs"),
+        brief.get("red_checks"),
+        brief.get("human_tickets"),
+        brief.get("launches"),
+        brief.get("merged"),
+        brief.get("revisited"),
+        brief.get("calendar_events"),
+        brief.get("reminders"),
+        brief.get("deadlines"),
+        brief.get("top_tickets"),
+    ]:
+        if len(lines) >= 5:
+            break
+        if section_data:
+            if isinstance(section_data, list) and section_data:
+                item = section_data[0]
+                if isinstance(item, dict):
+                    # Try to get a readable title
+                    title = item.get("title") or item.get("summary")
+                    if title:
+                        lines.append(strip_markdown(title))
+            elif isinstance(section_data, dict):
+                summary = section_data.get("summary")
+                if summary:
+                    lines.append(strip_markdown(summary))
+
+    return "\n".join(lines)
 
 
 def render(brief: dict, now: datetime) -> str:
@@ -269,11 +548,26 @@ def render(brief: dict, now: datetime) -> str:
     overnight += [f"- {r['line']}" for r in regressions if r.get("kind") != "needs-you"]
     lines += ["## Overnight", "", *(overnight or ["- Quiet: no model runs or merges in the last day."]), ""]
 
+    your_day = []
+    if brief.get("weather") and isinstance(brief["weather"], dict):
+        your_day.append(f"- Weather: {brief['weather'].get('summary', 'unknown')}")
+    events = brief.get("calendar_events") or []
+    your_day += [f"- {e['title']}" for e in events[:5]]
+    if len(events) > 5:
+        your_day.append(f"- +{len(events) - 5} more events")
+    reminders = brief.get("reminders") or []
+    your_day += [f"- Reminder: {r['title']}" for r in reminders[:5]]
+    if len(reminders) > 5:
+        your_day.append(f"- +{len(reminders) - 5} more reminders")
+    lines += ["## Your day", "", *(your_day or ["- No events, reminders, or weather alerts."]), ""]
+
     today = []
     for d in brief.get("deadlines") or []:
         days = _days_until(d["date"], now)
         today.append(f"- {d['project']}: {days} days ({d['date']}{', hard deadline' if d['hard'] else ''})")
     today += [f"- {t['priority']}: {_ref(t)}" for t in brief.get("top_tickets") or []]
+    conflict = _conflict_line(brief.get("conflicts"))
+    today += [conflict] if conflict else []
     lines += ["## Today", "", *(today or ["- No deadlines close and nothing marked p0/p1."]), ""]
 
     ideas = [f"- **Compounding move:** {brief['digest_idea']}"] if brief.get("digest_idea") else []
@@ -296,6 +590,22 @@ def _day(now: datetime) -> str:
     return now.astimezone().strftime("%Y-%m-%d")
 
 
+def _push_claude(run: Callable | None = None) -> None:
+    """Push ~/.claude sync state. Runs detached (Popen, no wait) in production. Swallows all exceptions including timeouts."""
+    venv_python = Path.home() / ".agents" / "venv" / "bin" / "python"
+    code_sync = Path.home() / ".agents" / "lib" / "code_sync.py"
+    try:
+        if run is None:
+            # Production: fire and forget with Popen
+            subprocess.Popen([str(venv_python), str(code_sync), "push", str(CLAUDE)],
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        else:
+            # Testing: synchronous for verification
+            run([str(venv_python), str(code_sync), "push", str(CLAUDE)], timeout=60, capture_output=True)
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def write(now: datetime | None = None, sources: dict[str, Callable] | None = None, builder_reason: str = "primary") -> Path:
     now = now or datetime.now(timezone.utc)
     BRIEFS.mkdir(parents=True, exist_ok=True)
@@ -305,7 +615,8 @@ def write(now: datetime | None = None, sources: dict[str, Callable] | None = Non
     if path.exists():
         return path
 
-    path.write_text(render(gather(now, sources), now))
+    brief = gather(now, sources)
+    path.write_text(render(brief, now))
 
     # Write sidecar tracking which machine built it
     import machine_profile
@@ -313,10 +624,17 @@ def write(now: datetime | None = None, sources: dict[str, Callable] | None = Non
     sidecar_path = BRIEFS / f"{_day(now)}.built-by"
     sidecar_path.write_text(f"{label}: {builder_reason}\n")
 
+    # Write JSON sidecar with the brief data
+    json_sidecar_path = BRIEFS / f"{_day(now)}.json"
+    json_sidecar_path.write_text(json.dumps(brief, default=str))
+
+    # Clean up old JSON sidecars to prevent unbounded growth (ADR 0065)
+    cleanup_old_json_sidecars(days_to_keep=30, now=now)
+
     return path
 
 
-def build(now: datetime | None = None, sources: dict[str, Callable] | None = None) -> Path:
+def build(now: datetime | None = None, sources: dict[str, Callable] | None = None, run: Callable | None = None) -> Path:
     """Build the morning brief for today. Checks fallback gate before building."""
     import brief_fallback
     now = now or datetime.now(timezone.utc)
@@ -326,16 +644,37 @@ def build(now: datetime | None = None, sources: dict[str, Callable] | None = Non
     if not decision.should_build:
         print(f"[morning-brief] {decision.reason} — skipping", file=sys.stderr)
         return brief_path
-    return write(now, sources, builder_reason=decision.reason)
+    created_brief = not brief_path.exists()
+    result = write(now, sources, builder_reason=decision.reason)
+    if created_brief:
+        _push_claude(run)
+    return result
 
 
-def show_today(now: datetime | None = None) -> str | None:
+def show_today(now: datetime | None = None, run: Callable | None = None) -> str | None:
     now = now or datetime.now(timezone.utc)
     path = BRIEFS / f"{_day(now)}.md"
     if not path.exists():
         return None
-    (BRIEFS / f"{_day(now)}.read").write_text(now.isoformat())
+    read_sidecar = BRIEFS / f"{_day(now)}.read"
+    created_sidecar = not read_sidecar.exists()
+    if created_sidecar:
+        read_sidecar.write_text(now.isoformat())
+        _push_claude(run)
     return path.read_text()
+
+
+def speak_today(now: datetime | None = None) -> str | None:
+    """Read and render the spoken version of today's brief from the JSON sidecar."""
+    now = now or datetime.now(timezone.utc)
+    json_path = BRIEFS / f"{_day(now)}.json"
+    if not json_path.exists():
+        return None
+    try:
+        brief = json.loads(json_path.read_text())
+        return render_spoken(brief, now)
+    except (json.JSONDecodeError, KeyError, ValueError):
+        return None
 
 
 def _dates(suffix: str) -> list[datetime]:
@@ -363,11 +702,35 @@ def builder_of(day: str) -> str | None:
         return None
 
 
-if __name__ == "__main__":
-    if sys.argv[1:] == ["build"]:
-        path = build()
-        print(path)
-    elif sys.argv[1:] == ["show"]:
+def cleanup_old_json_sidecars(days_to_keep: int = 30, now: datetime | None = None) -> None:
+    """Remove JSON sidecars older than days_to_keep. Called by cleanup routines."""
+    now = now or datetime.now(timezone.utc)
+    cutoff = now - timedelta(days=days_to_keep)
+    if not BRIEFS.exists():
+        return
+    for json_file in BRIEFS.glob("*.json"):
+        try:
+            m = re.fullmatch(r"(\d{4}-\d{2}-\d{2})\.json", json_file.name)
+            if m:
+                file_date = datetime.fromisoformat(m.group(1)).replace(tzinfo=timezone.utc)
+                if file_date < cutoff:
+                    json_file.unlink()
+        except Exception:
+            pass
+
+
+def main(argv: list[str], now: datetime | None = None) -> int:
+    if argv == ["build"]:
+        print(build())
+    elif argv == ["show"]:
         print(show_today() or "No brief for today yet.")
+    elif argv == ["speak"]:
+        print(speak_today(now) or "No brief for today yet.")
     else:
-        sys.exit("usage: morning_brief.py build | show")
+        print("usage: morning_brief.py build | show | speak", file=sys.stderr)
+        return 2
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

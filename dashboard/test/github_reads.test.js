@@ -1,8 +1,11 @@
-import { describe, it, expect, vi } from 'vitest'
+import { describe, it, expect, vi, afterEach } from 'vitest'
 import { createGithubState } from '../electron/main/github_state.js'
-import { createRemoteFeedSource } from '../electron/main/github_feed.js'
+import { createRemoteFeedSource, createFeedSource } from '../electron/main/github_feed.js'
 import { createGithubReads, readOpenPrsList, createFollowUp } from '../electron/main/github_reads.js'
 import { prFetchBanner } from '../src/lib/pr_fetch_status.js'
+import { mkdtempSync, writeFileSync, utimesSync, rmSync } from 'fs'
+import { tmpdir } from 'os'
+import { join } from 'path'
 
 // marvin#1466: the laptop (a Mac that isn't the GitHub producer) reads open PRs and boards from the Mini's feed, with a
 // direct gh read only when the feed is stale or the Mini is unreachable. These drive the real reader, the real
@@ -19,6 +22,16 @@ function feedAt(t, { prs = { [A]: [pr(A, 1), pr(A, 2)], [B]: [pr(B, 7)] }, at = 
   const repos = {}
   for (const [repo, list] of Object.entries(prs)) repos[repo] = { prs: { at, value: list }, board: { at, value: board(list.length) } }
   return { version: 1, host: 'mac-mini-1', alive_at: alive, repos }
+}
+
+const tempDirs = new Set()
+function localFeedFile(content, { mtimeMs } = {}) {
+  const dir = mkdtempSync(join(tmpdir(), 'gh-feed-'))
+  tempDirs.add(dir)
+  const p = join(dir, 'github-feed.json')
+  writeFileSync(p, typeof content === 'string' ? content : JSON.stringify(content))
+  if (mtimeMs) utimesSync(p, mtimeMs / 1000, mtimeMs / 1000)
+  return p
 }
 
 function rig({ feed = feedAt(T), clock = { t: T }, gh = null, noFeed = false } = {}) {
@@ -263,5 +276,66 @@ describe('background mode opt-in/opt-out regression tests', () => {
     // Default call (no background) should block and fetch
     const result = await reads.openPrs(A)
     expect(callCount).toBeGreaterThan(beforeCount)
+  })
+})
+
+describe('local feed path (marvin#1463): primary host reads github-feed.json locally', () => {
+  afterEach(() => {
+    for (const dir of tempDirs) {
+      rmSync(dir, { recursive: true, force: true })
+    }
+    tempDirs.clear()
+  })
+
+  function rigLocal({ feed = feedAt(T), clock = { t: T }, gh = null } = {}) {
+    const calls = { list: [], board: 0, reads: 0 }
+    const feedPath = localFeedFile(feed, { mtimeMs: clock.t - MIN })
+    const local = createFeedSource({ path: feedPath, staleMs: 5 * MIN, from: 'local', now: () => clock.t })
+    const state = createGithubState({ now: () => clock.t, cooldownUntil: () => 0 })
+    const ghList = (light) => async (repo) => {
+      calls.list.push({ repo, light })
+      if (gh) return gh(repo, light)
+      return [pr(repo, 99, { title: 'from gh' })]
+    }
+    const boardFetch = async (repo) => { calls.board += 1; return board(42) }
+    const reads = createGithubReads({ githubState: state, feed: local, ghList, now: () => clock.t })
+    let previous = null
+    const list = async (opts = {}) => {
+      const got = await readOpenPrsList({ repos: [A, B], reads, previous, ...opts, now: () => clock.t })
+      previous = got.status
+      return got
+    }
+    return { reads, state, calls, clock, list, boardFetch, local, feedPath }
+  }
+
+  it('feed fresh: zero direct PR list calls and status shows from: local', async () => {
+    const r = rigLocal()
+    const got = await r.list()
+    expect(got.prs.map((p) => p.number).sort()).toEqual([1, 2, 7])
+    expect(r.calls.list).toEqual([])
+    expect(got.status.source).toMatchObject({ from: 'local', state: 'fresh' })
+  })
+
+  it('feed stale (past 5 min): falls back to direct gh read and labels it', async () => {
+    const r = rigLocal({ feed: feedAt(T, { alive: T - 6 * MIN }) })
+    r.clock.t += 6 * MIN
+    const got = await r.list()
+    expect(r.calls.list.map((c) => c.repo).sort()).toEqual([A, B].sort())
+    expect(got.status.source).toMatchObject({ from: 'local', state: 'stale' })
+    // When falling back to direct gh with a stale local feed and no errors, prFetchBanner shows info tone
+    const b = prFetchBanner(got.status, r.clock.t)
+    expect(b.tone).toBe('info')
+    expect(b.text).toMatch(/read from GitHub directly/)
+  })
+
+  it('feed missing: falls back to direct gh and says so (info tone when fallback succeeds)', async () => {
+    const r = rigLocal({ feed: feedAt(T) })
+    // Simulate missing feed by using a non-existent path
+    const reads = createGithubReads({ githubState: r.state, feed: createFeedSource({ path: '/nonexistent', staleMs: 5 * MIN, from: 'local', now: () => r.clock.t }), ghList: (light) => async (repo) => [pr(repo, 99)], now: () => r.clock.t })
+    const got = await readOpenPrsList({ repos: [A, B], reads, now: () => r.clock.t })
+    expect(got.status.source).toMatchObject({ from: 'local', state: 'missing' })
+    const b = prFetchBanner(got.status, r.clock.t)
+    expect(b.tone).toBe('info')
+    expect(b.text).toMatch(/unavailable.*read from GitHub directly/)
   })
 })

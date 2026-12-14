@@ -44,6 +44,8 @@ VITEST = "Unhandled exception: vitest produced no test summary (crashed or never
     ("Unhandled exception: Command '['npm', 'run', 'build']' returned non-zero exit status 1.", "npm-build-failed"),
     ("Unhandled exception: [Errno 2] No such file or directory: 'claude'", "claude-not-found"),
     ("Unhandled exception: Command '['git', 'worktree', 'add', '-b', 'x']' returned non-zero exit status 128.", "git-worktree-add-failed"),
+    ("OSError: [Errno 28] No space left on device", "disk-full"),
+    ("ENOSPC: out of space writing to /tmp/file", "disk-full"),
 ])
 def test_signature_collapses_known_failures(reason, expected):
     assert fb.signature(reason) == expected
