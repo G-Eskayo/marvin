@@ -4,10 +4,11 @@ import { itemTarget, targetKey, prKeyTarget } from '../lib/workshop_item.js'
 import WorkshopItem from './WorkshopItem.jsx'
 import ParallelToggle from './ParallelToggle.jsx'
 import ChatHelpers from './ChatHelpers.jsx'
-import { NOW_TOPICS, SHOWN_ROWS, loadSaved, readEvents, patchSectionState, readSectionState, readSources, save, shownRows, writeSectionState, filterSections, readLastLooked, writeLastLooked, newSinceLastLooked, lastLookedSession } from '../lib/workshop_feed.js'
+import { NOW_TOPICS, loadSaved, readEvents, patchSectionState, readSectionState, readSources, save, writeSectionState, filterSections, readLastLooked, writeLastLooked, newSinceLastLooked, lastLookedSession } from '../lib/workshop_feed.js'
 import { helperFor, helperNames } from '../lib/mr_groups.js'
 import { FetchBanner, CorrectionNotice, AutoMergeBanner, ParitySummary, ApproveDenyActions, verdictGlyph } from './MrReview.jsx'
 import ActivityBanner from './ActivityBanner.jsx'
+import Pager from './Pager.jsx'
 
 // Workshop (ADR 0080, #862): the merge of Activity and MR Review. Only its Now view is built; Projects, Shipped and
 // Proposals point at today's screens until #864. Built to the approved mock-up (marvin-instance
@@ -98,32 +99,16 @@ export function WorkshopControl({ onPick }) {
   )
 }
 
-// A section whose header opens and closes it (owner, PR #1030).
-function Section({ id, title, aside, children, testid, ui }) {
-  const collapsed = !!ui.state[id]?.collapsed
+// A section: its heading and count, always open (#1766: long lists page instead of collapsing).
+function Section({ title, aside, children, testid }) {
   return (
-    <section className="mt-6" data-testid={testid} data-collapsed={collapsed ? 'yes' : 'no'}>
-      <button onClick={() => ui.set(id, { collapsed: !collapsed })} aria-expanded={!collapsed}
-        className="mb-2 flex w-full flex-wrap items-baseline justify-between gap-x-4 gap-y-1 text-left">
-        <h2 className="text-xs font-semibold uppercase tracking-[0.12em] text-neutral-400">
-          <span className="mr-1.5 inline-block w-2 text-neutral-500">{collapsed ? '▸' : '▾'}</span>{title}
-        </h2>
+    <section className="mt-6" data-testid={testid}>
+      <div className="mb-2 flex w-full flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
+        <h2 className="text-xs font-semibold uppercase tracking-[0.12em] text-neutral-400">{title}</h2>
         <span className="text-xs font-medium text-neutral-500">{aside}</span>
-      </button>
-      {!collapsed && children}
+      </div>
+      {children}
     </section>
-  )
-}
-
-// More than SHOWN_ROWS rows: the first ten, then "▸ Show all N"; once shown, "Show fewer".
-function ShowAll({ id, list, ui }) {
-  if (list.length <= SHOWN_ROWS) return null
-  const all = !!ui.state[id]?.all
-  return (
-    <button onClick={() => ui.set(id, { all: !all })} data-testid="show-all"
-      className="w-full px-4 py-3 text-left text-sm text-neutral-400 hover:text-neutral-200">
-      {all ? '▾ Show fewer' : `▸ Show all ${list.length}`}
-    </button>
   )
 }
 
@@ -364,13 +349,12 @@ export function WorkshopNow({ feed, onOpen, onOpenMr, onOpenTicket, now = Date.n
   const projects = Array.isArray(feed.projects) ? feed.projects : []
   const helperTabs = Array.isArray(feed.helperTabs) ? feed.helperTabs : []
   const rows = (list, section) => list.map((item) => <Row key={item.key} item={item} section={section} onOpen={onOpen} reload={feed.reload} now={now} projects={projects} helperTabs={helperTabs} />)
-  const long = (list, section) => (
-    <>
-      {rows(shownRows(list, !!sectionState[section]?.all), section)}
-      <ShowAll id={section} list={list} ui={ui} />
-    </>
+  // Long lists page 10 at a time with the pager on top (#1766); the page and its first row are saved per viewer.
+  const paged = (list, section, label) => (
+    <Pager id={section} list={list} state={sectionState[section]} label={label} onChange={(st) => ui.set(section, st)}>
+      {(shown) => rows(shown, section)}
+    </Pager>
   )
-  const nextOpen = !!sectionState.next?.all
   const waitingOpen = sectionState.waiting ? !sectionState.waiting.collapsed : false
 
   return (
@@ -460,44 +444,39 @@ export function WorkshopNow({ feed, onOpen, onOpenMr, onOpenTicket, now = Date.n
           })()}
 
           {stuck.length > 0 && (
-            <Section id="stuck" ui={ui} title={active ? 'Stuck (filtered)' : 'Stuck'} aside="nobody’s move, or over its limit (I5)" testid="now-stuck">
-              <Box tone="stuck">{active ? rows(stuck, 'stuck') : long(stuck, 'stuck')}</Box>
+            <Section title={active ? 'Stuck (filtered)' : 'Stuck'} aside="nobody’s move, or over its limit (I5)" testid="now-stuck">
+              <Box tone="stuck">{paged(stuck, 'stuck', 'Stuck')}</Box>
             </Section>
           )}
           {yours.length > 0 && (
-            <Section id="yours" ui={ui} title={active ? 'Your move (filtered)' : 'Your move'} aside={`priority, then oldest wait · ${yours.length}`} testid="now-yours">
-              <Box>{active ? rows(yours, 'yours') : long(yours, 'yours')}</Box>
+            <Section title={active ? 'Your move (filtered)' : 'Your move'} aside={`priority, then oldest wait · ${yours.length}`} testid="now-yours">
+              <Box>{paged(yours, 'yours', 'Your move')}</Box>
             </Section>
           )}
           {!active && yours.length === 0 && (
-            <Section id="yours" ui={ui} title="Your move" aside={`priority, then oldest wait · 0`} testid="now-yours">
+            <Section title="Your move" aside={`priority, then oldest wait · 0`} testid="now-yours">
               <Box><Empty>{stale ? 'Nothing waiting on you in the last known list.' : 'Nothing waiting on you.'}</Empty></Box>
             </Section>
           )}
           {marvin.length > 0 && (
-            <Section id="marvin" ui={ui} title={active ? 'MARVIN is on it (filtered)' : 'MARVIN is on it'} aside={`all ${marvin.length} · everything in motion`} testid="now-marvin">
-              <Box>{active ? rows(marvin, 'marvin') : long(marvin, 'marvin')}</Box>
+            <Section title={active ? 'MARVIN is on it (filtered)' : 'MARVIN is on it'} aside={`all ${marvin.length} · everything in motion`} testid="now-marvin">
+              <Box>{paged(marvin, 'marvin', 'MARVIN is on it')}</Box>
             </Section>
           )}
           {!active && marvin.length === 0 && (
-            <Section id="marvin" ui={ui} title="MARVIN is on it" aside={`all 0 · everything in motion`} testid="now-marvin">
+            <Section title="MARVIN is on it" aside={`all 0 · everything in motion`} testid="now-marvin">
               <Box><Empty>Nothing in motion.</Empty></Box>
             </Section>
           )}
           {next.length > 0 && (
-            <Section id="next" ui={ui} title={active ? 'Up next (filtered)' : 'Up next'} aside="the pipeline’s queue" testid="now-next">
+            <Section title={active ? 'Up next (filtered)' : 'Up next'} aside="the pipeline’s queue" testid="now-next">
               <Box>
-                {rows(active || nextOpen ? next : next.slice(0, 1), 'next')}
-                {!active && next.length > 1 && (
-                  <button onClick={() => ui.set('next', { all: !nextOpen })} className="w-full px-4 py-3 text-left text-sm text-neutral-400 hover:text-neutral-200">
-                    {nextOpen ? '▾ Show fewer' : `▸ ${next.length - 1} more ready`}
-                  </button>
-                )}
+                {paged(next, 'next', 'Up next')}
               </Box>
             </Section>
           )}
           {!active && next.length === 0 && (
-            <Section id="next" ui={ui} title="Up next" aside="the pipeline’s queue" testid="now-next">
+            <Section title="Up next" aside="the pipeline’s queue" testid="now-next">
               <Box><Empty>Nothing ready.</Empty></Box>
             </Section>
           )}
