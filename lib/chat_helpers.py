@@ -228,8 +228,10 @@ def prune(jobs_dir: Path, keep: int = KEEP, now: float | None = None) -> None:
 
 
 def handle(event: str, raw: str, *, jobs_dir: Path | None = None, sessions_path: Path | None = None,
-           machine: str | None = None, now: datetime | None = None) -> None:
-    """Apply one hook event. Never raises: anything odd is dropped."""
+           machine: str | None = None, now: datetime | None = None, env: dict | None = None,
+           open_split=None) -> None:
+    """Apply one hook event. Never raises: anything odd is dropped. env and open_split are the progress split's
+    environment and opener: the hook itself uses os.environ; a caller that passes neither (a test) never splits."""
     try:
         payload = json.loads(raw or "")
     except ValueError:
@@ -247,6 +249,13 @@ def handle(event: str, raw: str, *, jobs_dir: Path | None = None, sessions_path:
                 return  # internal agents (/btw, prompt suggestions) have no type: not a helper
             _update(aid, payload, lambda d, r: None, **kw)
             prune(jobs_dir, now=now.timestamp() if now else None)
+            split_env = os.environ if (real and env is None) else env
+            if split_env is not None:
+                try:
+                    (open_split or _open_progress_split)(aid, _str(payload.get("transcript_path")), split_env,
+                                                         jobs_dir / f"{PREFIX}{aid}.json")
+                except Exception:  # noqa: BLE001 -- the split is best-effort; the run log is already written
+                    pass
             if real:
                 _nudge_quietly()
         elif event == "launched":
@@ -294,6 +303,27 @@ def _nudge_work() -> None:
 def _nudge_quietly() -> None:
     try:
         _nudge_work()
+    except Exception:  # noqa: BLE001 -- the map being behind must never break a chat
+        pass
+
+
+def _open_progress_split(aid: str, transcript_path: str, env: dict, job_doc: Path | None = None) -> None:
+    """Best-effort: split a pane to tail the helper's progress (marvin#1077).
+    Never raises, never prints, fits inside ALARM_S."""
+    if not transcript_path or "WEZTERM_PANE" not in env or "WEZTERM_UNIX_SOCKET" not in env:
+        return
+    try:
+        import wezterm_cli as wz  # noqa: PLC0415
+        from pathlib import Path as PathlibPath  # noqa: PLC0415
+        import sys as _sys  # noqa: PLC0415
+
+        w = wz.Wezterm(socket=env.get("WEZTERM_UNIX_SOCKET"), timeout=1.0)
+        pane_id = int(env["WEZTERM_PANE"])
+        script_path = PathlibPath(__file__).resolve().parent / "helper_progress_tail.py"
+        job_doc_path = job_doc or PathlibPath(env.get("HOME", "")) / ".claude" / "logs" / "jobs" / f"helper-{aid}.json"
+        # Use sys.executable to ensure the same Python that runs this hook runs the tail script
+        w.split_pane(pane_id, [_sys.executable, str(script_path), transcript_path, str(job_doc_path)],
+                     direction="right", percent=30)
     except Exception:  # noqa: BLE001 -- the map being behind must never break a chat
         pass
 

@@ -69,3 +69,49 @@ def memory_dir(home: Path | None = None) -> Path:
     if rel.is_absolute() or ".." in rel.parts:
         return default
     return claude / rel
+
+
+# Low-priority task wrapping (#1479): main_health (the after-merge full suite), gated test runs and ticket builds must
+# not starve the merge gate or the owner's own work. macOS: `taskpolicy -b` (background QoS: CPU, I/O and the efficiency
+# cores), the decided policy; else `nice -n 10`. Linux has no taskpolicy, so it always uses nice. One set of constants.
+TASKPOLICY_BIN = "/usr/sbin/taskpolicy"   # where macOS ships it (both Macs, 2026-12-10); /usr/bin has none
+NICE_CANDIDATES = ("/usr/bin/nice", "/bin/nice")
+NICE_LEVEL = "10"
+
+
+def _nice_bin() -> str | None:
+    """Absolute path to `nice`, or None."""
+    for cand in NICE_CANDIDATES:
+        if os.access(cand, os.X_OK):
+            return cand
+    return shutil.which("nice")
+
+
+def low_priority_prefix() -> list[str]:
+    """The argv prefix that lowers a command's priority on THIS machine, or [] when neither tool exists."""
+    if os_name() == "macos" and os.access(TASKPOLICY_BIN, os.X_OK):
+        return [TASKPOLICY_BIN, "-b"]
+    nice = _nice_bin()
+    if nice:
+        return [nice, "-n", NICE_LEVEL]
+    print("[host_os] neither taskpolicy nor nice found; running at normal priority", file=sys.stderr)
+    return []
+
+
+def low_priority_cmd(cmd: list[str]) -> list[str]:
+    """cmd (list form, for in-process `subprocess` callers) run at low priority on this machine."""
+    return [*low_priority_prefix(), *cmd]
+
+
+# Resolved on the machine that RUNS the command (a dispatched ticket may run on another Mac or the Linux box), not on
+# the dispatcher: the design's run-time `[ -x ]` check.
+_SHELL_PREFIX = ('_mlp=; if [ -x {tp} ]; then _mlp="{tp} -b"; '
+                 'elif command -v nice >/dev/null 2>&1; then _mlp="nice -n {n}"; fi; ').format(tp=TASKPOLICY_BIN, n=NICE_LEVEL)
+
+
+def low_priority_shell_wrapper(cmd: str) -> str:
+    """A shell command string run at low priority. The whole string runs in its own `/bin/sh -c`, so env assignments
+    (`X=1 prog`), builtins (`cd`), compound lists (`a && b`) and redirections are lowered as one, never broken or only
+    partly niced (nice can't exec `X=1` or `cd`). The tool is chosen at run time on the target machine."""
+    import shlex
+    return f"{_SHELL_PREFIX}$_mlp /bin/sh -c {shlex.quote(cmd)}"

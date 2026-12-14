@@ -66,3 +66,19 @@ holds. The rules live in `config/auto_merge.json` (`known_incident_regressions`)
 The "green main" condition this ADR enforces is now read from GitHub's check-run status directly, not from
 `main_health.json` (a local, nightly-or-on-demand full test run on the Mini or MacBook). GitHub's CI is authoritative
 and immediate; `main_health` is display-only and does not hold merges. See ADR 0061 and ADR 0078.
+
+## Implementation note (2026-12-12, marvin#343): the executor
+
+`lib/auto_merge_executor.py`, started by every ticket scan (hourly and after each merge), queues at most one fully
+eligible PR in the merge server with `by: 'auto'`; the normal gate does the merge. Right before merging, the queue asks
+it again (`dashboard/webhook-server/auto_merge_recheck.js`) and drops the PR if it no longer qualifies. Its readings
+of this ADR, for Gil to overrule:
+
+- **"Its own tests fail on main"** is read as: main's red commit is that auto-merge's own merge commit. It was only
+  queued on a green main, so its parent was green and its change broke main. Red on any later commit pauses but never
+  reverts.
+- **The automatic revert** is a revert PR (naming main's open `main-red` ticket, so the queue lets it through while main
+  is red), queued like any other: it still passes the gate, nothing is pushed straight to main.
+- **After a red main** auto-merging resumes by itself once main is green, unless an auto-merge caused the red: then it
+  waits for Gil (`auto_merge_executor.py resume`).
+- **Authors:** only the owner and the `ramp_authors` bot logins, and never a fork (found 2026-11-12, #1284).

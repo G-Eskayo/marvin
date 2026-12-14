@@ -55,9 +55,84 @@ def test_tau_never_drops_below_the_default(state):
     assert c.calibrate("daily_digest") == c.DEFAULT_TAU
 
 
-def test_no_bad_labels_keeps_the_default(state):
+def test_fine_labels_alone_raise_tau_just_past_the_highest_fine_score(state):
+    # #1714: this used to stay at DEFAULT_TAU ("no basis to move") however many items Gil approved.
     write_rows(state, rows_for("daily_digest", [0.5] * 25, []))
+    tau = c.calibrate("daily_digest")
+    assert 0.5 < tau <= c.MAX_TAU  # every approved item at 0.5 would now pass (score < tau)
+
+
+# --- #1714: Fine labels raise tau, Block labels hold it down ---------------------------------------------------------
+
+def _ninety_one_fine():
+    """The Mini's 2026-12-10 shape: 91 Fine, 0 Block, spread over three loops (two under MIN_LABELS)."""
+    rc = [0.30, 0.32, 0.35, 0.38, 0.40, 0.42, 0.45, 0.48, 0.50, 0.55] * 6           # 60 rows, highest 0.55
+    sweep = [0.35, 0.38, 0.40, 0.42, 0.45, 0.35, 0.38, 0.40] * 2                     # 16 rows, highest 0.45
+    si = [0.35, 0.38, 0.50, 0.55, 0.62] * 3                                          # 15 rows, highest 0.62
+    return rows_for("research_colony", rc, []) + rows_for("improvement_sweep", sweep, []) + rows_for("self_improve", si, [])
+
+
+def test_ninety_one_fine_and_no_block_moves_every_loops_tau_above_the_default(state):
+    rows = _ninety_one_fine()
+    assert len(rows) == 91 and all(r["label"] == 0 for r in rows)
+    write_rows(state, rows)
+    taus = c.recalibrate_all()
+    for loop in ("research_colony", "improvement_sweep", "self_improve"):
+        assert c.get_tau(loop) > c.DEFAULT_TAU, (loop, taus)
+    # research_colony has its own 60 labels: just past its own highest Fine (0.55).
+    assert taus["research_colony"] == pytest.approx(0.56)
+    # The other two are under MIN_LABELS: they use the global tau, just past the highest Fine anywhere (0.62).
+    assert taus["*"] == pytest.approx(0.63)
+    assert taus["improvement_sweep"] == taus["self_improve"] == taus["*"]
+    # Every approved item would now pass under its loop's tau.
+    assert all(r["score"] < c.get_tau(r["loop"]) for r in rows)
+
+
+def test_a_single_block_keeps_that_loops_tau_at_or_below_its_score(state):
+    write_rows(state, _ninety_one_fine() + rows_for("research_colony", [], [0.35]))
+    taus = c.recalibrate_all()
+    assert taus["research_colony"] <= 0.35
+    assert 0.35 >= c.get_tau("research_colony")  # the Block (score >= tau) is still held
+    assert taus["*"] <= 0.35  # and the global tau the small loops use: that Block is in it too
+    assert c.get_tau("self_improve") <= 0.35
+
+
+def test_a_block_tied_with_fine_scores_is_still_held(state):
+    write_rows(state, rows_for("research_colony", [0.4] * 30 + [0.5] * 10, [0.4]))
+    tau = c.calibrate("research_colony")
+    assert tau <= 0.4 and c.DEFAULT_TAU <= tau  # Fine at 0.4 can't outvote a Block at 0.4
+
+
+def test_the_fine_driven_rise_is_capped(state):
+    write_rows(state, rows_for("research_colony", [0.4] * 20 + [0.95, 1.0], []))
+    assert c.calibrate("research_colony") == c.MAX_TAU
+    assert 0.3 < c.MAX_TAU < 0.75  # a cap, not a pass-everything: high-scoring items still go to review
+
+
+def test_fine_scores_under_the_default_never_lower_tau(state):
+    write_rows(state, rows_for("daily_digest", [0.05, 0.1, 0.2] * 10, []))
     assert c.calibrate("daily_digest") == c.DEFAULT_TAU
+
+
+def test_fine_labels_under_the_minimum_count_do_not_move_tau(state):
+    write_rows(state, rows_for("daily_digest", [0.5] * (c.MIN_LABELS - 1), []))
+    assert c.calibrate("daily_digest") == c.DEFAULT_TAU
+    assert c._risk_controlled(rows_for("x", [0.5] * (c.MIN_LABELS - 1), []), c.TARGET_RISK) == c.DEFAULT_TAU
+
+
+def test_a_block_below_the_default_never_drags_tau_under_it(state):
+    write_rows(state, rows_for("research_colony", [0.5] * 30, [0.1]))
+    assert c.calibrate("research_colony") == c.DEFAULT_TAU
+
+
+def test_the_relabelled_accident_case_from_issue_1714(state):
+    # 91 Fine + 1 Block, then the Block was an accident: relabelled Fine. Tau must go up, not back to 0.30.
+    rows = _ninety_one_fine()
+    write_rows(state, rows + [{"loop": "research_colony", "score": 0.42, "label": 1}])
+    before = c.recalibrate_all()["research_colony"]
+    write_rows(state, rows + [{"loop": "research_colony", "score": 0.42, "label": 0}])
+    after = c.recalibrate_all()["research_colony"]
+    assert before <= 0.42 < after
 
 
 def test_the_cached_tau_moves_when_new_labels_arrive(state):
