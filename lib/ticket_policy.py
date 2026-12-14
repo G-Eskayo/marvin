@@ -275,48 +275,62 @@ def human_task_gaps(body: str) -> list[str]:
     return gaps
 
 
-_ASK_SECTION = re.compile(r"^##\s*(?:what we(?:\s+still)?\s+need|unclear|open questions?|blockers?)\b.*$", re.I | re.M)
-_GENERIC_FILLER = re.compile(r"^\s*(?:-\s*)?(?:tbd|todo|n/?a|none|-+)\s*\.?$", re.I)
+_NEED_HEAD = re.compile(r"^#{2,3}\s*What\s+we(?:(?:'|\u2019)ll)?(?:\s+still)?\s+need\s+from\s+you\b.*$", re.I | re.M)
+_NEED_ITEM = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s+)?(.+?)\s*$")
+_VAGUE_ASK = re.compile(r"^(?:any\s+)?(?:more|additional|further|other|some)?\s*(?:info(?:rmation)?|details?|context|"
+                        r"clarifications?|thoughts|input|feedback|questions|anything(?:\s+else)?)\s*\??$", re.I)
+_CODE_FENCE = re.compile(r"^```[^\n]*\n.*?^```[^\n]*$", re.S | re.M)
+_DECISIONS_MARK = "marvin:decisions"
+_NO_ASK = "nothing is asked: no open Decisions question, no 'What we still need from you' questions, no complete 'Your task'"
 
 
-def ask_quality(body: str, comment: str = "") -> list[str]:
-    """What is still being asked of the owner: unanswered Decisions, missing task fields, unaddressed questions.
-
-    Forms 1–3 (combined into one list of strings, one per thing still needed):
-    1. Decisions: required questions still open (pending)
-    2. Task form: missing fields from 'Your task' section (if it exists)
-    3. Question section: items in a "What we still need..." section marked with generic fillers
-    """
-    questions = []
-
-    try:
+def _asks_in(text) -> tuple[bool, list[str]]:
+    """(it carries a real ask, why not) for one text, a body or a comment. Three forms count (#1234):
+    1. a Decisions section with at least one required question still open;
+    2. a "What we still need from you" list whose every item is a specific question (ends in "?", not "more info?");
+    3. a "Your task" section with all four fields filled in (a ready-for-human hand-off)."""
+    text = (text or "").replace("\r\n", "\n")
+    why = []
+    if _DECISIONS_MARK in text:  # the parser is a node process: only run it when there is a block to read
         import decisions_check
-        parsed = decisions_check.parse(body)
-        if parsed and parsed.get("present"):
-            pending = parsed.get("pending", [])
-            for qid in pending:
-                q = next((q for q in parsed.get("questions", []) if q["id"] == qid), None)
-                if q:
-                    questions.append(f"pending decision: {q['question']}")
-    except (ImportError, Exception):
-        pass
+        parsed = decisions_check.parse(text)
+        if parsed is None:
+            why.append("the Decisions section couldn't be read (its parser didn't run)")
+        elif parsed.get("problems"):
+            why.append("the Decisions section doesn't parse: " + "; ".join(map(str, parsed["problems"]))[:200])
+        elif parsed.get("pending"):
+            return True, []
+        elif parsed.get("present"):
+            why.append("no required Decisions question is still open")
+    plain = _CODE_FENCE.sub("", text)
+    m = _NEED_HEAD.search(plain)
+    if m:
+        rest = plain[m.end():]
+        nxt = re.search(r"^#{1,3}\s", rest, re.M)
+        items = [im.group(1) for line in (rest[:nxt.start()] if nxt else rest).splitlines() if (im := _NEED_ITEM.match(line))]
+        vague = [i for i in items if not i.endswith("?") or _VAGUE_ASK.match(i)]
+        if items and not vague:
+            return True, []
+        why.append("'What we still need from you' lists nothing" if not items else
+                   f"'What we still need from you' has an item that isn't a specific question: {vague[0][:100]}")
+    if re.search(r"^##\s*Your task\s*$", plain, re.I | re.M):
+        gaps = human_task_gaps(plain)
+        if not gaps:
+            return True, []
+        why.append("'Your task' is missing: " + ", ".join(gaps))
+    return False, why
 
-    gaps = human_task_gaps(body)
-    if gaps and re.search(r"^##\s*Your task\b", body or "", re.I | re.M):
-        for gap in gaps:
-            questions.append(f"Your task needs: {gap}")
 
-    section_match = _ASK_SECTION.search(body or "")
-    if section_match:
-        rest = body[section_match.end():]
-        nxt = re.search(r"^##\s", rest, re.M)
-        section = rest[: nxt.start()] if nxt else rest
-        for line in section.splitlines():
-            stripped = line.strip()
-            if stripped and not _GENERIC_FILLER.match(stripped):
-                questions.append(f"needs answering: {stripped[:100]}")
-
-    return questions
+def ask_quality(body, comment="") -> list[str]:
+    """Why the owner is NOT really being asked anything: [] when the body or the comment carries a real ask (see
+    _asks_in), else the reasons. needs-info, and so Gil's Your move, is only for tickets with a real ask (#1234)."""
+    ok, why_body = _asks_in(body)
+    if ok:
+        return []
+    ok, why_comment = _asks_in(comment)
+    if ok:
+        return []
+    return (why_body + why_comment) or [_NO_ASK]
 
 
 _BREAK_HEAD = re.compile(r"^##\s*(how we(?:'|\u2019|\s+wi)ll\s+(?:try\s+to\s+)?break\s+it|misuse cases)\b.*$", re.I | re.M)

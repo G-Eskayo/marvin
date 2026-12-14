@@ -492,3 +492,92 @@ def test_automated_comment_kinds():
     assert pol.automated_comment(f"anything\n{pol.HANDOFF_MARKER}") == "handoff"
     for person in ("try again", "", None, 7, f"I disagree with: {pol.SENT_BACK_MARKER}", "PR #3 looks fine to me"):
         assert pol.automated_comment(person) is None, person
+
+
+# ── ask_quality (#1234): [] only when the owner is really being asked something ─────────────────────────────────────
+
+def _decisions(*qs):
+    return "## Decisions\n<!-- marvin:decisions -->\n" + "\n".join(qs) + "\n"
+
+
+OPEN_Q = "### cert: Which signing certificate?\n- [ ] Apple Distribution\n- [ ] Developer ID"
+ANSWERED_Q = "### cert: Which signing certificate?\n- [x] Apple Distribution\n- [ ] Developer ID"
+OPTIONAL_Q = "### cert: Which signing certificate? (optional)\n- [ ] Apple Distribution\n- [ ] Developer ID"
+ONE_OPTION_Q = "### cert: Which signing certificate?\n- [ ] Apple Distribution"
+NEED = "## What we still need from you\n\n"
+TASK = ("## Your task\n\n**What I need from you:** renew the signing certificate\n**Where:** developer.apple.com\n"
+        "**How:** Certificates > + > Apple Distribution\n**What to send back:** say it's renewed\n")
+
+
+def test_an_open_required_decision_is_a_real_ask():
+    assert tp.ask_quality("Intro.\n\n" + _decisions(OPEN_Q)) == []
+
+
+def test_answered_optional_or_broken_decisions_are_not_an_ask():
+    for q in (ANSWERED_Q, OPTIONAL_Q, ONE_OPTION_Q):
+        assert tp.ask_quality(_decisions(q)), q
+
+
+def test_a_decisions_block_the_parser_cant_read_fails_closed_without_crashing(monkeypatch):
+    import decisions_check
+    monkeypatch.setattr(decisions_check, "parse", lambda body, *a, **k: None)
+    problems = tp.ask_quality(_decisions(OPEN_Q))
+    assert problems and any("couldn't be read" in p for p in problems)
+
+
+def test_a_list_of_specific_questions_is_a_real_ask():
+    body = NEED + "- Which signing certificate should the release use?\n- Should the Mac build ship this week?\n"
+    assert tp.ask_quality(body) == []
+
+
+def test_filler_or_non_questions_in_the_list_are_not_an_ask():
+    for items in ("- more info?\n", "- Anything else?\n- Which cert?\n", "- Please provide context\n", "- tbd\n", ""):
+        problems = tp.ask_quality(NEED + items)
+        assert problems, items
+
+
+def test_the_list_inside_a_code_fence_does_not_count():
+    assert tp.ask_quality("```\n" + NEED + "- Which signing certificate?\n```\n")
+
+
+def test_lines_under_blockers_or_unclear_are_not_asks():
+    """Review finding: any non-filler line under these headings used to be re-posted as 'needs answering'."""
+    for head in ("## Blockers", "## Unclear", "## Open questions"):
+        assert tp.ask_quality(f"{head}\n\n- Answered: we use Developer ID (Gil, 12-01)\n"), head
+
+
+def test_a_complete_your_task_is_an_ask_and_an_incomplete_one_is_not():
+    assert tp.ask_quality(TASK) == []
+    gap = TASK.replace("**Where:** developer.apple.com\n", "**Where:**\n")
+    assert any("Where" in p for p in tp.ask_quality(gap))
+
+
+def test_nothing_at_all_is_not_an_ask_and_never_crashes():
+    for body, comment in (("", ""), (None, None), ("Just a description.", "")):
+        assert tp.ask_quality(body, comment)
+
+
+def test_the_ask_can_be_in_the_comment_or_the_body():
+    ask = NEED + "- Which signing certificate should the release use?\n"
+    assert tp.ask_quality("A bare body.", ask) == []
+    assert tp.ask_quality(ask, "A bare comment.") == []
+
+
+def test_crlf_deeper_headings_curly_apostrophes_and_huge_bodies():
+    assert tp.ask_quality((NEED + "- Which signing certificate?\n").replace("\n", "\r\n")) == []
+    assert tp.ask_quality("### What we still need from you\n- Which signing certificate?\n") == []
+    assert tp.ask_quality("## What we’ll still need from you\n- Which signing certificate?\n") == []
+    huge = ("filler line\n" * 6000) + NEED + "- Which signing certificate?\n"
+    assert len(huge) > 60_000 and tp.ask_quality(huge) == []
+
+
+def test_ask_quality_is_pure():
+    body = NEED + "- more info?\n"
+    assert tp.ask_quality(body) == tp.ask_quality(body)
+
+
+def test_a_long_parser_complaint_is_cut_short(monkeypatch):
+    import decisions_check
+    monkeypatch.setattr(decisions_check, "parse", lambda body, *a, **k: {"present": True, "problems": ["x" * 500], "pending": []})
+    [why] = tp.ask_quality(_decisions(OPEN_Q))
+    assert why.startswith("the Decisions section doesn't parse: ") and len(why) == len("the Decisions section doesn't parse: ") + 200

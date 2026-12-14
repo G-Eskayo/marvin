@@ -1,127 +1,99 @@
-"""Rule A1 (ADR to come): when a ticket is marked needs-info, the caller must supply what is being asked.
+"""Rule A1 (#1234): a ticket is only marked needs-info, and so put in the owner's Your move, when it really asks them something.
 
-Gate at bin/gh: when `issue edit ... --add-label needs-info` is detected without a body providing the question,
-it refuses unless the body is fetched (via `ask()` callback to gh) or MARVIN_ASK_OK is set. Mirrors
-decisions_check.py and pr_ticket_check.py.
+The gate at bin/gh: for `issue edit ... --add-label needs-info` it checks the ask with ticket_policy.ask_quality: the
+body sent in the same call if there is one, else the ticket's body; plus the ticket's latest comment. No real ask
+(an open Decisions question, a "What we still need from you" list of specific questions, or a complete "Your task")
+and the call is refused, ASK_MISSING. MARVIN_ASK_OK="<reason>" lets one call through, logged (a parked build failure is
+MARVIN's gap, not the owner's). It fails open: anything it can't read or fetch lets gh go on. Mirrors decisions_check.py.
 """
 from __future__ import annotations
 import os
 from pathlib import Path
 
 OVERRIDE = "MARVIN_ASK_OK"
+LABEL = "needs-info"
+
+_VALUED = {"--title", "-t", "--repo", "-R", "--add-label", "--remove-label", "--add-assignee", "--remove-assignee",
+           "--milestone", "-m", "--add-project", "--remove-project", "--body", "-b", "--body-file", "-F"}
+_BODY = {"--body": "body", "-b": "body", "--body-file": "body_file", "-F": "body_file"}
 
 
 def _body_call(argv) -> dict | None:
-    """{cmd, is_add_label_needs_info, body, body_file, issue_number, repo} for a call that sets needs-info, else None."""
-    if len(argv) < 2 or (argv[0], argv[1]) not in {("issue", "edit")} or "--help" in argv or "-h" in argv:
+    """{cmd, issues, repo, body, body_file} for an `issue edit` that adds needs-info, else None."""
+    if len(argv) < 2 or (argv[0], argv[1]) != ("issue", "edit") or "--help" in argv or "-h" in argv:
         return None
-
-    has_add = False
-    i = 2
-    while i < len(argv):
-        arg = argv[i]
-        if arg == "--add-label":
-            if i + 1 < len(argv):
-                val = argv[i + 1]
-                if "needs-info" in val.split(","):
-                    has_add = True
-                    break
-                i += 2
-            else:
-                i += 1
-        elif arg.startswith("--add-label="):
-            val = arg.split("=", 1)[1]
-            if "needs-info" in val.split(","):
-                has_add = True
-                break
-            i += 1
-        else:
-            i += 1
-
-    if not has_add:
-        return None
-
-    _VALUED = {"--title", "-t", "--repo", "-R", "--label", "-l", "--add-label",
-               "--remove-label", "--assignee", "-a", "--add-assignee", "--remove-assignee",
-               "--reviewer", "-r", "--add-reviewer", "--remove-reviewer", "--milestone", "-m",
-               "--project", "-p", "--add-project", "--remove-project", "--template", "-T", "--recover",
-               "--body", "-b", "--body-file", "-F"}
-    _BODY = {"--body": "body", "-b": "body", "--body-file": "body_file", "-F": "body_file"}
-
-    call = {"cmd": f"{argv[0]} {argv[1]}", "is_add_label_needs_info": True, "body": None, "body_file": None,
-            "issue_number": None, "repo": None}
+    call = {"cmd": "issue edit", "issues": [], "repo": None, "body": None, "body_file": None}
+    adds = False
     rest = list(argv[2:])
     i = 0
     while i < len(rest):
-        arg = rest[i]
-        flag, eq, value = arg.partition("=")
-        if not arg.startswith("-") and call["issue_number"] is None:
-            call["issue_number"] = arg
-        elif flag == "--repo" or flag == "-R":
+        flag, eq, value = rest[i].partition("=")
+        if flag in _VALUED:
             if not eq:
                 i += 1
                 value = rest[i] if i < len(rest) else None
-            call["repo"] = value
-        elif flag in _BODY:
-            if not eq:
-                i += 1
-                value = rest[i] if i < len(rest) else None
-            call[_BODY[flag]] = value
-        elif flag in _VALUED and not eq:
-            i += 1
+            if flag == "--add-label" and value and LABEL in [v.strip() for v in value.split(",")]:
+                adds = True
+            elif flag in ("--repo", "-R"):
+                call["repo"] = value
+            elif flag in _BODY:
+                call[_BODY[flag]] = value
+        elif not flag.startswith("-"):
+            call["issues"].append(flag)
         i += 1
-
-    if call["body"] is None and call["body_file"] in (None, "-"):
-        return call  # call that adds needs-info without a body, or body on stdin
-    return None
+    return call if adds else None
 
 
-def gate(argv, say, log, env=os.environ, ask=None) -> int | None:
+def _latest_comment(issue) -> str:
+    comments = issue.get("comments") or []
+    last = comments[-1] if comments else {}
+    return (last.get("body") if isinstance(last, dict) else "") or ""
+
+
+def gate(argv, say, log, env=os.environ, ask=None, read_file=None) -> int | None:
     """What bin/gh calls: 1 (refused, said why) or None (go on). `log(entry)` records overrides and refusals.
-    `ask(args)` is a callback that runs gh with the given args and returns JSON."""
+    `ask(args)` runs gh with those args and returns its JSON."""
     call = _body_call(argv)
     if not call:
         return None
-
     override = (env.get(OVERRIDE) or "").strip()
     if override:
         log({"cmd": call["cmd"], "ask_override": override[:200]})
         return None
-
-    if call["body_file"] and call["body"] is None:
+    import ticket_policy
+    new_body = call["body"]
+    if new_body is None and call["body_file"]:
+        if call["body_file"] == "-":
+            return None  # the body is on stdin, which belongs to gh: nothing to read here
         try:
-            body = (lambda f: Path(f).read_text())(call["body_file"])
+            new_body = (read_file or (lambda f: Path(f).read_text()))(call["body_file"])
         except OSError:
+            return None  # gh says the file is missing, in its own words
+    if new_body is not None and not ticket_policy.ask_quality(new_body):
+        return None  # the same call carries the ask
+    if not call["issues"] or not callable(ask):
+        return None
+    missing = []
+    for n in call["issues"]:
+        args = ["issue", "view", n, "--json", "body,comments"] + (["--repo", call["repo"]] if call["repo"] else [])
+        try:
+            issue = ask(args)
+            if not isinstance(issue, dict):
+                raise ValueError("gh answered something that isn't an issue")
+        except Exception as e:  # noqa: BLE001 -- a check that can't run must never break gh
+            say(f"couldn't check what #{n} asks ({str(e)[:160]}); letting it through")
             return None
-    else:
-        body = call["body"]
-
-    if body:
+        body = new_body if new_body is not None else (issue.get("body") or "")
+        problems = ticket_policy.ask_quality(body, _latest_comment(issue))
+        if problems:
+            missing.append((n, problems))
+    if not missing:
         return None
-
-    if not ask or not callable(ask):
-        say("needs-info is being added but there is no body saying what is being asked; letting it through")
-        return None
-
-    try:
-        import ticket_policy
-        view_args = ["issue", "view", "--json", "body"]
-        if call["issue_number"]:
-            view_args.append(call["issue_number"])
-        if call["repo"]:
-            view_args.extend(["--repo", call["repo"]])
-        issue_view = ask(view_args)
-        issue_body = issue_view.get("body") if isinstance(issue_view, dict) else None
-        questions = ticket_policy.ask_quality(issue_body or "")
-        if questions:
-            msg = "NEEDS_ASK_BODY: needs-info is being added but the caller did not say what is being asked. "
-            msg += "Either provide --body with the question or let the ticket carry the clarifications it needs."
-            say(msg)
-            say(f'(only if a person agrees: {OVERRIDE}="<reason>" gh ...)')
-            log({"cmd": call["cmd"], "rc": 1, "ask": "needs_info_without_body"})
-            return 1
-    except Exception as e:
-        say(f"couldn't check what is being asked ({str(e)[:160]}); letting it through")
-        return None
-
-    return None
+    for n, problems in missing:
+        say(f"ASK_MISSING: #{n} would go to the owner's Your move (needs-info) without asking anything real: "
+            + "; ".join(problems)[:300])
+    say("Put the ask in the ticket first: an open Decisions question, a 'What we still need from you' list of specific "
+        "questions, or a complete 'Your task'.")
+    say(f'(only if a person agrees there is nothing to ask: {OVERRIDE}="<reason>" gh ...)')
+    log({"cmd": call["cmd"], "rc": 1, "ask": [n for n, _ in missing]})
+    return 1

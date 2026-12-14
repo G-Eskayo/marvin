@@ -14,6 +14,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -146,6 +147,35 @@ PARKED_MARKER = "Parked after repeated failed builds"
 MAX_PARK_FINDINGS = 15
 
 
+def _issue_body(issue_number: int, repo: str) -> str | None:
+    """The ticket's description now, or None when it can't be read (then it is never rewritten)."""
+    try:
+        p = subprocess.run(["gh", "issue", "view", str(issue_number), "--repo", repo, "--json", "body"],
+                           capture_output=True, text=True, timeout=15, check=False)
+        body = json.loads(p.stdout).get("body") if p.returncode == 0 else None
+        return body if isinstance(body, str) else None
+    except (OSError, subprocess.SubprocessError, ValueError, AttributeError):
+        return None
+
+
+def _add_needs_info_with_ask(issue_number: int, repo: str, ask_body: str) -> bool:
+    """needs-info plus the ask, added under the ticket's own description in one edit. False if it didn't land."""
+    body = _issue_body(issue_number, repo)
+    if body is None:
+        return False
+    fd, path = tempfile.mkstemp(suffix=".md")
+    try:
+        with os.fdopen(fd, "w") as f:
+            f.write(body.rstrip("\n") + "\n\n" + ask_body if body.strip() else ask_body)
+        p = subprocess.run(["gh", "issue", "edit", str(issue_number), "--repo", repo, "--add-label", "needs-info",
+                            "--body-file", path], capture_output=True, text=True, timeout=15, check=False)
+        return p.returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+    finally:
+        Path(path).unlink(missing_ok=True)
+
+
 def _park_stuck_ticket(issue_number: int, streak: int, repo: str = REPO, reason: str = "",
                        findings: list[str] | tuple = (), headline: str | None = None, label: str | None = None,
                        ask_body: str | None = None) -> None:
@@ -168,37 +198,17 @@ def _park_stuck_ticket(issue_number: int, streak: int, repo: str = REPO, reason:
     lines += ["", "**What it needs:** re-scope or split it, answer what's unclear, or build it by hand. "
               "To send it back to the pipeline, remove `needs-info` and add `ready-for-agent`.", ticket_policy.HANDOFF_MARKER]
 
-    edit_env = os.environ.copy()
-    ask_file = None
-    edit_args = ["gh", "issue", "edit", str(issue_number), "--repo", repo, "--add-label", "needs-info"]
-
-    if ask_body:
-        import tempfile
-        ask_file = tempfile.NamedTemporaryFile(mode="w", delete=False, suffix=".md")
-        ask_file.write(ask_body)
-        ask_file.close()
-        edit_args.extend(["--body-file", ask_file.name])
-    else:
-        edit_env["MARVIN_ASK_OK"] = "park_stuck_ticket (no question specified)"
-
-    try:
-        edit_result = subprocess.run(
-            edit_args,
+    # needs-info goes on first (the ticket is never stateless). It reaches Gil's Your move only with a real ask (#1234):
+    # a valid `ask_body` is added to the ticket's own description in the same call; otherwise this is MARVIN's gap, the
+    # label goes on through the logged MARVIN_ASK_OK override, and Gil isn't told.
+    asked = bool(ask_body) and not ticket_policy.ask_quality(ask_body) and _add_needs_info_with_ask(issue_number, repo, ask_body)
+    if not asked:
+        why = "no question for the owner" if not ask_body else "its ask was not a real question or couldn't be added"
+        subprocess.run(
+            ["gh", "issue", "edit", str(issue_number), "--repo", repo, "--add-label", "needs-info"],
             capture_output=True, text=True, timeout=15, check=False,
-            env=edit_env,
+            env={**os.environ, "MARVIN_ASK_OK": f"park_stuck_ticket: build failure parked, {why}"},
         )
-        if ask_body and edit_result.returncode != 0:
-            ask_file.close() if ask_file else None
-            Path(ask_file.name).unlink(missing_ok=True) if ask_file else None
-            subprocess.run(
-                ["gh", "issue", "edit", str(issue_number), "--repo", repo, "--add-label", "needs-info"],
-                capture_output=True, text=True, timeout=15, check=False,
-                env={**os.environ, "MARVIN_ASK_OK": "park_stuck_ticket (ask_body was invalid)"},
-            )
-    finally:
-        if ask_file:
-            Path(ask_file.name).unlink(missing_ok=True)
-
     subprocess.run(
         ["gh", "issue", "edit", str(issue_number), "--repo", repo,
          "--remove-label", "ready-for-agent",
@@ -213,8 +223,8 @@ def _park_stuck_ticket(issue_number: int, streak: int, repo: str = REPO, reason:
         capture_output=True, text=True, timeout=15, check=False,
     )
     # It is in the dashboard's Needs you now (needs-info); say so where Gil will see it, not only on the ticket.
-    # Only notify if we have an ask_body; otherwise the gate refused it and we're using the override.
-    if ask_body:
+    # In Gil's Your move only when it really asks him something; a plain park shows as Stuck, MARVIN's to fix.
+    if asked:
         try:
             import mr_notification
             mr_notification.notify_needs_you(f"{repo.split('/')[-1]}#{issue_number}", reason or "parked",
