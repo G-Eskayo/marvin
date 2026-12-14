@@ -66,10 +66,8 @@ class ModelRunFailed(RuntimeError):
     ticket: run_ticket releases the claim with a backoff and no strike."""
     def __init__(self, kind: str, exit_code: int, detail: str):
         self.kind, self.exit_code, self.detail = kind, exit_code, (detail or "").strip()
-        # One classifier with the launcher's (2026-12-02: "hit your 5-hour limit" matched neither copy here, so the
-        # credit never took over); overloaded and quota also go to the credit, as before.
-        from marvin_launcher import _USAGE_LIMIT
-        self.usage_limit = bool(_USAGE_LIMIT.search(self.detail) or re.search(r"overloaded|quota", self.detail, re.I))
+        from marvin_launcher import is_usage_limit
+        self.usage_limit = is_usage_limit(self.detail)
         super().__init__(f"the {kind} model run failed (exit {exit_code}"
                          f"{', usage limit' if self.usage_limit else ''}): {self.detail[:200] or 'no output'}")
 
@@ -839,6 +837,60 @@ def execute_review_findings_ticket(ticket_ref: str, subsystem: str, measure: Cal
         "final_comparison": result["final_comparison"],
         "explanation": None if result["passing"] else (
             f"Could not resolve review findings after {max_iterations} iterations. "
+            f"Final verdict: {result['final_comparison']['verdict'] if result['final_comparison'] else 'none'}."
+        ),
+        "branch_unavailable": False,
+    }
+
+
+def execute_approved_look_ticket(ticket_ref: str, subsystem: str, measure: Callable[[Path], dict],
+                                 round_num: int, executor: Callable[[Path, str, dict | None], str] | None = None,
+                                 repo_path: Path | None = None, max_iterations: int = 3,
+                                 base_branch: str = "main", reviewer: Callable[[Path, str], dict] | None = None) -> dict:
+    """Execute an approved-look ticket: create a worktree from the existing branch and build the real implementation
+    behind the approved mock-up. Returns {"passing", "worktree_path", "iterations", "final_comparison", "explanation", "branch_unavailable"}."""
+    executor = executor or _default_executor
+    repo_path = repo_path or (Path.home() / ".agents")
+
+    # Create worktree from the existing branch (the draft with mockups)
+    worktree_path, error = _create_worktree_from_branch(repo_path, ticket_ref, base_branch)
+    if error:
+        return {
+            "passing": False,
+            "worktree_path": None,
+            "iterations": 0,
+            "final_comparison": None,
+            "explanation": error,
+            "branch_unavailable": True,
+        }
+
+    # Measure the base (branch's merge-base with main)
+    baseline, why = _measure_base(repo_path, ticket_ref, base_branch, measure)
+    if why:
+        return {"passing": False, "worktree_path": worktree_path, "iterations": 0, "final_comparison": None,
+                "explanation": f"could not measure the baseline: {why}", "branch_unavailable": True}
+
+    # Start with feedback about building the approved design
+    initial_feedback = {
+        "verdict": "build the real implementation from the approved design",
+        "fix_these": [],
+        "passing": False,
+    }
+
+    # Run the iteration loop with optional pre-recorded baseline
+    result = _iterate(worktree_path, ticket_ref, subsystem, measure, executor, max_iterations, base_branch, reviewer,
+                      feedback=initial_feedback, baseline=baseline)
+    if isinstance(result.get("final_comparison"), dict):
+        # Carried to the draft PR's findings block (mr_raiser)
+        result["final_comparison"] = {**result["final_comparison"], "approved_look_round": round_num}
+
+    return {
+        "passing": result["passing"],
+        "worktree_path": worktree_path,
+        "iterations": result["iterations"],
+        "final_comparison": result["final_comparison"],
+        "explanation": None if result["passing"] else (
+            f"Could not complete approved-look build after {max_iterations} iterations. "
             f"Final verdict: {result['final_comparison']['verdict'] if result['final_comparison'] else 'none'}."
         ),
         "branch_unavailable": False,

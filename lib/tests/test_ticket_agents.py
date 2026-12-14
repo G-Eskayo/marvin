@@ -576,3 +576,15 @@ def test_14_due_for_repo_reads_catalog_overrides(tmp_path):
     # Corrupt file
     result = ta.due_for_repo("G-Eskayo/marvin", tmp_path / "missing.json")
     assert result is None
+
+
+def test_plan_refeed_skips_held_tickets():
+    """Held tickets (hold/held/pinned) should not be refed back to the queue."""
+    for hold_label in ["hold", "held", "pinned"]:
+        held_ticket = issue(100, labels=["needs-reengagement", hold_label])
+        normal_ticket = issue(101, labels=["needs-reengagement"])
+        acts = ta.plan_refeed(REPO, [held_ticket, normal_ticket], {})
+        # The held ticket should not appear in the actions
+        assert not ops(acts, number=100)
+        # The normal ticket should be refed
+        assert ops(acts, number=101)

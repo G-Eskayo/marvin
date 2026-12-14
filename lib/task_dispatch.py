@@ -131,18 +131,46 @@ def _read_local_dispatch_state() -> dict:
     return stamped.read(DISPATCH_STATE_PATH).value or {"busy": False}
 
 
+UNREACHABLE = {"busy": True, "unreachable": True}
+UNREACHABLE_LOG = Path.home() / ".claude" / "logs" / "peer-unreachable.jsonl"
+
+
+def _note_unreachable(host: str, why: str) -> None:
+    """A peer that couldn't be reached in time: network state, not a broken hook (marvin#1725). A laptop that wakes
+    for a few seconds with its lid closed (DarkWake) runs its scan before its network is up: every such wake logged a
+    false hook error. Kept here for Health to read; best effort."""
+    try:
+        UNREACHABLE_LOG.parent.mkdir(parents=True, exist_ok=True)
+        with UNREACHABLE_LOG.open("a") as f:
+            f.write(json.dumps({"t": datetime.now(timezone.utc).isoformat(), "host": host, "why": why[:300]}) + "\n")
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def _read_remote_dispatch_state(host: str) -> dict:
+    """Another Mac's dispatch state. One that can't be read is never taken for idle (marvin#1725): UNREACHABLE, so
+    select_machine skips it. A connect timeout goes to UNREACHABLE_LOG; any other failure is a hook error."""
     try:
         proc = _ssh(host, f"cat {SHELL_STATE_PATH}", timeout=10, retry=True)
-        if proc.returncode != 0:
-            _log_hook_error_safe("_read_remote_dispatch_state", RuntimeError(f"ssh to {host} exited {proc.returncode}: {proc.stderr[:300]}"))
-            return {"busy": False}
-        if not proc.stdout.strip():
-            return {"busy": False}
-        return json.loads(proc.stdout)
+    except subprocess.TimeoutExpired as exc:
+        _note_unreachable(host, f"ssh timed out after {exc.timeout}s")
+        return dict(UNREACHABLE)
     except Exception as exc:
         _log_hook_error_safe("_read_remote_dispatch_state", exc)
-        return {"busy": False}
+        return dict(UNREACHABLE)
+    if proc.returncode != 0:
+        if proc.returncode == 255 and "timed out" in (proc.stderr or "").lower():
+            _note_unreachable(host, (proc.stderr or "").strip())
+        else:
+            _log_hook_error_safe("_read_remote_dispatch_state", RuntimeError(f"ssh to {host} exited {proc.returncode}: {proc.stderr[:300]}"))
+        return dict(UNREACHABLE)
+    if not proc.stdout.strip():
+        return {"busy": False}                       # no state file there: nothing has run on it yet
+    try:
+        return json.loads(proc.stdout)
+    except ValueError as exc:
+        _log_hook_error_safe("_read_remote_dispatch_state", exc)
+        return dict(UNREACHABLE)
 
 
 def _candidates() -> dict:
