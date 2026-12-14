@@ -1,289 +1,311 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
-import { mkdtempSync, writeFileSync, rmSync, mkdirSync } from 'fs'
+import { mkdtempSync, writeFileSync, readFileSync, rmSync, mkdirSync, existsSync, statSync } from 'fs'
 import { tmpdir } from 'os'
 import path from 'path'
 import * as sbir from '../electron/main/sbir_registration.js'
+import { parseDecisions } from '../webhook-server/decisions.js'
 
-let root, saved
+// Every test runs against a temp instance dir (MARVIN_INSTANCE_DIR), never the real instance.
+let root, saved, inst
 
-const at = (config = {}) => {
-  const dir = mkdtempSync(path.join(root, 'inst-'))
-  process.env.MARVIN_INSTANCE_DIR = dir
-  if (config !== undefined && Object.keys(config).length > 0) {
-    const cfgDir = path.join(dir, 'config', 'sbir')
-    mkdirSync(cfgDir, { recursive: true })
-    writeFileSync(path.join(cfgDir, 'registration.json'), JSON.stringify(config))
-  }
-  return dir
-}
+const cfg = (...p) => path.join(inst, 'config', 'sbir', ...p)
+const regFile = () => cfg('registration.json')
+const enable = () => { mkdirSync(cfg(), { recursive: true }); writeFileSync(cfg('profile.json'), '{}') }
+const writeReg = (text) => { mkdirSync(cfg(), { recursive: true }); writeFileSync(regFile(), typeof text === 'string' ? text : JSON.stringify(text)) }
+const readReg = () => JSON.parse(readFileSync(regFile(), 'utf8'))
+const DAY = 24 * 60 * 60 * 1000
 
 beforeEach(() => {
   root = mkdtempSync(path.join(tmpdir(), 'sbir-test-'))
-  saved = { i: process.env.MARVIN_INSTANCE_DIR }
+  saved = process.env.MARVIN_INSTANCE_DIR
+  inst = path.join(root, 'instance')
+  mkdirSync(inst)
+  process.env.MARVIN_INSTANCE_DIR = inst
 })
 
 afterEach(() => {
-  if (saved.i === undefined) delete process.env.MARVIN_INSTANCE_DIR
-  else process.env.MARVIN_INSTANCE_DIR = saved.i
+  if (saved === undefined) delete process.env.MARVIN_INSTANCE_DIR
+  else process.env.MARVIN_INSTANCE_DIR = saved
   rmSync(root, { recursive: true, force: true })
 })
 
-describe('sbir_registration', () => {
-  it('task 1: returns disabled when no registration file exists', () => {
-    at()
+describe('catalog', () => {
+  it('is the seven steps the ticket names, in order', () => {
+    expect(sbir.STEP_ORDER).toEqual(['llc', 'ein', 'bank', 'sam', 'cage', 'sbaRegistry', 'dsip'])
+    expect(Object.keys(sbir.STEPS).sort()).toEqual([...sbir.STEP_ORDER].sort())
+  })
+
+  it('every dependency names a step that comes earlier', () => {
+    sbir.STEP_ORDER.forEach((id, i) => {
+      for (const dep of sbir.STEPS[id].depends) expect(sbir.STEP_ORDER.indexOf(dep)).toBeGreaterThanOrEqual(0)
+      for (const dep of sbir.STEPS[id].depends) expect(sbir.STEP_ORDER.indexOf(dep)).toBeLessThan(i)
+    })
+  })
+
+  it('the SBA step is the SBIR.gov Company Registry (an SBIR prerequisite), not the 8(a) program', () => {
+    const s = sbir.STEPS.sbaRegistry
+    expect(s.officialUrl).toBe('https://www.sbir.gov/registration')
+    expect(s.depends).toContain('sam')
+    expect(JSON.stringify(sbir.STEPS)).not.toMatch(/8\(a\)|sba\.gov\/8a/)
+  })
+
+  it("DSIP is DoD's portal and needs the SBA registry's SBC Control ID", () => {
+    expect(new URL(sbir.STEPS.dsip.officialUrl).hostname).toBe('www.dodsbirsttr.mil')
+    expect(sbir.STEPS.dsip.depends).toEqual(expect.arrayContaining(['sam', 'sbaRegistry']))
+  })
+
+  it('help links go to the APEX Accelerator locator and the SBDC finder', () => {
+    expect(new URL(sbir.HELP_LINKS.apex.url).hostname).toBe('www.apexaccelerators.us')
+    expect(sbir.HELP_LINKS.sbdc.url).toBe('https://www.sba.gov/sbdc')
+  })
+})
+
+describe('enabled only with the research-desk profile', () => {
+  it('1: disabled with no profile.json; view() says so and creates nothing', () => {
     expect(sbir.isEnabled()).toBe(false)
+    expect(sbir.view()).toEqual({ enabled: false })
+    expect(existsSync(path.join(inst, 'config'))).toBe(false)
   })
 
-  it('task 2: returns enabled only when profile.json exists', () => {
-    at()
-    expect(sbir.isEnabled()).toBe(false)
+  it('13: every write handler refuses when disabled, without touching the filesystem', async () => {
+    const h = sbir.createSbirRegistrationHandlers()
+    await expect(h.setStep(null, 'llc', 'completed')).rejects.toThrow(/not enabled/)
+    await expect(h.submitDecisions(null, { 'entity-type': { choices: ['LLC'] } })).rejects.toThrow(/not enabled/)
+    expect(existsSync(path.join(inst, 'config'))).toBe(false)
+    expect(await h.get()).toEqual({ enabled: false })
+  })
+})
 
-    const profilePath = process.env.MARVIN_INSTANCE_DIR + '/config/sbir/profile.json'
-    mkdirSync(process.env.MARVIN_INSTANCE_DIR + '/config/sbir', { recursive: true })
-    writeFileSync(profilePath, JSON.stringify({}))
+describe('reading the checklist', () => {
+  beforeEach(enable)
 
-    expect(sbir.isEnabled()).toBe(true)
+  it('2: first run gives every step not started, the default Decisions, and writes nothing', () => {
+    const v = sbir.view()
+    expect(v.enabled).toBe(true)
+    expect(sbir.STEP_ORDER.map((id) => v.steps[id].state)).toEqual(sbir.STEP_ORDER.map(() => 'pending'))
+    expect(v.decisions.questions.map((q) => q.id)).toEqual(['entity-type', 'state'])
+    expect(existsSync(regFile())).toBe(false)
   })
 
-  it('task 3: loads step state from disk', () => {
-    at({ steps: { llc: { state: 'completed', completedAt: '2026-01-01T00:00:00Z' } } })
-    // Create profile.json to enable SBIR
-    const profilePath = process.env.MARVIN_INSTANCE_DIR + '/config/sbir/profile.json'
-    mkdirSync(process.env.MARVIN_INSTANCE_DIR + '/config/sbir', { recursive: true })
-    writeFileSync(profilePath, JSON.stringify({}))
-
-    const data = sbir.load()
-    expect(data.steps.llc.state).toBe('completed')
-    expect(data.steps.llc.completedAt).toBe('2026-01-01T00:00:00Z')
+  it.each([
+    ['broken JSON', '{nope'],
+    ['git conflict markers (two Macs edited it)', '<<<<<<< HEAD\n{"steps":{}}\n=======\n{"steps":{"llc":{"state":"completed"}}}\n>>>>>>> origin/main\n'],
+    ['JSON that is not an object', '[1,2,3]'],
+    ['steps that is not an object', '{"steps":"llc"}'],
+    ['a null file', 'null']
+  ])('3: %s falls back to safe defaults, never throws', (_name, text) => {
+    writeReg(text)
+    const v = sbir.view()
+    expect(sbir.STEP_ORDER.every((id) => v.steps[id].state === 'pending')).toBe(true)
+    expect(v.decisions.present).toBe(true)
   })
 
-  it('task 4: saves registration data with updated timestamp', () => {
-    at()
-    // Create profile.json to enable SBIR
-    const profilePath = process.env.MARVIN_INSTANCE_DIR + '/config/sbir/profile.json'
-    mkdirSync(process.env.MARVIN_INSTANCE_DIR + '/config/sbir', { recursive: true })
-    writeFileSync(profilePath, JSON.stringify({}))
-
-    const result = sbir.save({ steps: { llc: { state: 'completed' } } })
-    expect(result.lastUpdated).toBeTruthy()
-    expect(new Date(result.lastUpdated).getTime()).toBeGreaterThan(Date.now() - 5000)
+  it('4: an older save missing some steps keeps what it has and defaults the rest', () => {
+    writeReg({ steps: { llc: { state: 'completed', completedAt: '2026-01-01T00:00:00.000Z' }, retired: { state: 'completed' } } })
+    const v = sbir.view()
+    expect(v.steps.llc.state).toBe('completed')
+    expect(v.steps.llc.completedAt).toBe('2026-01-01T00:00:00.000Z')
+    expect(v.steps.dsip.state).toBe('pending')
+    expect(v.steps.retired).toBeUndefined()
   })
 
-  it('task 5: marks a step as completed when setStep is called', () => {
-    at()
-    // Create profile.json to enable SBIR
-    const profilePath = process.env.MARVIN_INSTANCE_DIR + '/config/sbir/profile.json'
-    mkdirSync(process.env.MARVIN_INSTANCE_DIR + '/config/sbir', { recursive: true })
-    writeFileSync(profilePath, JSON.stringify({}))
+  it('an unknown state on disk reads as pending, not as a state the card cannot show', () => {
+    writeReg({ steps: { llc: { state: 'bogus' } } })
+    expect(sbir.view().steps.llc.state).toBe('pending')
+  })
 
+  it('6: a hand-edited bad date never crashes and never flags a renewal', () => {
+    writeReg({ steps: { llc: { state: 'completed' }, ein: { state: 'completed' }, sam: { state: 'completed', completedAt: 'not-a-date' } } })
+    const v = sbir.view()
+    expect(v.steps.sam.completedAt).toBeNull()
+    expect(v.steps.sam.renewalOverdue).toBe(false)
+    expect(v.steps.sam.renewsOn).toBeNull()
+  })
+})
+
+describe('recording a step', () => {
+  beforeEach(enable)
+
+  it.each(['pending', 'in-progress', 'completed', 'skipped'])('saves the state %s', (state) => {
+    sbir.setStep('llc', state)
+    expect(readReg().steps.llc.state).toBe(state)
+  })
+
+  it('5: an unknown step or state throws and writes nothing', () => {
+    expect(() => sbir.setStep('not-a-step', 'completed')).toThrow(/Unknown step/)
+    expect(() => sbir.setStep('llc', 'bogus')).toThrow(/Unknown state/)
+    expect(() => sbir.setStep('llc', '')).toThrow(/Unknown state/)
+    expect(() => sbir.setStep('llc', undefined)).toThrow(/Unknown state/)
+    expect(() => sbir.setStep('__proto__', 'completed')).toThrow(/Unknown step/)
+    expect(existsSync(regFile())).toBe(false)
+  })
+
+  it('a refused write leaves an existing file byte-for-byte as it was', () => {
     sbir.setStep('llc', 'completed')
-    const data = sbir.load()
-    expect(data.steps.llc.state).toBe('completed')
-    expect(data.steps.llc.completedAt).toBeTruthy()
+    const before = readFileSync(regFile(), 'utf8')
+    expect(() => sbir.setStep('llc', 'done')).toThrow()
+    expect(readFileSync(regFile(), 'utf8')).toBe(before)
   })
 
-  it('task 6: throws error for unknown step', () => {
-    at()
-    // Create profile.json to enable SBIR
-    const profilePath = process.env.MARVIN_INSTANCE_DIR + '/config/sbir/profile.json'
-    mkdirSync(process.env.MARVIN_INSTANCE_DIR + '/config/sbir', { recursive: true })
-    writeFileSync(profilePath, JSON.stringify({}))
-
-    expect(() => sbir.setStep('unknown', 'completed')).toThrow('Unknown step')
+  it('completing stamps completedAt; re-saving completed keeps the first stamp (the renewal clock)', () => {
+    sbir.setStep('sam', 'completed', new Date('2026-01-10T00:00:00Z'))
+    sbir.setStep('sam', 'completed', new Date('2026-06-10T00:00:00Z'))
+    expect(readReg().steps.sam.completedAt).toBe('2026-01-10T00:00:00.000Z')
   })
 
-  it('task 7: marks steps as next only when dependencies are met', () => {
-    at({ steps: { llc: { state: 'completed', completedAt: '2026-01-01T00:00:00Z' } } })
-    // Create profile.json to enable SBIR
-    const profilePath = process.env.MARVIN_INSTANCE_DIR + '/config/sbir/profile.json'
-    mkdirSync(process.env.MARVIN_INSTANCE_DIR + '/config/sbir', { recursive: true })
-    writeFileSync(profilePath, JSON.stringify({}))
-
-    const result = sbir.view()
-    expect(result.steps.llc.isNext).toBe(false)
-    expect(result.steps.ein.isNext).toBe(true)
-    expect(result.steps.bank.isNext).toBe(false)
+  it('moving off completed keeps completedAt (a renewal under way is still overdue); completing again restarts it', () => {
+    sbir.setStep('sam', 'completed', new Date('2026-01-10T00:00:00Z'))
+    sbir.setStep('sam', 'in-progress', new Date('2027-02-01T00:00:00Z'))
+    expect(readReg().steps.sam.completedAt).toBe('2026-01-10T00:00:00.000Z')
+    sbir.setStep('sam', 'completed', new Date('2027-02-05T00:00:00Z'))
+    expect(readReg().steps.sam.completedAt).toBe('2027-02-05T00:00:00.000Z')
   })
 
-  it('task 8: identifies out of order steps', () => {
-    at({ steps: { ein: { state: 'completed', completedAt: '2026-01-01T00:00:00Z' } } })
-    // Create profile.json to enable SBIR
-    const profilePath = process.env.MARVIN_INSTANCE_DIR + '/config/sbir/profile.json'
-    mkdirSync(process.env.MARVIN_INSTANCE_DIR + '/config/sbir', { recursive: true })
-    writeFileSync(profilePath, JSON.stringify({}))
-
-    const result = sbir.view()
-    expect(result.steps.ein.outOfOrder).toBe(true)
-    expect(result.steps.llc.dependenciesMet).toBe(true)
+  it('a step marked pending loses its stamp: it was never really done', () => {
+    sbir.setStep('sam', 'completed', new Date('2026-01-10T00:00:00Z'))
+    sbir.setStep('sam', 'pending')
+    expect(readReg().steps.sam.completedAt).toBeNull()
   })
 
-  it('task 9: computes dependencies met correctly', () => {
-    at({
-      steps: {
-        llc: { state: 'completed', completedAt: '2026-01-01T00:00:00Z' },
-        ein: { state: 'completed', completedAt: '2026-01-01T00:00:00Z' }
-      }
-    })
-    // Create profile.json to enable SBIR
-    const profilePath = process.env.MARVIN_INSTANCE_DIR + '/config/sbir/profile.json'
-    mkdirSync(process.env.MARVIN_INSTANCE_DIR + '/config/sbir', { recursive: true })
-    writeFileSync(profilePath, JSON.stringify({}))
-
-    const result = sbir.view()
-    expect(result.steps.bank.dependenciesMet).toBe(true)
-    expect(result.steps.sam.dependenciesMet).toBe(true)
-    expect(result.steps.cage.dependenciesMet).toBe(false)
+  it('setStep on a corrupted file replaces it with a clean one instead of throwing', () => {
+    writeReg('<<<<<<< HEAD\n')
+    sbir.setStep('llc', 'completed')
+    expect(readReg().steps.llc.state).toBe('completed')
   })
 
-  it('task 10: detects renewable steps that are overdue', () => {
-    const now = new Date()
-    const pastYear = new Date(now.getTime() - 400 * 24 * 60 * 60 * 1000)
-    at({
-      steps: {
-        llc: { state: 'completed', completedAt: '2026-01-01T00:00:00Z' },
-        ein: { state: 'completed', completedAt: '2026-01-01T00:00:00Z' },
-        sam: { state: 'completed', completedAt: pastYear.toISOString() }
-      }
-    })
-    // Create profile.json to enable SBIR
-    const profilePath = process.env.MARVIN_INSTANCE_DIR + '/config/sbir/profile.json'
-    mkdirSync(process.env.MARVIN_INSTANCE_DIR + '/config/sbir', { recursive: true })
-    writeFileSync(profilePath, JSON.stringify({}))
+  it('setStep keeps the stored Decisions answers', () => {
+    sbir.submitDecisionAnswers({ 'entity-type': { choices: ['LLC'] } })
+    sbir.setStep('llc', 'completed')
+    const q = sbir.view().decisions.questions.find((x) => x.id === 'entity-type')
+    expect(q.options.find((o) => o.label === 'LLC').checked).toBe(true)
+  })
+})
 
-    const result = sbir.view()
-    expect(result.steps.sam.renewalOverdue).toBe(true)
-    expect(result.steps.llc.renewalOverdue).toBe(false)
+describe('the computed view', () => {
+  beforeEach(enable)
+  const set = (steps) => writeReg({ steps })
+
+  it('8: a step done out of order is saved as given and flagged, never blocked', () => {
+    sbir.setStep('sam', 'completed')
+    const v = sbir.view()
+    expect(v.steps.sam.state).toBe('completed')
+    expect(v.steps.sam.outOfOrder).toBe(true)
+    expect(v.steps.llc.outOfOrder).toBe(false)
   })
 
-  it('task 11: saves decision answers', () => {
-    at()
-    // Create profile.json to enable SBIR
-    const profilePath = process.env.MARVIN_INSTANCE_DIR + '/config/sbir/profile.json'
-    mkdirSync(process.env.MARVIN_INSTANCE_DIR + '/config/sbir', { recursive: true })
-    writeFileSync(profilePath, JSON.stringify({}))
-
-    sbir.submitDecisionAnswers({ 'entity-type': { choices: ['LLC'] }, 'state': { text: 'CA' } })
-    const data = sbir.load()
-    expect(data.steps.decisions.answers['entity-type'].choices).toEqual(['LLC'])
-    expect(data.steps.decisions.answers['state'].text).toBe('CA')
+  it('an in-progress step with unmet dependencies is not out of order', () => {
+    set({ sam: { state: 'in-progress' } })
+    expect(sbir.view().steps.sam.outOfOrder).toBe(false)
   })
 
-  it('task 12: creates IPC handlers that return step view', async () => {
-    at({ steps: { llc: { state: 'completed', completedAt: '2026-01-01T00:00:00Z' } } })
-    // Create profile.json to enable SBIR
-    const profilePath = process.env.MARVIN_INSTANCE_DIR + '/config/sbir/profile.json'
-    mkdirSync(process.env.MARVIN_INSTANCE_DIR + '/config/sbir', { recursive: true })
-    writeFileSync(profilePath, JSON.stringify({}))
-
-    const handlers = sbir.createSbirRegistrationHandlers()
-    const result = await handlers.get()
-    expect(result.enabled).toBe(true)
-    expect(result.steps.llc.currentState).toBe('completed')
+  it('9: a skipped step counts as met for the steps after it', () => {
+    set({ llc: { state: 'completed' }, ein: { state: 'completed' }, bank: { state: 'skipped' }, sam: { state: 'skipped' } })
+    const v = sbir.view()
+    expect(v.steps.cage.dependenciesMet).toBe(true)
+    expect(v.steps.cage.isNext).toBe(true)
+    expect(v.steps.bank.isNext).toBe(false)
   })
 
-  it('task 13: setStep IPC handler updates and returns view', async () => {
-    at({ enabled: true })
-    // Create profile.json to enable SBIR
-    const profilePath = process.env.MARVIN_INSTANCE_DIR + '/config/sbir/profile.json'
-    mkdirSync(process.env.MARVIN_INSTANCE_DIR + '/config/sbir', { recursive: true })
-    writeFileSync(profilePath, JSON.stringify({}))
-
-    const handlers = sbir.createSbirRegistrationHandlers()
-    const result = await handlers.setStep(null, 'llc', 'completed')
-    expect(result.steps.llc.currentState).toBe('completed')
-    expect(result.steps.ein.isNext).toBe(true)
+  it('11: next is the first unfinished step whose dependencies are met; only one', () => {
+    set({ llc: { state: 'completed' } })
+    const v = sbir.view()
+    expect(sbir.STEP_ORDER.filter((id) => v.steps[id].isNext)).toEqual(['ein'])
+    expect(v.next).toBe('ein')
   })
 
-  it('defect: out-of-order only marks completed steps, not in-progress', () => {
-    at({
-      steps: {
-        ein: { state: 'in-progress' }
-      }
-    })
-    const result = sbir.view()
-    expect(result.steps.ein.outOfOrder).toBe(false)
-    expect(result.steps.ein.currentState).toBe('in-progress')
+  it('11: nothing is next once every step is done or skipped', () => {
+    set(Object.fromEntries(sbir.STEP_ORDER.map((id, i) => [id, { state: i % 2 ? 'skipped' : 'completed' }])))
+    const v = sbir.view()
+    expect(v.next).toBeNull()
+    expect(sbir.STEP_ORDER.some((id) => v.steps[id].isNext)).toBe(false)
   })
 
-  it('defect: out-of-order marks completed steps with unmet dependencies', () => {
-    at({
-      steps: {
-        ein: { state: 'completed' }
-      }
-    })
-    const result = sbir.view()
-    expect(result.steps.ein.outOfOrder).toBe(true)
+  it('a step whose dependency is in progress is not next', () => {
+    set({ llc: { state: 'in-progress' } })
+    expect(sbir.view().next).toBe('llc')
   })
 
-  it('defect: handlers throw when SBIR is disabled', async () => {
-    at()
-    const handlers = sbir.createSbirRegistrationHandlers()
-    await expect(async () => {
-      await handlers.setStep(null, 'llc', 'completed')
-    }).rejects.toThrow('not enabled')
+  it('10: a renewable step a year past completion is overdue; a day before it is not', () => {
+    const now = new Date('2027-03-01T00:00:00Z')
+    const done = (ms) => new Date(now.getTime() - ms).toISOString()
+    set({ llc: { state: 'completed' }, ein: { state: 'completed' }, sam: { state: 'completed', completedAt: done(366 * DAY) } })
+    expect(sbir.view(now).steps.sam.renewalOverdue).toBe(true)
+    set({ llc: { state: 'completed' }, ein: { state: 'completed' }, sam: { state: 'completed', completedAt: done(364 * DAY) } })
+    const v = sbir.view(now)
+    expect(v.steps.sam.renewalOverdue).toBe(false)
+    expect(v.steps.sam.renewsOn).toBe(new Date(new Date(done(364 * DAY)).getTime() + 365 * DAY).toISOString())
   })
 
-  it('defect: load() returns enabled based on profile.json presence', () => {
-    at()
-    const beforeProfile = sbir.load()
-    expect(beforeProfile.enabled).toBe(false)
-
-    const profilePath = process.env.MARVIN_INSTANCE_DIR + '/config/sbir/profile.json'
-    mkdirSync(process.env.MARVIN_INSTANCE_DIR + '/config/sbir', { recursive: true })
-    writeFileSync(profilePath, JSON.stringify({}))
-
-    const afterProfile = sbir.load()
-    expect(afterProfile.enabled).toBe(true)
+  it('10: a non-renewable step never flags, however old', () => {
+    set({ llc: { state: 'completed', completedAt: '2000-01-01T00:00:00.000Z' } })
+    const v = sbir.view(new Date('2027-01-01T00:00:00Z'))
+    expect(v.steps.llc.renewalOverdue).toBe(false)
+    expect(v.steps.llc.renewsOn).toBeNull()
   })
 
-  it('defect: CAGE code reflects correct lead time and URL', () => {
-    const cage = sbir.STEPS.cage
-    expect(cage.leadTimeDays).toEqual([1, 1])
-    expect(cage.officialUrl).toBe('https://cage.dla.mil')
-    expect(cage.description).toContain('issued as part of SAM')
+  it('10: a pending step with a stale stamp on disk does not flag a renewal', () => {
+    set({ sam: { state: 'pending', completedAt: '2000-01-01T00:00:00.000Z' } })
+    expect(sbir.view().steps.sam.renewalOverdue).toBe(false)
+  })
+})
+
+describe('12: Decisions go through the real parser and writer', () => {
+  beforeEach(enable)
+
+  it('the default body is a valid Decisions block: entity type (one answer) and state (text)', () => {
+    const parsed = parseDecisions(sbir.DEFAULT_DECISIONS_BODY)
+    expect(parsed.problems).toEqual([])
+    expect(parsed.questions.map((q) => [q.id, q.kind, q.required])).toEqual([['entity-type', 'single', true], ['state', 'text', true]])
   })
 
-  it('defect: DSIP no longer depends on SBA', () => {
-    const dsip = sbir.STEPS.dsip
-    expect(dsip.depends).not.toContain('sba')
-    expect(dsip.depends).toContain('sam')
+  it('answers are written into the stored body and read back by a fresh load', () => {
+    sbir.submitDecisionAnswers({ 'entity-type': { choices: ['LLC'] }, state: { text: 'Colorado' } })
+    const body = readReg().decisionsBody
+    expect(body).toContain('- [x] LLC')
+    expect(body).toContain('> **Answer:** Colorado')
+    const qs = sbir.view().decisions.questions
+    expect(qs.find((q) => q.id === 'state').answer).toBe('Colorado')
+    expect(qs.find((q) => q.id === 'entity-type').options.filter((o) => o.checked).map((o) => o.label)).toEqual(['LLC'])
   })
 
-  it('defect: SBIR.gov registration step exists', () => {
-    expect(sbir.STEPS.sbir).toBeTruthy()
-    expect(sbir.STEPS.sbir.name).toBe('SBIR.gov Registration')
+  it('a second answer replaces the first', () => {
+    sbir.submitDecisionAnswers({ 'entity-type': { choices: ['LLC'] } })
+    sbir.submitDecisionAnswers({ 'entity-type': { choices: ['C-Corp'] } })
+    const q = sbir.view().decisions.questions.find((x) => x.id === 'entity-type')
+    expect(q.options.filter((o) => o.checked).map((o) => o.label)).toEqual(['C-Corp'])
   })
 
-  it('defect: only one step marked as next at a time', () => {
-    at({ steps: { llc: { state: 'completed', completedAt: '2026-01-01T00:00:00Z' } } })
-    // Create profile.json to enable SBIR
-    const profilePath = process.env.MARVIN_INSTANCE_DIR + '/config/sbir/profile.json'
-    mkdirSync(process.env.MARVIN_INSTANCE_DIR + '/config/sbir', { recursive: true })
-    writeFileSync(profilePath, JSON.stringify({}))
-
-    const result = sbir.view()
-    const nextSteps = Object.values(result.steps).filter(s => s.isNext)
-    expect(nextSteps).toHaveLength(1)
-    expect(nextSteps[0].name).toBe('EIN Assignment')
+  it('submitting keeps the recorded steps', () => {
+    sbir.setStep('llc', 'completed')
+    sbir.submitDecisionAnswers({ state: { text: 'Colorado' } })
+    expect(readReg().steps.llc.state).toBe('completed')
   })
 
-  it('defect: isNext works after setting step back to pending', () => {
-    at({ steps: { llc: { state: 'completed', completedAt: '2026-01-01T00:00:00Z' } } })
-    // Create profile.json to enable SBIR
-    const profilePath = process.env.MARVIN_INSTANCE_DIR + '/config/sbir/profile.json'
-    mkdirSync(process.env.MARVIN_INSTANCE_DIR + '/config/sbir', { recursive: true })
-    writeFileSync(profilePath, JSON.stringify({}))
+  it('a stored body that lost its Decisions section is replaced by the default rather than failing', () => {
+    writeReg({ steps: {}, decisionsBody: 'just text' })
+    expect(sbir.view().decisions.present).toBe(true)
+    sbir.submitDecisionAnswers({ state: { text: 'Colorado' } })
+    expect(readReg().decisionsBody).toContain('> **Answer:** Colorado')
+  })
+})
 
-    // Complete EIN
-    sbir.setStep('ein', 'completed')
-    let result = sbir.view()
-    expect(result.steps.bank.isNext).toBe(true)
-    expect(result.steps.sam.isNext).toBe(false)
+describe('watching for changes', () => {
+  it('creates config/sbir so the watch is live before the pack is turned on', () => {
+    const t = sbir.watchTarget()
+    expect(t.dir).toBe(cfg())
+    expect(statSync(cfg()).isDirectory()).toBe(true)
+  })
 
-    // Set EIN back to pending
-    sbir.setStep('ein', 'pending')
-    result = sbir.view()
-    expect(result.steps.ein.isNext).toBe(true)
-    expect(result.steps.bank.isNext).toBe(false)
+  it('fires on the checklist and on the profile (turning the pack on), nothing else', () => {
+    const { match } = sbir.watchTarget()
+    expect(match('registration.json')).toBe(true)
+    expect(match('profile.json')).toBe(true)
+    expect(match('registration.json.tmp')).toBe(false)
+    expect(match('notes.md')).toBe(false)
+  })
+
+  it('returns null instead of throwing when the directory cannot be made', () => {
+    writeFileSync(path.join(inst, 'config'), 'a file where the dir should be')
+    expect(sbir.watchTarget()).toBeNull()
   })
 })

@@ -1,252 +1,111 @@
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { readFileSync, writeFileSync, mkdirSync, rmSync } from 'fs'
-import { mkdtempSync } from 'fs'
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
+import { renderToStaticMarkup } from 'react-dom/server'
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'fs'
 import { tmpdir } from 'os'
 import path from 'path'
+import { SbirCard, StepRowView, saveStep } from '../src/components/SbirRegistration.jsx'
+import Decisions from '../src/components/Decisions.jsx'
+import * as sbir from '../electron/main/sbir_registration.js'
 
-// Test suite for SbirRegistration component integration
-// Tests verify that the component is correctly wired to the backend
+// The card is rendered from the real main-process view() over a temp instance, so what's tested is what Gil sees.
+let root, saved
+beforeEach(() => {
+  root = mkdtempSync(path.join(tmpdir(), 'sbir-card-'))
+  saved = process.env.MARVIN_INSTANCE_DIR
+  process.env.MARVIN_INSTANCE_DIR = root
+  mkdirSync(path.join(root, 'config', 'sbir'), { recursive: true })
+  writeFileSync(path.join(root, 'config', 'sbir', 'profile.json'), '{}')
+})
+afterEach(() => {
+  if (saved === undefined) delete process.env.MARVIN_INSTANCE_DIR
+  else process.env.MARVIN_INSTANCE_DIR = saved
+  rmSync(root, { recursive: true, force: true })
+})
 
-describe('SbirRegistration', () => {
-  let root, saved
+const html = (data, api = {}) => renderToStaticMarkup(<SbirCard data={data} api={api} onSaved={() => {}} />)
+const rows = (markup) => [...markup.matchAll(/data-step="([^"]+)"/g)].map((m) => m[1])
 
-  const at = (config = {}) => {
-    const dir = mkdtempSync(path.join(root, 'inst-'))
-    process.env.MARVIN_INSTANCE_DIR = dir
-    if (config !== undefined && Object.keys(config).length > 0) {
-      const cfgDir = path.join(dir, 'config', 'sbir')
-      mkdirSync(cfgDir, { recursive: true })
-      writeFileSync(path.join(cfgDir, 'registration.json'), JSON.stringify(config))
-    }
-    return dir
-  }
+// Walk a rendered element tree (function components with no hooks are expanded) to find an element.
+function find(node, test) {
+  if (!node || typeof node !== 'object') return null
+  if (Array.isArray(node)) { for (const n of node) { const f = find(n, test); if (f) return f } return null }
+  if (test(node)) return node
+  return find(node.props?.children, test)
+}
 
-  beforeEach(() => {
-    root = mkdtempSync(path.join(tmpdir(), 'sbir-component-test-'))
-    saved = { i: process.env.MARVIN_INSTANCE_DIR }
+describe('SbirRegistration card', () => {
+  it('14: renders nothing when the pack is off', () => {
+    expect(html({ enabled: false })).toBe('')
+    expect(html(null)).toBe('')
   })
 
-  afterEach(() => {
-    if (saved.i === undefined) delete process.env.MARVIN_INSTANCE_DIR
-    else process.env.MARVIN_INSTANCE_DIR = saved.i
-    rmSync(root, { recursive: true, force: true })
+  it('15: one row per step in catalog order, with state, lead time, official link, help links and the banner', () => {
+    sbir.setStep('llc', 'completed')
+    const out = html(sbir.view())
+    expect(rows(out)).toEqual(sbir.STEP_ORDER)
+    expect(out).toContain('MARVIN never fills in or submits any government form')
+    expect(out).toContain('href="https://www.apexaccelerators.us/"')
+    expect(out).toContain('href="https://www.sba.gov/sbdc"')
+    expect(out).toContain('href="https://www.dodsbirsttr.mil/submissions/"')
+    expect(out).toContain('data-state="completed"')
+    expect(out).toContain('5-14d')
+    expect(out).toContain('Next')
   })
 
-  it('task 14: component renders SBIR Registration header when enabled', async () => {
-    at()
-    const profilePath = process.env.MARVIN_INSTANCE_DIR + '/config/sbir/profile.json'
-    mkdirSync(process.env.MARVIN_INSTANCE_DIR + '/config/sbir', { recursive: true })
-    writeFileSync(profilePath, JSON.stringify({}))
-
-    // Import the component to verify it exports correctly
-    const { default: SbirRegistration } = await import('../src/components/SbirRegistration.jsx')
-    expect(SbirRegistration).toBeDefined()
-    expect(typeof SbirRegistration).toBe('function')
+  it('an out-of-order step is flagged and its status can still be edited', () => {
+    sbir.setStep('sam', 'completed')
+    const v = sbir.view()
+    const row = renderToStaticMarkup(<StepRowView id="sam" step={v.steps.sam} steps={v.steps} />)
+    expect(row).toContain('data-out-of-order')
+    expect(row).toContain('Marked done before: LLC Registration, EIN Assignment')
+    const button = find(StepRowView({ id: 'sam', step: v.steps.sam, steps: v.steps, onEdit: () => {} }), (n) => n.props?.['data-edit-status'])
+    expect(button.props.disabled).toBeFalsy()
   })
 
-  it('task 15: component structure handles never-filled warning state', async () => {
-    at({ steps: {} })
-    const profilePath = process.env.MARVIN_INSTANCE_DIR + '/config/sbir/profile.json'
-    mkdirSync(process.env.MARVIN_INSTANCE_DIR + '/config/sbir', { recursive: true })
-    writeFileSync(profilePath, JSON.stringify({}))
-
-    const { default: SbirRegistration } = await import('../src/components/SbirRegistration.jsx')
-
-    // Verify the component has the logic to detect never-filled state
-    const mockData = {
-      enabled: true,
-      steps: {},
-      decisions: { answers: {} }
-    }
-
-    const hasNeverFilled = !mockData.decisions?.answers || Object.keys(mockData.decisions.answers).length === 0
-    expect(hasNeverFilled).toBe(true)
+  it('the status picker offers Skipped as well as the three working states', () => {
+    const v = sbir.view()
+    const row = renderToStaticMarkup(<StepRowView id="bank" step={v.steps.bank} steps={v.steps} editing />)
+    expect([...row.matchAll(/<option value="([^"]+)"/g)].map((m) => m[1])).toEqual(['pending', 'in-progress', 'completed', 'skipped'])
   })
 
-  it('task 16: component supports all 8 SBIR registration steps in correct order', async () => {
-    at({
-      steps: {
-        llc: { state: 'completed', completedAt: '2026-01-01T00:00:00Z' },
-        ein: { state: 'completed', completedAt: '2026-01-01T00:00:00Z' }
-      }
-    })
-    const profilePath = process.env.MARVIN_INSTANCE_DIR + '/config/sbir/profile.json'
-    mkdirSync(process.env.MARVIN_INSTANCE_DIR + '/config/sbir', { recursive: true })
-    writeFileSync(profilePath, JSON.stringify({}))
-
-    const { default: SbirRegistration } = await import('../src/components/SbirRegistration.jsx')
-
-    // The component filters and sorts steps in this order
-    const stepOrder = ['llc', 'ein', 'bank', 'sam', 'cage', 'sba', 'dsip', 'sbir']
-    expect(stepOrder).toHaveLength(8)
-
-    // Verify all step types exist
-    expect(stepOrder).toEqual(['llc', 'ein', 'bank', 'sam', 'cage', 'sba', 'dsip', 'sbir'])
+  it('a renewable step shows its renewal date, and overdue when past', () => {
+    sbir.setStep('llc', 'completed')
+    sbir.setStep('ein', 'completed')
+    sbir.setStep('sam', 'completed', new Date('2026-01-10T00:00:00Z'))
+    const soon = sbir.view(new Date('2026-06-01T00:00:00Z'))
+    expect(renderToStaticMarkup(<StepRowView id="sam" step={soon.steps.sam} steps={soon.steps} />)).toContain('Renews by 2027-01-10')
+    const late = sbir.view(new Date('2027-02-01T00:00:00Z'))
+    expect(renderToStaticMarkup(<StepRowView id="sam" step={late.steps.sam} steps={late.steps} />)).toContain('Renewal overdue (was due 2027-01-10)')
   })
 
-  it('task 17: component returns nothing when registration is disabled', async () => {
-    at()
-    // No profile.json = not enabled
-
-    const { default: SbirRegistration } = await import('../src/components/SbirRegistration.jsx')
-
-    // When not enabled, the component should return null
-    // This is verified by checking isEnabled() logic
-    expect(SbirRegistration).toBeDefined()
+  it('16: a failed save comes back as an inline error; the row keeps its prior state', async () => {
+    const api = { setStep: vi.fn(async () => { throw new Error("Error invoking remote method 'sbirRegistration:setStep': Error: Unknown state: x") }) }
+    const r = await saveStep(api, 'llc', 'x')
+    expect(r).toEqual({ error: expect.stringContaining('Unknown state: x') })
+    expect(r.error).not.toMatch(/Error invoking remote method/)
+    const v = sbir.view()
+    const row = renderToStaticMarkup(<StepRowView id="llc" step={v.steps.llc} steps={v.steps} error={r.error} />)
+    expect(row).toContain('role="alert"')
+    expect(row).toContain('Couldn&#x27;t save: Unknown state: x')
+    expect(row).toContain('data-state="pending"')
   })
 
-  it('defect: loading state behavior during initial load vs refetch', async () => {
-    at({ steps: {} })
-    const profilePath = process.env.MARVIN_INSTANCE_DIR + '/config/sbir/profile.json'
-    mkdirSync(process.env.MARVIN_INSTANCE_DIR + '/config/sbir', { recursive: true })
-    writeFileSync(profilePath, JSON.stringify({}))
-
-    const { default: SbirRegistration } = await import('../src/components/SbirRegistration.jsx')
-
-    // The component should:
-    // 1. Show loading on initial load (loading = true initially)
-    // 2. NOT set loading = true again on refetch
-    // This prevents unmounting of child components during refresh
-    expect(SbirRegistration).toBeDefined()
+  it('16: a successful save hands back the new view', async () => {
+    const api = { setStep: vi.fn(async (id, state) => ({ id, state })) }
+    expect(await saveStep(api, 'llc', 'completed')).toEqual({ view: { id: 'llc', state: 'completed' } })
+    expect(api.setStep).toHaveBeenCalledWith('llc', 'completed')
   })
 
-  it('defect: out-of-order step button disabled when dependencies not met', async () => {
-    at({ steps: { ein: { state: 'completed', completedAt: '2026-01-01T00:00:00Z' } } })
-    const profilePath = process.env.MARVIN_INSTANCE_DIR + '/config/sbir/profile.json'
-    mkdirSync(process.env.MARVIN_INSTANCE_DIR + '/config/sbir', { recursive: true })
-    writeFileSync(profilePath, JSON.stringify({}))
-
-    const { default: SbirRegistration } = await import('../src/components/SbirRegistration.jsx')
-
-    // The component receives outOfOrder flag and disables the edit button
-    const mockStep = { outOfOrder: true }
-    expect(mockStep.outOfOrder).toBe(true)
-
-    // Button should be disabled when outOfOrder is true
-    const shouldDisable = mockStep.outOfOrder
-    expect(shouldDisable).toBe(true)
-  })
-
-  it('defect: decision submission handler properly catches errors', async () => {
-    at({ steps: {} })
-    const profilePath = process.env.MARVIN_INSTANCE_DIR + '/config/sbir/profile.json'
-    mkdirSync(process.env.MARVIN_INSTANCE_DIR + '/config/sbir', { recursive: true })
-    writeFileSync(profilePath, JSON.stringify({}))
-
-    const { default: SbirRegistration } = await import('../src/components/SbirRegistration.jsx')
-
-    // The submit handler in the component should include try/catch
-    const submitFn = async (payload) => {
-      try {
-        // await window.api.sbirRegistration.submitDecisions(payload.answers)
-        return { ok: true }
-      } catch (err) {
-        return { ok: false, reason: err.message }
-      }
-    }
-
-    const result = await submitFn({ answers: { entity: 'LLC' } })
-    expect(result.ok).toBe(true)
-  })
-
-  it('defect: renewal overdue warning displays for renewable steps', async () => {
-    at({ steps: { sam: { state: 'completed', completedAt: '2000-01-01T00:00:00Z' } } })
-    const profilePath = process.env.MARVIN_INSTANCE_DIR + '/config/sbir/profile.json'
-    mkdirSync(process.env.MARVIN_INSTANCE_DIR + '/config/sbir', { recursive: true })
-    writeFileSync(profilePath, JSON.stringify({}))
-
-    const { default: SbirRegistration } = await import('../src/components/SbirRegistration.jsx')
-
-    // The component should check and display renewal overdue warning
-    // when a renewable step is past its renewal date
-    const mockStep = { renewalOverdue: true }
-    expect(mockStep.renewalOverdue).toBe(true)
-  })
-
-  it('defect: global window is properly isolated in tests', async () => {
-    at()
-    const mockApi = {
-      sbirRegistration: {
-        get: vi.fn(),
-        onTrigger: vi.fn()
-      }
-    }
-
-    // Store original
-    const original = global.window
-    global.window = { api: mockApi }
-
-    try {
-      expect(global.window.api.sbirRegistration).toBeDefined()
-    } finally {
-      // Restore
-      if (original === undefined) {
-        delete global.window
-      } else {
-        global.window = original
-      }
-    }
-  })
-
-  it('defect: component does not display anything when disabled', async () => {
-    at()
-    // No profile.json = disabled
-
-    const { default: SbirRegistration } = await import('../src/components/SbirRegistration.jsx')
-
-    // Component logic: if (!data?.enabled) return null
-    const mockData = { enabled: false }
-    const shouldRender = mockData?.enabled
-    expect(shouldRender).toBe(false)
-  })
-
-  it('defect: StepChip receives and uses all step properties', async () => {
-    at({ steps: { llc: { state: 'pending', completedAt: null } } })
-    const profilePath = process.env.MARVIN_INSTANCE_DIR + '/config/sbir/profile.json'
-    mkdirSync(process.env.MARVIN_INSTANCE_DIR + '/config/sbir', { recursive: true })
-    writeFileSync(profilePath, JSON.stringify({}))
-
-    const { default: SbirRegistration } = await import('../src/components/SbirRegistration.jsx')
-
-    // StepChip should use: name, description, currentState, dependenciesMet, isNext,
-    // renewalOverdue, outOfOrder, leadTimeDays, officialUrl
-    const mockStep = {
-      name: 'LLC Registration',
-      description: 'Register LLC',
-      currentState: 'pending',
-      dependenciesMet: true,
-      isNext: true,
-      renewalOverdue: false,
-      outOfOrder: false,
-      leadTimeDays: [1, 7],
-      officialUrl: 'http://example.com'
-    }
-
-    expect(mockStep.name).toBe('LLC Registration')
-    expect(mockStep.isNext).toBe(true)
-    expect(mockStep.outOfOrder).toBe(false)
-  })
-
-  it('defect: Decisions component is wired to submit handler', async () => {
-    at({ steps: {} })
-    const profilePath = process.env.MARVIN_INSTANCE_DIR + '/config/sbir/profile.json'
-    mkdirSync(process.env.MARVIN_INSTANCE_DIR + '/config/sbir', { recursive: true })
-    writeFileSync(profilePath, JSON.stringify({}))
-
-    const { default: SbirRegistration } = await import('../src/components/SbirRegistration.jsx')
-
-    // The Decisions component is passed a submit handler that calls submitDecisions
-    const mockSubmitHandler = async (payload) => {
-      try {
-        // Calls: await window.api.sbirRegistration.submitDecisions(payload.answers)
-        await Promise.resolve()
-        return { ok: true }
-      } catch (err) {
-        return { ok: false, reason: err.message }
-      }
-    }
-
-    expect(mockSubmitHandler).toBeDefined()
-    expect(typeof mockSubmitHandler).toBe('function')
+  it('17: the reused Decisions panel shows the stored questions and submits to the local store', async () => {
+    const data = sbir.view()
+    expect(html(data)).toContain('Business entity type?')
+    const onSaved = vi.fn()
+    const api = { submitDecisions: vi.fn(async (answers) => { sbir.submitDecisionAnswers(answers); return sbir.view() }) }
+    const panel = find(SbirCard({ data, api, onSaved }), (n) => n.type === Decisions)
+    expect(panel.props.decisions.questions.map((q) => q.id)).toEqual(['entity-type', 'state'])
+    const r = await panel.props.submit({ repo: 'sbir-registration', number: 0, answers: { state: { text: 'Colorado' } } })
+    expect(api.submitDecisions).toHaveBeenCalledWith({ state: { text: 'Colorado' } })
+    expect(onSaved.mock.calls[0][0].decisions.questions.find((q) => q.id === 'state').answer).toBe('Colorado')
+    expect(r).toEqual({ unchanged: true })
   })
 })

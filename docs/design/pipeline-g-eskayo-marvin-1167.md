@@ -43,7 +43,7 @@ Against `dashboard/src/components/SbirRegistration.jsx` (Vitest + Testing Librar
 
 ## Task List
 
-1. `dashboard/electron/main/sbir_registration.js`: step catalog (llc, ein, bank, sam, cage, sba, dsip — names, `depends`, `leadTimeDays` [min,max], `officialUrl`, `renewable`, short "what's needed" text), shared `HELP_LINKS` (APEX Accelerator, SBDC), default Decisions markdown body (entity-type choice, state as a `(text)` question), `isEnabled()`, `load()`/`save()`, `setStep()`, `submitDecisionAnswers()`, `view()` (computes `outOfOrder`, `renewalOverdue`, `isNext`), `createSbirRegistrationHandlers()`.
+1. `dashboard/electron/main/sbir_registration.js`: step catalog (llc, ein, bank, sam, cage, sbaRegistry (the SBA Company Registry on SBIR.gov, which gives the SBC Control ID), dsip (DoD's portal at dodsbirsttr.mil) — names, `depends`, `leadTimeDays` [min,max], `officialUrl`, `renewable`, short "what's needed" text), shared `HELP_LINKS` (APEX Accelerator, SBDC), default Decisions markdown body (entity-type choice, state as a `(text)` question), `isEnabled()`, `setStep()` (states pending, in-progress, completed, skipped), `submitDecisionAnswers()`, `view()` (computes `outOfOrder`, `renewalOverdue`, `isNext`), `createSbirRegistrationHandlers()`.
 2. Write the Task List 1–13 tests above in `dashboard/test/sbir_registration.test.js` against that module.
 3. Wire IPC in `dashboard/electron/main/index.js`: `sbirRegistration:get` / `:setStep` / `:submitDecisions` handlers, plus `triggerHub.watchFiles('sbir', [{ dir: instancePath('config','sbir'), match: n => n === 'registration.json' }])` beside the existing `'goals'`/`'support'` watches.
 4. Add the `sbirRegistration` namespace to `dashboard/electron/preload/index.js` (`get`, `setStep`, `submitDecisions`).

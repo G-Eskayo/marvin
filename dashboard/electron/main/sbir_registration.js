@@ -1,12 +1,17 @@
 import { readFileSync, writeFileSync, mkdirSync, existsSync } from 'fs'
 import path from 'path'
 import { instancePath } from './instance.js'
+import { parseDecisions, applyAnswers } from '../../webhook-server/decisions.js'
 
-// SBIR registration tracking: steps toward registering for Small Business Innovation Research programs.
-// Each step has a name, dependencies, lead time, and official URL for more information.
+// SBIR registration checklist (marvin#1167): the steps before a company can submit an SBIR proposal, each with its
+// state, what it needs, its typical lead time and, for renewable ones, when it renews. MARVIN only tracks what the
+// owner records: it never fills in or submits a government form.
+//
+// State lives in the private instance at config/sbir/registration.json. The card exists only when the research-desk
+// pack is set up (config/sbir/profile.json present, the same signal sbir_monitor.py uses).
 
 export const HELP_LINKS = {
-  apex: { title: 'APEX Accelerator', url: 'https://www.sbir.gov/apex' },
+  apex: { title: 'APEX Accelerator', url: 'https://www.apexaccelerators.us/' },
   sbdc: { title: 'SBDC', url: 'https://www.sba.gov/sbdc' }
 }
 
@@ -17,7 +22,7 @@ export const STEPS = {
     leadTimeDays: [1, 7],
     officialUrl: 'https://www.sba.gov/business-guides/launch-your-business/choose-business-structure',
     renewable: false,
-    description: 'Register your business as a Limited Liability Company'
+    description: 'Form the company with your state (a new single-member LLC)'
   },
   ein: {
     name: 'EIN Assignment',
@@ -25,7 +30,7 @@ export const STEPS = {
     leadTimeDays: [0, 1],
     officialUrl: 'https://www.irs.gov/ein',
     renewable: false,
-    description: 'Obtain an Employer Identification Number from the IRS'
+    description: 'Get an Employer Identification Number from the IRS'
   },
   bank: {
     name: 'Business Bank Account',
@@ -33,15 +38,15 @@ export const STEPS = {
     leadTimeDays: [1, 3],
     officialUrl: 'https://www.sba.gov/business-guides/manage-your-business/open-business-bank-account',
     renewable: false,
-    description: 'Open a business bank account'
+    description: 'Open a business bank account (SAM.gov asks for it for payments)'
   },
   sam: {
-    name: 'SAM Registration',
+    name: 'SAM.gov Registration (UEI)',
     depends: ['llc', 'ein'],
     leadTimeDays: [5, 14],
     officialUrl: 'https://sam.gov',
     renewable: true,
-    description: 'Register on SAM.gov to do business with the federal government'
+    description: 'Register on SAM.gov to get a UEI; renew every year'
   },
   cage: {
     name: 'CAGE Code',
@@ -49,173 +54,152 @@ export const STEPS = {
     leadTimeDays: [1, 1],
     officialUrl: 'https://cage.dla.mil',
     renewable: false,
-    description: 'Get a Commercial and Government Entity code (issued as part of SAM registration)'
+    description: 'Commercial and Government Entity code, assigned during SAM registration'
   },
-  sba: {
-    name: 'SBA 8(a) Program',
-    depends: ['sam'],
-    leadTimeDays: [30, 60],
-    officialUrl: 'https://www.sba.gov/8a',
-    renewable: true,
-    description: 'Apply for SBA 8(a) business development program'
-  },
-  dsip: {
-    name: 'DSIP Certification',
-    depends: ['sam'],
-    leadTimeDays: [14, 30],
-    officialUrl: 'https://www.sbir.gov/nodes/submission-portal',
-    renewable: true,
-    description: 'Register on the SBIR submission portal for DSIP-eligible programs'
-  },
-  sbir: {
-    name: 'SBIR.gov Registration',
+  sbaRegistry: {
+    name: 'SBA Company Registry',
     depends: ['sam'],
     leadTimeDays: [1, 3],
     officialUrl: 'https://www.sbir.gov/registration',
     renewable: false,
-    description: 'Register your company on SBIR.gov'
+    description: 'Register on SBIR.gov (needs the UEI) to get the SBC Control ID every SBIR proposal asks for'
+  },
+  dsip: {
+    name: 'DSIP Account',
+    depends: ['sam', 'sbaRegistry'],
+    leadTimeDays: [1, 7],
+    officialUrl: 'https://www.dodsbirsttr.mil/submissions/',
+    renewable: false,
+    description: "Set up the firm on DoD's SBIR/STTR submission portal (UEI, CAGE and SBC Control ID)"
   }
 }
 
-const STEPS_ORDER = ['llc', 'ein', 'bank', 'sam', 'cage', 'sba', 'dsip', 'sbir']
+export const STEP_ORDER = ['llc', 'ein', 'bank', 'sam', 'cage', 'sbaRegistry', 'dsip']
+export const STATES = ['pending', 'in-progress', 'completed', 'skipped']
+const RENEWAL_DAYS = 365
+const DAY_MS = 24 * 60 * 60 * 1000
 
 export const DEFAULT_DECISIONS_BODY = `## Decisions
 <!-- marvin:decisions -->
-### entity-type: Business entity type? (single)
+### entity-type: Business entity type?
 - [ ] LLC
 - [ ] C-Corp
 - [ ] S-Corp
 - [ ] Other
 
-### state: Which state? (text)
+### state: Which state is the company formed in? (text)
 `
 
-function getRegistrationPath() {
-  return instancePath('config', 'sbir', 'registration.json')
-}
-
-function getProfilePath() {
-  return instancePath('config', 'sbir', 'profile.json')
-}
-
-function ensureDir() {
-  const dir = path.dirname(getRegistrationPath())
-  if (!existsSync(dir)) {
-    mkdirSync(dir, { recursive: true })
-  }
-}
-
-function readRegistrationFile() {
-  try {
-    return JSON.parse(readFileSync(getRegistrationPath(), 'utf8'))
-  } catch {
-    return { steps: {} }
-  }
-}
+const dir = () => instancePath('config', 'sbir')
+const registrationPath = () => path.join(dir(), 'registration.json')
+const isPlainObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v)
+const isKnownStep = (id) => Object.prototype.hasOwnProperty.call(STEPS, id)
 
 export function isEnabled() {
-  return existsSync(getProfilePath())
+  return existsSync(path.join(dir(), 'profile.json'))
 }
 
-export function load() {
-  const data = readRegistrationFile()
-  return {
-    enabled: isEnabled(),
-    steps: data.steps || {},
-    lastUpdated: data.lastUpdated || null
-  }
+function assertEnabled() {
+  if (!isEnabled()) throw new Error('SBIR registration is not enabled (no instance/config/sbir/profile.json)')
 }
 
-export function save(data) {
-  if (!isEnabled()) {
-    throw new Error('SBIR registration is not enabled')
-  }
-  ensureDir()
-  const current = readRegistrationFile()
-  const updated = {
-    steps: data.steps || current.steps || {},
-    lastUpdated: new Date().toISOString()
-  }
-  writeFileSync(getRegistrationPath(), JSON.stringify(updated, null, 2))
-  return updated
+function validDate(v) {
+  if (typeof v !== 'string') return null
+  const t = Date.parse(v)
+  return Number.isNaN(t) ? null : new Date(t).toISOString()
 }
 
-export function setStep(stepName, state) {
-  if (!isEnabled()) {
-    throw new Error('SBIR registration is not enabled')
+// The stored file, normalised. A broken file (bad JSON, conflict markers left by two Macs editing it, a wrong shape)
+// reads as a fresh checklist instead of throwing; a step the catalog dropped is ignored, one it added defaults.
+function read() {
+  let raw = {}
+  try {
+    raw = JSON.parse(readFileSync(registrationPath(), 'utf8'))
+  } catch {
+    raw = {}
   }
-  if (!STEPS_ORDER.includes(stepName)) {
-    throw new Error(`Unknown step: ${stepName}`)
-  }
-  const data = load()
-  data.steps[stepName] = {
-    ...data.steps[stepName],
-    state: state || 'pending',
-    completedAt: state === 'completed' ? new Date().toISOString() : null
-  }
-  return save(data)
-}
-
-export function submitDecisionAnswers(answers) {
-  if (!isEnabled()) {
-    throw new Error('SBIR registration is not enabled')
-  }
-  const data = load()
-  data.steps = {
-    ...data.steps,
-    decisions: {
-      answers: answers || {},
-      submittedAt: new Date().toISOString()
-    }
-  }
-  return save(data)
-}
-
-export function view() {
-  const data = load()
-  const now = new Date()
+  if (!isPlainObject(raw)) raw = {}
+  const savedSteps = isPlainObject(raw.steps) ? raw.steps : {}
   const steps = {}
-  let nextStepFound = false
+  for (const id of STEP_ORDER) {
+    const s = isPlainObject(savedSteps[id]) ? savedSteps[id] : {}
+    steps[id] = { state: STATES.includes(s.state) ? s.state : 'pending', completedAt: validDate(s.completedAt) }
+  }
+  const body = typeof raw.decisionsBody === 'string' && parseDecisions(raw.decisionsBody).present
+    ? raw.decisionsBody
+    : DEFAULT_DECISIONS_BODY
+  return { steps, decisionsBody: body }
+}
 
-  STEPS_ORDER.forEach((stepName) => {
-    const stepDef = STEPS[stepName]
-    const stepState = data.steps[stepName] || {}
-    const depends = stepDef.depends || []
+function write(data) {
+  mkdirSync(dir(), { recursive: true })
+  const out = { steps: data.steps, decisionsBody: data.decisionsBody, lastUpdated: new Date().toISOString() }
+  writeFileSync(registrationPath(), JSON.stringify(out, null, 2))
+  return out
+}
 
-    // Check if dependencies are completed
-    const dependenciesMet = depends.every((dep) => data.steps[dep]?.state === 'completed')
-    // Only the first non-completed step with met dependencies is "next"
-    const isNext = !nextStepFound && stepState.state !== 'completed' && dependenciesMet
-    if (isNext) nextStepFound = true
+// Record a step's state. Never blocks an out-of-order step (the view flags it). The renewal clock (completedAt) starts
+// when a step becomes completed and is kept while it stays completed or goes back in progress (a renewal under way);
+// marking it pending clears it.
+export function setStep(stepName, state, now = new Date()) {
+  assertEnabled()
+  if (!isKnownStep(stepName)) throw new Error(`Unknown step: ${stepName}`)
+  if (!STATES.includes(state)) throw new Error(`Unknown state: ${state} (one of ${STATES.join(', ')})`)
+  const data = read()
+  const prev = data.steps[stepName]
+  let completedAt = prev.completedAt
+  if (state === 'completed' && prev.state !== 'completed') completedAt = now.toISOString()
+  if (state === 'pending') completedAt = null
+  data.steps[stepName] = { state, completedAt }
+  return write(data)
+}
 
-    // Calculate if renewal is overdue
-    let renewalOverdue = false
-    if (stepDef.renewable && stepState.completedAt) {
-      const completed = new Date(stepState.completedAt)
-      // Assume 1 year renewal period (can be customized per step)
-      const renewalDue = new Date(completed.getTime() + 365 * 24 * 60 * 60 * 1000)
-      renewalOverdue = renewalDue < now
-    }
+// The owner's Decisions answers (entity type, state), written into the stored body by the same writer GitHub PRs use.
+export function submitDecisionAnswers(answers) {
+  assertEnabled()
+  const data = read()
+  data.decisionsBody = applyAnswers(data.decisionsBody, isPlainObject(answers) ? answers : {})
+  return write(data)
+}
 
-    // Check if out of order (marked completed before dependencies met)
-    const outOfOrder = stepState.state === 'completed' && !dependenciesMet
+const met = (s) => s.state === 'completed' || s.state === 'skipped'
 
-    steps[stepName] = {
-      ...stepDef,
-      currentState: stepState.state || 'pending',
-      completedAt: stepState.completedAt || null,
+export function view(now = new Date()) {
+  if (!isEnabled()) return { enabled: false }
+  const data = read()
+  const steps = {}
+  let next = null
+  for (const id of STEP_ORDER) {
+    const def = STEPS[id]
+    const s = data.steps[id]
+    const dependenciesMet = def.depends.every((dep) => met(data.steps[dep]))
+    const isNext = next === null && !met(s) && dependenciesMet
+    if (isNext) next = id
+    const clockRuns = def.renewable && s.completedAt && (s.state === 'completed' || s.state === 'in-progress')
+    const renewsOn = clockRuns ? new Date(Date.parse(s.completedAt) + RENEWAL_DAYS * DAY_MS).toISOString() : null
+    steps[id] = {
+      ...def,
+      state: s.state,
+      completedAt: s.completedAt,
       dependenciesMet,
       isNext,
-      renewalOverdue,
-      outOfOrder
+      outOfOrder: s.state === 'completed' && !dependenciesMet,
+      renewsOn,
+      renewalOverdue: renewsOn !== null && Date.parse(renewsOn) < now.getTime()
     }
-  })
-
-  return {
-    enabled: data.enabled,
-    steps,
-    decisions: data.steps.decisions || { answers: {} }
   }
+  return { enabled: true, order: STEP_ORDER, steps, next, helpLinks: HELP_LINKS, decisions: parseDecisions(data.decisionsBody) }
+}
+
+// The 'sbir' file watch. The directory is made first so the watch is live before the pack is turned on; profile.json
+// is watched too, so turning the pack on shows the card without a restart. Null if the directory can't be made.
+export function watchTarget() {
+  try {
+    mkdirSync(dir(), { recursive: true })
+  } catch {
+    return null
+  }
+  return { dir: dir(), match: (n) => n === 'registration.json' || n === 'profile.json' }
 }
 
 export function createSbirRegistrationHandlers() {

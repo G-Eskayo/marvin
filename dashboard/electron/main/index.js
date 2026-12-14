@@ -39,8 +39,8 @@ import { recordRefusal } from '../../webhook-server/refusal_log.js'
 import { sendBackForOptions } from './decisions_submit.js'
 import { createLocalFirst, coalesce, createIssueReader, createRepoHeadCheck } from './local_first.js'
 import { createMrActions, denyNeedsConfirm } from './mr_actions.js'
-import { createInstanceHandlers, instancePath } from './instance.js'
-import { createSbirRegistrationHandlers } from './sbir_registration.js'
+import { createInstanceHandlers } from './instance.js'
+import { createSbirRegistrationHandlers, watchTarget as sbirWatchTarget } from './sbir_registration.js'
 
 const mergeOps = createMergeOps()
 // marvin#568: every change to a merge op is pushed to the renderer (the card subscribes; it reads once on mount).
@@ -1501,11 +1501,9 @@ app.whenReady().then(() => {
   // Project goals: a profile edit re-reads them once. Registered before the renderer forward so its re-read is fresh.
   triggerHub.watchFiles('goals', [{ dir: PROFILES_DIR, match: (n) => n.endsWith('.json') }])
   triggerHub.onTrigger((t) => t.topic === 'goals' && (goalsCache = null))
-  // SBIR registration tracking: only watch if the directory exists or will exist
-  const sbirConfigPath = instancePath('config', 'sbir')
-  if (existsSync(sbirConfigPath) || existsSync(instancePath('config'))) {
-    triggerHub.watchFiles('sbir', [{ dir: sbirConfigPath, match: (n) => n === 'registration.json' }])
-  }
+  // SBIR registration checklist: watchTarget() makes config/sbir first, so the card goes live when the pack is turned on.
+  const sbirWatch = sbirWatchTarget()
+  if (sbirWatch) triggerHub.watchFiles('sbir', [sbirWatch])
   // The safety monitor's quarantine (Health ▸ Safety reviews): an answer here, a new hold or a sync re-reads it once.
   triggerHub.watchFiles('quarantine', [{ dir: join(homedir(), '.claude'), match: (n) => n === 'quarantine.md' }])
   triggerHub.onTrigger((t) => mainWindow?.webContents.send('trigger', t))
