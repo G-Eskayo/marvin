@@ -52,6 +52,27 @@ TAILSCALE_ENV = {**os.environ, "TERM": "dumb"}
 SSH_OPTS = ["-o", "ConnectTimeout=5", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=accept-new"]
 
 
+def _ssh(host: str, cmd: str, *, timeout: int = 10, input: str | None = None,
+         retry: bool = False) -> subprocess.CompletedProcess:
+    """Run cmd on host over SSH (SSH_OPTS). retry=True, ONLY for calls that are safe to run twice (reading state,
+    probes, writing the script file), tries once more with a 20 s connect timeout when the first attempt timed out:
+    exit 255 with "timed out", or the whole call timing out (design test 22). Running the ticket's script, sync or
+    nohup, never retries: a session that drops after the script started would run it a second time (#1479 review).
+    Without retry, subprocess.TimeoutExpired propagates as before."""
+    def once(connect_timeout: str, wait: int):
+        opts = [o if o != "ConnectTimeout=5" else f"ConnectTimeout={connect_timeout}" for o in SSH_OPTS]
+        return subprocess.run(["ssh", *opts, host, cmd], capture_output=True, text=True, timeout=wait, input=input)
+    try:
+        result = once("5", timeout)
+    except subprocess.TimeoutExpired:
+        if not retry:
+            raise
+        return once("20", timeout + 15)
+    if retry and result.returncode == 255 and "timed out" in (result.stderr or "").lower():
+        return once("20", timeout + 15)
+    return result
+
+
 @dataclass
 class DispatchResult:
     ok: bool
@@ -110,21 +131,46 @@ def _read_local_dispatch_state() -> dict:
     return stamped.read(DISPATCH_STATE_PATH).value or {"busy": False}
 
 
-def _read_remote_dispatch_state(host: str) -> dict:
+UNREACHABLE = {"busy": True, "unreachable": True}
+UNREACHABLE_LOG = Path.home() / ".claude" / "logs" / "peer-unreachable.jsonl"
+
+
+def _note_unreachable(host: str, why: str) -> None:
+    """A peer that couldn't be reached in time: network state, not a broken hook (marvin#1725). A laptop that wakes
+    for a few seconds with its lid closed (DarkWake) runs its scan before its network is up: every such wake logged a
+    false hook error. Kept here for Health to read; best effort."""
     try:
-        proc = subprocess.run(
-            ["ssh", *SSH_OPTS, host, f"cat {SHELL_STATE_PATH}"],
-            capture_output=True, text=True, timeout=10,
-        )
-        if proc.returncode != 0:
-            _log_hook_error_safe("_read_remote_dispatch_state", RuntimeError(f"ssh to {host} exited {proc.returncode}: {proc.stderr[:300]}"))
-            return {"busy": False}
-        if not proc.stdout.strip():
-            return {"busy": False}
-        return json.loads(proc.stdout)
+        UNREACHABLE_LOG.parent.mkdir(parents=True, exist_ok=True)
+        with UNREACHABLE_LOG.open("a") as f:
+            f.write(json.dumps({"t": datetime.now(timezone.utc).isoformat(), "host": host, "why": why[:300]}) + "\n")
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _read_remote_dispatch_state(host: str) -> dict:
+    """Another Mac's dispatch state. One that can't be read is never taken for idle (marvin#1725): UNREACHABLE, so
+    select_machine skips it. A connect timeout goes to UNREACHABLE_LOG; any other failure is a hook error."""
+    try:
+        proc = _ssh(host, f"cat {SHELL_STATE_PATH}", timeout=10, retry=True)
+    except subprocess.TimeoutExpired as exc:
+        _note_unreachable(host, f"ssh timed out after {exc.timeout}s")
+        return dict(UNREACHABLE)
     except Exception as exc:
         _log_hook_error_safe("_read_remote_dispatch_state", exc)
-        return {"busy": False}
+        return dict(UNREACHABLE)
+    if proc.returncode != 0:
+        if proc.returncode == 255 and "timed out" in (proc.stderr or "").lower():
+            _note_unreachable(host, (proc.stderr or "").strip())
+        else:
+            _log_hook_error_safe("_read_remote_dispatch_state", RuntimeError(f"ssh to {host} exited {proc.returncode}: {proc.stderr[:300]}"))
+        return dict(UNREACHABLE)
+    if not proc.stdout.strip():
+        return {"busy": False}                       # no state file there: nothing has run on it yet
+    try:
+        return json.loads(proc.stdout)
+    except ValueError as exc:
+        _log_hook_error_safe("_read_remote_dispatch_state", exc)
+        return dict(UNREACHABLE)
 
 
 def _candidates() -> dict:
@@ -214,8 +260,7 @@ def machine_load(device_id: str, info: dict) -> tuple[float, int, int] | None:
         return load1, os.cpu_count() or 0, _live_task_count(Path.home() / ".claude" / "dispatch" / "tasks")
     cmd = f"sysctl -n vm.loadavg hw.ncpu; ls {SHELL_TASKS_DIR} 2>/dev/null | grep -c '\\.json$'"
     try:
-        proc = subprocess.run(["ssh", *SSH_OPTS, info["tailscale_hostname"], cmd],
-                              capture_output=True, text=True, timeout=10)
+        proc = _ssh(info["tailscale_hostname"], cmd, timeout=10, retry=True)
         lines = proc.stdout.split("\n")
         load1 = float(lines[0].strip("{} ").split()[0])
         return load1, int(lines[1]), int((lines[2] if len(lines) > 2 else "0").strip() or 0)
@@ -455,6 +500,7 @@ _marvin_end() {{ trap - TERM INT HUP; if [ -n "$!" ]; then pkill -TERM -P "$!" 2
 trap '_marvin_end 143' TERM
 trap '_marvin_end 130' INT
 trap '_marvin_end 129' HUP
+export MARVIN_WORK_UNIT="dispatch"
 (
 {command}
 ) <&0 &
@@ -521,15 +567,16 @@ def _run_local(script: str, mode: str, timeout: int, stdin: str | None = None) -
     tmp.write_text(script)
     tmp.chmod(0o755)
     self_id = registry_id()
+    env = {**os.environ, "MARVIN_WORK_UNIT": "dispatch"}
     try:
         if mode == "async":
             subprocess.Popen(
                 ["/bin/bash", str(tmp)],
                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL,
-                start_new_session=True,
+                start_new_session=True, env=env,
             )
             return DispatchResult(ok=True, device_id=self_id, output=None)
-        proc = subprocess.run(["/bin/bash", str(tmp)], capture_output=True, text=True, timeout=timeout, input=stdin)
+        proc = subprocess.run(["/bin/bash", str(tmp)], capture_output=True, text=True, timeout=timeout, input=stdin, env=env)
         if proc.returncode != 0:
             return DispatchResult(ok=False, device_id=self_id, error=f"exit {proc.returncode}: {proc.stderr[:500]}")
         return DispatchResult(ok=True, device_id=self_id, output=proc.stdout, stderr=proc.stderr)
@@ -543,26 +590,17 @@ def _run_remote(host: str, script: str, mode: str, timeout: int, device_id: str,
                 remote_os: str = "macos", stdin: str | None = None) -> DispatchResult:
     remote_path = f"/tmp/dispatch-{uuid.uuid4().hex[:8]}.sh"
     try:
-        write_proc = subprocess.run(
-            ["ssh", *SSH_OPTS, host, f"cat > {remote_path} && chmod +x {remote_path}"],
-            input=script, capture_output=True, text=True, timeout=10,
-        )
+        write_proc = _ssh(host, f"cat > {remote_path} && chmod +x {remote_path}", timeout=10, input=script, retry=True)
         if write_proc.returncode != 0:
             return DispatchResult(ok=False, device_id=device_id, unreachable=write_proc.returncode == 255,
                                   error=f"failed to write script to {host}: {write_proc.stderr[:300]}")
 
         if mode == "async":
-            subprocess.run(
-                ["ssh", *SSH_OPTS, host, f"nohup {remote_path} > /tmp/dispatch-{device_id}.log 2>&1 & disown"],
-                capture_output=True, text=True, timeout=10,
-            )
+            _ssh(host, f"nohup {remote_path} > /tmp/dispatch-{device_id}.log 2>&1 & disown", timeout=10)   # never retried
             return DispatchResult(ok=True, device_id=device_id, output=None)
 
         remote_cmd, ssh_wait = _remote_invocation(remote_path, timeout, remote_os)
-        proc = subprocess.run(
-            ["ssh", *SSH_OPTS, host, remote_cmd],
-            capture_output=True, text=True, timeout=ssh_wait, input=stdin,
-        )
+        proc = _ssh(host, remote_cmd, timeout=ssh_wait, input=stdin)   # never retried: the script may have started
         if proc.returncode != 0:
             stall = _classify_remote_exit(proc.returncode) if remote_os == "linux" else (
                 "unreachable" if proc.returncode == 255 else None)

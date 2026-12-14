@@ -327,20 +327,33 @@ def run(repo: str = "G-Eskayo/marvin", path: Path = STATE_PATH) -> list[dict]:
     return seen
 
 
-def report_line_anywhere(host: str = "gils-mac-mini") -> str | None:
-    """The ready report's line for the session-start report on either Mac: this Mac's state if it has one, else the
-    mini's over ssh (5 s). None until the report is ready, or when nothing can be read."""
+_ASK_PRIMARY = object()
+
+
+def _ssh_report(host: str) -> str:
     import subprocess
-    if STATE_PATH.exists():
+    return subprocess.run(["ssh", "-o", "ConnectTimeout=3", "-o", "BatchMode=yes", host,
+                           "~/.agents/venv/bin/python ~/.agents/lib/auto_merge_shadow.py report-json"],
+                          capture_output=True, text=True, timeout=5, check=True).stdout
+
+
+def report_line_anywhere(*, primary=_ASK_PRIMARY, me_primary: bool | None = None, remote=None) -> str | None:
+    """The ready report's line for the session-start report and the morning brief, on any Mac. One source
+    (marvin#1724): the primary reads its own state; every other Mac asks the primary over ssh (5 s) and never reads its
+    own copy, which only a standby's old scans wrote. None until the report is ready, once auto-merge is on, or when
+    the primary can't be read: no line rather than a stale one."""
+    import machine_profile
+    if primary is _ASK_PRIMARY:
+        primary = machine_profile.primary()
+    if me_primary is None:
+        me_primary = machine_profile.is_primary()
+    if me_primary or primary is None:
         r = report()
         return r["line"] if r.get("ready") and mode() != "on" else None
     try:
-        out = subprocess.run(["ssh", "-o", "ConnectTimeout=3", "-o", "BatchMode=yes", host,
-                              "~/.agents/venv/bin/python ~/.agents/lib/auto_merge_shadow.py report-json"],
-                             capture_output=True, text=True, timeout=5).stdout
-        r = json.loads(out)
-        return r["line"] if r.get("ready") and r.get("mode") != "on" else None
-    except Exception:  # noqa: BLE001 -- unreachable mini: say nothing rather than slow every session
+        r = json.loads((remote or _ssh_report)(primary[1]))
+        return r["line"] if isinstance(r, dict) and r.get("ready") and r.get("mode") == "shadow" and r.get("line") else None
+    except Exception:  # noqa: BLE001 -- unreachable primary: say nothing rather than slow every session
         return None
 
 

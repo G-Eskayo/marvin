@@ -231,7 +231,7 @@ describe('box cards say why there is no Approve', () => {
   it('the stack safety net (which edits PRs) never runs on the box', async () => {
     const { readFileSync } = await import('fs')
     const src = readFileSync(new URL('../electron/main/index.js', import.meta.url), 'utf-8')
-    expect(src).toMatch(/if \(!fixturePrs && !pullOnly\) listOpenPrs\(\)\.then\(\(prs\) => stackRetarget\.check\(prs\)\)/)
+    expect(src).toMatch(/if \(!fixturePrs && !pullOnly\) listOpenPrs\(\{ background: true \}\)\.then\(\(prs\) => stackRetarget\.check\(prs\)\)/)
   })
 })
 

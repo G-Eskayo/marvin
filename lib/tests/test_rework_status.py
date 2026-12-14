@@ -1,3 +1,4 @@
+import json
 """rework_status: where a sent-back ticket stands, so a card never just says 'a new version is coming'."""
 import sys
 from datetime import datetime, timezone, timedelta
@@ -127,3 +128,227 @@ def test_collect_reads_each_projects_open_issues_once(monkeypatch):
     assert len(calls) == 2
     assert set(out) == {"G-Eskayo/marvin#5", "G-Eskayo/clarity-captions#5"}
     assert out["G-Eskayo/marvin#5"]["state"] in {"queued", "not-queued", "blocked", "paused", "running", "held", "needs-person", "parked"}
+
+
+def test_hold_info_caches_results(monkeypatch):
+    """_hold_info should cache results to avoid repeated API calls."""
+    import rework_status as rs_module
+    call_count = [0]
+
+    def mock_gh(*args, **kwargs):
+        call_count[0] += 1
+        # Return a mock process with valid JSON output
+        class MockProc:
+            returncode = 0
+            stdout = '[]'
+        return MockProc()
+
+    # Clear cache first
+    rs_module._HOLD_INFO_CACHE.clear()
+
+    # First call should make an API call
+    result1 = rs_module._hold_info("G-Eskayo/marvin", 123, gh=mock_gh)
+    calls_after_first = call_count[0]
+
+    # Second call with same repo/number should use cache
+    result2 = rs_module._hold_info("G-Eskayo/marvin", 123, gh=mock_gh)
+    calls_after_second = call_count[0]
+
+    # Should not have made additional API calls
+    assert calls_after_second == calls_after_first
+    assert result1 is result2
+
+
+def test_hold_info_handles_paginated_response_with_slurp(monkeypatch):
+    """_hold_info should use --slurp to handle paginated responses correctly."""
+    import rework_status as rs_module
+
+    # Mock gh to return a slurped response (array of arrays that gets flattened)
+    def mock_gh(*args, **kwargs):
+        class MockProc:
+            returncode = 0
+            # With --slurp, gh returns an array containing all pages as arrays
+            stdout = '[[{"event":"labeled","label":{"name":"held"},"created_at":"2026-10-05T12:00:00Z","actor":{"login":"test-user"}}]]'
+        return MockProc()
+
+    # Clear cache
+    rs_module._HOLD_INFO_CACHE.clear()
+
+    result = rs_module._hold_info("G-Eskayo/marvin", 123, gh=mock_gh)
+    # Should successfully parse and extract actor and label from slurped response
+    assert result is not None
+    assert result["actor"] == "test-user"
+    assert result["label"] == "held"
+
+
+def test_hold_info_finds_hold_event_on_later_page(monkeypatch):
+    """_hold_info should correctly find hold events on pages beyond the first."""
+    import rework_status as rs_module
+
+    # Mock gh to return a two-page response where the hold event is on page 2
+    def mock_gh(*args, **kwargs):
+        class MockProc:
+            returncode = 0
+            # First page: unlabeled events, second page: hold event
+            if "comments" in args[1]:
+                stdout = '[[{"created_at":"2026-10-05T10:00:00Z","body":"test comment","user":{"login":"bot"}}]]'
+            else:
+                stdout = '[[{"event":"unlabeled","label":{"name":"old-label"},"created_at":"2026-10-05T11:00:00Z","actor":{"login":"other-user"}}],[{"event":"labeled","label":{"name":"pinned"},"created_at":"2026-10-05T12:00:00Z","actor":{"login":"maintainer"}}]]'
+        return MockProc()
+
+    # Clear cache
+    rs_module._HOLD_INFO_CACHE.clear()
+
+    result = rs_module._hold_info("G-Eskayo/marvin", 456, gh=mock_gh)
+    # Should find the pinned event on the second page, not return None
+    assert result is not None
+    assert result["actor"] == "maintainer"
+    assert result["label"] == "pinned"
+
+
+def test_hold_info_returns_none_on_api_error(monkeypatch):
+    """_hold_info should return None on API errors."""
+    import rework_status as rs_module
+
+    def mock_gh_error(*args, **kwargs):
+        class MockProc:
+            returncode = 1
+            stdout = ''
+        return MockProc()
+
+    # Clear cache
+    rs_module._HOLD_INFO_CACHE.clear()
+
+    result = rs_module._hold_info("G-Eskayo/marvin", 123, gh=mock_gh_error)
+    assert result is None
+
+
+def test_hold_info_caches_none_result(monkeypatch):
+    """_hold_info should cache None results but respect TTL."""
+    import rework_status as rs_module
+    import time
+    call_count = [0]
+
+    def mock_gh(*args, **kwargs):
+        call_count[0] += 1
+        class MockProc:
+            returncode = 1
+            stdout = ''
+        return MockProc()
+
+    # Clear cache
+    rs_module._HOLD_INFO_CACHE.clear()
+
+    # First call returns None
+    result1 = rs_module._hold_info("G-Eskayo/marvin", 456, gh=mock_gh)
+    calls_after_first = call_count[0]
+
+    # Second call within TTL should use cached None
+    result2 = rs_module._hold_info("G-Eskayo/marvin", 456, gh=mock_gh)
+    calls_after_second = call_count[0]
+
+    assert result1 is None
+    assert result2 is None
+    # Should not have made additional calls
+    assert calls_after_second == calls_after_first
+
+
+def test_hold_info_cache_expires_after_ttl(monkeypatch):
+    """_hold_info cache should expire after TTL and retry API calls."""
+    import rework_status as rs_module
+    import time
+    call_count = [0]
+
+    def mock_gh(*args, **kwargs):
+        call_count[0] += 1
+        class MockProc:
+            returncode = 0
+            stdout = '[{"event":"labeled","label":{"name":"held"},"created_at":"2026-10-05T12:00:00Z","actor":{"login":"user"}}]'
+        return MockProc()
+
+    # Clear cache
+    rs_module._HOLD_INFO_CACHE.clear()
+
+    # First call
+    result1 = rs_module._hold_info("G-Eskayo/marvin", 789, gh=mock_gh)
+    calls_after_first = call_count[0]
+
+    # Simulate cache expiration by manually advancing the timestamp
+    cache_key = ("G-Eskayo/marvin", 789)
+    cached_result, old_timestamp = rs_module._HOLD_INFO_CACHE[cache_key]
+    new_timestamp = old_timestamp - rs_module._HOLD_INFO_CACHE_TTL_SEC - 1
+    rs_module._HOLD_INFO_CACHE[cache_key] = (cached_result, new_timestamp)
+    rs_module._HOLD_INFO_CACHE_PATH.unlink()   # and the persisted copy has gone too (expired or another machine)
+
+    # Second call after TTL expiration should make a new API call
+    result2 = rs_module._hold_info("G-Eskayo/marvin", 789, gh=mock_gh)
+    calls_after_second = call_count[0]
+
+    assert result1 is not None
+    assert result2 is not None
+    # Should have made an additional API call
+    assert calls_after_second > calls_after_first
+
+
+
+# ---- #1627 review: the cache must survive between CLI runs, and only sent-back held tickets are looked up ----
+
+_HELD_EVENTS = '[{"event":"labeled","label":{"name":"held"},"created_at":"2026-10-05T12:00:00Z","actor":{"login":"user"}}]'
+
+
+def _counting_gh(calls, stdout=_HELD_EVENTS, rc=0):
+    def gh(*args, **kwargs):
+        calls.append(args)
+        return type("P", (), {"returncode": rc, "stdout": stdout})()
+    return gh
+
+
+def test_hold_info_is_reused_by_the_next_process(monkeypatch):
+    """rework_status runs as a CLI, so an in-memory cache never hit. A second run (fresh memory) reads the file."""
+    import rework_status as rs_module
+    calls = []
+    first = rs_module._hold_info("G-Eskayo/marvin", 901, gh=_counting_gh(calls), labels={"held"})
+    rs_module._HOLD_INFO_CACHE.clear()                       # a new process
+    second = rs_module._hold_info("G-Eskayo/marvin", 901, gh=_counting_gh(calls), labels={"held"})
+    assert first == second and first["label"] == "held"
+    assert len(calls) == 2                                   # events + comments, once
+
+
+def test_a_hold_label_change_refetches(monkeypatch):
+    import rework_status as rs_module
+    calls = []
+    rs_module._hold_info("G-Eskayo/marvin", 902, gh=_counting_gh(calls), labels={"held"})
+    rs_module._HOLD_INFO_CACHE.clear()
+    rs_module._hold_info("G-Eskayo/marvin", 902, gh=_counting_gh(calls), labels={"pinned"})
+    assert len(calls) == 4
+
+
+def test_a_failed_lookup_is_retried_on_the_next_run_not_cached_for_long(monkeypatch):
+    import rework_status as rs_module
+    calls = []
+    assert rs_module._hold_info("G-Eskayo/marvin", 903, gh=_counting_gh(calls, stdout="", rc=1), labels={"held"}) is None
+    rs_module._HOLD_INFO_CACHE.clear()
+    rs_module._hold_info("G-Eskayo/marvin", 903, gh=_counting_gh(calls), labels={"held"})
+    assert len(calls) == 3
+
+
+def test_a_corrupt_cache_file_is_ignored(monkeypatch):
+    import rework_status as rs_module
+    rs_module._HOLD_INFO_CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
+    rs_module._HOLD_INFO_CACHE_PATH.write_text("{not json")
+    calls = []
+    assert rs_module._hold_info("G-Eskayo/marvin", 904, gh=_counting_gh(calls), labels={"held"})["label"] == "held"
+
+
+def test_collect_looks_up_holds_only_for_sent_back_tickets(monkeypatch):
+    """#1627 review asked that held tickets without needs-reengagement cost no gh calls."""
+    import gh_etag_cache, rework_status as rs, ticket_pipeline as tp
+    looked = []
+    monkeypatch.setattr(rs, "_hold_info", lambda r, n, gh=None, labels=None: looked.append((n, sorted(labels))) or None)
+    mk = lambda n, *names: {"number": n, "title": "t", "body": "", "createdAt": "2026-10-01T00:00:00Z",
+                            "labels": [{"name": x} for x in names]}
+    issues = [mk(1, "held"), mk(2, "held", "needs-reengagement"), mk(3, "needs-reengagement")]
+    monkeypatch.setattr(gh_etag_cache, "cached_issue_list", lambda repo, *, state, limit: issues)
+    monkeypatch.setattr(tp, "_attempts", lambda repo, n: 0)
+    rs.collect(repos=["G-Eskayo/marvin"])
+    assert looked == [(2, ["held"])]
