@@ -523,3 +523,15 @@ def test_the_direct_merged_pr_read_asks_for_mergedAt_so_a_reopened_ticket_stays_
     sgs._real_direct_prs(REPO, "merged")
     fields = seen[0][seen[0].index("--json") + 1].split(",")
     assert {"number", "body", "headRefName", "mergedAt"} <= set(fields)
+
+
+def test_a_remembered_failure_keeps_a_bounded_message_and_stderr_tail(clock, direct):
+    """Callers in the next 60 s get the recorded failure: its message's head and stderr's tail, 500 chars each."""
+    direct["fail"] = gh_etag_cache.GhListError("M" * 400 + "x" * 800, 1, "s" * 800 + "TAIL" + "e" * 496)
+    with pytest.raises(sgs.SharedStateError):
+        sgs.open_issues(REPO)
+    with pytest.raises(sgs.SharedStateError) as again:
+        sgs.open_issues(REPO)
+    assert len(direct["calls"]) == 1                       # the second answer came from the record
+    assert str(again.value) == "M" * 400 + "x" * 100
+    assert again.value.stderr == "TAIL" + "e" * 496

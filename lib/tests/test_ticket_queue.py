@@ -150,3 +150,20 @@ def test_fetch_open_raises_when_github_cant_be_read_never_returns_empty():
         tq._fetch_open("o/test")
     out = tq.running_tickets([{"repo": "o/test", "number": 5, "machine": "m"}], tq._fetch_open)
     assert out[0]["title"] == "#5"
+
+
+def test_the_queue_covers_marvin_first_then_each_dispatchable_repo_once(monkeypatch):
+    import project_profile as pp
+    import ticket_pipeline as tp
+    monkeypatch.setattr(pp, "dispatchable_repos", lambda: ["G-Eskayo/seal", tp.REPO, "G-Eskayo/voice", "G-Eskayo/seal"])
+    assert tq._repos() == [tp.REPO, "G-Eskayo/seal", "G-Eskayo/voice"]
+
+
+def test_machines_are_marvins_own_for_marvin_and_the_profiles_for_another_repo(monkeypatch):
+    import project_profile as pp
+    import ticket_pipeline as tp
+    profiles = {"G-Eskayo/seal": {"machines": ["laptop"]}}
+    monkeypatch.setattr(pp, "load_profile", lambda repo: profiles.get(repo))
+    assert tq._machines(tp.REPO) == list(tp.MARVIN_MACHINES)
+    assert tq._machines("G-Eskayo/seal") == ["laptop"]
+    assert tq._machines("G-Eskayo/no-profile") == []

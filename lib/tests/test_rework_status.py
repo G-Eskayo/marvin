@@ -352,3 +352,10 @@ def test_collect_looks_up_holds_only_for_sent_back_tickets(monkeypatch):
     monkeypatch.setattr(tp, "_attempts", lambda repo, n: 0)
     rs.collect(repos=["G-Eskayo/marvin"])
     assert looked == [(2, ["held"])]
+
+
+def test_the_rework_checker_covers_marvin_first_then_each_dispatchable_repo(monkeypatch):
+    import project_profile as pp
+    import ticket_pipeline as tp
+    monkeypatch.setattr(pp, "dispatchable_repos", lambda: ["G-Eskayo/seal"])
+    assert rs._repos() == [tp.REPO, "G-Eskayo/seal"]
