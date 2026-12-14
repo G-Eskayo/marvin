@@ -533,13 +533,16 @@ def build(issue_number: int, repo: str = REPO) -> tuple[dict, list[str]]:
         # Network failures are classified separately so they can be released with backoff (like model_unavailable).
         # Only trust the signature if the actual network is also down: the pattern matches local failures too (a test
         # server refusing connections, subprocess timeouts). Code review 2026-12-07.
-        reason = f"Unhandled exception: {failure_detail.describe(exc)}"   # gh's stderr, not its command line (#240)
+        # describe(): a failed git/gh call's stderr, not its command line (#240). str() of a CalledProcessError is only
+        # "returned non-zero exit status", so the network signature must read the described text too.
+        said = failure_detail.describe(exc)
+        reason = f"Unhandled exception: {said}"
         outcome = {"raised": False, "pr_url": None, "reason": reason, "disk_full": failure_breaker.is_disk_full(reason)}
-        if failure_breaker.signature(str(exc)) == "network-down":
+        if failure_breaker.signature(said) == "network-down":
             try:
                 import network_reachability
                 if not network_reachability.ready(timeout_s=5.0):
-                    outcome = {"raised": False, "pr_url": None, "reason": str(exc), "network_down": True}
+                    outcome = {"raised": False, "pr_url": None, "reason": said, "network_down": True}
             except Exception:  # noqa: BLE001 -- can't tell: keep it a plain failure
                 pass
 

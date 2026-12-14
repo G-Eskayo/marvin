@@ -1607,7 +1607,7 @@ def test_mid_build_exception_matching_network_pattern_is_network_down_when_netwo
 
     assert started == [1], "the build itself must run: this is the mid-build path"
     assert outcome["raised"] is False and outcome.get("network_down") is True
-    assert outcome["reason"] == "connection timed out when reaching api.anthropic.com"
+    assert outcome["reason"] == "RuntimeError: connection timed out when reaching api.anthropic.com"   # failure_detail.describe
 
 
 def test_mid_build_network_pattern_with_the_network_up_is_a_plain_failure(monkeypatch):
@@ -1682,3 +1682,27 @@ def test_a_crash_at_pr_create_releases_the_claim_and_records_gh_s_stderr_not_the
     assert "rate limit already exceeded" in outcome["reason"] and "BBBB" not in outcome["reason"]
     detail = "".join(f.read_text() for f in ts.STAGES_DIR.rglob("*161*.json"))
     assert "rate limit already exceeded" in detail and "BBBB" not in detail
+
+
+def test_a_git_or_gh_command_failing_on_dns_mid_build_is_network_down_from_its_stderr(monkeypatch):
+    """A failed git/gh call raises CalledProcessError: str() of it is only "Command [...] returned non-zero exit
+    status 128", and "Could not resolve host" is in its stderr. The network check must read what failure_detail
+    reads (#240), or a real outage mid-push is filed as a ticket failure."""
+    import subprocess
+    import network_reachability as nr
+
+    def boom(*a, **k):
+        raise subprocess.CalledProcessError(128, ["git", "push", "origin", "pipeline/x"], output="",
+                                            stderr="fatal: unable to access 'https://github.com/o/r.git/': Could not resolve host: github.com\n")
+
+    monkeypatch.setattr(rt, "execute_ticket", boom)
+    answers = iter([True, False])           # preflight: up; mid-build re-check: down
+    monkeypatch.setattr(nr, "ready", lambda **k: next(answers))
+    monkeypatch.setattr(nr, "check_domain", lambda *a, **k: (_ for _ in ()).throw(AssertionError("live network")))
+    monkeypatch.setattr(rt, "_trigger_redispatch", lambda: None)
+    monkeypatch.setattr(rt.subprocess, "run", lambda cmd, **kw: None)
+
+    outcome = rt.run(20)
+
+    assert outcome.get("network_down") is True
+    assert "Could not resolve host" in outcome["reason"] and "pipeline/x" not in outcome["reason"]
