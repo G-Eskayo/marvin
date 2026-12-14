@@ -205,6 +205,16 @@ def run(catalog: dict, timeout: float = TIMEOUT_S, gh=None) -> dict:
     }, timeout, gh)
 
 
+_KIND = re.compile(r"^feature:.+?:(?:(presence|status|count):[^:]+|(private))$")
+
+
+def finding_kind(rule_id) -> str | None:
+    """presence, status, count or private, read from a catalogue rule's id (never a substring: a feature may be
+    called private-notes, or a surface status-page); None for any other rule."""
+    m = _KIND.match(rule_id or "")
+    return (m.group(1) or m.group(2)) if m else None
+
+
 def _row(severity: str, detail: str, value=None, **extra) -> dict:
     return {"id": CHECK_ID, "label": CHECK_LABEL, "severity": severity, "detail": detail,
             "checked_at": datetime.now(timezone.utc).isoformat(), "value": value, **extra}
@@ -223,7 +233,7 @@ def health_row(report: dict, catalog: dict | None = None) -> dict:
     unchecked = [r for r in rows if r.get("status") != "checked"]
 
     # Check for private feature leaks (Decision: these should be red/urgent)
-    private_leaks = [f for f in findings if "private" in f.get("rule", "")]
+    private_leaks = [f for f in findings if finding_kind(f.get("rule", "")) == "private"]
     if private_leaks:
         shown = "; ".join(_say(f) for f in private_leaks[:2])
         more = f"; and {len(private_leaks) - 2} more private leaks" if len(private_leaks) > 2 else ""

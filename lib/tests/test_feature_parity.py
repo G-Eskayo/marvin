@@ -114,7 +114,7 @@ def test_missing_feature_on_a_surface_is_flagged(tmp_path):
     report = fp.run(catalog, timeout=10)
 
     # Should have a finding for missing "MARVIN Mobile" on site
-    missing = [f for f in report.get("findings", []) if "presence" in f.get("rule", "")]
+    missing = [f for f in report.get("findings", []) if fp.finding_kind(f.get("rule", "")) == "presence"]
     assert len(missing) > 0, "Missing feature should be flagged"
 
 
@@ -127,7 +127,7 @@ def test_status_mismatch_is_flagged(tmp_path):
     catalog["surfaces"] = [{"id": "site", "label": "Site", "kind": "file", "public": True, "path": str(site)}]
     report = fp.run(catalog, timeout=10)
 
-    status_mismatches = [f for f in report.get("findings", []) if "status" in f.get("rule", "")]
+    status_mismatches = [f for f in report.get("findings", []) if fp.finding_kind(f.get("rule", "")) == "status"]
     assert len(status_mismatches) > 0, "Status mismatch should be flagged"
 
 
@@ -139,7 +139,7 @@ def test_private_feature_on_public_surface_is_flagged(tmp_path):
     catalog["surfaces"] = [{"id": "site", "label": "Site", "kind": "file", "public": True, "path": str(site)}]
     report = fp.run(catalog, timeout=10)
 
-    private_leaks = [f for f in report.get("findings", []) if "private" in f.get("rule", "")]
+    private_leaks = [f for f in report.get("findings", []) if fp.finding_kind(f.get("rule", "")) == "private"]
     assert len(private_leaks) > 0, "Private feature leak should be flagged"
 
 
@@ -151,7 +151,7 @@ def test_private_feature_on_private_surface_is_ok(tmp_path):
     catalog["surfaces"] = [{"id": "portfolio", "label": "Portfolio", "kind": "file", "public": False, "path": str(portfolio)}]
     report = fp.run(catalog, timeout=10)
 
-    private_leaks = [f for f in report.get("findings", []) if "private" in f.get("rule", "")]
+    private_leaks = [f for f in report.get("findings", []) if fp.finding_kind(f.get("rule", "")) == "private"]
     assert len(private_leaks) == 0, "Private feature on private surface should not leak"
 
 
@@ -182,7 +182,7 @@ def test_feature_renamed_tracks_by_id_not_name(tmp_path):
     report = fp.run(catalog, timeout=10)
 
     # Should find the feature via the alias, not complain it's missing
-    missing = [f for f in report.get("findings", []) if "missing" in str(f.get("was", "")).lower()]
+    missing = [f for f in report.get("findings", []) if fp.finding_kind(f.get("rule", "")) == "presence"]
     assert len(missing) == 0, "Feature with changed name but matching alias should be found"
 
 
@@ -196,7 +196,7 @@ def test_number_mismatch_is_flagged(tmp_path):
     report = fp.run(catalog, timeout=10)
 
     # Catalogue says 1 version on site, but surface says 2
-    count_mismatches = [f for f in report.get("findings", []) if "count" in f.get("rule", "")]
+    count_mismatches = [f for f in report.get("findings", []) if fp.finding_kind(f.get("rule", "")) == "count"]
     # Count mismatch should be flagged when found text doesn't match expected
     assert len(count_mismatches) > 0, "Count mismatch should be detected"
     assert any(c.get("was") == "2" and c.get("want") == "1" for c in count_mismatches), "Should detect 2 vs 1 mismatch"
@@ -223,7 +223,7 @@ def test_removed_feature_retired_status_mismatch(tmp_path):
     report = fp.run(retired_catalog, timeout=10)
 
     # Should flag that surface says "shipped" but catalogue says "retired"
-    status_mismatches = [f for f in report.get("findings", []) if "status" in f.get("rule", "")]
+    status_mismatches = [f for f in report.get("findings", []) if fp.finding_kind(f.get("rule", "")) == "status"]
     assert len(status_mismatches) > 0, "Retired feature marked as shipped should be flagged"
 
 
@@ -310,3 +310,41 @@ def test_malformed_numbers_int_conversion():
         assert len(rules) > 0, "Should compile some rules even with malformed entries"
     except (ValueError, TypeError) as e:
         pytest.fail(f"catalog_rules should handle malformed numbers gracefully: {e}")
+
+
+
+# ── review round 2: one finding per leak, kinds read from the rule id, (all) only for rules that name it ──────────
+
+def test_finding_kind_reads_the_rule_id_not_a_substring():
+    assert fp.finding_kind("feature:private-notes:presence:site") == "presence"
+    assert fp.finding_kind("feature:status-page:count:site") == "count"
+    assert fp.finding_kind("feature:counter:status:site") == "status"
+    assert fp.finding_kind("feature:voice:private") == "private"
+    assert fp.finding_kind("feature:private-notes:status:private-site") == "status"
+    for other in ("", "profile:bio", "feature:x:other:site", None):
+        assert fp.finding_kind(other) is None
+
+
+def test_a_public_feature_named_private_is_never_a_leak(tmp_path):
+    """Review finding: any finding whose rule id contained 'private' turned the row red."""
+    site = tmp_path / "site.txt"
+    site.write_text("Nothing about notes here.")
+    catalog = {"features": {"private-notes": {"name": "Private Notes", "status": "shipped", "public": True,
+                                              "surfaces": ["site"]}},
+               "surfaces": [{"id": "site", "label": "Site", "kind": "file", "public": True, "path": str(site)}]}
+    report = fp.run(catalog, timeout=10)
+    assert [fp.finding_kind(f["rule"]) for f in report["findings"]] == ["presence"]
+    row = fp.health_row(report, catalog)
+    assert row["severity"] != "red" and "private features exposed" not in row["detail"]
+
+
+def test_one_leak_is_one_finding_not_two(tmp_path):
+    site = tmp_path / "site.txt"
+    site.write_text("MARVIN site includes MARVIN Voice dictation support")
+    catalog = copy.deepcopy(CATALOG)
+    catalog["surfaces"] = [{"id": "site", "label": "Site", "kind": "file", "public": True, "path": str(site)}]
+    report = fp.run(catalog, timeout=10)
+    leaks = [f for f in report["findings"] if fp.finding_kind(f["rule"]) == "private"]
+    assert len(leaks) == 1 and leaks[0]["where"] != "(all)"
+    row = fp.health_row(report, catalog)
+    assert row["severity"] == "red" and row["value"] == 1
