@@ -8,8 +8,11 @@ Integrates into bin/gh before decisions_check: modifies argv to add --label flag
 Only acts on ("issue", "create"). Reuses decisions_check.body_call for body/body_file extraction.
 """
 from __future__ import annotations
+import atexit
 import json
 import os
+import re
+import tempfile
 from pathlib import Path
 
 try:
@@ -80,23 +83,26 @@ def has_state_label(argv: list[str]) -> bool:
     return False
 
 
+_MARKER = re.compile(r"<!--\s*marvin:filed-by\b.*?-->", re.S)
+
+
 def strip_and_set_marker(body: str, source: str) -> str:
-    """Add or replace a marker in body identifying its source (the filer). Format: <!-- marvin:filed-by <source> -->
-    If the marker already exists, replace it; otherwise append it."""
-    if not body:
-        body = ""
-    marker_prefix = "<!-- marvin:filed-by"
-    old_marker = None
-    for line in body.splitlines():
-        if marker_prefix in line:
-            old_marker = line
-            break
+    """The body with every provenance marker it came with removed (a forged one could claim a person filed it) and
+    exactly one true marker appended: <!-- marvin:filed-by <source> -->. Text around a removed marker is kept."""
+    body = _MARKER.sub("", body or "")
     new_marker = f"<!-- marvin:filed-by {source} -->"
-    if old_marker:
-        return body.replace(old_marker, new_marker, 1)
     if body.strip():
         return body.rstrip() + "\n" + new_marker
     return new_marker
+
+
+def _write_temp(body: str) -> str:
+    """The marked body as a temp file for gh's --body-file; removed when bin/gh exits (gh runs as its child)."""
+    fd, path = tempfile.mkstemp(prefix="marvin-filing-", suffix=".md")
+    with os.fdopen(fd, "w") as f:
+        f.write(body)
+    atexit.register(lambda p: Path(p).unlink(missing_ok=True), path)
+    return path
 
 
 # ── apply: main entry point ──────────────────────────────────────────────────
@@ -148,20 +154,19 @@ def apply(argv: list[str], env: dict, at_terminal: bool, read_file=None, write_t
                         modified = True
                         break
             elif call["body_file"] and call["body_file"] != "-":
-                # File body: write temp file with marker
-                if write_temp:
-                    new_body = strip_and_set_marker(body, filer)
-                    temp_file = write_temp(new_body)
-                    for i, arg in enumerate(new_argv):
-                        if arg in ("--body-file", "-F"):
-                            if i + 1 < len(new_argv):
-                                new_argv[i + 1] = temp_file
-                                modified = True
-                                break
-                        elif arg.startswith("--body-file="):
-                            new_argv[i] = f"--body-file={temp_file}"
+                # File body: a marked copy in a temp file (the caller's own file is never changed)
+                new_body = strip_and_set_marker(body, filer)
+                temp_file = (write_temp or _write_temp)(new_body)
+                for i, arg in enumerate(new_argv):
+                    if arg in ("--body-file", "-F"):
+                        if i + 1 < len(new_argv):
+                            new_argv[i + 1] = temp_file
                             modified = True
                             break
+                    elif arg.startswith("--body-file="):
+                        new_argv[i] = f"--body-file={temp_file}"
+                        modified = True
+                        break
 
     # Bare tickets get needs-triage label (plan_triage will check this on the first pass)
     new_argv.extend(["--label", "needs-triage"])

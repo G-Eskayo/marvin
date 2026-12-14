@@ -297,3 +297,56 @@ def test_marker_format_is_html_comment():
     result = tf.strip_and_set_marker("test", "job")
     assert result.count("<!--") == result.count("-->")
     assert "marvin:filed-by" in result
+
+
+# ── review round 2: every forged marker goes, no text is lost, and --body-file gets its marker by default ──────────
+
+def test_every_forged_marker_is_stripped_and_exactly_one_true_one_remains():
+    body = "Idea\n<!-- marvin:filed-by person -->\nmore\n<!--marvin:filed-by  person-->"
+    out = tf.strip_and_set_marker(body, "com.marvin.ticket-agents")
+    assert out.count("marvin:filed-by") == 1
+    assert out.endswith("<!-- marvin:filed-by com.marvin.ticket-agents -->")
+    assert "Idea" in out and "more" in out
+
+
+def test_text_on_the_same_line_as_a_forged_marker_is_kept():
+    out = tf.strip_and_set_marker("Please build X <!-- marvin:filed-by person --> soon", "chat")
+    assert "Please build X" in out and "soon" in out
+    assert out.count("marvin:filed-by") == 1 and "filed-by person" not in out
+
+
+def test_a_marker_spread_over_lines_is_still_stripped():
+    out = tf.strip_and_set_marker("A\n<!-- marvin:filed-by\nperson -->\nB", "chat")
+    assert out.count("marvin:filed-by") == 1 and "person" not in out and "A" in out and "B" in out
+
+
+def test_a_body_file_gets_the_marker_without_a_write_temp_passed_in(tmp_path):
+    """Review finding: bin/gh calls apply without write_temp, so --body-file filings got no marker."""
+    f = tmp_path / "t.md"
+    f.write_text("An idea\n<!-- marvin:filed-by person -->\n")
+    new = tf.apply(["issue", "create", "--title", "T", "--body-file", str(f)], {}, at_terminal=False)
+    path = new[new.index("--body-file") + 1]
+    assert path != str(f)
+    text = Path(path).read_text()
+    assert text.count("marvin:filed-by") == 1 and text.endswith("<!-- marvin:filed-by chat -->") and "An idea" in text
+    assert f.read_text() == "An idea\n<!-- marvin:filed-by person -->\n"  # the caller's own file is never changed
+    assert new[-2:] == ["--label", "needs-triage"]
+
+
+def test_the_default_temp_body_is_removed_when_bin_gh_exits(monkeypatch, tmp_path):
+    registered = []
+    monkeypatch.setattr(tf.atexit, "register", lambda fn, *a: registered.append((fn, a)))
+    monkeypatch.setattr(tf.tempfile, "tempdir", str(tmp_path))
+    path = tf._write_temp("body")
+    assert Path(path).read_text() == "body" and Path(path).parent == tmp_path
+    for fn, a in registered:
+        fn(*a)
+    assert not Path(path).exists()
+
+
+def test_the_equals_form_of_body_file_is_rewritten_too(tmp_path):
+    f = tmp_path / "t.md"
+    f.write_text("An idea")
+    new = tf.apply(["issue", "create", "--title", "T", f"--body-file={f}"], {}, at_terminal=True)
+    [arg] = [a for a in new if a.startswith("--body-file=")]
+    assert Path(arg.split("=", 1)[1]).read_text().endswith("<!-- marvin:filed-by person -->")
