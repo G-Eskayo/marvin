@@ -257,73 +257,56 @@ class TestValidCategory:
 class TestChromeDBIdempotency:
     """Test 7: Real temp ChromaDB idempotency (design test #7)."""
 
-    def test_setup_sh_is_truly_idempotent(self):
-        """Run setup.sh twice against a real temp ChromaDB and verify it's idempotent."""
-        # Create a temporary directory for ChromaDB
-        with tempfile.TemporaryDirectory() as tmpdir:
-            tmpdir_path = Path(tmpdir)
-            chroma_path = tmpdir_path / "chroma_data"
+    @staticmethod
+    def _sandbox_home(tmp_path: Path) -> Path:
+        """A HOME whose ~/.agents points at this checkout and the real venv, so qa_capture's
+        Path.home()/.claude/chroma is a temp store and the live qa-knowledge KB is never opened.
+        The embedding model cache is linked read-only so nothing is downloaded."""
+        home = tmp_path / "home"
+        agents = home / ".agents"
+        agents.mkdir(parents=True)
+        repo = BENCH.parent
+        (agents / "venv").symlink_to(Path(sys.prefix))  # the venv running these tests
+        (agents / "lib").symlink_to(repo / "lib")
+        (agents / "skills").symlink_to(repo / "skills")
+        model_cache = Path.home() / ".cache" / "chroma"
+        if model_cache.exists():
+            (home / ".cache").mkdir()
+            (home / ".cache" / "chroma").symlink_to(model_cache)
+        return home
 
-            setup_file = BENCH / "tasks" / "task-019-isolated-memory-qa" / "setup.sh"
+    def test_setup_sh_seeds_one_entry_however_often_it_runs(self, tmp_path):
+        """Run setup.sh twice against a temp ChromaDB and count the collection's rows, not files."""
+        import os
 
-            # Mock CHROMA_PATH in qa_capture.py to use our temp directory
-            # This prevents polluting the user's real qa-knowledge KB
-            venv_python = Path.home() / ".agents" / "venv" / "bin" / "python"
-            if not venv_python.exists():
-                pytest.skip(f"venv not found at {venv_python}")
+        import chromadb
 
-            try:
-                # Import qa_capture module to monkeypatch CHROMA_PATH
-                qa_capture_path = Path.home() / ".agents" / "skills" / "qa-agent" / "scripts"
-                sys.path.insert(0, str(qa_capture_path))
+        home = self._sandbox_home(tmp_path)
+        setup_file = BENCH / "tasks" / "task-019-isolated-memory-qa" / "setup.sh"
+        env = {"HOME": str(home), "PATH": os.environ.get("PATH", "/usr/bin:/bin")}
+        store = home / ".claude" / "chroma"
 
-                # First run: should succeed
-                env = dict(Path.home().resolve().joinpath(".agents").exists() and {"HOME": str(Path.home())} or {})
-                # Set CHROMA_PATH env var so qa_capture uses our temp dir
-                env["CHROMA_PATH"] = str(chroma_path)
+        counts = []
+        for run in (1, 2):
+            result = subprocess.run(["bash", str(setup_file)], env=env, capture_output=True, text=True, timeout=120)
+            assert result.returncode == 0, f"setup.sh run {run} failed: {result.stderr}"
+            col = chromadb.PersistentClient(path=str(store)).get_collection("qa-knowledge")
+            counts.append(col.count())
+            assert CANARY_MARKER in col.get(include=["documents"])["documents"]
+        assert counts == [1, 1], f"setup.sh added duplicates: counts after each run {counts}"
 
-                result1 = subprocess.run(
-                    ["bash", str(setup_file)],
-                    env=env,
-                    capture_output=True,
-                    text=True,
-                    timeout=30,
-                )
+    def test_the_sandbox_home_is_where_qa_capture_writes(self, tmp_path):
+        """Guards the guard: with HOME pointed at the sandbox, qa_capture resolves its store there."""
+        import os
 
-                if result1.returncode != 0:
-                    pytest.skip(f"setup.sh failed: {result1.stderr}")
-
-                # Read the count from ChromaDB after first run
-                # Count files in chroma_data to see if entries were created
-                chroma_files_1 = list(chroma_path.rglob("*")) if chroma_path.exists() else []
-                entry_count_1 = len([f for f in chroma_files_1 if f.is_file()])
-
-                # Second run: should be idempotent (not add duplicates)
-                result2 = subprocess.run(
-                    ["bash", str(setup_file)],
-                    env=env,
-                    capture_output=True,
-                    text=True,
-                    timeout=30,
-                )
-
-                assert result2.returncode == 0, (
-                    f"Second setup.sh run failed: {result2.stderr}"
-                )
-
-                # Count files after second run
-                chroma_files_2 = list(chroma_path.rglob("*")) if chroma_path.exists() else []
-                entry_count_2 = len([f for f in chroma_files_2 if f.is_file()])
-
-                # Idempotent means: file count should not grow on second run
-                # (ChromaDB deduplication by content hash should prevent duplicates)
-                assert entry_count_2 == entry_count_1, (
-                    f"setup.sh is not idempotent: file count grew from {entry_count_1} to {entry_count_2}. "
-                    f"First run created {entry_count_1} files, second run should not add more."
-                )
-            finally:
-                if str(qa_capture_path) in sys.path:
-                    sys.path.remove(str(qa_capture_path))
+        home = self._sandbox_home(tmp_path)
+        out = subprocess.run(
+            [str(home / ".agents" / "venv" / "bin" / "python"), "-c",
+             "import sys; sys.path.insert(0, sys.argv[1]); import qa_capture; print(qa_capture.CHROMA_PATH)",
+             str(home / ".agents" / "skills" / "qa-agent" / "scripts")],
+            env={"HOME": str(home), "PATH": os.environ.get("PATH", "")}, capture_output=True, text=True, timeout=60)
+        assert out.returncode == 0, out.stderr
+        assert out.stdout.strip() == str(home / ".claude" / "chroma")
 
     def test_setup_sh_calls_qa_capture_correctly(self):
         """setup.sh should call qa_capture.py with all required arguments."""
@@ -486,39 +469,14 @@ class TestProfilePermissionRegression:
         with open(profile_settings) as f:
             settings = json.load(f)
 
-        # Check permissions format: should be permissions.allow (list of "Bash(...)" strings)
-        # or the old format permissions.Bash.allow
-        permissions = settings.get("permissions", {})
+        broad = broad_bash_grants(settings.get("permissions", {}))
+        assert not broad, f"{profile_name} profile grants unrestricted Bash: {broad} (scope it, e.g. 'Bash(qa_query.py:*)')"
 
-        # Modern format: permissions.allow is a list of "Bash(...)" strings
-        if "allow" in permissions and isinstance(permissions["allow"], list):
-            allow_list = permissions["allow"]
-            # Check if the list contains a bare "*" or a broad "Bash(*)" pattern
-            for item in allow_list:
-                assert item != "*", (
-                    f"{profile_name} profile has blanket '*' permission "
-                    "(should be scoped, e.g. 'Bash(qa_query.py)')"
-                )
-                # Check for broad Bash allowance patterns
-                if isinstance(item, str) and item.startswith("Bash"):
-                    # Pattern should be specific, like Bash(qa_query.py), not Bash(*)
-                    assert "Bash(*)" not in item, (
-                        f"{profile_name} profile has broad 'Bash(*)' permission. "
-                        "Should be scoped to specific tools like 'Bash(qa_query.py)'."
-                    )
-
-        # Old format (fallback for backwards compatibility): permissions.Bash.allow
-        if "Bash" in permissions:
-            bash_perms = permissions["Bash"]
-            if isinstance(bash_perms, dict) and "allow" in bash_perms:
-                allow_list = bash_perms["allow"]
-                # This should be a list of allowed patterns, not a string
-                assert isinstance(allow_list, list), (
-                    f"{profile_name} profile Bash.allow should be a list, got {type(allow_list)}"
-                )
-                assert "*" not in allow_list, (
-                    f"{profile_name} profile should not have blanket Bash allow permission"
-                )
+    def test_the_repo_lean_profile_is_scoped(self):
+        """The lean profile shipped in bench/profiles is always present, so this check never skips."""
+        settings = json.loads((BENCH / "profiles" / "lean" / "settings.json").read_text())
+        assert settings["permissions"]["allow"], "lean profile should allow its KB query"
+        assert broad_bash_grants(settings["permissions"]) == []
 
     def test_clean_profile_bash_allowlist_restricted(self):
         """Clean profile should not have broad Bash access, only qa_query.py allowlist."""
@@ -542,3 +500,43 @@ class TestProfilePermissionRegression:
             assert isinstance(settings, dict), "marvin profile settings should be valid JSON"
         else:
             pytest.skip("marvin profile not found (expected; not all profiles may exist)")
+
+
+_WILDCARD_ONLY = __import__("re").compile(r"^Bash\(\s*[*:\s]*\)$")
+
+
+def broad_bash_grants(permissions: dict) -> list:
+    """Allow entries that hand out Bash with no command scope: '*', bare 'Bash', 'Bash()', 'Bash(*)',
+    'Bash(:*)', 'Bash(*:*)' and the like, in the current list form or the old permissions.Bash.allow form."""
+    allow = permissions.get("allow") if isinstance(permissions.get("allow"), list) else []
+    old = permissions.get("Bash")
+    old_allow = old.get("allow") if isinstance(old, dict) else None
+    broad = [e for e in allow if not isinstance(e, str) or e.strip() in ("*", "Bash")
+             or _WILDCARD_ONLY.match(e.strip())]
+    if old_allow is not None:
+        if not isinstance(old_allow, list):
+            broad.append(old_allow)
+        else:
+            broad += [e for e in old_allow if not isinstance(e, str) or not e.strip().strip("*:")]
+    return broad
+
+
+class TestBroadBashGrants:
+    @pytest.mark.parametrize("entry", ["*", "Bash", " Bash ", "Bash()", "Bash(*)", "Bash(:*)", "Bash(*:*)",
+                                       "Bash( * )", "Bash(**)"])
+    def test_unscoped_bash_is_caught(self, entry):
+        assert broad_bash_grants({"allow": ["Read", entry]}) == [entry]
+
+    @pytest.mark.parametrize("entry", ["Bash(~/.agents/venv/bin/python qa_query.py:*)", "Bash(git status)",
+                                       "Read", "WebFetch(domain:example.com)", "Bashful"])
+    def test_scoped_or_other_tools_pass(self, entry):
+        assert broad_bash_grants({"allow": [entry]}) == []
+
+    def test_the_old_form_is_checked_too(self):
+        assert broad_bash_grants({"Bash": {"allow": ["*"]}}) == ["*"]
+        assert broad_bash_grants({"Bash": {"allow": ["git status", ":*"]}}) == [":*"]
+        assert broad_bash_grants({"Bash": {"allow": "*"}}) == ["*"]
+        assert broad_bash_grants({"Bash": {"allow": ["git status"]}}) == []
+
+    def test_no_permissions_grant_nothing(self):
+        assert broad_bash_grants({}) == []
