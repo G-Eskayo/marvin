@@ -450,7 +450,8 @@ wezterm.log_info('LUA_SAFE OK')
 def test_only_one_handler_writes_the_right_status():
     """main's tab marquee needs every update to be a change; a second writer would fight it (merge of main, 12-10)."""
     lua = Path(__file__).resolve().parents[2] / "config" / "wezterm"
+    # The tab bar module owns it since the look split (marvin#1686); a leftover copy of that module would be a second.
     writers = [f.name for f in lua.glob("*.lua") if "set_right_status" in f.read_text()]
-    assert writers == ["marvin.lua"], writers
+    assert writers == ["marvin_tab_bar.lua"], writers
     assert "update-right-status" not in (lua / "status_line.lua").read_text()
-    assert "status_line.text(window, pane)" in (lua / "marvin.lua").read_text()
+    assert "status_line.text(window, pane)" in (lua / "marvin_tab_bar.lua").read_text()
