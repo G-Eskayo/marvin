@@ -16,7 +16,7 @@ describe('withLastGood: the saved open PRs fill a repo GitHub turned away', () =
     expect(got.map((p) => p.number).sort()).toEqual([1, 2])
     for (const p of got) {
       expect(p).toMatchObject({ fromSaved: true, canMerge: false, readOnlyReason: SAVED_CARD, savedAt: 1000 })
-      expect(p.rawBody).toBeUndefined()
+      expect(p.rawBody.length).toBeLessThanOrEqual(401) // the card's preview only (#1739)
     }
   })
   it('a failing repo the main process still answered from memory is not doubled', () => {
