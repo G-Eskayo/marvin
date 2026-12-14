@@ -470,12 +470,18 @@ def _capture_ios(worktree_path: Path, cfg: dict, project_dir: Path, derived: Pat
                 raw_mov = derived / f"{scene['name']}-{appearance}.mov"
                 recording_proc = _start_recording(popen, raw_mov)
 
-            # Launch and wait; recording captures the launch animation
-            _run_checked(run, ["xcrun", "simctl", "launch", "booted", cfg["bundle_id"], *scene.get("args", [])])
-            sleep(cfg.get("wait_s", 4))
-
+            # Launch and wait; recording captures the launch animation. If launch or the screenshot fails, the
+            # recording is stopped here: left running it would hold the simulator's one recording slot.
             rel = out_dir / f"{scene['name']}-{appearance}.png"
-            _run_checked(run, ["xcrun", "simctl", "io", "booted", "screenshot", str(Path(worktree_path) / rel)])
+            try:
+                _run_checked(run, ["xcrun", "simctl", "launch", "booted", cfg["bundle_id"], *scene.get("args", [])])
+                sleep(cfg.get("wait_s", 4))
+                _run_checked(run, ["xcrun", "simctl", "io", "booted", "screenshot", str(Path(worktree_path) / rel)])
+            except BaseException:
+                if recording_proc is not None:
+                    _kill_group(recording_proc)
+                    raw_mov.unlink(missing_ok=True)
+                raise
             shots.append({"path": str(rel), "caption": f"{scene['name']}, {appearance}"})
 
             # Stop and convert recording if one was started

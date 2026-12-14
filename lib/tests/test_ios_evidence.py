@@ -240,120 +240,152 @@ def test_recording_validates_mov_format(tmp_path):
         ec.capture_ios_simulator(tmp_path, cfg, run=FakeRun(tmp_path=tmp_path), sleep=lambda s: None, popen=BadPopen)
 
 
-def test_recording_cleans_up_raw_mov_file(tmp_path):
-    cfg = {**CFG, "recordings": [{"scene": "main", "seconds": 1}]}
-    ec.capture_ios_simulator(tmp_path, cfg, run=FakeRun(tmp_path=tmp_path), sleep=lambda s: None, popen=FakePopen)
-    # Raw .mov files should be cleaned up; only .gif and .mp4 should remain
-    out_dir = tmp_path / "docs" / "evidence" / tmp_path.name
-    mov_files = list(out_dir.glob("*.mov"))
-    assert not mov_files, f"raw MOV files should be cleaned up, but found: {mov_files}"
+class LoggedRun(FakeRun):
+    """FakeRun that writes every command into one shared log, and can make ffmpeg's outputs a chosen size."""
+
+    def __init__(self, log, sizes=None, ffmpeg_missing=None, **kw):
+        super().__init__(**kw)
+        self.log, self.sizes, self.ffmpeg_missing = log, sizes or {}, ffmpeg_missing
+
+    def __call__(self, cmd, cwd=None, **kw):
+        self.log.append(("run", list(cmd)))
+        if cmd[:2] == ["ffmpeg", "-version"] and self.ffmpeg_missing == "not-found":
+            raise FileNotFoundError("ffmpeg")
+        if cmd[:2] == ["ffmpeg", "-version"] and self.ffmpeg_missing == "fails":
+            if kw.get("check"):
+                raise subprocess.CalledProcessError(1, cmd)
+            return subprocess.CompletedProcess(cmd, 1, "", "")
+        out = super().__call__(cmd, cwd=cwd, **kw)
+        if cmd[0] == "ffmpeg" and cmd[1] != "-version":
+            ext = Path(cmd[-1]).suffix
+            if ext in self.sizes:
+                Path(cmd[-1]).write_bytes(b"\0" * self.sizes[ext])
+        return out
 
 
-def test_recording_starts_before_launch(tmp_path):
-    """Recording should start before app launch to capture launch animations."""
-    class OrderTrackingPopen:
+def _logged_popen(log):
+    class LoggedPopen(FakePopen):
         def __init__(self, cmd, **kwargs):
-            self.cmd = cmd
-            self.pid = 12345
-            self.returncode = 0
-            self.stdout = None
-            self.stderr = None
-            self.order = None
-            # Store order globally when recordVideo or launch is called
-            if not hasattr(OrderTrackingPopen, 'call_order'):
-                OrderTrackingPopen.call_order = []
-            if cmd[0:4] == ["xcrun", "simctl", "io", "booted"] and cmd[4] == "recordVideo":
-                OrderTrackingPopen.call_order.append(("recordVideo", id(self)))
-            self.order_list = OrderTrackingPopen.call_order
+            super().__init__(cmd, **kwargs)
+            log.append(("popen", list(cmd)))
+            self.kwargs = kwargs
+    return LoggedPopen
 
-        def send_signal(self, sig):
-            pass
 
-        def wait(self, timeout=None):
-            if self.cmd[:4] == ["xcrun", "simctl", "io", "booted"] and self.cmd[4] == "recordVideo":
-                mov_path = Path(self.cmd[-1])
-                mov_path.parent.mkdir(parents=True, exist_ok=True)
-                mov_path.write_bytes(b"\x00\x00\x04\x00ftyp" + b"\x00" * 1000)
-            return 0
+REC = {**CFG, "recordings": [{"scene": "main", "seconds": 1}]}
 
-    class OrderTrackingRun:
-        def __init__(self, tmp_path=None):
-            self.tmp_path = tmp_path
-            if not hasattr(OrderTrackingRun, 'call_order'):
-                OrderTrackingRun.call_order = []
-            self.call_order = OrderTrackingRun.call_order
 
+def test_recording_starts_before_launch_and_stops_after_the_screenshot(tmp_path):
+    """One shared log for both fakes, so the order is real: record, launch, screenshot, then ffmpeg."""
+    log = []
+    ec.capture_ios_simulator(tmp_path, REC, run=LoggedRun(log, tmp_path=tmp_path), sleep=lambda s: None, popen=_logged_popen(log))
+    kinds = [("record" if c[:5] == ["xcrun", "simctl", "io", "booted", "recordVideo"] else
+              "launch" if c[:3] == ["xcrun", "simctl", "launch"] else
+              "shot" if c[:5] == ["xcrun", "simctl", "io", "booted", "screenshot"] else
+              "ffmpeg" if c[0] == "ffmpeg" and c[1] != "-version" else None) for _, c in log]
+    kinds = [k for k in kinds if k]
+    # main is recorded in light and dark; settings has no recording
+    assert kinds == ["record", "launch", "shot", "ffmpeg", "ffmpeg", "launch", "shot",
+                     "record", "launch", "shot", "ffmpeg", "ffmpeg", "launch", "shot"]
+
+
+def test_recording_runs_in_its_own_process_group(tmp_path):
+    log = []
+    popen = _logged_popen(log)
+    made = []
+    class Keep(popen):
+        def __init__(self, cmd, **kw):
+            super().__init__(cmd, **kw)
+            made.append(self)
+    ec.capture_ios_simulator(tmp_path, REC, run=LoggedRun(log, tmp_path=tmp_path), sleep=lambda s: None, popen=Keep)
+    assert made and all(p.kwargs.get("start_new_session") is True for p in made)
+
+
+def test_the_raw_mov_is_deleted_as_soon_as_it_is_converted(tmp_path):
+    """The raw MOV lives in the build folder, not out_dir: check that exact file is gone before the next scene starts."""
+    log, movs = [], []
+    class Seen(_logged_popen(log)):
+        def __init__(self, cmd, **kw):
+            super().__init__(cmd, **kw)
+            movs.append(Path(cmd[-1]))
+    states = []
+    class Watch(LoggedRun):
         def __call__(self, cmd, cwd=None, **kw):
-            if cmd[0:3] == ["xcrun", "simctl", "launch"]:
-                self.call_order.append(("launch", cmd[3]))
-            # Delegate to FakeRun for actual work
-            return FakeRun(tmp_path=self.tmp_path)(cmd, cwd=cwd, **kw)
-
-    OrderTrackingPopen.call_order = []
-    OrderTrackingRun.call_order = []
-    cfg = {**CFG, "recordings": [{"scene": "main", "seconds": 1}]}
-    ec.capture_ios_simulator(tmp_path, cfg, run=OrderTrackingRun(tmp_path=tmp_path), sleep=lambda s: None, popen=OrderTrackingPopen)
-    # Verify recordVideo is called before launch
-    assert len(OrderTrackingRun.call_order) > 0, "launch should be called"
-    assert len(OrderTrackingPopen.call_order) > 0, "recordVideo should be called"
-    record_index = next(i for i, (op, _) in enumerate(OrderTrackingPopen.call_order) if op == "recordVideo")
-    launch_index = next(i for i, (op, _) in enumerate(OrderTrackingRun.call_order) if op == "launch")
-    # This test actually can't directly verify order across popen and run calls, so we just verify both happen
-    assert record_index >= 0 and launch_index >= 0
+            if cmd[:3] == ["xcrun", "simctl", "launch"] and movs:
+                states.append((len(movs), [m.exists() for m in movs]))
+            return super().__call__(cmd, cwd=cwd, **kw)
+    ec.capture_ios_simulator(tmp_path, REC, run=Watch(log, tmp_path=tmp_path), sleep=lambda s: None, popen=Seen)
+    # At each launch, the MOV being recorded right now exists only if started for this scene; every earlier one is gone.
+    for count, exists in states:
+        assert not any(exists[:count - 1]), states
+    assert len(movs) == 2 and not any(m.exists() for m in movs)
+    assert all(m.suffix == ".mov" and tmp_path not in m.parents for m in movs)
 
 
-def test_recording_gif_respects_max_size(tmp_path):
-    """GIF output should be downscaled to stay under MAX_GIF_BYTES."""
-    cfg = {**CFG, "recordings": [{"scene": "main", "seconds": 2}]}
-    shots = ec.capture_ios_simulator(tmp_path, cfg, run=FakeRun(tmp_path=tmp_path), sleep=lambda s: None, popen=FakePopen)
-    # Find the GIF in the shots
-    gif_shots = [s for s in shots if "GIF" in s["caption"]]
-    assert gif_shots, "should have recorded a GIF"
-    for gif_shot in gif_shots:
-        gif_path = tmp_path / gif_shot["path"]
-        assert gif_path.exists(), f"GIF file should exist: {gif_path}"
-        gif_size = gif_path.stat().st_size
-        # With downscaling, the GIF should be reasonably sized (under 8MB)
-        assert gif_size <= ec.MAX_GIF_BYTES, f"GIF size {gif_size} exceeded MAX_GIF_BYTES {ec.MAX_GIF_BYTES}"
+@pytest.mark.parametrize("fail_on", ["launch", "screenshot"])
+def test_a_failed_launch_or_screenshot_stops_the_recording(tmp_path, monkeypatch, fail_on):
+    """Otherwise recordVideo keeps running, holds the simulator's one recording slot and fails the next capture."""
+    killed = []
+    monkeypatch.setattr(ec, "_kill_group", lambda proc: killed.append(proc.cmd))
+    log, movs = [], []
+    class Seen(_logged_popen(log)):
+        def __init__(self, cmd, **kw):
+            super().__init__(cmd, **kw)
+            movs.append(Path(cmd[-1]))
+            Path(cmd[-1]).write_bytes(b"partial")
+    with pytest.raises(RuntimeError):
+        ec.capture_ios_simulator(tmp_path, REC, run=LoggedRun(log, fail_on=fail_on, tmp_path=tmp_path), sleep=lambda s: None, popen=Seen)
+    assert len(killed) == 1 and killed[0][4] == "recordVideo"
+    assert movs and not movs[0].exists()
 
 
-def test_recording_cleanup_verified_with_failing_cleanup(tmp_path):
-    """Test that actually verifies the raw MOV cleanup is happening by tracking when it would fail."""
-    cleanup_called = []
+def test_a_failed_launch_on_an_unrecorded_scene_kills_nothing(tmp_path, monkeypatch):
+    killed = []
+    monkeypatch.setattr(ec, "_kill_group", lambda proc: killed.append(proc))
+    with pytest.raises(RuntimeError):
+        ec.capture_ios_simulator(tmp_path, CFG, run=FakeRun(fail_on="launch", tmp_path=tmp_path), sleep=lambda s: None, popen=FakePopen)
+    assert killed == []
 
-    class CleanupTrackingPath(Path):
-        def unlink(self, missing_ok=False):
-            if str(self).endswith(".mov"):
-                cleanup_called.append(str(self))
-            return super().unlink(missing_ok=missing_ok)
 
-    # Monkey-patch the Path class temporarily
-    original_path = Path
-
-    # Actually, we can't easily override Path like this. Instead, let's verify by checking
-    # that if we DON'T call unlink, the test still passes (which is the original problem).
-    # A better approach: mock the exception and verify the finally block runs.
-
-    class FailingUnlinkPopen(FakePopen):
-        def wait(self, timeout=None):
-            if self.cmd[:4] == ["xcrun", "simctl", "io", "booted"] and self.cmd[4] == "recordVideo":
-                mov_path = Path(self.cmd[-1])
-                mov_path.parent.mkdir(parents=True, exist_ok=True)
-                mov_path.write_bytes(b"\x00\x00\x04\x00ftyp" + b"\x00" * 1000)
-                # Keep a reference to verify it exists before cleanup
-                FailingUnlinkPopen.last_mov = mov_path
-            return 0
-
-    cfg = {**CFG, "recordings": [{"scene": "main", "seconds": 1}]}
-    shots = ec.capture_ios_simulator(tmp_path, cfg, run=FakeRun(tmp_path=tmp_path), sleep=lambda s: None, popen=FailingUnlinkPopen)
-
-    # Verify that the GIF and MP4 exist in the final output
+@pytest.mark.parametrize("ext,cap", [(".gif", "MAX_GIF_BYTES"), (".mp4", "MAX_MP4_BYTES")])
+def test_an_output_over_its_cap_is_deleted_and_fails(tmp_path, monkeypatch, ext, cap):
+    monkeypatch.setattr(ec, cap, 1000)
+    log = []
+    with pytest.raises(RuntimeError, match="exceeded 1000 bytes: 1001"):
+        ec.capture_ios_simulator(tmp_path, REC, run=LoggedRun(log, sizes={ext: 1001}, tmp_path=tmp_path),
+                                 sleep=lambda s: None, popen=_logged_popen(log))
     out_dir = tmp_path / "docs" / "evidence" / tmp_path.name
-    gif_files = list(out_dir.glob("*.gif"))
-    mp4_files = list(out_dir.glob("*.mp4"))
-    assert gif_files, "GIF files should exist in output"
-    assert mp4_files, "MP4 files should exist in output"
+    assert not list(out_dir.glob("*.gif")) and not list(out_dir.glob("*.mp4"))
 
-    # Verify no MOV files in the final output
-    mov_files = list(out_dir.glob("*.mov"))
-    assert not mov_files, f"raw MOV files should not be in final output, but found: {mov_files}"
+
+def test_an_output_exactly_at_its_cap_is_kept(tmp_path):
+    """The real caps: 8 MB for a GIF, 50 MB for an MP4 (the PR body and the dashboard show them)."""
+    assert (ec.MAX_GIF_BYTES, ec.MAX_MP4_BYTES) == (8 * 1024 * 1024, 50 * 1024 * 1024)
+    log = []
+    shots = ec.capture_ios_simulator(tmp_path, REC, run=LoggedRun(log, sizes={".gif": ec.MAX_GIF_BYTES}, tmp_path=tmp_path),
+                                     sleep=lambda s: None, popen=_logged_popen(log))
+    gif = tmp_path / next(s["path"] for s in shots if s["caption"] == "main, light (GIF)")
+    assert gif.stat().st_size == ec.MAX_GIF_BYTES
+
+
+@pytest.mark.parametrize("how", ["fails", "not-found"])
+def test_no_ffmpeg_is_a_clear_error(tmp_path, how):
+    log = []
+    with pytest.raises(RuntimeError, match="ffmpeg is not available"):
+        ec.capture_ios_simulator(tmp_path, REC, run=LoggedRun(log, ffmpeg_missing=how, tmp_path=tmp_path),
+                                 sleep=lambda s: None, popen=_logged_popen(log))
+    assert not any(c[0] == "ffmpeg" and c[1] != "-version" for _, c in log)
+
+
+@pytest.mark.parametrize("data,ok", [
+    (b"\0\0\0\x08ftyp", True),           # the smallest header: exactly 8 bytes
+    (b"\0\0\0\x08fty", False),           # 7 bytes
+    (b"\0\0\x04\0ftypqt  " + b"\0" * 64, True),
+    (b"\0\0\x04\0moov", False),
+    (b"", False),
+])
+def test_looks_like_a_video(tmp_path, data, ok):
+    p = tmp_path / "x.mov"
+    p.write_bytes(data)
+    assert ec._looks_like_a_video(p) is ok
+    assert ec._looks_like_a_video(tmp_path / "missing.mov") is False
