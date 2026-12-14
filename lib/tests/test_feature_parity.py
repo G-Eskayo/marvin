@@ -348,3 +348,38 @@ def test_one_leak_is_one_finding_not_two(tmp_path):
     assert len(leaks) == 1 and leaks[0]["where"] != "(all)"
     row = fp.health_row(report, catalog)
     assert row["severity"] == "red" and row["value"] == 1
+
+
+def test_a_private_features_findings_name_it_by_id_and_a_public_ones_by_name(tmp_path):
+    site = tmp_path / "site.txt"
+    site.write_text("Nothing here.")
+    catalog = {"features": {"voice": {"name": "Secret Voice", "status": "shipped", "public": False, "surfaces": ["site"]},
+                            "mobile": {"name": "Open Mobile", "status": "shipped", "public": True, "surfaces": ["site"]}},
+               "surfaces": [{"id": "site", "label": "Site", "kind": "file", "public": True, "path": str(site)}]}
+    fields = {f["rule"].split(":")[1]: f["field"] for f in fp.run(catalog, timeout=10)["findings"]}
+    assert "Secret Voice" not in fields["voice"] and "voice" in fields["voice"]
+    assert "Open Mobile" in fields["mobile"]
+
+
+def test_the_row_names_three_findings_and_counts_the_rest():
+    findings = [{"rule": f"feature:f{i}:presence:site", "kind": "require", "label": "Site", "field": f"F{i}",
+                 "where": "site", "was": "absent", "want": "present"} for i in range(5)]
+    row = fp.health_row({"surfaces": [{"id": "site", "label": "Site", "status": "checked"}], "findings": findings})
+    assert row["severity"] == "yellow" and row["value"] == 5 and "; and 2 more" in row["detail"]
+
+
+def test_an_unreadable_catalogue_says_why_in_short(tmp_path, monkeypatch):
+    cp = tmp_path / "features.json"
+    cp.write_text("{}")
+    monkeypatch.setattr(fp, "load_catalog", lambda p: (_ for _ in ()).throw(ValueError("x" * 400)))
+    row = fp.check(cp, tmp_path / "cache.json")
+    assert row["severity"] == "yellow" and row["detail"] == "features.json can't be read: " + "x" * 160
+
+
+def test_sweep_files_nothing_yet():
+    assert fp.sweep({"findings": [{"rule": "feature:x:presence:site"}]}) == []
+
+
+def test_main_without_a_catalogue_says_so_and_exits_2(tmp_path, capsys):
+    assert fp.main(["--catalog", str(tmp_path / "none.json")]) == 2
+    assert "no catalogue at" in capsys.readouterr().err
