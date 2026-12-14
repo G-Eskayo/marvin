@@ -116,3 +116,35 @@ def test_cond_already_true_on_first_check_returns_immediately():
     assert result is True
     assert counter[0] == 1
     assert elapsed < 0.05  # returns immediately
+
+
+class _Clock:
+    """A fake time module: sleep advances monotonic, and every sleep is recorded."""
+    def __init__(self):
+        self.now, self.sleeps = 100.0, []
+
+    def monotonic(self):
+        return self.now
+
+    def sleep(self, s):
+        self.sleeps.append(round(s, 6))
+        self.now += s
+
+
+def test_defaults_are_a_five_second_timeout_polled_every_fifty_ms(monkeypatch):
+    import wait_until as wu
+    clock = _Clock()
+    monkeypatch.setattr(wu, "time", clock)
+    assert wu.wait_until(lambda: False) is False
+    assert clock.now == pytest.approx(105.0)
+    assert max(clock.sleeps) == 0.05 and sum(clock.sleeps) == pytest.approx(5.0)
+    assert len([x for x in clock.sleeps if x == 0.05]) in (99, 100)  # float sums may leave one sliver
+
+
+def test_the_last_sleep_is_cut_to_the_time_left_never_past_the_deadline(monkeypatch):
+    import wait_until as wu
+    clock = _Clock()
+    monkeypatch.setattr(wu, "time", clock)
+    assert wu.wait_until(lambda: False, timeout=0.25, interval=0.1) is False
+    assert clock.sleeps == [0.1, 0.1, 0.05]
+    assert clock.now == pytest.approx(100.25)
