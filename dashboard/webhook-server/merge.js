@@ -301,7 +301,10 @@ export async function _defaultRunTests(cwd, exec, progress = noProgress, paralle
   // marvin#940: one test run at a time on this machine, a merge first in line; the checks below see MARVIN_TEST_SLOT,
   // so their own check (conftest.py, vitest.config.js) passes straight through instead of waiting for us. The worker
   // count sized to free memory reaches both runners through MARVIN_TEST_WORKERS (lib/affected_tests.py, vitest.config.js).
+  // marvin#1770: the wait for the slot is its own stage, and the gate's time limit doesn't count it.
+  progress('slot', 'running', { detail: 'waiting for the test slot (one test run at a time on this machine)' })
   const slot = await holdSlot(['hold', '--merge', '--what', 'merge gate'])
+  progress('slot', 'done')
   const slotEnv = { ...baseEnv, MARVIN_TEST_SLOT: 'merge gate' }
   if (/^\d+$/.test(parallel[1] || '')) slotEnv.MARVIN_TEST_WORKERS = parallel[1]
   else delete slotEnv.MARVIN_TEST_WORKERS
@@ -954,10 +957,24 @@ const cutOff = (ms, note) => ({ ok: false, reason: `Tests failed after rebasing 
 
 // onCut runs when the limit finally runs out, before the result is returned: the gate aborts its commands there, so a
 // cut-off run is killed, not left running behind the next merge.
-export async function withGateTimeout(promise, ms, decide = () => ({ extendMs: 0 }), onExtend = () => {}, onCut = () => {}) {
+// marvin#1770: waitedMs() is how long the gate has stood in the machine's test-slot line so far. That time is not the
+// PR's: the limit is ms of work, so each time it runs out it is moved on by the time spent waiting, up to maxWaitMs of
+// waiting (a slot that never frees is still cut off, and the message says it was the line, not the tests).
+export const SLOT_WAIT_MAX_MS = 6 * 60 * 60_000
+const slotCut = (ms) => ({ ok: false, reason: `Tests failed after rebasing onto main:\n\nThe check spent over ${Math.round(ms / 60_000)} min waiting for the test slot (another test run held it) and was cut off.` })
+export async function withGateTimeout(promise, ms, decide = () => ({ extendMs: 0 }), onExtend = () => {}, onCut = () => {}, waitedMs = () => 0, maxWaitMs = SLOT_WAIT_MAX_MS) {
   const cut = (result) => { try { onCut() } catch { /* stopping must not break the report */ } return result }
-  const first = await deadline(promise, ms)
+  const waited = () => { try { const v = waitedMs(); return Number.isFinite(v) && v > 0 ? Math.min(v, maxWaitMs) : 0 } catch { return 0 } }
+  const start = Date.now()
+  let first = await deadline(promise, ms)
+  // Bounded: each pass re-arms only for time spent waiting, and waiting is capped at maxWaitMs.
+  while (first === CUT) {
+    const remaining = start + ms + waited() - Date.now()
+    if (remaining <= 0) break
+    first = await deadline(promise, remaining)
+  }
   if (first !== CUT) return first
+  if (waited() >= maxWaitMs) return cut(slotCut(maxWaitMs))
   let d = { extendMs: 0 }
   try { d = decide() || d } catch { /* no extension */ }
   if (!(d.extendMs > 0)) return cut(cutOff(ms, d.note))
@@ -988,8 +1005,13 @@ async function mergePrUnqueued(
   // marvin#568: each stage is reported as it starts and ends (index.js turns that into pushed events and log lines).
   // Output from the tests is a heartbeat: the time limit reads it to tell "slow" from "hung".
   let lastOutputAt = null
+  // marvin#1770: time in the test-slot line ('slot' stage), so the gate's limit counts work, not waiting.
+  let slotSince = null, slotWaited = 0
+  const slotWaitedMs = () => slotWaited + (slotSince != null ? now() - slotSince : 0)
   const progress = (stage, state, extra) => {
     if (state === 'output' || extra?.count) lastOutputAt = now()
+    if (stage === 'slot' && state === 'running' && slotSince == null) slotSince = now()
+    else if (stage === 'slot' && state !== 'running' && state !== 'output' && slotSince != null) { slotWaited += now() - slotSince; slotSince = null }
     try { report(stage, state, extra) } catch { /* a progress reader never breaks the merge */ }
   }
   progress('fetching', 'running')
@@ -1078,7 +1100,8 @@ async function mergePrUnqueued(
       gateTimeoutMs,
       () => gateExtension({ baseMs: gateTimeoutMs, load: loadNow(), lastOutputAt, now: now() }),
       (reason) => progress('tests', 'running', { detail: reason, logDetail: true }),
-      () => gateAbort.abort())
+      () => gateAbort.abort(),
+      slotWaitedMs)
     if (!result.ok) {
       // Structured, concise feedback (code header, failing test names, capped tail)
       // instead of a raw output wall: this comment is what the ticket's executor reads
