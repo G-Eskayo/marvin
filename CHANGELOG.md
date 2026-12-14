@@ -1,5 +1,151 @@
 # Changelog
 
+- Auto-merge mode: one source of truth on the Mini, not a stale copy per Mac ([#1728](https://github.com/G-Eskayo/marvin/pull/1728))
+
+- A command catalog, and a check that `--help` never runs the command ([#1560](https://github.com/G-Eskayo/marvin/pull/1560))
+
+- MR Review opens instantly: saved list first, list served from memory ([#1741](https://github.com/G-Eskayo/marvin/pull/1741))
+
+- Approve on a draft mock-up PR starts the build on the same PR instead of merging ([#1666](https://github.com/G-Eskayo/marvin/pull/1666))
+
+- Workshop screenshot script: render the Now view from sample data for PR evidence ([#1730](https://github.com/G-Eskayo/marvin/pull/1730))
+
+- Auto-merge executor + safety brake: one at a time after main-health, pause on red, one auto-revert (ADR 0064) ([#1726](https://github.com/G-Eskayo/marvin/pull/1726))
+
+- Dispatch: an unreachable Mac reads as idle, and dark-wake scans log false hook errors ([#1727](https://github.com/G-Eskayo/marvin/pull/1727))
+
+- Safety monitor never loosens: 91 'Fine' answers leave every threshold at the floor ([#1716](https://github.com/G-Eskayo/marvin/pull/1716))
+
+- Workshop: a ticket or PR visibly moves when it changes section (mock-ups first) ([#1673](https://github.com/G-Eskayo/marvin/pull/1673))
+
+- Vitals foundation: every check carries its reason, fix, confidence, age and reporting Mac ([#1653](https://github.com/G-Eskayo/marvin/pull/1653))
+
+- Vitals: measure Independence per kind of work, with the quality and latency bars ([#1649](https://github.com/G-Eskayo/marvin/pull/1649))
+
+- Docs tab uses the install's GitHub owner instead of hard-coded G-Eskayo ([#1633](https://github.com/G-Eskayo/marvin/pull/1633))
+
+- Honest status for held tickets: say "On hold", and no ticket can be held and ready at once ([#1627](https://github.com/G-Eskayo/marvin/pull/1627))
+
+- Box builds use the API credit when the plan is limited (as Mac builds do) ([#1624](https://github.com/G-Eskayo/marvin/pull/1624))
+
+- Workshop carry-over 4: pipeline controls move to the Workshop, stale MR Review wording goes ([#1619](https://github.com/G-Eskayo/marvin/pull/1619))
+
+- Workshop carry-over 1: Now banners (fetch error, corrections, auto-merge, health, parity) and the panel checklist test ([#1618](https://github.com/G-Eskayo/marvin/pull/1618))
+
+- Workshop carry-over 3: item page links (Decisions, parent PRD, Docs, Board) and deep links ([#1617](https://github.com/G-Eskayo/marvin/pull/1617))
+
+- Evidence captures run the dashboard hidden: no window pops up over Gil's work ([#1612](https://github.com/G-Eskayo/marvin/pull/1612))
+
+- Cold mover: idle Developer clones, parked worktrees and model caches move to MARVIN-Cold ([#1610](https://github.com/G-Eskayo/marvin/pull/1610))
+
+- Merges survive a dropped connection or an app restart: follow the merge server's in-flight list ([#1562](https://github.com/G-Eskayo/marvin/pull/1562))
+
+- Conflict repair: a test timeout is remembered as a permanent failure, and repair runs the full suite ([#1706](https://github.com/G-Eskayo/marvin/pull/1706))
+
+- Use the 2012 box's build lane: find why it has never run, decide linux-ok automatically, two slots ([#1609](https://github.com/G-Eskayo/marvin/pull/1609))
+
+- Main is red at b8cfe72: fix forward ([#1722](https://github.com/G-Eskayo/marvin/pull/1722))
+
+- Vitals replaces Activity Monitor and TMOG: every process on every machine, live and recorded, with the menu bar meter ([#1597](https://github.com/G-Eskayo/marvin/pull/1597))
+
+- Splits: helper progress beside its chat, a worktree shell, tests in a split ([#1590](https://github.com/G-Eskayo/marvin/pull/1590))
+
+- Status line: Mac, ticket, chats waiting on you, health, plan usage, session time ([#1588](https://github.com/G-Eskayo/marvin/pull/1588))
+
+- Readability keys: glass/solid toggle and crisp font sizes ([#1587](https://github.com/G-Eskayo/marvin/pull/1587))
+
+- Vitals: failures with one cause fold into one row ([#1584](https://github.com/G-Eskayo/marvin/pull/1584))
+
+- Merge gate waits for the required checks on the rebased commit before merging (blocks branch protection, part of #826) ([#1580](https://github.com/G-Eskayo/marvin/pull/1580))
+
+- Real push from GitHub: webhooks to the dashboard (Tailscale Funnel), so changes arrive without asking ([#1572](https://github.com/G-Eskayo/marvin/pull/1572))
+
+- disk_reclaim --dry-run prompts for each delete and crashes with no terminal ([#1537](https://github.com/G-Eskayo/marvin/pull/1537))
+
+- A ticket's test run makes its Mac unreachable: run builds at low priority, size pytest -n to free cores ([#1533](https://github.com/G-Eskayo/marvin/pull/1533))
+
+- Triage has been propose-only since 10-21: 562 proposals pile up unapplied, so untriaged tickets (e.g. portfolio #17) hide in Waiting ([#1707](https://github.com/G-Eskayo/marvin/pull/1707))
+
+- A failed pipeline run keeps its claim: the dashboard says 'running' for hours and the ticket is never retried ([#1705](https://github.com/G-Eskayo/marvin/pull/1705))
+
+- Shipped tickets come back: a hand-finished pipeline draft merges with "Part of", so its ticket reopens to the queue and is rebuilt ([#1703](https://github.com/G-Eskayo/marvin/pull/1703))
+
+- Dashboard code style enforced on the files each PR changes ([#1697](https://github.com/G-Eskayo/marvin/pull/1697))
+
+- Measure: open PRs that conflict with main, counted daily ([#1695](https://github.com/G-Eskayo/marvin/pull/1695))
+
+- Footprint: a ticket's expected files, a PR's actual files, and one overlap check ([#1696](https://github.com/G-Eskayo/marvin/pull/1696))
+
+- Tests overwrite the real session-start report (~/.agents/var/session-start-report.md) on every suite run ([#1693](https://github.com/G-Eskayo/marvin/pull/1693))
+
+- Health turns red when conflict repair keeps failing ([#1691](https://github.com/G-Eskayo/marvin/pull/1691))
+
+- Voice endpoint: words in, a spoken reply out, in the Thread; actions confirmed on the phone (ADR 0075) ([#1401](https://github.com/G-Eskayo/marvin/pull/1401))
+
+- Conflict repair can't edit: the model runs in dontAsk without Edit allowed, so every review-held draft stalls ([#1672](https://github.com/G-Eskayo/marvin/pull/1672))
+
+- New chat reuses an existing WezTerm window instead of opening a new one ([#1668](https://github.com/G-Eskayo/marvin/pull/1668))
+
+- Merge gate: a check with a result but a stale 'in progress' status holds the whole queue ([#1651](https://github.com/G-Eskayo/marvin/pull/1651))
+
+- Session start shows today's brief on whichever Mac Gil starts on ([#1648](https://github.com/G-Eskayo/marvin/pull/1648))
+
+- Pausing a Mac for dispatch must not flip its dashboard to pull-only (and 0 slots should mean paused) ([#1614](https://github.com/G-Eskayo/marvin/pull/1614))
+
+- Disk ledger: break down the 70% 'other' so recurring disk pressure has a visible cause ([#1578](https://github.com/G-Eskayo/marvin/pull/1578))
+
+- Dashboard scrollbars: hidden at rest, square amber on hover (terminal style) ([#1613](https://github.com/G-Eskayo/marvin/pull/1613))
+
+- Workshop carry-over 5: Approve / Deny on a PR row without opening it, as in MR Review ([#1642](https://github.com/G-Eskayo/marvin/pull/1642))
+
+- Accounts card: false greens, a false red, a blind MacBook view and missing accounts (audit 2026-11-30) ([#1575](https://github.com/G-Eskayo/marvin/pull/1575))
+
+- Support: the request link loads GitHub inside the app window, with no way back ([#1559](https://github.com/G-Eskayo/marvin/pull/1559))
+
+- test_helper_tab env tests fail inside WezTerm (tab rename counted as a launch) and dump GH_TOKEN on failure ([#1639](https://github.com/G-Eskayo/marvin/pull/1639))
+
+- Research reaches the brief again: match the digest's bullet format, use the merged or Mini digest, and stop calling a quarantined placeholder 'ready' ([#1646](https://github.com/G-Eskayo/marvin/pull/1646))
+
+- Merge queue: a PR held for memory pressure drops out of the queue instead of starting when memory frees ([#1636](https://github.com/G-Eskayo/marvin/pull/1636))
+
+- iCloud mail sorter stuck since 12-04: TypeError retried silently as a lost connection ([#1634](https://github.com/G-Eskayo/marvin/pull/1634))
+
+- Plan-limited mark expires at the 5-hour reset, not only by age ([#1625](https://github.com/G-Eskayo/marvin/pull/1625))
+
+- GitHub calls, part 4: the dashboard refreshes on webhooks and reads the shared state ([#1615](https://github.com/G-Eskayo/marvin/pull/1615))
+
+- Workshop: "MARVIN is on it" only when something is; parked PRs are the owner's move, the rest Stuck with the reason ([#1600](https://github.com/G-Eskayo/marvin/pull/1600))
+
+- Build vitest runs sized to free memory: an unsized run panicked the Mac mini (2026-12-07) ([#1630](https://github.com/G-Eskayo/marvin/pull/1630))
+
+- Main is red at 4fda164: fix forward ([#1626](https://github.com/G-Eskayo/marvin/pull/1626))
+
+- Exam mode: one command quiets a Mac for a proctored test (Tailscale off, MARVIN paused) and puts it back ([#1621](https://github.com/G-Eskayo/marvin/pull/1621))
+
+- Improvement sweep: stop re-queuing the same findings (line-number drift) ([#1566](https://github.com/G-Eskayo/marvin/pull/1566))
+
+- Merge gate: a ticket's title and labels alone must not hold every merge ([#1567](https://github.com/G-Eskayo/marvin/pull/1567))
+
+- Merge server restart loop: PR 1528 interrupted 446 times at the test stage ([#1577](https://github.com/G-Eskayo/marvin/pull/1577))
+
+- helper-tab: a Claude session launched from inside another one saves no transcript (inherits CLAUDE_CODE_CHILD_SESSION) ([#1561](https://github.com/G-Eskayo/marvin/pull/1561))
+
+- Dashboard is slow across the board: measure, then fix the slowest calls ([#1557](https://github.com/G-Eskayo/marvin/pull/1557))
+
+- GitHub calls, part 2: ETag conditional reads for repeated issue and PR lists ([#1554](https://github.com/G-Eskayo/marvin/pull/1554))
+
+- Build temp and caches live on MARVIN-Cold, not the Mini's SSD ([#1545](https://github.com/G-Eskayo/marvin/pull/1545))
+
+- Note zoom-out's manual-only invocation in CLAUDE.md's routing table, matching its own `disable-model-invocation`… ([#1540](https://github.com/G-Eskayo/marvin/pull/1540))
+
+- Expand CLAUDE.md's setup-matt-pocock-skills routing row to match the skill's own documented trigger list ([#1538](https://github.com/G-Eskayo/marvin/pull/1538))
+
+- UI evidence capture returns a blank frame and calls it a live screenshot ([#1530](https://github.com/G-Eskayo/marvin/pull/1530))
+
+- Nightly sweep and low-disk check retire straggler worktrees with the finished policy ([#1531](https://github.com/G-Eskayo/marvin/pull/1531))
+
+- Workshop and Review keep the last good data when GitHub is paused, and the laptop reads the Mini's feed ([#1532](https://github.com/G-Eskayo/marvin/pull/1532))
+
 - Box builds: a settle that hits GitHub's cooldown leaves the ticket claimed forever; dashboard hides VM builds ([#1517](https://github.com/G-Eskayo/marvin/pull/1517))
 
 - Review-blocked builds become a draft PR with the findings, not thrown away ([#1516](https://github.com/G-Eskayo/marvin/pull/1516))

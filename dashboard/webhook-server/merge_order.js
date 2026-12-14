@@ -21,7 +21,6 @@ import { prTicketRefs } from '../electron/main/ticket_refs.js'
 // said before what it waits for, since they need doing whatever merges first. Cost: O(P + Q log Q) for P open PRs and
 // Q queued ones.
 
-export const FIX_TITLE = /\bmain\s+(?:is\s+)?red\b/i
 const CLOSES_RE = /\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s+(?:([\w.-]+\/[\w.-]+))?#(\d+)/gi
 
 const labelNames = (item) => (item?.labels || []).map((l) => (typeof l === 'string' ? l : l?.name)).filter(Boolean)
@@ -37,10 +36,10 @@ export function closesRefs(body, repo = null) {
   return out
 }
 
-// A ticket saying main is red: CI's own (label main-red, lib/main_red.py), or a hand-filed bug+p0 titled "Main red".
+// A ticket saying main is red: CI's own (label main-red, lib/main_red.py), or a person's hand-filed ticket — also marked by the main-red label, never by wording.
 export function isRedTicket(issue) {
   const l = new Set(labelNames(issue))
-  return l.has('main-red') || (l.has('bug') && l.has('priority:p0') && FIX_TITLE.test(issue?.title || ''))
+  return l.has('main-red')
 }
 // A PR closing one of these may go while main is red: a main-red ticket, or an incident.
 export function isFixTicket(issue) {
@@ -58,13 +57,29 @@ export function healthCountsFor(health, headSha) {
   return a.length >= 7 && (b.startsWith(a) || a.startsWith(b))
 }
 
-export function mainStateFrom({ issues = [], health = null, base = 'main', headSha = null } = {}) {
+// marvin#1094 Decision A: how long GitHub CI may be silent on main's head (no checks posted, or stuck pending) before
+// the queue stops waiting. Past it, a local health failure on that same commit stands in as red; with no local
+// failure the queue goes on (the merge gate still tests every PR's rebased commit itself).
+export const MAIN_CI_SILENT_MS = 90 * 60 * 1000
+
+// mainCi: GitHub CI's verdict on main's head (ciState: passing / failing / pending / none), 'unreachable' when GitHub
+// could not be read, or null when not read (not the engine repo). GitHub CI is the one judge of main: the local health
+// check (healthRed) is display-only, except as the stand-in once CI has been silent past the deadline.
+// ciSince: when the silent-CI clock started for this head (its commit date). now: for tests.
+export function mainStateFrom({ issues = [], health = null, base = 'main', headSha = null, mainCi = null, ciSince = null, now = Date.now() } = {}) {
   const open = (issues || []).filter((i) => i && (!i.state || String(i.state).toUpperCase() === 'OPEN'))
   const byNumber = (a, b) => a - b
   const redTickets = open.filter(isRedTicket).map((i) => i.number).sort(byNumber)
   const fixTickets = open.filter(isFixTicket).map((i) => i.number).sort(byNumber)
   const healthRed = healthCountsFor(health, headSha) && health.ok === false
-  return { base, red: redTickets.length > 0 || healthRed, redTickets, fixTickets, healthRed, headSha: headSha || null }
+  const ci = mainCi == null ? null : String(mainCi)
+  const silentState = ci === 'pending' || ci === 'none'
+  const since = ciSince == null ? NaN : (typeof ciSince === 'number' ? ciSince : Date.parse(ciSince))
+  const ciDeadlineAt = silentState && Number.isFinite(since) ? since + MAIN_CI_SILENT_MS : null
+  const ciSilent = ciDeadlineAt != null && now >= ciDeadlineAt
+  const pending = ci === 'unreachable' || (silentState && !ciSilent)
+  const red = redTickets.length > 0 || ci === 'failing' || (ciSilent && healthRed)
+  return { base, red, pending, redTickets, fixTickets, healthRed, mainCi: ci, ciSilent, ciDeadlineAt: ciSilent ? null : ciDeadlineAt, headSha: headSha || null }
 }
 
 // The facts mergeOrder reads off each PR, from what each side already has. One implementation for both.
@@ -111,13 +126,14 @@ const short = (s, max = 80) => {
 //   checks: its checks (a check finishing changes the digest) · head: its head commit · main: main's commit
 //   later: nothing to watch (the machine, a blip): tried again on a later trigger, after a back-off
 export const HOLD_UNTIL = {
-  CI_PENDING: 'checks', MAIN_RED: 'main', NO_UI_EVIDENCE: 'head', IMAGES_STALE: 'head', IMAGES_UNPINNED: 'head',
+  CI_PENDING: 'checks', MAIN_RED: 'main', MAIN_CI_PENDING: 'main-ci', MAIN_CI_UNREACHABLE: 'main-ci', NO_UI_EVIDENCE: 'head', IMAGES_STALE: 'head', IMAGES_UNPINNED: 'head',
   GATE_INFRA: 'later', UI_EVIDENCE_UNCHECKED: 'later', DECISIONS_UNCHECKED: 'later', OWNER_DECISIONS_UNCHECKED: 'later', OWNER_DECISIONS_UNBUILT: 'later',
   // marvin#1184: GitHub or the network failing for a while (failure.js's retryable codes): try again later, bounded
-  RATE_LIMITED: 'later', GITHUB_OUTAGE: 'later', TRANSIENT_NETWORK: 'later', BASE_MOVED: 'later'
-}   // MEMORY_PRESSURE has its own resume: the memory queue re-approves when pressure is normal (#940)
+  RATE_LIMITED: 'later', GITHUB_OUTAGE: 'later', TRANSIENT_NETWORK: 'later', BASE_MOVED: 'later',
+  MEMORY_PRESSURE: 'memory'
+}
 const HOLD_TEXT = { checks: 'waits for its checks to change', head: 'waits for a new commit', main: 'waits for main to change',
-  later: 'tries again shortly' }
+  'main-ci': "waits for main's CI", memory: 'waits for memory to free up', later: 'tries again shortly' }
 
 export function ciDigest(rollup) {
   return JSON.stringify((rollup || []).filter(Boolean).map((c) => [c.name || c.context || '', c.status || c.state || '', c.conclusion || '']).sort())
@@ -127,13 +143,15 @@ export function holdKey(until, pr, main) {
   if (until === 'head') return pr?.headRefOid || null
   if (until === 'checks') return `${pr?.headRefOid || ''}|${ciDigest(pr?.statusCheckRollup)}`
   if (until === 'main') return main?.headSha || null
+  if (until === 'main-ci') return `${main?.headSha || ''}|${main?.mainCi || ''}` || null
   return null
 }
 
 // Still held? A key-based hold lasts while its key is unchanged (an unknown key never holds); a later-hold lasts until
-// its back-off ends.
+// its back-off ends; a memory-hold is re-approved by memory_guard when pressure is normal.
 export function stillHeld(hold, pr, main, now = Date.now()) {
   if (!hold || typeof hold !== 'object' || !HOLD_TEXT[hold.until]) return false
+  if (hold.until === 'memory') return true  // memory hold: cleared only via fresh approve() (#845/#940)
   // no key to watch ("later", or main's commit unknown): the back-off alone, so a hold can never spin
   if (hold.until === 'later' || hold.key == null) return Number(hold.notBefore) > now
   return holdKey(hold.until, pr, main) === hold.key
@@ -244,6 +262,10 @@ export function mergeOrder(openPrs, mainState, queue) {
       const up = parent.get(p.url)
       waitsFor = up.number
       why = failed[up.url] ? { reason: `waits for #${up.number} (it failed: ${short(failed[up.url].reason, 60)})` } : { reason: `waits for #${up.number} (it's built on it)` }
+    }
+    if (!why && main.pending) {
+      const reason = main.mainCi === 'unreachable' ? "can't reach GitHub to check main" : "CI is still checking main"
+      why = { reason }
     }
     if (!why && main.red && !isFix(p)) {
       waitsFor = redWaitsFor

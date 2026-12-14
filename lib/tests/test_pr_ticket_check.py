@@ -247,9 +247,9 @@ def test_is_red_ticket_with_main_red_label():
     assert pt.is_red_ticket({"labels": ["main-red"]})
 
 
-def test_is_red_ticket_with_bug_p0_and_title():
-    assert pt.is_red_ticket({"labels": [{"name": "bug"}, {"name": "priority:p0"}], "title": "Main is red at 9f4ac8d"})
-    assert pt.is_red_ticket({"labels": ["bug", "priority:p0"], "title": "Main red: webhook issue"})
+def test_is_red_ticket_without_main_red_label_returns_false():
+    assert not pt.is_red_ticket({"labels": [{"name": "bug"}, {"name": "priority:p0"}], "title": "Main is red at 9f4ac8d"})
+    assert not pt.is_red_ticket({"labels": ["bug", "priority:p0"], "title": "Main red: webhook issue"})
 
 
 def test_is_red_ticket_needs_both_labels():
@@ -258,7 +258,7 @@ def test_is_red_ticket_needs_both_labels():
 
 
 def test_is_red_ticket_case_insensitive_on_labels():
-    assert pt.is_red_ticket({"labels": ["BUG", "PRIORITY:P0"], "title": "Main is red"})
+    assert pt.is_red_ticket({"labels": ["MAIN-RED"]})
 
 
 def test_is_red_ticket_defensively_handles_missing_data():
@@ -344,7 +344,7 @@ def test_red_ticket_warning_closes_one_red_part_of_another(registry):
             if "1234" in args:
                 return {"labels": [{"name": "main-red"}], "title": "Main is red", "state": "OPEN"}
             elif "5678" in args:
-                return {"labels": [{"name": "bug"}, {"name": "priority:p0"}], "title": "Main is red in webhook", "state": "OPEN"}
+                return {"labels": [{"name": "main-red"}], "title": "Main is red in webhook", "state": "OPEN"}
         return {}
     rc, said, logged = run_gate(
         ["pr", "create", "--body", "Closes #1234\nPart of #5678"],
@@ -352,7 +352,7 @@ def test_red_ticket_warning_closes_one_red_part_of_another(registry):
         ask=fake_ask
     )
     assert rc is None
-    # Should warn about the part-of red ticket
+    # Should warn about the part-of red ticket (which has main-red label)
     assert any("red ticket" in s for s in said)
     assert any("red_ticket_warning" in str(e) for e in logged)
 
@@ -400,3 +400,20 @@ def test_red_ticket_warning_fails_open(registry):
     # Still lets the PR through (no refusal, no warning said)
     assert rc is None
     assert not any("red ticket" in s for s in said)
+
+
+def test_red_ticket_warning_no_longer_warns_for_bug_p0_titles(registry):
+    def fake_ask(args):
+        if "issue" in args and "1234" in args:
+            # Bug with priority:p0 and "Main is red" title, but no main-red label
+            return {"labels": [{"name": "bug"}, {"name": "priority:p0"}], "title": "Main is red", "state": "OPEN"}
+        return {}
+    rc, said, logged = run_gate(
+        ["pr", "create", "--body", "Part of #1234"],
+        registry,
+        ask=fake_ask
+    )
+    assert rc is None
+    # No warning, since bug+p0 alone is no longer a red ticket
+    assert not any("red ticket" in s for s in said)
+    assert not any("red_ticket_warning" in str(e) for e in logged)

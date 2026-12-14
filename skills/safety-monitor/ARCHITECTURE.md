@@ -87,6 +87,8 @@ calibrate(loop_name) -> float:            # tau_map() in calibrate.py
     return risk_controlled(mine) if len(mine) >= 20 else global
 
 risk_controlled(rows):
+    if no labeled-bad rows:                  # Fine labels only (#1714): approvals raise tau too
+        return max(DEFAULT_TAU, min(MAX_TAU, highest Fine score + 0.01))   # MAX_TAU = 0.65
     # pick the LARGEST tau such that
     # fraction of labeled-bad rows with score < tau  <=  target_risk (default 0.05)
     for tau in sorted(set(r.score for r in rows) | {1.0}, descending):
@@ -100,6 +102,12 @@ tau, which pinned it to the lowest labeled score, and was cached once and never 
 are delivered to the primary host's webhook (`POST /safety/label`); a Mac that can't reach it queues them in
 `~/.claude/safety-monitor/outbox.jsonl` and delivers on the next run, de-duplicated by entry hash. Other Macs cache
 the primary's map (`GET /safety/taus`).
+
+An approved or modified entry is also delivered to its loop's normal output (#1714, ADR 0015 addendum):
+`process_quarantine_reviews.DELIVERIES` maps each loop to one small function (research digest and daily digest:
+`~/.claude/<loop dir>/<entry date>.md`, replacing the loop's quarantine placeholder or appended under a divider;
+improvement sweep: the inbox pile or `improvement-queue.md`; self-improve: the retrospective log). Delivery runs on
+the primary only; another Mac leaves the ticked entry for it. A failed delivery never stops the label and is retried.
 
 `tau.json` is per-loop because loops have different risk profiles (a bad research-digest entry costs a few minutes; a bad self-improve skill edit costs a broken routing table).
 

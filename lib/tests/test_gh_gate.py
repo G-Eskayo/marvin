@@ -108,6 +108,26 @@ def test_it_passes_calls_through_and_logs_them(tmp_path):
     assert log[-1]["cmd"] == "issue list" and log[-1]["rc"] == 0 and log[-1]["priority"] == "interactive"
 
 
+def test_a_304_is_logged_as_a_free_answer_not_a_failure(tmp_path):
+    # marvin#1501: the real gh exits 1 on a 304 and says "gh: HTTP 304". The log must show it as a 304 (GitHub doesn't
+    # count it), so the before/after measurement can count the free reads, and it is no strike against the gate.
+    (tmp_path / ".claude" / "logs").mkdir(parents=True)
+    (tmp_path / ".claude" / "logs" / "gh-gate.json").write_text(json.dumps({"strikes": 2}))
+    real = _fake_gh(tmp_path, stderr="gh: HTTP 304", rc=1, stdout="HTTP/2.0 304 Not Modified")
+    p = _run(tmp_path, real, "api", "--include", "repos/o/a/issues")
+    assert p.returncode == 1 and "304" in p.stdout
+    log = [json.loads(l) for l in (tmp_path / ".claude" / "logs" / "gh-calls.jsonl").read_text().splitlines()]
+    assert log[-1]["status"] == 304 and "refused" not in log[-1]
+    assert json.loads((tmp_path / ".claude" / "logs" / "gh-gate.json").read_text()).get("strikes", 0) == 0
+
+
+def test_an_ordinary_failure_is_not_logged_as_a_304(tmp_path):
+    real = _fake_gh(tmp_path, stderr="gh: HTTP 502", rc=1, stdout="HTTP/2.0 502 Bad Gateway")
+    _run(tmp_path, real, "api", "repos/o/a/issues")
+    log = [json.loads(l) for l in (tmp_path / ".claude" / "logs" / "gh-calls.jsonl").read_text().splitlines()]
+    assert "status" not in log[-1]
+
+
 def test_a_refusal_starts_a_cooldown_that_the_next_background_call_respects(tmp_path):
     real = _fake_gh(tmp_path, stderr="You have exceeded a secondary rate limit", rc=1)
     first = _run(tmp_path, real, "api", "x")
@@ -273,15 +293,15 @@ def test_end_to_end_when_github_cant_be_asked_the_call_goes_through_with_a_note(
 
 # ── marvin#954: a pull-only node (mac-mini-2012) never reaches gh's login prompt ─────────────────────────────────────
 
-REG_BOX = {"devices": {"mac-mini-2012": {"tailscale_hostname": "mac-mini-2012", "accepts": ["test", "security"]},
-                       "mac-mini-1": {"tailscale_hostname": "gils-mac-mini", "accepts": ["general", "macos"]}}}
+REG_BOX = {"devices": {"mac-mini-2012": {"tailscale_hostname": "mac-mini-2012", "os": "linux"},
+                       "mac-mini-1": {"tailscale_hostname": "gils-mac-mini", "os": "macos"}}}
 
 
 def test_pull_only_node_follows_machine_profile_rule():
     assert gg.pull_only_node({}, "linux", "mac-mini-2012", REG_BOX) is True
     assert gg.pull_only_node({}, "linux", "unknown-box", REG_BOX) is True           # unknown Linux: never trusted
     assert gg.pull_only_node({}, "darwin", "anything", REG_BOX) is False             # a Mac is a full node
-    full_linux = {"devices": {"build": {"tailscale_hostname": "build", "accepts": ["general"]}}}
+    full_linux = {"devices": {"build": {"tailscale_hostname": "build", "pull_only": False}}}
     assert gg.pull_only_node({}, "linux", "build", full_linux) is False
     assert gg.pull_only_node({"MARVIN_PULL_ONLY": "1"}, "darwin", "x", {}) is True
     assert gg.pull_only_node({"MARVIN_PULL_ONLY": "0"}, "linux", "mac-mini-2012", REG_BOX) is False

@@ -375,7 +375,7 @@ function Outline({ content, onJump }) {
   )
 }
 
-function DocViewer({ content: rawContent, path, loading, error, scrollRef, onJump, ctx, onLink, rel, onTicket, onDoc, onPr, after = null, related = true, loadImage }) {
+function DocViewer({ content: rawContent, path, loading, error, scrollRef, onJump, ctx, onLink, rel, onTicket, onDoc, onPr, after = null, related = true, loadImage, trustFileLinks = false }) {
   // A notebook is converted to markdown here, so the outline, the heading jump and the renderer all see the same text.
   const content = useMemo(() => (rawContent !== null && isNotebookPath(path) ? notebookToMarkdown(rawContent) : rawContent), [rawContent, path])
   if (error) return <div className="p-6 text-red-400">Failed to load: {error}</div>
@@ -391,7 +391,7 @@ function DocViewer({ content: rawContent, path, loading, error, scrollRef, onJum
     <div className="flex">
       <div ref={scrollRef} className="min-w-0 max-w-3xl flex-1 p-6">
         {/* The shared file viewer (#402): same renderer as the Files tab, and inline images open the full-size viewer. */}
-        <FileView key={path} file={{ kind: 'markdown', content, name: path, path }} loadImage={loadImage} markdown={{ ctx, onLink }} />
+        <FileView key={path} file={{ kind: 'markdown', content, name: path, path }} loadImage={loadImage} markdown={{ ctx, onLink, trustFileLinks }} />
         {after}
         {related && <Related rel={rel} onTicket={onTicket} onDoc={onDoc} onPr={onPr} />}
       </div>
@@ -1053,6 +1053,7 @@ export default function DocsExplorer({ nav, onOpenBoard, onOpenTicket, onOpenPr 
         onDoc={openDoc}
         onPr={onOpenPr}
         related={!overview}
+        trustFileLinks={selectedRepo === MASTER_ID}
         after={
           overview ? (
             <SummaryCards

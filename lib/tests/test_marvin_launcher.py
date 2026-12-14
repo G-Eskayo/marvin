@@ -357,3 +357,73 @@ def test_the_callers_env_dict_is_not_changed(memory, tmp_path, token_file):
     mine = {"PATH": "/usr/bin"}
     ml.launch("background-analyst", "Review.", env=mine, log_path=tmp_path / "l.jsonl", runner=FakeRun())
     assert mine == {"PATH": "/usr/bin"}
+
+
+# ── a dontAsk run that is offered a write tool it may not use (#1670) ──────────
+# The conflict resolver ran tools="Read,Edit" in dontAsk with no allowed_tools: every Edit was refused, the model
+# said so and spent $0.13-0.20, and 39 drafts' repairs failed. Refuse that launch before it spends anything.
+
+@pytest.mark.parametrize("tools", ["Read,Edit", "Edit", "Read, Write", "Bash", "Read,MultiEdit", "NotebookEdit"])
+def test_dont_ask_with_a_write_tool_it_may_not_use_spends_nothing(memory, tmp_path, tools):
+    fake = FakeRun()
+    with pytest.raises(ValueError, match="dontAsk"):
+        ml.launch("utility-call", "fix it", cwd=tmp_path, tools=tools, permission_mode="dontAsk",
+                  log_path=tmp_path / "l.jsonl", runner=fake)
+    assert fake.calls == []
+
+
+@pytest.mark.parametrize("tools,allowed", [
+    ("Read,Edit", "Read,Edit"), ("Read,Edit", "Read, Edit"), ("Read,Edit", "Edit(*)"),
+    ("Edit", "Edit(/tmp/**)"), ("Bash", "Bash(git status:*)"), ("Read,Write", "Write,Read"),
+])
+def test_dont_ask_with_the_write_tool_allowed_runs(memory, tmp_path, tools, allowed):
+    fake = FakeRun()
+    ml.launch("utility-call", "fix it", cwd=tmp_path, tools=tools, allowed_tools=allowed, permission_mode="dontAsk",
+              log_path=tmp_path / "l.jsonl", runner=fake)
+    assert len(fake.calls) == 1
+
+
+@pytest.mark.parametrize("tools,mode", [
+    ("Read,Grep,Glob", "dontAsk"), ("", "dontAsk"), (None, "dontAsk"), ("Read,Edit", None),
+    ("Read,Edit", "acceptEdits"), ("Read,Editor", "dontAsk"),
+])
+def test_read_only_tools_or_other_modes_are_not_refused(memory, tmp_path, tools, mode):
+    fake = FakeRun()
+    ml.launch("utility-call", "look", cwd=tmp_path, tools=tools, permission_mode=mode,
+              log_path=tmp_path / "l.jsonl", runner=fake)
+    assert len(fake.calls) == 1
+
+
+# ── is_usage_limit: shared helper combining pattern + overload/quota checks ──
+
+@pytest.mark.parametrize("text", [
+    "hit your 5-hour limit",
+    "You've hit your session limit",
+    "weekly limit reached",
+    "rate limit exceeded",
+    "HTTP 429 rate limit",
+    "overloaded",
+    "OVERLOADED",
+    "quota exceeded",
+    "QUOTA",
+    "resets 12:10am",
+])
+def test_is_usage_limit_detects_plan_and_credit_limits(text):
+    assert ml.is_usage_limit(text) is True
+
+
+@pytest.mark.parametrize("text", [
+    "unavailable",
+    "authentication failed",
+    "credit balance low",
+    "connection refused",
+    "",
+    "no limits here",
+])
+def test_is_usage_limit_rejects_non_limit_errors(text):
+    assert ml.is_usage_limit(text) is False
+
+
+def test_is_usage_limit_handles_none_safely():
+    """is_usage_limit must not raise TypeError when reason is None."""
+    assert ml.is_usage_limit(None) is False

@@ -1,5 +1,6 @@
 import MrHistory from './MrHistory.jsx'
 import { prFetchBanner } from '../lib/pr_fetch_status.js'
+import { withLastGood, savedOpenPrs } from '../lib/last_good_prs.js'
 import { cleanIpcError } from '../lib/ipcError.js'
 import { useEffect, useRef, useState } from 'react'
 import ProposalsSection from './ProposalsSection.jsx'
@@ -47,6 +48,17 @@ function VerdictBadge({ verdict }) {
       {verdict}
     </span>
   )
+}
+
+// Row-glyph text representation of evidence/verdict, for the meta line in Now view.
+export function verdictGlyph(pr) {
+  if (!pr?.evidence) return null
+  const { subsystem, verdict } = pr.evidence
+  if (!subsystem && !verdict) return null
+  if (!verdict) return subsystem
+  if (typeof verdict !== 'string') return null
+  const short = verdict.toLowerCase() === 'improved' ? '✓' : '⚠'
+  return `${short} ${verdict}`
 }
 
 // Exported so MrDetail.jsx can render the same table without duplicating it.
@@ -468,23 +480,28 @@ export function TicketLine({ row, onOpenTicket }) {
   )
 }
 
-function ParitySummary({ parity }) {
+export function ParitySummary(props) {
+  const parity = props.parity
   if (!parity) return null
   const n = parity.prs.length
-  return (
-    <div className={`rounded border px-3 py-2 text-xs ${parity.ok ? 'border-emerald-900 bg-emerald-950/40 text-emerald-300' : 'border-red-900 bg-red-950/40 text-red-300'}`}>
-      {parity.ok ? (
+  const divClasses = `rounded border px-3 py-2 text-xs ${parity.ok ? 'border-emerald-900 bg-emerald-950/40 text-emerald-300' : 'border-red-900 bg-red-950/40 text-red-300'}`
+  if (parity.ok) {
+    return (
+      <div className={divClasses}>
         <>Matches the boards: each of the {n} open PR{n === 1 ? '' : 's'} is paired with its ticket, and every ticket under “In review” has a PR here.</>
-      ) : (
-        <>
-          <p className="font-medium">The boards and this list disagree:</p>
-          <ul className="mt-1 list-disc pl-5">
-            {parity.problems.map((p, i) => (
-              <li key={i}>{p}</li>
-            ))}
-          </ul>
-        </>
-      )}
+      </div>
+    )
+  }
+  const pClasses = 'font-medium'
+  const ulClasses = 'mt-1 list-disc pl-5'
+  return (
+    <div className={divClasses}>
+      <p className={pClasses}>The boards and this list disagree:</p>
+      <ul className={ulClasses}>
+        {parity.problems.map((p, i) => (
+          <li key={i}>{p}</li>
+        ))}
+      </ul>
     </div>
   )
 }
@@ -550,12 +567,12 @@ function PrCard({ pr, parity, onOpenTicket, onApproved, onDenied, onSelect, wait
           <PrQueueLine pr={pr} />
           {pr.hasSchema ? (
             <>
-              {pr.evidence.subsystem && (
+              {pr.evidence?.subsystem && (
                 <p className="text-xs text-neutral-500">
                   {pr.evidence.subsystem} <VerdictBadge verdict={pr.evidence.verdict} />
                 </p>
               )}
-              {pr.evidence.device && (
+              {pr.evidence?.device && (
                 <p className="mt-1 text-xs text-neutral-500">
                   Device: <span className="font-mono text-neutral-300">{pr.evidence.device}</span>
                 </p>
@@ -576,12 +593,12 @@ function PrCard({ pr, parity, onOpenTicket, onApproved, onDenied, onSelect, wait
           <ApproveDenyActions pr={pr} onApproved={onApproved} onDenied={onDenied} />
         </div>
       </div>
-      {pr.hasSchema ? (
+      {pr.hasSchema && Array.isArray(pr.evidence?.metrics) ? (
         <EvidenceTable metrics={pr.evidence.metrics} />
       ) : (
         <p className="whitespace-pre-wrap font-mono text-xs text-neutral-500">
-          {pr.rawBody.slice(0, 400)}
-          {pr.rawBody.length > 400 ? '…' : ''}
+          {(pr.rawBody || '').slice(0, 400)}
+          {(pr.rawBody || '').length > 400 ? '…' : ''}
         </p>
       )}
     </div>
@@ -652,6 +669,15 @@ export function FetchBanner({ status, now = Date.now() }) {
   )
 }
 
+export function AutoMergeBanner({ report }) {
+  if (!report?.ready || report.mode === 'on') return null
+  return (
+    <div className={`rounded-lg border px-4 py-3 text-sm ${report.disagreements?.length ? 'border-amber-700 bg-amber-950/40 text-amber-200' : 'border-emerald-700 bg-emerald-950/40 text-emerald-200'}`}>
+      {report.line}
+    </div>
+  )
+}
+
 // GitHub disagreed with an action the screen had already shown (local-first actions): the view now shows GitHub's
 // version, and this says what differed. Same amber box as the auto-merge banner above the list.
 export function CorrectionNotice({ notice, onDismiss = null }) {
@@ -665,7 +691,8 @@ export function CorrectionNotice({ notice, onDismiss = null }) {
 
 function OpenPrs({ nav, onOpenDocs, onOpenBoard, onOpenTicket, onCount }) {
   const [fetchStatus, setFetchStatus] = useState(null)
-  const [prs, setPrs] = useState(null)
+  // marvin#1739: the last list read, drawn at once; reload() replaces it in place when the live read answers.
+  const [prs, setPrs] = useState(() => savedOpenPrs(window.localStorage))
   const [error, setError] = useState(null)
   const [selected, setSelected] = useState(null)
   const [parity, setParity] = useState(null)
@@ -689,16 +716,17 @@ function OpenPrs({ nav, onOpenDocs, onOpenBoard, onOpenTicket, onCount }) {
     window.api.mr.autoMergeReport?.().then(setAmReport).catch(() => setAmReport(null))
     window.api.mr
       .list()
-      .then((list) => {
+      .then(async (read) => {
+        let st = null
+        try { st = (await window.api.mr.listStatus?.()) || null } catch { st = null }
+        // marvin#1466: a repo GitHub turned away keeps its saved last good PRs (read-only), never an empty list.
+        const list = withLastGood(read, st, window.localStorage)
         setPrs(list)
+        setFetchStatus(st)
         // An open detail view follows the list (a correction, finished checks); a PR gone from it keeps its last view.
         setSelected((cur) => (cur ? list.find((p) => p.key === cur.key) || cur : cur))
-        onCount?.(list.length)
-        window.api.mr.listStatus?.().then((st) => {
-          setFetchStatus(st)
-          // #422: an unread list is "?", never a reassuring 0.
-          if (st?.errors?.length && list.length === 0) onCount?.('?')
-        }).catch(() => setFetchStatus(null))
+        // #422: an unread list is "?", never a reassuring 0.
+        onCount?.(st?.errors?.length && list.length === 0 ? '?' : list.length)
         // Opening this list is what "seen" means for the tab's status dot
         // (App.jsx) -- mark every currently-listed PR, not just ones you
         // click into, since the dot is about "have you looked at the
@@ -716,6 +744,7 @@ function OpenPrs({ nav, onOpenDocs, onOpenBoard, onOpenTicket, onCount }) {
   // keep running while a detail view is open since `selected` doesn't
   // depend on `prs`.
   useEffect(() => {
+    if (prs) onCount?.(prs.length) // the saved list's count, until the live read answers (#1739)
     reload()
     const interval = setInterval(reload, MR_LIST_REFRESH_MS)
     const unsubscribe = window.api.mr.onRefresh(reload)
@@ -805,7 +834,7 @@ function OpenPrs({ nav, onOpenDocs, onOpenBoard, onOpenTicket, onCount }) {
   if (prs.length === 0 && motion.shown.length === 0) {
     // #422: an empty list because GitHub couldn't be reached is not "nothing to review".
     // marvin#954: nor is an empty list on the box while the Mini isn't answering.
-    return fetchStatus?.errors?.length || (fetchStatus?.source && fetchStatus.source.state !== 'fresh') ? <div className="p-6"><FetchBanner status={fetchStatus} /></div> : <EmptyState />
+    return fetchStatus?.errors?.length || (fetchStatus?.source?.from === 'mini' && fetchStatus.source.state !== 'fresh') ? <div className="p-6"><FetchBanner status={fetchStatus} /></div> : <EmptyState />
   }
 
   // Without the catalog (it failed to load) the cards aren't grouped: every PR under Other would say the wrong thing.
@@ -839,11 +868,7 @@ function OpenPrs({ nav, onOpenDocs, onOpenBoard, onOpenTicket, onCount }) {
       <p className="text-sm text-neutral-500">
         {groups ? openLede(groups) : `${prs.length} pipeline-raised PR${prs.length === 1 ? '' : 's'} awaiting review. Click a title for the full detail view.`}
       </p>
-      {amReport?.ready && amReport.mode !== 'on' && (
-        <div className={`rounded-lg border px-4 py-3 text-sm ${amReport.disagreements?.length ? 'border-amber-700 bg-amber-950/40 text-amber-200' : 'border-emerald-700 bg-emerald-950/40 text-emerald-200'}`}>
-          {amReport.line}
-        </div>
-      )}
+      <AutoMergeBanner report={amReport} />
       <FetchBanner status={fetchStatus} />
       {notice && <CorrectionNotice notice={notice} onDismiss={() => setNotice(null)} />}
       <AwayNote note={motion.note} />

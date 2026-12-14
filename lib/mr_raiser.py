@@ -18,6 +18,7 @@ subprocess calls) -- same testability seam as sandbox_orchestration's
 committed) is testable without hitting the real GitHub API.
 """
 from __future__ import annotations
+import json
 import re
 import os
 import subprocess
@@ -39,6 +40,7 @@ CO_AUTHOR = "Co-Authored-By: MARVIN <marvin@marvin.dev>"
 # so this verdict means everything before it passed.
 REVIEW_BLOCKED = "code review found must-fix issues"
 REVIEW_FINDINGS_LABEL = "review-findings"
+APPROVED_LOOK_LABEL = "approved-look"
 
 
 def _current_branch(worktree_path: Path) -> str:
@@ -63,6 +65,27 @@ def _leave_out_generated(worktree_path: Path, ticket_ref: str) -> None:
             print(f"[mr_raiser] left {len(dropped)} generated file(s) out of the commit", file=sys.stderr)
     except Exception as exc:  # noqa: BLE001
         print(f"[mr_raiser] generated-file filter skipped: {exc}", file=sys.stderr)
+
+
+def _format_dashboard_style(worktree_path: Path) -> None:
+    """Fix the dashboard code style on the lines this ticket added, before committing (marvin#1679), so CI's Rules
+    check finds nothing to refuse. Only staged dashboard JS/JSX is touched, and only on added lines. Best effort: a
+    project without the checker, or a checker that fails, commits exactly as before."""
+    script = worktree_path / "dashboard" / "scripts" / "style_check.mjs"
+    if not script.is_file() or not (worktree_path / "dashboard" / "node_modules" / "eslint").exists():
+        return
+    try:
+        staged = subprocess.run(["git", "diff", "--cached", "--name-only", "--diff-filter=ACMR", "--", "dashboard"],
+                                cwd=worktree_path, capture_output=True, text=True, timeout=60).stdout.split()
+        staged = [p for p in staged if p.endswith((".js", ".jsx", ".mjs"))]
+        if not staged:
+            return
+        base = os.environ.get("MARVIN_BASE") or "origin/main"
+        subprocess.run(["node", str(script), "--fix", "--base", base], cwd=worktree_path, capture_output=True,
+                       text=True, timeout=240)
+        subprocess.run(["git", "add", "--", *staged], cwd=worktree_path, check=True, capture_output=True, timeout=60)
+    except Exception as exc:  # noqa: BLE001
+        print(f"[mr_raiser] dashboard style fix skipped: {exc}", file=sys.stderr)
 
 
 def _ticket_title(ticket_ref: str) -> str | None:
@@ -93,6 +116,7 @@ def _commit_and_push(worktree_path: Path, ticket_ref: str) -> str:
     branch = _current_branch(worktree_path)
     subprocess.run(["git", "add", "-A"], cwd=worktree_path, check=True)
     _leave_out_generated(worktree_path, ticket_ref)
+    _format_dashboard_style(worktree_path)
     status = subprocess.run(
         ["git", "status", "--porcelain"], cwd=worktree_path, check=True, capture_output=True, text=True,
     ).stdout
@@ -197,10 +221,116 @@ def review_blocked_findings(execution_result: dict) -> list[str]:
     return [str(f).strip() for f in comparison.get("fix_these") or [] if str(f).strip()]
 
 
-def _format_open_findings(findings: list[str]) -> str:
+_FINDINGS_BLOCK = re.compile(r"<!-- marvin:review-findings(?: rounds=(\S*))? -->(.*?)<!-- /marvin:review-findings -->", re.DOTALL)
+# Drafts raised before the block existed (2026-12-03/04, ~30 of them) carry only the visible list under this sentence.
+_LEGACY_LEAD = "Fix these on this branch, then mark the PR ready:"
+
+
+def _bullets(text: str) -> list[str]:
+    return [line.strip()[2:].strip() for line in text.splitlines() if line.strip().startswith("- ") and line.strip()[2:].strip()]
+
+
+def parse_open_findings(pr_body: str) -> list[str]:
+    """The must-fix findings a review-held draft lists, in order. Reads the marked block, else the list a draft raised
+    before the block existed shows under its lead sentence (the bullets right after it, up to the first other line).
+    Nothing recognisable: [] (the caller parks it to a person rather than guess)."""
+    if not pr_body:
+        return []
+    m = _FINDINGS_BLOCK.search(pr_body)
+    if m:
+        return _bullets(m.group(2))
+    at = pr_body.find(_LEGACY_LEAD)
+    if at < 0:
+        return []
+    found: list[str] = []
+    for line in pr_body[at + len(_LEGACY_LEAD):].splitlines():
+        stripped = line.strip()
+        if stripped.startswith("- ") and stripped[2:].strip():
+            found.append(stripped[2:].strip())
+        elif stripped or found:
+            break
+    return found
+
+
+def review_rounds(pr_body: str) -> int:
+    """How many finishing rounds a review-held draft has had (the block's `rounds=`). A draft from before rounds were
+    counted, or a junk value, is 0."""
+    m = _FINDINGS_BLOCK.search(pr_body or "")
+    try:
+        return max(0, int(m.group(1))) if m and m.group(1) else 0
+    except ValueError:
+        return 0
+
+
+def approved_look_rounds(pr_body: str) -> int:
+    """How many build rounds an approved-look draft has had (the marker's `rounds=`). A draft from before rounds were
+    counted, or a junk value, is 0."""
+    m = re.search(r"<!-- marvin:approved-look(?: rounds=(\d+))? -->", pr_body or "")
+    try:
+        return max(0, int(m.group(1))) if m and m.group(1) else 0
+    except (ValueError, AttributeError):
+        return 0
+
+
+def _format_open_findings(findings: list[str], rounds: int = 0) -> str:
+    """The visible list IS the machine-readable block (markers around it, invisible on GitHub), so each finding shows
+    once. `rounds` counts finishing rounds for the cap (run_ticket.REVIEW_ROUND_CAP)."""
+    listed = "\n".join(f"- {f}" for f in findings)
     return ("⚠ **Not ready to merge: code review left must-fix findings the builder could not clear in its rounds.** "
-            "The tests and metrics passed. Fix these on this branch, then mark the PR ready:\n\n"
-            + "\n".join(f"- {f}" for f in findings))
+            f"The tests and metrics passed. {_LEGACY_LEAD}\n\n"
+            f"<!-- marvin:review-findings rounds={int(rounds)} -->\n{listed}\n<!-- /marvin:review-findings -->")
+
+
+def _format_approved_look_feedback(rounds: int = 0) -> str:
+    """The machine-readable round marker for an approved-look draft PR, counting build iterations."""
+    return f"<!-- marvin:approved-look rounds={int(rounds)} -->"
+
+
+_MOCKUP_MARKER = re.compile(r"<!--\s*marvin:mockup\s+[^\s>]+\s*-->", re.I)
+_APPROVED_LOOK_MARKER = re.compile(r"<!-- marvin:approved-look(?: rounds=\d+)? -->")
+
+
+def _decisions_section(body: str) -> str | None:
+    """The body's Decisions section (its heading, the marker and the questions with their ticks), or None. It runs to
+    the next # or ## heading, as docs/agents/decisions-format.md defines it."""
+    lines = (body or "").splitlines()
+    for i, line in enumerate(lines):
+        if "<!-- marvin:decisions -->" in line:
+            start = i - 1 if i > 0 and re.match(r"#{1,2}\s", lines[i - 1]) else i
+            end = next((j for j in range(i + 1, len(lines)) if re.match(r"#{1,2}\s", lines[j])), len(lines))
+            return "\n".join(lines[start:end]).rstrip()
+    return None
+
+
+def _carry_design_blocks(old_body: str, new_body: str) -> str:
+    """A re-raise replaces the PR body; the design draft's own blocks must survive it (#1666 review): its mock-up
+    markers (pr.mockups, the webhook's mock-up detection) and its Decisions section with the owner's ticks. Nothing
+    else of the old body is kept, and a block already in the new body is not added twice."""
+    carry = [m for m in dict.fromkeys(_MOCKUP_MARKER.findall(old_body or "")) if m not in (new_body or "")]
+    decisions = _decisions_section(old_body)
+    if decisions and "<!-- marvin:decisions -->" not in (new_body or ""):
+        carry.append(decisions)
+    return (new_body or "").rstrip() + ("\n\n" + "\n\n".join(carry) + "\n" if carry else "")
+
+
+def _current_body(url: str) -> str:
+    """The PR's body now, or "" when GitHub can't say (then nothing is carried, as before)."""
+    try:
+        r = subprocess.run(["gh", "pr", "view", url, "--json", "body"], capture_output=True, text=True, timeout=15, check=False)
+        return json.loads(r.stdout).get("body") or "" if getattr(r, "returncode", 1) == 0 else ""
+    except (subprocess.SubprocessError, ValueError, TypeError, AttributeError):
+        return ""
+
+
+def record_approved_look_round(pr_url: str, body: str, rounds: int) -> bool:
+    """Count a build round on an approved-look draft that raised nothing (#1666 review): the branch couldn't be used or
+    the run failed before any comparison. Without it the marker never advances and the round cap never fires. Rewrites
+    only the marker; True when GitHub took the edit."""
+    marker = _format_approved_look_feedback(rounds)
+    new = _APPROVED_LOOK_MARKER.sub(marker, body or "", count=1) if _APPROVED_LOOK_MARKER.search(body or "") \
+        else (body or "").rstrip() + "\n\n" + marker + "\n"
+    r = subprocess.run(["gh", "pr", "edit", pr_url, "--body", new], capture_output=True, text=True, check=False)
+    return getattr(r, "returncode", 1) == 0
 
 
 def _format_device() -> str:
@@ -262,8 +392,48 @@ def _default_open_pr(
             raise
     # A re-engaged ticket's earlier PR is still open on this branch and the push above already updated it:
     # refresh its description with the new results instead of opening a duplicate.
-    url = subprocess.run(["gh", "pr", "view", branch, *repo_args, "--json", "url", "-q", ".url"],
-                         check=True, capture_output=True, text=True).stdout.strip()
+    # Try to fetch draft status and URL; if it fails, fall back to old behavior.
+    is_draft = False
+    url = None
+    try:
+        pr_view = subprocess.run(["gh", "pr", "view", branch, *repo_args, "--json", "isDraft,url"],
+                                capture_output=True, text=True, timeout=10, check=False)
+        if pr_view.returncode == 0:
+            try:
+                pr_data = json.loads(pr_view.stdout)
+                is_draft = pr_data.get("isDraft", False)
+                url = pr_data.get("url")
+            except (json.JSONDecodeError, ValueError):
+                pass
+    except subprocess.TimeoutExpired:
+        # Timeout trying to fetch PR data; fall back
+        pass
+
+    if url is None:
+        # Couldn't get URL from the combined fetch; try a simple fetch
+        try:
+            url_check = subprocess.run(["gh", "pr", "view", branch, *repo_args, "--json", "url", "-q", ".url"],
+                                      capture_output=True, text=True, timeout=10, check=True)
+            url = url_check.stdout.strip()
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+            raise RuntimeError(f"Could not fetch URL for PR on branch {branch}")
+
+    # If this is a draft PR from review-findings or approved-look, mark it ready and remove the label
+    if is_draft:
+        try:
+            subprocess.run(["gh", "pr", "ready", url], capture_output=True, text=True, timeout=10, check=False)
+        except subprocess.TimeoutExpired:
+            # Timeout marking ready, but proceed anyway
+            pass
+        issue_number = ticket_ref.rsplit("#", 1)[-1]
+        # Remove review-findings label from the PR and issue (if present)
+        subprocess.run(["gh", "pr", "edit", url, "--remove-label", REVIEW_FINDINGS_LABEL], capture_output=True, text=True, check=False)
+        subprocess.run(["gh", "issue", "edit", issue_number, *repo_args, "--remove-label", REVIEW_FINDINGS_LABEL], capture_output=True, text=True, check=False)
+        # Remove approved-look label from the PR and issue (if present)
+        subprocess.run(["gh", "pr", "edit", url, "--remove-label", APPROVED_LOOK_LABEL], capture_output=True, text=True, check=False)
+        subprocess.run(["gh", "issue", "edit", issue_number, *repo_args, "--remove-label", APPROVED_LOOK_LABEL], capture_output=True, text=True, check=False)
+
+    body = _carry_design_blocks(_current_body(url), body)   # a design draft's mock-ups and Decisions survive (#1666)
     subprocess.run(["gh", "pr", "edit", url, "--title", _subject(ticket_ref), "--body", body], check=True, capture_output=True, text=True)
     subprocess.run(["gh", "pr", "comment", url, "--body",
                     "Reworked after being sent back: rebuilt on the current base branch and re-verified. The results above are the new ones."],
@@ -279,7 +449,7 @@ def _default_open_draft_pr(ticket_ref: str, branch: str, comparison: dict, findi
     body = _pr_body(f"Part of {ticket_ref}",
                     "Built by the MR pipeline: tests and metrics passed, code review did not. Draft until the findings "
                     "below are fixed.", ticket_ref, branch, comparison, test_results, dev_evidence,
-                    _format_open_findings(findings))
+                    _format_open_findings(findings, rounds=int((comparison or {}).get("review_rounds") or 0)))
     repo = _repo_of(ticket_ref)
     repo_args = ["--repo", repo] if repo else []
     try:
@@ -299,6 +469,49 @@ def _default_open_draft_pr(ticket_ref: str, branch: str, comparison: dict, findi
         subprocess.run(["gh", "pr", "ready", url, "--undo"], capture_output=True, text=True)
     _add_label(["pr", "edit", url], REVIEW_FINDINGS_LABEL, repo)
     return url
+
+
+def _default_open_approved_look_draft_pr(ticket_ref: str, branch: str, comparison: dict,
+                                         test_results: dict | None = None, dev_evidence: dict | None = None,
+                                         base_branch: str = "main") -> str:
+    """A draft PR for an approved-look build (design has been approved, now building the real implementation).
+    "Part of", not "Closes": the ticket stays open until the finished PR merges. The PR body carries a round marker
+    so the pipeline counts how many iterations have been tried."""
+    rounds = int((comparison or {}).get("approved_look_round") or 0)
+    body = _pr_body(f"Part of {ticket_ref}",
+                    "Built by the MR pipeline from an approved design. The implementation is being built on this draft branch.",
+                    ticket_ref, branch, comparison, test_results, dev_evidence,
+                    _format_approved_look_feedback(rounds=rounds))
+    repo = _repo_of(ticket_ref)
+    repo_args = ["--repo", repo] if repo else []
+    try:
+        url = subprocess.run(
+            ["gh", "pr", "create", *repo_args, "--draft", "--title", _subject(ticket_ref), "--body", body,
+             "--base", base_branch, "--head", branch],
+            check=True, capture_output=True, text=True,
+        ).stdout.strip()
+    except subprocess.CalledProcessError as e:
+        if "already exists" not in (e.stderr or ""):
+            raise
+        url = subprocess.run(["gh", "pr", "view", branch, *repo_args, "--json", "url", "-q", ".url"],
+                             check=True, capture_output=True, text=True).stdout.strip()
+        body = _carry_design_blocks(_current_body(url), body)
+        subprocess.run(["gh", "pr", "edit", url, "--title", _subject(ticket_ref), "--body", body],
+                       check=True, capture_output=True, text=True)
+        # An earlier ready PR on this branch now carries unfinished work: back to draft so it can't be merged.
+        subprocess.run(["gh", "pr", "ready", url, "--undo"], capture_output=True, text=True)
+    _add_label(["pr", "edit", url], APPROVED_LOOK_LABEL, repo)
+    return url
+
+
+def _clear_approved_look(ticket_ref: str, pr_url: str) -> None:
+    """A finished approved-look build: the ticket and its PR drop the label, so the scan dispatches no further round.
+    Best effort, like the other label edits: the PR is raised either way."""
+    repo = _repo_of(ticket_ref)
+    repo_args = ["--repo", repo] if repo else []
+    n = ticket_ref.rsplit("#", 1)[-1]
+    subprocess.run(["gh", "issue", "edit", n, *repo_args, "--remove-label", APPROVED_LOOK_LABEL], capture_output=True, text=True, check=False)
+    subprocess.run(["gh", "pr", "edit", pr_url, "--remove-label", APPROVED_LOOK_LABEL], capture_output=True, text=True, check=False)
 
 
 def _add_label(target: list[str], label: str, repo: str | None) -> None:
@@ -332,9 +545,10 @@ def _default_comment_on_ticket(ticket_ref: str, pr_url: str) -> None:
         check=True, capture_output=True,
     )
     # A reworked ticket was tagged needs-reengagement when it was sent back; it has a fresh PR now, so the
-    # board should stop calling it "sent back". Best effort: the label may not be there.
+    # board should stop calling it "sent back". A draft-PR round may have added review-findings or approved-look; remove them too.
+    # Best effort: the labels may not be there.
     subprocess.run(["gh", "issue", "edit", issue_number, *(["--repo", repo] if repo else []),
-                    "--remove-label", "needs-reengagement"], capture_output=True)
+                    "--remove-label", "needs-reengagement", "--remove-label", REVIEW_FINDINGS_LABEL, "--remove-label", APPROVED_LOOK_LABEL], capture_output=True)
 
 
 def _post_fit_check(ticket_ref: str, worktree_path, pr_url: str) -> None:
@@ -372,13 +586,26 @@ def raise_mr(
     `git add -A` this function makes. Returns
     {"raised", "pr_url", "reason"}."""
     findings = review_blocked_findings(execution_result)
-    if findings:
+    approved_look_build = "approved_look_round" in (execution_result.get("final_comparison") or {})
+    # An approved-look build that passed is finished: it goes through the ready-PR path below, never another draft
+    # round (#1666 review: every build, passing or not, used to open a draft, so none could ever become ready).
+    is_approved_look = approved_look_build and not execution_result.get("passing")
+    if findings or is_approved_look:
         branch = _commit_and_push(execution_result["worktree_path"], ticket_ref)
-        pr_url = (open_draft_pr or _default_open_draft_pr)(ticket_ref, branch, execution_result["final_comparison"],
-                                                          findings, test_results, dev_evidence)
-        (comment_draft_on_ticket or _default_comment_draft_on_ticket)(ticket_ref, pr_url, findings)
-        return {"raised": True, "pr_url": pr_url, "draft": True,
-                "reason": execution_result.get("explanation") or REVIEW_BLOCKED}
+        if is_approved_look:
+            # Approved-look build: use the new draft function that includes the round marker
+            pr_url = _default_open_approved_look_draft_pr(ticket_ref, branch, execution_result["final_comparison"],
+                                                         test_results, dev_evidence)
+            (comment_draft_on_ticket or _default_comment_draft_on_ticket)(ticket_ref, pr_url, [])
+            return {"raised": True, "pr_url": pr_url, "draft": True,
+                    "reason": execution_result.get("explanation") or "approved-look build in progress"}
+        else:
+            # Review-findings draft: code review found must-fix issues
+            pr_url = (open_draft_pr or _default_open_draft_pr)(ticket_ref, branch, execution_result["final_comparison"],
+                                                              findings, test_results, dev_evidence)
+            (comment_draft_on_ticket or _default_comment_draft_on_ticket)(ticket_ref, pr_url, findings)
+            return {"raised": True, "pr_url": pr_url, "draft": True,
+                    "reason": execution_result.get("explanation") or REVIEW_BLOCKED}
     if not execution_result["passing"]:
         return {
             "raised": False,
@@ -394,6 +621,8 @@ def raise_mr(
     branch = _commit_and_push(worktree_path, ticket_ref)
 
     pr_url = open_pr(ticket_ref, branch, execution_result["final_comparison"], test_results, dev_evidence)
+    if approved_look_build:
+        _clear_approved_look(ticket_ref, pr_url)
     comment_on_ticket(ticket_ref, pr_url)
     (fit_check or _default_fit_check)(ticket_ref, worktree_path, pr_url)
     notify(ticket_ref, pr_url)

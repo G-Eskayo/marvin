@@ -137,6 +137,8 @@ export function outcomeFor(outcome) {
   const b = outcome?.body
   const code = r?.code || b?.code || null
   if (CONFLICT_CODES.has(code)) return { kind: 'conflict', code }
+  // marvin#343: an auto-merge the executor re-checked right before merging and no longer allows: dropped, not failed.
+  if (code === 'AUTO_RECHECK') return { kind: 'dropped', code, reason: String(b?.message || r?.reason || code).split('\n')[0].slice(0, 200) }
   // marvin#1097: a temporary refusal holds the PR, queued, until what it waits on changes
   if (HOLD_UNTIL[code]) return { kind: 'hold', code, until: HOLD_UNTIL[code], reason: String(b?.message || r?.reason || code).split('\n')[0].slice(0, 200) }
   const reason = r ? String(r.reason || 'sent back for rework').split('\n').find((l) => l.trim() && !/^\*\*/.test(l.trim())) || code || 'sent back for rework'
@@ -144,7 +146,7 @@ export function outcomeFor(outcome) {
   return { kind: 'failed', code, reason: code && r ? `${code}: ${reason}` : reason }
 }
 
-// load(repo) -> { openPrs (enriched), mainState }; run(url, attach) -> { result } | { body } (the merge, through the
+// load(repo) -> { openPrs (enriched), mainState }; run(url, attach, item) -> { result } | { body } (the merge, through the
 // existing gate; `attach` is the Approve that asked for it, when it is still waiting for its answer); afterRun(repo):
 // waits for the merge's after-steps (stacked PRs moved onto main, the others conflict-checked) before deciding again;
 // onWaiting(repo, pr, entry): a queued PR is held by something MARVIN can act on (unbuilt answers, a conflict).
@@ -171,8 +173,10 @@ export function retryAt(reason, now) {
 // marvin#1183: a PR held on the same conflicting commit this long is told to the owner (onStuck), once per commit.
 export const CONFLICT_TELL_MS = 24 * 60 * 60 * 1000
 
-export function createMergeQueue({ store, load, run, afterRun = async () => {}, onWaiting = () => {}, onStuck = () => {}, log = () => {}, clock = Date.now }) {
+export function createMergeQueue({ store, load, run, afterRun = async () => {}, onWaiting = () => {}, onStuck = () => {}, log = () => {}, clock = Date.now,
+  wake = (ms, fn) => { const t = setTimeout(fn, ms); t.unref?.(); return t } }) {
   const busy = new Set()
+  const wakes = new Map() // repo -> the silent-CI deadline a wake is already set for (marvin#1094)
   const again = new Set()
   const running = new Map() // repo -> url
   const views = new Map() // repo -> the last decision, for GET /merge-queue
@@ -199,6 +203,13 @@ export function createMergeQueue({ store, load, run, afterRun = async () => {}, 
       }
     }
     views.set(repo, { at: Date.now(), entries: out.entries, order: out.order, main: mainState, prs: openPrs })
+    // marvin#1094: CI silent on main holds every PR until its deadline, and nothing else may trigger the queue then (no
+    // check finishes, main doesn't move): one wake at that moment, never a second for the same deadline.
+    const at = mainState?.pending ? Number(mainState.ciDeadlineAt) : NaN
+    if (Number.isFinite(at) && at > clock() && wakes.get(repo) !== at) {
+      wakes.set(repo, at)
+      wake(at - clock() + 1000, () => { if (wakes.get(repo) === at) wakes.delete(repo); return kick(repo) })
+    }
     return out
   }
 
@@ -236,7 +247,7 @@ export function createMergeQueue({ store, load, run, afterRun = async () => {}, 
         log(`[merge-queue] ${repo}: merging #${prNumber(url)} (${out.order.length} queued)`)
         let outcome
         try {
-          outcome = await run(url, mine)
+          outcome = await run(url, mine, store.forRepo(repo).items.find((i) => i.url === url) || null)
         } catch (e) {
           outcome = { body: { code: 'UNKNOWN', message: String(e?.message || e) } }
         } finally {
@@ -244,6 +255,10 @@ export function createMergeQueue({ store, load, run, afterRun = async () => {}, 
         }
         const o = outcomeFor(outcome)
         if (o.kind === 'merged') store.merged(repo, url)
+        else if (o.kind === 'dropped') {
+          store.remove(repo, url)
+          log(`[merge-queue] ${repo}: #${prNumber(url)} dropped (auto-merge re-check): ${o.reason}`)
+        }
         else if (o.kind === 'conflict') store.markConflict(repo, url, out.heads.get(url), clock())
         else if (o.kind === 'hold') {
           const v = views.get(repo)
@@ -256,7 +271,7 @@ export function createMergeQueue({ store, load, run, afterRun = async () => {}, 
             store.fail(repo, url, { reason: `${o.reason} (after ${tries} tries)`, code: o.code })
             log(`[merge-queue] ${repo}: #${prNumber(url)} left the queue after ${tries} tries (${o.code}): ${o.reason}`)
           } else {
-            const notBefore = o.until === 'later' || key == null ? (temporary ? retryAt(o.reason, clock()) : clock() + HOLD_RETRY_MS) : null
+            const notBefore = o.until === 'memory' ? null : o.until === 'later' || key == null ? (temporary ? retryAt(o.reason, clock()) : clock() + HOLD_RETRY_MS) : null
             store.hold(repo, url, { code: o.code, until: o.until, reason: o.reason, key, notBefore, at: clock(), ...(temporary ? { tries } : {}) })
             log(`[merge-queue] ${repo}: #${prNumber(url)} held (${o.code}${temporary ? `, try ${tries} of ${TEMPORARY_TRIES}` : ''}): ${o.reason}`)
           }
@@ -274,6 +289,11 @@ export function createMergeQueue({ store, load, run, afterRun = async () => {}, 
     return true
   }
 
+  function kick(repo) {
+    if (!store.forRepo(repo).items.length && !busy.has(repo)) return Promise.resolve(false)
+    return drain(repo)
+  }
+
   return {
     // An Approve: queued once per url; `attach` gets its place at once unless it runs now (then `run` answers it).
     approve(repo, url, { by = 'you', attach = null } = {}) {
@@ -282,10 +302,7 @@ export function createMergeQueue({ store, load, run, afterRun = async () => {}, 
       return drain(repo, attach)
     },
     // Any trigger for one repo (GitHub changed, checks finished, startup). Nothing queued: nothing to do, no reads.
-    kick(repo) {
-      if (!store.forRepo(repo).items.length && !busy.has(repo)) return Promise.resolve(false)
-      return drain(repo)
-    },
+    kick,
     kickAll() {
       return Promise.all(store.repos().map((r) => this.kick(r)))
     },

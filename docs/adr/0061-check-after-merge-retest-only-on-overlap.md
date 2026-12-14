@@ -24,3 +24,9 @@ webhook's default exec returned no output, so the step failed on its first line 
 - Approve takes seconds for most PRs; suite runs drop from N per merge to one per overlapping Approve.
 - A cross-file semantic break can land on main and is caught minutes later rather than before merging. Gil accepted
   that trade; the alternative (retest every behind PR at Approve) stays one line away in `defaultShouldGateMerge`.
+
+## Amendment (2026-12-02): GitHub CI is the one judge of main's health, not local test runs
+
+The backstop mentioned in this ADR — "main-health (re-runs the suite on every main move; merges are refused while
+main is red)" — is now read from GitHub's check-run status directly. GitHub's CI is authoritative; `main_health.py`
+runs nightly or on-demand for display only and does not hold merges. See ADR 0064 and ADR 0078.

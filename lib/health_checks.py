@@ -38,15 +38,18 @@ STATUS_TOLERANCE_S = 20 * 60
 LAUNCHAGENTS_DIR = HOME / "Library" / "LaunchAgents"
 SSH_OPTS = ["-o", "ConnectTimeout=5", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=accept-new"]
 
-RESULT_TEMPLATE = {"id": "", "label": "", "severity": "green", "detail": "", "checked_at": "", "value": None}
+RESULT_TEMPLATE = {"id": "", "label": "", "severity": "green", "detail": "", "reason": None, "fix": None,
+                   "confidence": None, "tolerance_s": None, "machine": None, "checked_at": "", "value": None}
 
 
 def _now() -> datetime:
     return datetime.now(timezone.utc)
 
 
-def _result(id_, label, severity, detail, value=None) -> dict:
-    return {"id": id_, "label": label, "severity": severity, "detail": detail,
+def _result(id_, label, severity, detail, value=None, *, reason=None, fix=None, confidence=None,
+            tolerance_s=None, machine=None) -> dict:
+    return {"id": id_, "label": label, "severity": severity, "detail": detail, "reason": reason,
+            "fix": fix, "confidence": confidence, "tolerance_s": tolerance_s, "machine": machine,
             "checked_at": _now().isoformat(), "value": value}
 
 
@@ -56,7 +59,7 @@ UNKNOWN = "unknown"
 
 
 def _unknown(id_, label, why) -> dict:
-    return {**_result(id_, label, UNKNOWN, f"couldn't measure: {why}"), "measured": False}
+    return _result(id_, label, UNKNOWN, f"couldn't measure: {why}", confidence="couldn't measure")
 
 
 # ── tokens ──────────────────────────────────────────────────────────────
@@ -73,14 +76,17 @@ def check_token_files() -> list[dict]:
         cid = f"token:{name}"
         label = f"Auth token: {name}"
         if not path.exists():
-            results.append(_result(cid, label, "red", f"{path} does not exist"))
+            results.append(_result(cid, label, "red", f"{path} does not exist",
+                                 fix=f"mkdir -p {path.parent}; <paste your {name} here>"))
             continue
         content = path.read_text()
         if re.search(r"\s", content.strip()):
-            results.append(_result(cid, label, "red", f"{path} contains embedded whitespace (corrupted — found live 2026-10-01: a copy-paste line break split a token in two)"))
+            results.append(_result(cid, label, "red", f"{path} contains embedded whitespace (corrupted — found live 2026-10-01: a copy-paste line break split a token in two)",
+                                 fix=f"rewrite {path} with the token on one line, no extra newlines"))
             continue
         if not content.strip():
-            results.append(_result(cid, label, "red", f"{path} is empty"))
+            results.append(_result(cid, label, "red", f"{path} is empty",
+                                 fix=f"write your {name} to {path}"))
             continue
         results.append(_result(cid, label, "green", f"{path} present, {len(content.strip())} chars, no whitespace"))
     return results
@@ -105,8 +111,8 @@ def check_intent_routing_collection() -> dict:
         return _result(cid, label, "red", f"could not query collection: {exc}")
     if count == 0:
         return _result(cid, label, "red",
-                        "0 documents — route.py is silently running on keyword-only fallback. "
-                        "Fix: python3 ~/.agents/lib/intent_classify.py --seed", value=0)
+                        "0 documents — route.py is silently running on keyword-only fallback",
+                        fix="python3 ~/.agents/lib/intent_classify.py --seed", value=0)
     return _result(cid, label, "green", f"{count} reference examples indexed", value=count)
 
 
@@ -256,6 +262,52 @@ def check_dispatch_lock(state_path: Path | None = None) -> dict:
     return _result(cid, label, "green", f"busy {age_min:.0f}min on '{task}' — normal range", value=age_min)
 
 
+
+# ── conflict repair keeps failing (marvin#1683) ──────────────────────────
+# Until #1670 the repair could not edit and failed 39 times with nothing red, so conflicts piled up for weeks.
+REPAIR_ALARM_FAILURES = 3   # MARVIN_REPAIR_ALARM_FAILURES: this many failed repairs inside the window turns it red
+REPAIR_ALARM_HOURS = 24     # MARVIN_REPAIR_ALARM_HOURS
+
+
+def _positive_env(name: str, default: float) -> float:
+    try:
+        value = float(os.environ.get(name, ""))
+    except ValueError:
+        return default
+    return value if value > 0 else default
+
+
+def check_conflict_repair(state_path: Path | None = None, now: datetime | None = None) -> dict:
+    """Red when conflict repair failed N or more times inside the window (all PRs together): a broken safety net is
+    seen in hours, not weeks. The same reason across PRs is said once, with its count."""
+    cid, label = "pipeline:conflict-repair", "Conflict repair is working"
+    import conflict_repair
+    now = now or _now()
+    limit = int(_positive_env("MARVIN_REPAIR_ALARM_FAILURES", REPAIR_ALARM_FAILURES))
+    hours = _positive_env("MARVIN_REPAIR_ALARM_HOURS", REPAIR_ALARM_HOURS)
+    try:
+        events, undated = conflict_repair.read_failures(state_path)
+    except ValueError as exc:
+        return _result(cid, label, "yellow", f"can't read the conflict-repair log: {exc}")
+    recent = [e for e in events if e["at"] >= now - timedelta(hours=hours)]
+    window = f"{hours:g} h"
+    older = f"; {undated} older failure(s) recorded with no time" if undated else ""
+    if len(recent) < limit:
+        return _result(cid, label, "green", f"{len(recent)} failed repair(s) in the last {window}{older}",
+                       value=len(recent))
+    prs = sorted({e["pr"] for e in recent}, key=lambda p: max(e["at"] for e in recent if e["pr"] == p), reverse=True)
+    reasons: dict[str, int] = {}
+    for e in recent:
+        first = e["reason"].strip().splitlines()[0].rstrip(":").strip()[:100] if e["reason"].strip() else "unknown"
+        reasons[first] = reasons.get(first, 0) + 1
+    why = "; ".join(f"{r} ×{n}" for r, n in sorted(reasons.items(), key=lambda kv: -kv[1]))
+    if len(prs) == 1:
+        head = f"{prs[0]} failed repair {len(recent)} times in the last {window}"
+    else:
+        shown = ", ".join(prs[:4]) + (f", +{len(prs) - 4} more" if len(prs) > 4 else "")
+        head = f"{len(recent)} failed repairs in the last {window} across {len(prs)} PRs ({shown})"
+    return _result(cid, label, "red", f"{head}: {why}{older}", value=len(recent))
+
 # ── cron jobs (absorbed from cron_health.py -- literally the same
 # check_job() + persistent offset-tracking state, not a reimplementation,
 # per ADR 0033. Reimplementing the log-scan naively (whole-tail regex, no
@@ -392,7 +444,8 @@ def check_sync_stuck_from_text(text: str, now: datetime | None = None, dev: str 
         if sev == "green":
             continue
         results.append(_result(f"sync:stuck:{machine}:{repo}:{action}", f"Code sync ({action}) — {machine} {repo}", sev,
-                               f"{machine} {repo} {action} failing since {streak_start.isoformat()}: {status}"))
+                               f"{machine} {repo} {action} failing since {streak_start.isoformat()}: {status}",
+                               machine=machine, tolerance_s=SYNC_LOG_STUCK_RED_AFTER_HOURS * 3600))
     return results
 
 
@@ -521,11 +574,12 @@ def check_pipeline_breaker(reachability: dict[str, str] | None = None, remote=No
         detail_parts.append(f"{sig} across tickets {tickets} (since {first_seen})")
     counted = [t for t in trips if not t.get("fix")]
     detail = "dispatch paused by the circuit breaker — " + "; ".join(detail_parts)
+    fix_text = "failure_breaker.py clear" if counted else None
     if counted:
-        detail += ". Fix the cause, then `failure_breaker.py clear`"
+        detail += ". Fix the cause, then run the command below"
     else:
         detail += ". Clears by itself once the checkout catches up"
-    return _result(cid, label, "red", detail, value=len(trips))
+    return _result(cid, label, "red", detail, fix=fix_text, value=len(trips))
 
 
 CATALOG_YELLOW_AFTER_HOURS = 3
@@ -595,7 +649,8 @@ def check_catalog_fresh(path: Path | None = None, now: datetime | None = None) -
     age_h = (now - gen).total_seconds() / 3600
     n = len(cat.get("projects", []))
     sev = "green" if age_h <= CATALOG_YELLOW_AFTER_HOURS else "yellow" if age_h <= CATALOG_RED_AFTER_HOURS else "red"
-    return _result(cid, label, sev, f"{n} projects, built {age_h:.1f}h ago", value=round(age_h, 1))
+    return _result(cid, label, sev, f"{n} projects, built {age_h:.1f}h ago",
+                   tolerance_s=CATALOG_RED_AFTER_HOURS * 3600, value=round(age_h, 1))
 
 
 GRAPHIFY_REPO = HOME / ".agents"
@@ -640,7 +695,7 @@ def check_gh_gate(log_path: Path | None = None, state_path: Path | None = None, 
     left = float(st.get("cooldown_until") or 0) - t
     if left > 0:
         return _result(cid, label, "red", f"cooling down for {left / 60:.0f} more min ({st.get('reason', '?')}): background calls wait, "
-                       f"clicks wait up to 20 s. {base}", value=len(rows))
+                       f"clicks wait up to 20 s. {base}", fix="wait for the cooldown to expire, or manually clear the gate", value=len(rows))
     if refused or deferred:
         return _result(cid, label, "yellow", f"{refused} refused by GitHub, {deferred} deferred by the gate. {base}", value=len(rows))
     return _result(cid, label, "green", base, value=len(rows))
@@ -667,12 +722,14 @@ def check_project_tags(path: Path | None = None, now: datetime | None = None) ->
     unclear, pending = d.get("unclear") or [], int(d.get("pending") or 0)
     n = len(unclear) + pending
     if n == 0:
-        return _result(cid, label, "green", "every ticket that names another project is labelled for it", value=0)
+        return _result(cid, label, "green", "every ticket that names another project is labelled for it",
+                     tolerance_s=PROJECT_TAGS_STALE_HOURS * 3600, value=0)
     parts = [f"{u['repo'].split('/')[-1]}#{u['number']} {u.get('title', '')} ({' or '.join(u.get('candidates', []))}?)" for u in unclear[:5]]
     detail = (f"{len(unclear)} to place: " + "; ".join(parts) if unclear else "")
     if pending:
         detail = (detail + ". " if detail else "") + f"{pending} clear one(s) waiting to be labelled"
-    return _result(cid, label, "red" if n >= PROJECT_TAGS_RED_AT else "yellow", detail, value=n)
+    return _result(cid, label, "red" if n >= PROJECT_TAGS_RED_AT else "yellow", detail,
+                 tolerance_s=PROJECT_TAGS_STALE_HOURS * 3600, value=n)
 
 
 HOLD_REVISIT_PATH = Path.home() / ".claude" / "logs" / "hold-revisit.json"
@@ -693,12 +750,49 @@ def check_hold_revisit(path: Path | None = None, now: datetime | None = None) ->
         return _result(cid, label, "yellow", f"the revisit agent last ran {age_h:.0f} hours ago (it runs hourly with the ticket agents)")
     without = d.get("without_revisit") or []
     if not without:
-        return _result(cid, label, "green", "every held ticket has a 'Revisit by:' line", value=0)
+        return _result(cid, label, "green", "every held ticket has a 'Revisit by:' line",
+                     tolerance_s=HOLD_REVISIT_STALE_HOURS * 3600, value=0)
     parts = [f"{w['repo'].split('/')[-1]}#{w['number']} {w.get('title', '')}" for w in without[:5]]
     detail = f"{len(without)} waiting indefinitely: " + "; ".join(parts)
     if len(without) > 5:
         detail += f" (+ {len(without) - 5} more)"
-    return _result(cid, label, "yellow", detail, value=len(without))
+    return _result(cid, label, "yellow", detail, tolerance_s=HOLD_REVISIT_STALE_HOURS * 3600, value=len(without))
+
+
+def check_label_conflicts(snapshot=None, repos=None, gh=None, now=None) -> dict:
+    """Held tickets should not also be ready-for-agent or needs-reengagement. If they are, the agent will
+    refuse to touch them (via is_held), but the state is contradictory and should be fixed."""
+    cid, label = "tickets:conflicts", "Held tickets have no queue-state conflicts"
+    try:
+        import ticket_agents
+        import ticket_policy
+        if snapshot is None:
+            snapshot = ticket_agents.collect(ticket_agents.board_repos(), gh or ticket_agents._gh)
+
+        conflicts = set()
+        queue_state_labels = {"ready-for-agent", "needs-reengagement"}
+
+        for repo, repo_data in snapshot.items():
+            if repo_data is None:
+                continue
+            issues = repo_data.get("issues", [])
+            for issue in issues:
+                label_names = {l["name"] if isinstance(l, dict) else l for l in issue.get("labels", [])}
+                has_hold = bool(label_names & ticket_policy.HOLD_LABELS)
+                has_queue_state = bool(label_names & queue_state_labels)
+                if has_hold and has_queue_state:
+                    conflicts.add(f"{repo}#{issue['number']}")
+
+        if not conflicts:
+            return _result(cid, label, "green", "no held tickets with conflicting queue states", value=0)
+
+        conflicts_list = sorted(conflicts)
+        detail = f"{len(conflicts)} held ticket{'s' if len(conflicts) != 1 else ''} also claim queue states: " + "; ".join(conflicts_list[:5])
+        if len(conflicts) > 5:
+            detail += f" (+ {len(conflicts) - 5} more)"
+        return _result(cid, label, "red", detail, value=len(conflicts))
+    except Exception as e:
+        return _result(cid, label, "yellow", f"couldn't collect ticket states: {str(e)[:100]}")
 
 
 MAIN_HEALTH_PATH = Path.home() / ".claude" / "logs" / "main-health.json"
@@ -706,8 +800,8 @@ MAIN_HEALTH_STALE_HOURS = 24
 
 
 def check_main_health(path: Path | None = None, now: datetime | None = None) -> dict:
-    """Is the base branch green? Recorded by lib/main_health.py whenever origin/main moves. A red main refuses every
-    marvin merge (the gate says so by name), so it should be visible BEFORE someone clicks Approve."""
+    """Is the base branch green? Recorded by lib/main_health.py whenever origin/main moves on this machine (nightly or on-demand).
+    GitHub's CI check-runs are the authoritative judge of main's state; this is display-only and does not hold merges."""
     cid, label = "main:green", "The main branch passes its tests"
     path = path or MAIN_HEALTH_PATH
     now = now or _now()
@@ -717,18 +811,22 @@ def check_main_health(path: Path | None = None, now: datetime | None = None) -> 
         return _result(cid, label, "yellow", "main has not been checked yet on this machine")
     when = datetime.fromisoformat(str(d.get("checked_at", "")).replace("Z", "+00:00")) if d.get("checked_at") else None
     if not d.get("ok"):
+        machine = d.get("machine") or machine_label()
         names = ", ".join(d.get("failed", [])[:3]) or d.get("summary", "failing")
-        return _result(cid, label, "red", f"main @ {d.get('sha', '?')} is failing: {names}. Merges are refused until it is fixed", value=len(d.get("failed", [])))
+        return _result(cid, label, "yellow", f"main @ {d.get('sha', '?')} fails only on {machine}: {names}",
+                     tolerance_s=MAIN_HEALTH_STALE_HOURS * 3600, value=len(d.get("failed", [])))
     if when is None or (now - when).total_seconds() > MAIN_HEALTH_STALE_HOURS * 3600:
-        return _result(cid, label, "yellow", f"last check ({d.get('sha', '?')}) is more than a day old")
+        return _result(cid, label, "yellow", f"last check ({d.get('sha', '?')}) is more than a day old",
+                     tolerance_s=MAIN_HEALTH_STALE_HOURS * 3600)
     outside = d.get("outside") or []
     if outside:     # marvin#1047: main's code passes; state outside it (another repo, a local service) has moved
         from collections import Counter
         by_what = Counter(o.get("what", "?") for o in outside)
         named = "; ".join(f"{w} ({n})" for w, n in by_what.items())
         return _result(cid, label, "yellow", f"main @ {d.get('sha', '?')}: its code passes, but {len(outside)} check(s) "
-                       f"of state outside it fail: {named}. Merges are not held for these", value=len(outside))
-    return _result(cid, label, "green", f"main @ {d.get('sha', '?')}: {d.get('summary', 'passing')}")
+                       f"of state outside it fail: {named}", tolerance_s=MAIN_HEALTH_STALE_HOURS * 3600, value=len(outside))
+    return _result(cid, label, "green", f"main @ {d.get('sha', '?')}: {d.get('summary', 'passing')}",
+                 tolerance_s=MAIN_HEALTH_STALE_HOURS * 3600)
 
 
 def check_site_published(gh=None, git=None) -> dict | None:
@@ -817,7 +915,8 @@ def check_seal_beta_ingest(status_path: Path | None = None, installed: bool | No
         return _result(cid, label, "red", f"can't pick up beta reports: {err.get('detail') or err.get('kind') or 'unknown error'}")
     age_min = (now - at).total_seconds() / 60
     if age_min > SEAL_BETA_STALE_MINUTES:
-        return _result(cid, label, "yellow", f"the beta report job last ran {age_min / 60:.1f} hours ago (it runs every 10 minutes)")
+        return _result(cid, label, "yellow", f"the beta report job last ran {age_min / 60:.1f} hours ago (it runs every 10 minutes)",
+                     tolerance_s=SEAL_BETA_STALE_MINUTES * 60)
     recent_bad = []
     for inv in d.get("invalid") or []:
         try:
@@ -838,8 +937,9 @@ def check_seal_beta_ingest(status_path: Path | None = None, installed: bool | No
         base = "no reports yet"
     if recent_bad:
         names = "; ".join(f"{i.get('file')} ({i.get('reason')})" for i in recent_bad[:3])
-        return _result(cid, label, "yellow", f"{base}. {len(recent_bad)} report file(s) couldn't be read: {names}")
-    return _result(cid, label, "green", base)
+        return _result(cid, label, "yellow", f"{base}. {len(recent_bad)} report file(s) couldn't be read: {names}",
+                     tolerance_s=SEAL_BETA_STALE_MINUTES * 60)
+    return _result(cid, label, "green", base, tolerance_s=SEAL_BETA_STALE_MINUTES * 60)
 
 
 GITHUB_BUDGET_YELLOW_BELOW = 0.20   # fraction of the hourly allowance
@@ -864,7 +964,8 @@ def check_github_budget(query=None) -> dict:
         b = (query or _read_github_budget)()
     except Exception as exc:  # noqa: BLE001
         if "rate limit" in str(exc).lower():  # the budget query itself was refused: that IS the answer
-            return _result(cid, label, "red", "exhausted: GitHub is refusing requests until the hourly window resets", value=0)
+            return _result(cid, label, "red", "exhausted: GitHub is refusing requests until the hourly window resets",
+                         fix="wait for the hourly window to reset, or reduce API call volume", value=0)
         return _result(cid, label, "yellow", f"could not read the budget: {str(exc)[:100]}")
     limit, left = int(b["limit"]), int(b["remaining"])
     frac = left / limit if limit else 1
@@ -874,6 +975,86 @@ def check_github_budget(query=None) -> dict:
     except (KeyError, ValueError):
         when = str(b.get("resetAt", "?"))
     return _result(cid, label, sev, f"{left:,} of {limit:,} left, resets {when}", value=left)
+
+
+def check_box_build_lane() -> dict:
+    """Box lane health: pass/send-back rate, current lane-down reason, and visibility when no eligible tickets block it.
+    Reads box_build.LOG_PATH (box-builds.jsonl) for recent outcomes (raised vs. sent-back vs. infra-excluded) and
+    box_build.lane_down() for current rest state. When nothing is running, names why: idle (no eligible ticket now),
+    or a lane-rest reason. This surfaces the root cause from #1276 / marvin#1242/#1231/#967 (ticket-state labels gate
+    eligibility before box routing is consulted; the gap is visibility, not a routing bug)."""
+    cid, label = "box:lane", "Box build lane"
+    try:
+        import box_build
+    except (ImportError, AttributeError):
+        return _unknown(cid, label, "box_build module not found")
+
+    # Check if lane is resting (box-wide refusal).
+    lane_rest = box_build.lane_down()
+    if lane_rest:
+        return _result(cid, label, "red", lane_rest)
+
+    # Check if anything is currently running.
+    try:
+        in_flight = box_build.running()
+    except Exception:
+        in_flight = []
+
+    # If nothing is running and no lane-rest, the box is idle with no eligible ticket (the visibility fix for #1276).
+    if not in_flight:
+        return _result(cid, label, "green", "box idle; no eligible linux-ok ticket or all slots busy", value=0)
+
+    # Read recent outcomes from the log.
+    try:
+        log_lines = []
+        if box_build.LOG_PATH.exists():
+            for line in box_build.LOG_PATH.read_text().splitlines()[-50:]:
+                try:
+                    log_lines.append(json.loads(line))
+                except (json.JSONDecodeError, ValueError):
+                    pass
+    except (OSError, ValueError):
+        log_lines = []
+
+    if not log_lines:
+        # No builds yet, or log unreadable.
+        return _result(cid, label, "green", "no box builds yet on this machine", value=0)
+
+    # Count recent builds by status (exclude infra failures: they're not the ticket's fault).
+    raised = sum(1 for entry in log_lines if entry.get("raised"))
+    sent_back = sum(1 for entry in log_lines if not entry.get("raised") and entry.get("rest") != "infra"
+                   and not entry.get("env_missing"))
+    infra_issues = sum(1 for entry in log_lines if entry.get("rest") == "infra" or entry.get("env_missing"))
+    total = len(log_lines)
+
+    if total == 0:
+        return _result(cid, label, "green", "no builds yet", value=0)
+
+    # Build detail string.
+    detail_parts = [f"{raised} passed"]
+    if sent_back:
+        detail_parts.append(f"{sent_back} sent back")
+    if infra_issues:
+        detail_parts.append(f"{infra_issues} infra-excluded")
+    detail = ", ".join(detail_parts) + f" in last {total} builds"
+
+    # Determine severity based on pass rate.
+    # If only infra issues are present (no actual successes or failures), it's unknown/yellow, not red.
+    if raised + sent_back == 0:
+        # No actual ticket outcomes (all were infra-excluded or env-missing).
+        severity = "yellow"
+        detail = f"all {total} recent builds infra-excluded or env-missing; no ticket outcomes yet"
+    elif raised == 0 and sent_back > 0:
+        # Only failures, no passes.
+        severity = "red"
+    elif raised / (raised + sent_back) >= 0.9:
+        severity = "green"
+    elif raised / (raised + sent_back) >= 0.7:
+        severity = "yellow"
+    else:
+        severity = "red"
+
+    return _result(cid, label, severity, detail, value={"passed": raised, "sent_back": sent_back, "infra": infra_issues})
 
 
 def check_missing_profiles(snapshot: dict | None = None, repos: list[str] | None = None, gh=None, profiles_dir: Path | None = None) -> list[dict]:
@@ -1217,7 +1398,8 @@ def check_repo_sync_everywhere(reachability: dict[str, str], runner=_run_repo_st
             # Downgrade stash severity for remote machines: they don't block local sync
             if sev == "red" and reach != "local" and state["stashes"] and not state["conflicts"]:
                 sev = "yellow"
-            results.append(_result(cid, label, sev, detail, value=value))
+            results.append(_result(cid, label, sev, detail, value=value, machine=dev,
+                                 tolerance_s=SYNC_RED_AFTER_HOURS * 3600))
     return results
 
 
@@ -1365,6 +1547,49 @@ DISK_YELLOW_BELOW_PCT = 20
 DISK_RED_BELOW_PCT = 10
 
 
+# marvin#1556: within this much of the dispatch floor, one more build (or a merge-gate leak) stops the Mac taking work.
+BUILD_FLOOR_MARGIN_GB = 5
+
+
+def _dispatch_min_disk_gb() -> float:
+    try:
+        import dispatch_concurrency
+        return float(dispatch_concurrency.load()["guards"]["min_disk_gb"])
+    except Exception:
+        return 15.0
+
+
+def build_floor_check(free_kb: float | None, min_disk_gb: float | None = None) -> tuple[str, str] | None:
+    """(severity, detail) for free space against dispatch's floor (guards.min_disk_gb), or None with no reading.
+
+    Measured as dispatch measures it (decimal GB, ticket_pipeline._free_disk_gb), so "red" here is exactly "dispatch
+    is refusing this Mac". marvin#1556: on 2026-12-03 the Mini sat below it for ~7.5 h and nothing said so.
+    """
+    if free_kb is None:
+        return None
+    floor = _dispatch_min_disk_gb() if min_disk_gb is None else float(min_disk_gb)
+    free_gb = free_kb * 1024 / 1e9
+    if free_gb < floor:
+        return ("red", f"{free_gb:.0f} GB free, under dispatch's {floor:g} GB floor: this Mac takes no tickets until space is freed"
+                       " -- check $TMPDIR/mr-merge-gate-* and local Time Machine snapshots (tmutil listlocalsnapshots /)")
+    if free_gb < floor + BUILD_FLOOR_MARGIN_GB:
+        return ("yellow", f"{free_gb:.0f} GB free, within {BUILD_FLOOR_MARGIN_GB} GB of dispatch's {floor:g} GB floor: one more build could stop this Mac taking tickets")
+    return ("green", f"{free_gb:.0f} GB free, above dispatch's {floor:g} GB floor")
+
+
+def headroom_detail_with_growth(detail: str, ledger: list[dict]) -> str:
+    """The forecast plus the week's top 3 growing categories (ticket 1574), so a shrinking disk names its cause."""
+    try:
+        import disk_categories as dc
+        grew = dc.what_grew(ledger, (ledger[-1] or {}).get("device"))
+    except Exception:  # noqa: BLE001 - the growth line never costs the forecast
+        return detail
+    if not grew:
+        return detail
+    label = lambda k: dc.CATEGORY_INFO.get(k, {}).get("label", k)  # noqa: E731
+    return detail + "; grew this week: " + ", ".join(f"{label(k)} +{kb / 1048576:.1f} GB" for k, kb in grew)
+
+
 def forecast_days_to_critical(ledger: list[dict], critical_kb: int = 15 * 1048576) -> tuple[str, float, str] | None:
     """Linear-regress free KB over ledger entries, forecast days until critical.
 
@@ -1452,7 +1677,7 @@ def memory_pressure(mg: dict | None) -> tuple[str, str] | None:
     return sev, detail
 
 
-def evaluate_machine_state(state: dict, now: datetime) -> list[tuple[str, str, str]]:
+def evaluate_machine_state(state: dict, now: datetime, min_disk_gb: float | None = None) -> list[tuple[str, str, str]]:
     """[(check_key, severity, detail)] for one machine. The dashboard app is a native
     build that only rebuilds where a merge happened, so it silently drifts behind the
     code (found 2026-10-02: a month behind, routing Approve to the wrong webhook);
@@ -1504,6 +1729,9 @@ def evaluate_machine_state(state: dict, now: datetime) -> list[tuple[str, str, s
         if sev != "green":
             detail += " -- check ~/.claude/logs/mr-pipeline-sweep.md and docs/plans/storage-and-distribution-2026-10-06.md"
         out.append(("disk:space", sev, detail))
+        floor = build_floor_check(free, min_disk_gb)
+        if floor:
+            out.append(("disk:build-floor", *floor))
     activity = disk_activity(state, now)
     if activity:
         out.append(("disk:activity", *activity))
@@ -1512,7 +1740,7 @@ def evaluate_machine_state(state: dict, now: datetime) -> list[tuple[str, str, s
         forecast = forecast_days_to_critical(ledger, critical_kb=15 * 1048576)
         if forecast:
             sev, days, detail = forecast
-            out.append(("disk:headroom", sev, detail))
+            out.append(("disk:headroom", sev, headroom_detail_with_growth(detail, ledger)))
     memory = memory_pressure(state.get("memory_guard"))
     if memory:
         out.append(("memory:pressure", *memory))
@@ -1628,7 +1856,7 @@ def check_recent_errors(reachability: dict[str, str], local=_local_errors, remot
 MACHINE_STATE_LABELS = {
     "dashboard:build": "Dashboard app build", "webhook:build": "Webhook server build", "auth:gh": "GitHub credential",
     "desktoplive:running": "Desktop brain-map background", "jobs:placement": "Scheduled jobs vs. placement",
-    "disk:space": "Disk space", "disk:headroom": "Disk headroom forecast", "jobs:exit": "Scheduled jobs' last run",
+    "disk:space": "Disk space", "disk:build-floor": "Room to take tickets", "disk:headroom": "Disk headroom forecast", "jobs:exit": "Scheduled jobs' last run",
     "memory:pressure": "Memory pressure", "disk:activity": "Disk writes by work"}
 
 
@@ -1658,7 +1886,7 @@ def check_machine_state_everywhere(reachability: dict[str, str], runner=_run_mac
         state["_device"] = dev
         for key, sev, detail in evaluate_machine_state(state, _now()):
             # A key with no label yet shows under its own id instead of failing every card of this machine.
-            results.append(_result(f"{key}@{dev}", f"{labels.get(key, key)} -- {dev}", sev, detail))
+            results.append(_result(f"{key}@{dev}", f"{labels.get(key, key)} -- {dev}", sev, detail, machine=dev))
     return results
 
 
@@ -1742,19 +1970,19 @@ def check_machine_reachability() -> list[dict]:
         label = f"Machine: {device_id}"
         host = info.get("tailscale_hostname")
         if not host:
-            results.append(_result(cid, label, "yellow", "no tailscale_hostname registered"))
+            results.append(_result(cid, label, "yellow", "no tailscale_hostname registered", machine=device_id))
             continue
         try:
             proc = subprocess.run(["ssh", *SSH_OPTS, host, "echo ok"],
                                   capture_output=True, text=True, timeout=8)
             if proc.returncode == 0:
-                results.append(_result(cid, label, "green", f"reachable ({host})"))
+                results.append(_result(cid, label, "green", f"reachable ({host})", machine=device_id))
                 continue
             why = proc.stderr.strip()[:200]
         except subprocess.TimeoutExpired:
             why = "timed out"
         severity, detail = classify_unreachable(info.get("kind", "desktop"), _tailscale_peer(host), _now())
-        results.append(_result(cid, label, severity, f"{detail} ({host}: {why})"))
+        results.append(_result(cid, label, severity, f"{detail} ({host}: {why})", machine=device_id))
     return results
 
 
@@ -1785,6 +2013,104 @@ def coverage(results: list[dict]) -> dict:
 CHECK_BUDGET_S = 60
 CROSS_MACHINE_BUDGET_S = 200
 
+# Mapping from check_id prefix to job_name for checks that map 1:1 to a cataloged job (ADR for job_healthy_wiring option A).
+# sync:stuck IDs are dynamically generated as sync:stuck:{machine}:{repo}:{action}, so we match by prefix.
+CHECK_ID_PREFIX_TO_JOB = {
+    "cron:ticket-pipeline": "ticket-pipeline",
+    "cron:dashboard-webhook": "dashboard-webhook",
+    "cron:dispatch-scan": "dispatch-scan",
+    "cron:tidy-agent": "tidy-agent",
+    "seal:beta-ingest": "seal-beta-ingest",
+    "cron:seal-transcriber": "seal-transcriber",
+    "sync:stuck:": "code-sync-push",  # prefix: sync:stuck:{machine}:{repo}:{action}
+    "pipeline:stalled": "ticket-pipeline",
+    "pipeline:breaker": "ticket-pipeline",
+}
+
+
+def _normalize_result(r: dict) -> dict:
+    """Backfill and validate the new schema fields (reason, fix, confidence, tolerance_s, machine) with sane defaults.
+
+    Invalid enum values or types are reported as 'unknown' (same path as 'garbage' handling).
+    Applies "red + fix in (None, '', 'none') → yellow" coercion.
+    Returns the normalized result dict. Any failure during normalization (e.g., disk read, bad data type)
+    becomes an 'unknown' result, never crashes."""
+    if not isinstance(r, dict):
+        return {}
+    r = dict(r)      # never rewrite the caller's row: a cached or module-level dict would gain the prefix again
+
+    try:
+        # Backfill defaults for fields that weren't set
+        if r.get("reason") is None:
+            r["reason"] = r.get("detail", "")
+
+        if r.get("fix") is None:
+            r["fix"] = "none"
+        elif r["fix"] == "" or r["fix"] == None:  # noqa: E712 (handle both None and empty string)
+            r["fix"] = "none"
+
+        if r.get("confidence") is None:
+            r["confidence"] = "measured" if r.get("severity") != UNKNOWN else "couldn't measure"
+
+        if r.get("tolerance_s") is None:
+            r["tolerance_s"] = STATUS_TOLERANCE_S
+
+        if r.get("machine") is None:
+            r["machine"] = machine_profile.registry_id()
+
+        # Validate enum values
+        valid_confidences = {"measured", "inferred", "couldn't measure"}
+        if r["confidence"] not in valid_confidences:
+            # Validation failure: return normalized unknown result
+            unknown_r = _unknown(r.get("id", "?"), r.get("label", "?"),
+                                f"invalid confidence value: {r['confidence']}")
+            return _normalize_result(unknown_r)
+
+        # Validate tolerance_s
+        try:
+            tol = float(r["tolerance_s"])
+            if tol <= 0:
+                unknown_r = _unknown(r.get("id", "?"), r.get("label", "?"),
+                                    f"invalid tolerance_s: {tol} (must be positive)")
+                return _normalize_result(unknown_r)
+            r["tolerance_s"] = int(tol) if tol == int(tol) else tol
+        except (TypeError, ValueError):
+            unknown_r = _unknown(r.get("id", "?"), r.get("label", "?"),
+                                f"invalid tolerance_s type: {type(r['tolerance_s']).__name__}")
+            return _normalize_result(unknown_r)
+
+        # Apply job_healthy_wiring option A: prepend healthy text to reason if mapped
+        check_id = r.get("id", "")
+        for prefix, job_name in CHECK_ID_PREFIX_TO_JOB.items():
+            if check_id.startswith(prefix):
+                try:
+                    healthy_text = _job_catalog.JOBS.get(job_name, {}).get("healthy", "")
+                    prefix_text = f"healthy means: {healthy_text}. "
+                    if healthy_text and not str(r["reason"]).startswith(prefix_text):    # idempotent (tests-first #12)
+                        r["reason"] = f"{prefix_text}{r['reason']}"
+                except Exception:
+                    pass  # job catalog issue; continue without it (NameError if import fails, KeyError/AttributeError/TypeError from catalog data)
+                break
+
+        # Apply "red + fix in (None, '', 'none') → yellow" coercion
+        if r.get("severity") == "red" and r.get("fix") == "none":
+            r["severity"] = "yellow"
+
+        return r
+    except Exception as exc:  # noqa: BLE001 -- any failure during normalization becomes unknown
+        # Return a normalized unknown result for the error
+        try:
+            return _result(r.get("id", "?"), r.get("label", "?"), UNKNOWN,
+                          f"couldn't normalize result: {type(exc).__name__}: {str(exc)[:160]}",
+                          confidence="couldn't measure", machine=machine_profile.registry_id(),
+                          tolerance_s=STATUS_TOLERANCE_S, fix="none")
+        except Exception:
+            # Last-resort fallback if even creating the error result fails
+            return {"id": r.get("id", "?"), "label": r.get("label", "?"), "severity": UNKNOWN,
+                   "detail": "couldn't normalize result", "reason": "couldn't normalize result",
+                   "fix": "none", "confidence": "couldn't measure", "tolerance_s": STATUS_TOLERANCE_S,
+                   "machine": "unknown", "checked_at": "", "value": None}
+
 
 def guarded(check_id: str, label: str, fn, budget_s: float = CHECK_BUDGET_S) -> list[dict]:
     """Run one check so that nothing it does can take the sweep down: an exception, a hang past its budget or a
@@ -1802,17 +2128,17 @@ def guarded(check_id: str, label: str, fn, budget_s: float = CHECK_BUDGET_S) -> 
     t.start()
     t.join(budget_s)
     if t.is_alive():
-        return [_unknown(check_id, label, f"timed out after {budget_s:g} s")]
+        return [_normalize_result(_unknown(check_id, label, f"timed out after {budget_s:g} s"))]
     if "error" in box:
         exc = box["error"]
-        return [_unknown(check_id, label, f"{type(exc).__name__}: {str(exc)[:160]}")]
+        return [_normalize_result(_unknown(check_id, label, f"{type(exc).__name__}: {str(exc)[:160]}"))]
     value = box.get("value")
     if value is None:
         return []
     rows = value if isinstance(value, list) else [value]
     if all(isinstance(r, dict) and r.get("id") and r.get("severity") for r in rows):
-        return rows
-    return [_unknown(check_id, label, f"the check returned something that isn't a result ({type(value).__name__})")]
+        return [_normalize_result(r) for r in rows]
+    return [_normalize_result(_unknown(check_id, label, f"the check returned something that isn't a result ({type(value).__name__})"))]
 
 
 def run_checks(specs) -> list[dict]:
@@ -1928,7 +2254,9 @@ def merge_service_result(machines: list[dict], waiting: int = 0, reachable=merge
     saved = f" {waiting} approval{'s' if waiting != 1 else ''} saved, they merge by themselves when one comes back." if waiting else ""
     if up is None:
         why = " and ".join(f"{name(m)}'s merge service isn't running" if m.get("here") else f"{name(m)} is offline" for m in down)
-        return _result(cid, label, "red", f"No Mac can merge: {why}.{saved}", value=None)
+        return _result(cid, label, "red", f"No Mac can merge: {why}.{saved}",
+                     fix="bring the primary Mac online, or restart its merge service (launchctl kickstart gui/$(id -u)/com.marvin.dashboard-webhook)",
+                     value=None)
     who = name(up)
     who = who[0].upper() + who[1:]
     if down:
@@ -1943,9 +2271,106 @@ def check_merge_service() -> dict:
     return merge_service_result(merge_machines(), waiting_approvals())
 
 
+def _run_webhook_version(target: str | None = None) -> dict:
+    """Run webhook_restart.py --status-json locally (target=None) or on a remote machine (target=hostname).
+    Returns the JSON output as a dict. Raises on any failure."""
+    if target is None:
+        cmd = ["bash", "-c", "$HOME/.agents/venv/bin/python $HOME/.agents/lib/webhook_restart.py --status-json"]
+    else:
+        cmd = ["ssh", *SSH_OPTS, target, "$HOME/.agents/venv/bin/python $HOME/.agents/lib/webhook_restart.py --status-json"]
+    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=20)
+    if proc.returncode != 0:
+        raise OSError((proc.stderr or proc.stdout).strip()[:200] or f"exit {proc.returncode}")
+    return json.loads(proc.stdout or "{}")
+
+
+def merge_server_version_result(machines: list[dict], runner=_run_webhook_version) -> dict:
+    """Check webhook-server version on each machine. Pure; testable. Reports when server is behind its code."""
+    cid, label = "merge:server-version", "Webhook server code currency"
+    def name(m):
+        return f"this {m['label']}" if m.get("here") else f"the {m['label']}"
+
+    stale = []
+    errors = []
+    unverifiable = []
+    for m in machines:
+        try:
+            target = None if m.get("here") else m["host"]
+            result = runner(target)
+            server_start_ts = result.get("server_start_ts")
+            webhook_commit_ts = result.get("webhook_commit_ts")
+            merge_inflight = result.get("merge_inflight", False)
+
+            if merge_inflight:
+                # Merge in flight; server can't restart safely now
+                continue
+            if webhook_commit_ts is None or server_start_ts is None:
+                unverifiable.append(m)
+                continue
+            if server_start_ts < webhook_commit_ts:
+                stale.append((m, server_start_ts, webhook_commit_ts))
+        except Exception as exc:
+            errors.append((m, str(exc)[:100]))
+
+    if errors:
+        who = ", ".join(f"{name(m)}" for m, _ in errors)
+        return _result(cid, label, "yellow", f"Couldn't check on {who} (network or timeout); restart may be delayed there")
+
+    if unverifiable:
+        who = ", ".join(f"{name(m)}" for m in unverifiable)
+        return _result(cid, label, "yellow", f"Can't verify webhook server currency on {who} (couldn't read timestamps); restart status is unknown")
+
+    if stale:
+        machines_str = ", ".join(f"{name(m)}" for m, _, _ in stale)
+        behind_hours = max((wct - sst) / 3600 for _, sst, wct in stale)
+        return _result(cid, label, "yellow",
+                       f"{machines_str} webhook server is {behind_hours:.0f}h behind its code; restart is pending",
+                       value=[(m["id"], wct - sst) for m, sst, wct in stale])
+
+    return _result(cid, label, "green", "All webhook servers are current with their code")
+
+
+def check_merge_server_version() -> dict:
+    return merge_server_version_result(merge_machines())
+
+
 def _cold_drive_check() -> dict | None:
     import cold_drive  # lib/cold_drive.py: the external cold-storage drive (marvin#1420); None on a Mac without one
     return cold_drive.check()
+
+
+def check_cold_mover_backups() -> dict | None:
+    """Check the status of the finished-worktree mover on this Mac (if it owns a cold drive).
+    Returns None if this Mac doesn't own a cold drive. Otherwise returns status based on the mover's last run."""
+    import cold_drive
+    try:
+        cfg = cold_drive.load_config()
+    except Exception:
+        return None
+    if not cfg:
+        return None
+    here = machine_profile.registry_id()
+    if cfg.get("host") != here:
+        return None
+    import cleanup_sweep
+    try:
+        status_text = cleanup_sweep.MOVER_STATUS_PATH.read_text()
+        status = json.loads(status_text)
+    except (OSError, ValueError, TypeError):
+        return {"severity": "yellow", "detail": "mover status hasn't been written yet"}
+    try:
+        last_run = datetime.fromisoformat(status.get("timestamp", ""))
+        age = _now() - last_run
+        if age > timedelta(days=7):
+            return {"severity": "yellow", "detail": f"mover hasn't run in {age.days} days"}
+    except (ValueError, TypeError):
+        pass
+    refused = status.get("refused_backups", [])
+    if refused:
+        detail_lines = [f"{r.get('name')}: {r.get('reason')}" for r in refused[:3]]
+        more = f", +{len(refused) - 3} more" if len(refused) > 3 else ""
+        return {"severity": "yellow", "detail": f"refused backups: {'; '.join(detail_lines)}{more}"}
+    return {"severity": "green", "detail": f"moved {status.get('moved', 0)} worktree(s) in last run"}
 
 
 def _mirror_health():
@@ -1964,9 +2389,11 @@ def default_checks(reach: dict[str, str] | None = None, reach_results: list[dict
         ("dispatch:lock-age", "Local dispatch lock", check_dispatch_lock, CHECK_BUDGET_S),
         ("pipeline:breaker", "Ticket pipeline circuit breaker", lambda: check_pipeline_breaker(reach), CROSS_MACHINE_BUDGET_S),
         ("pipeline:stalled", "Ticket pipeline is starting work", check_pipeline_stalled, CHECK_BUDGET_S),
+        ("pipeline:conflict-repair", "Conflict repair is working", check_conflict_repair, CHECK_BUDGET_S),
         ("sync:stuck", "Code sync", lambda: check_sync_stuck(reach), CROSS_MACHINE_BUDGET_S),
         ("sync:union-review", "Code sync: merged lines to check", check_union_merge_review, CHECK_BUDGET_S),
         ("dispatch:parallel", "Parallel dispatch keeping up", check_parallel_dispatch, CHECK_BUDGET_S),
+        ("box:lane", "Box build lane", check_box_build_lane, CHECK_BUDGET_S),
         ("purpose:missed", "Purpose metrics", check_missed_purposes, CHECK_BUDGET_S),
         ("freshness:stale-relay", "Stale claims: caught vs leaked", lambda: check_stale_relay(reach), CROSS_MACHINE_BUDGET_S),
         ("parked:overdue", "Parked choices come back when due", check_parked, CHECK_BUDGET_S),
@@ -1977,8 +2404,10 @@ def default_checks(reach: dict[str, str] | None = None, reach_results: list[dict
         ("catalog:fresh", "Project catalog is current", check_catalog_fresh, CHECK_BUDGET_S),
         ("graphify:fresh", "Code graph is current", check_graphify_fresh, CHECK_BUDGET_S),
         ("drive:cold", "Cold drive", _cold_drive_check, CHECK_BUDGET_S),
+        ("drive:cold-mover", "Finished worktrees moved to the cold drive", check_cold_mover_backups, CHECK_BUDGET_S),
         ("tickets:project-tags", "Tickets are on their project's board", check_project_tags, CHECK_BUDGET_S),
         ("tickets:hold-revisit", "Hold tickets have revisit dates", check_hold_revisit, CHECK_BUDGET_S),
+        ("tickets:conflicts", "Held tickets have no queue-state conflicts", check_label_conflicts, CHECK_BUDGET_S),
         ("github:budget", "GitHub request budget", check_github_budget, CHECK_BUDGET_S),
         ("github:gate", "GitHub calls go through the gate", check_gh_gate, CHECK_BUDGET_S),
         ("main:green", "The main branch passes its tests", check_main_health, CHECK_BUDGET_S),
@@ -1989,6 +2418,7 @@ def default_checks(reach: dict[str, str] | None = None, reach_results: list[dict
         ("seal:beta-ingest", "Seal Speak beta reports are picked up", check_seal_beta_ingest, CHECK_BUDGET_S),
         ("brief:builder", "Morning brief builder", check_brief_builder, CHECK_BUDGET_S),
         ("merge:service", "Merge service reachable", check_merge_service, CROSS_MACHINE_BUDGET_S),
+        ("merge:server-version", "Webhook server code currency", check_merge_server_version, CROSS_MACHINE_BUDGET_S),
         ("cron", "Cron job logs", _cron_job_logs, CHECK_BUDGET_S),
         ("machine", "Machine reachability", lambda: list(reach_results or []), CHECK_BUDGET_S),
         ("repo:sync", "Repo sync", lambda: check_repo_sync_everywhere(reach), CROSS_MACHINE_BUDGET_S),
@@ -2055,7 +2485,10 @@ def write_status(status: dict | None = None) -> dict:
 DISK_FIRST_AID_STEP = "disk-clear-rebuildable"
 DISK_FIRST_AID_EVERY = timedelta(hours=1)
 DISK_FIRST_AID_STAMP = HOME / ".claude" / "logs" / "disk-first-aid.json"
-_MEASURED_DISK = re.compile(r"^\d+ GiB free of \d+ \(\d+%\)")
+_MEASURED_DISK = re.compile(r"^(?P<free_gib>\d+) GiB free of (?P<total_gib>\d+) \((?P<percent>\d+)%\)")
+WORKTREE_MOVER_FLOOR_GIB = 25
+WORKTREE_MOVER_EVERY = timedelta(hours=1)
+WORKTREE_MOVER_STAMP = HOME / ".claude" / "logs" / "worktree-mover.json"
 
 
 def react_to_low_disk(checks: list[dict], run=None, stamp_path: Path | None = None, now: datetime | None = None) -> list[dict]:
@@ -2090,6 +2523,56 @@ def react_to_low_disk(checks: list[dict], run=None, stamp_path: Path | None = No
             ok = all(x.get("ok") for x in res) if res else True
             detail = "; ".join(str(x.get("detail", "")) for x in res)[:300] or "ran"
         except Exception as exc:  # noqa: BLE001 -- first aid failing must not break the health check
+            ok, detail = False, f"{type(exc).__name__}: {str(exc)[:200]}"
+        out.append({"device": dev, "ok": ok, "detail": detail})
+    try:
+        stamp_path.parent.mkdir(parents=True, exist_ok=True)
+        stamp_path.write_text(json.dumps(stamps))
+    except OSError:
+        pass
+    return out
+
+
+def react_to_worktree_pileup(checks: list[dict], run=None, stamp_path: Path | None = None, now: datetime | None = None) -> list[dict]:
+    """Run the finished-worktree mover on each Mac whose disk has less than WORKTREE_MOVER_FLOOR_GIB free, at most
+    once per WORKTREE_MOVER_EVERY. Never raises."""
+    stamp_path = stamp_path or WORKTREE_MOVER_STAMP
+    now = now or _now()
+    if run is None:
+        import purpose_metrics as pm
+        run = lambda dev: pm.first_aid_everywhere("cold-move-finished-worktrees", only={dev})  # noqa: E731
+    try:
+        stamps = json.loads(stamp_path.read_text())
+        stamps = stamps if isinstance(stamps, dict) else {}
+    except (OSError, ValueError):
+        stamps = {}
+    out = []
+    for r in checks:
+        rid = str(r.get("id", ""))
+        if not rid.startswith("disk:space@") or r.get("severity") not in ("yellow", "red"):
+            continue
+        m = _MEASURED_DISK.match(str(r.get("detail") or ""))
+        if not m:
+            continue
+        try:
+            free_gib = int(m.group("free_gib"))
+        except (ValueError, AttributeError):
+            continue
+        if free_gib >= WORKTREE_MOVER_FLOOR_GIB:
+            continue
+        dev = rid.split("@", 1)[1]
+        try:
+            last = datetime.fromisoformat(stamps[dev])
+            if now - last < WORKTREE_MOVER_EVERY:
+                continue
+        except (KeyError, TypeError, ValueError):
+            pass
+        stamps[dev] = now.isoformat()
+        try:
+            res = run(dev) or []
+            ok = all(x.get("ok") for x in res) if res else True
+            detail = "; ".join(str(x.get("detail", "")) for x in res)[:300] or "ran"
+        except Exception as exc:  # noqa: BLE001 -- mover failure must not break the health check
             ok, detail = False, f"{type(exc).__name__}: {str(exc)[:200]}"
         out.append({"device": dev, "ok": ok, "detail": detail})
     try:
@@ -2151,6 +2634,9 @@ def _cli() -> None:
 
     for aid in react_to_low_disk(out.get("checks", [])):
         job_events.step("Disk first aid", f"{aid['device']}: {'ok' if aid['ok'] else 'failed'}, {aid['detail']}")
+
+    for aid in react_to_worktree_pileup(out.get("checks", [])):
+        job_events.step("Worktree pileup", f"{aid['device']}: {'ok' if aid['ok'] else 'failed'}, {aid['detail']}")
 
     job_events.step("Accounts", react_to_accounts())
 

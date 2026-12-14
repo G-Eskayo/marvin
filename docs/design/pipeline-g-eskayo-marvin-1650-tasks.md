@@ -1,0 +1,7 @@
+1. In `dashboard/webhook-server/ci_status.js`, extend the `run` test helper in `ci_status.test.js` and add tests 1–7 above (red).
+2. Fix `ciState`'s `CheckRun` branch (line 22-26): compute `finished = c.status === 'COMPLETED' || (!!c.conclusion && !!c.completedAt)`; use `finished` in place of the current `c.status !== 'COMPLETED'` check. Verify tests 1–7 go green; re-run the full `ci_status.test.js` suite for no regressions.
+3. Add tests 8–9 to `dashboard/test/check_runs.test.js` (red), then fix `checkRow` (line 43-47) with the same `finished` predicate, feeding it into the existing `done`/`status` computation. Verify green, no regressions in `check_runs.test.js`, `check_progress.test.js`, `mr_review.test.js`, `dashboard_gh_api.test.js`.
+4. Add tests 10–11 to `dashboard/test/merge_queue_main_state.test.js` (red), extending its local `run` helper with an optional `completed_at` arg.
+5. Fix `fetchMainCiStatus` in `merge_facts.js` (line 41): change the `--jq` selector to `'.check_runs[] | {name, status, conclusion, completed_at}'` and add `completedAt: r.completed_at || null` to the mapped rollup object (line 46). Verify tests 10–11 green.
+6. Add test 12 to `merge_queue_main_state.test.js` (extends the existing 120-run pattern), confirm green.
+7. Run the full dashboard vitest suite (`npm test` under `dashboard/`) to confirm no regressions anywhere else that reads `ciState`/`checkRow`/`fetchMainCiStatus` (`merge_order.js`, `merge_facts.js`, `gh_watch.js` call sites).
