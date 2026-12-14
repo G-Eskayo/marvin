@@ -1,5 +1,7 @@
 # Changelog
 
+- Dashboard Storage view: what's on MARVIN-Cold, where it came from, restore and pin ([#1611](https://github.com/G-Eskayo/marvin/pull/1611))
+
 - Local suite red on main: portfolio parity test fails whenever the dev site was restyled after the capture (7 cases, Mini only) ([#1701](https://github.com/G-Eskayo/marvin/pull/1701))
 
 - Auto-restack: when a base PR gets new commits, its stacked PRs rebase onto it ([#1699](https://github.com/G-Eskayo/marvin/pull/1699))
