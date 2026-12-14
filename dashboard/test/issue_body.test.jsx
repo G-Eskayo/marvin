@@ -78,6 +78,11 @@ describe('safeUrl: links in a ticket are untrusted', () => {
       expect(safeUrl(u)).toBeNull()
     }
   })
+  it('refuses URLs with ASCII control characters', () => {
+    for (const u of ['https://example.com\x00null', 'https://example.com\x0aescape', 'https://example.com\x1f', 'java\x0ascript:alert(1)']) {
+      expect(safeUrl(u)).toBeNull()
+    }
+  })
 })
 
 describe('IssueBody rendering', () => {

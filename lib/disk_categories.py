@@ -66,12 +66,41 @@ CATEGORY_INFO = {
         "regenerable": False,
         "description": "~/Library/Application Support and Containers: app data, VM bundles, wallpapers",
     },
-    "other": {
-        "label": "Other",
+    "home_other": {
+        "label": "Other home folders",
         "regenerable": False,
-        "description": "Used space no category above explains: macOS, apps, unlisted folders",
+        "description": "Home folders no category above names (big ones listed by name in the entry's home_breakdown)",
+    },
+    "applications": {"label": "Applications", "regenerable": False, "description": "/Applications"},
+    "homebrew": {"label": "Homebrew", "regenerable": True, "description": "/opt/homebrew"},
+    "library_root": {"label": "System-wide Library", "regenerable": False, "description": "/Library"},
+    "temp": {"label": "Temp folders", "regenerable": True, "description": "/private/var/folders (per-user temp and caches)"},
+    "system_volumes": {"label": "macOS system", "regenerable": False,
+                       "description": "The sealed system, Preboot and Update volumes"},
+    "swap_vm": {"label": "Swap", "regenerable": False,
+                "description": "Swap files and the sleep image (the VM volume); grows with memory pressure"},
+    "other": {
+        "label": "Unexplained",
+        "regenerable": False,
+        "description": "Used space no category explains: root-owned or unreadable folders outside home, unmounted "
+                       "volumes, APFS metadata",
     },
 }
+
+
+def what_grew(rows: list[dict], device_id: str, days: int = 7, top: int = 3) -> list[tuple[str, int]]:
+    """The categories that grew most against the newest entry at least `days` older than the latest (the oldest
+    entry if there's less history): [(category, growth_kb)], growth only, biggest first."""
+    mine = [r for r in rows if r.get("device") == device_id and isinstance(r.get("categories"), dict)
+            and r["categories"] and _parse_date(r.get("date") or "") is not None]
+    if len(mine) < 2:
+        return []
+    latest = mine[-1]
+    cutoff = _parse_date(latest["date"]) - timedelta(days=days)
+    older = [r for r in mine[:-1] if _parse_date(r["date"]) <= cutoff]
+    base = older[-1] if older else mine[0]
+    growth = [(k, v - base["categories"].get(k, 0)) for k, v in latest["categories"].items() if isinstance(v, int)]
+    return sorted([g for g in growth if g[1] > 0], key=lambda g: -g[1])[:top]
 
 
 def read_ledger(path: Path | None = None) -> list[dict]:

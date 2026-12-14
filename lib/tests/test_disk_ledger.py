@@ -130,7 +130,7 @@ def test_run_daily_ledger_returns_summary(tmp_path, monkeypatch):
     # Never the real du: on the Mini, du on ~/Documents blocks forever under launchd (iCloud/TCC). This test ran it on
     # every category of the real home and was the hang behind the merge gate's 20-minute cuts (2026-10-21).
     measured = []
-    monkeypatch.setattr(dl, "_default_du_kb", lambda p: measured.append(p) or 1)
+    monkeypatch.setattr(dl, "du_many", lambda paths: {str(p): measured.append(p) or 1 for p in paths})
 
     result = dl.run_daily_ledger()
 
@@ -364,7 +364,8 @@ def test_the_ledger_entry_says_what_it_could_not_measure(monkeypatch, tmp_path):
     monkeypatch.setattr(dl, "HOME", tmp_path)
     monkeypatch.setattr("machine_profile.registry_id", lambda: "mac-mini")
     protected = tmp_path / "Library" / "Containers"
-    monkeypatch.setattr(dl, "_default_du_kb", lambda p: dl.NOT_MEASURED_PROTECTED if Path(p) == protected else 1)
+    monkeypatch.setattr(dl, "du_many", lambda paths: {str(p): dl.NOT_MEASURED_PROTECTED if Path(p) == protected else 1
+                                                      for p in paths})
     summary = dl.run_daily_ledger()
     row = json.loads(ledger.read_text().splitlines()[-1])
     assert row["not_measured"] == [{"path": str(protected), "reason": dl.NOT_MEASURED_PROTECTED}]
@@ -385,7 +386,7 @@ def test_two_overlapping_runs_the_second_returns_at_once_and_writes_nothing(monk
         entered.set()
         release.wait(10)
         return 1
-    monkeypatch.setattr(dl, "_default_du_kb", slow_du)
+    monkeypatch.setattr(dl, "du_many", lambda paths: {str(p): slow_du(p) for p in paths})
     first = {}
     t = threading.Thread(target=lambda: first.update(dl.run_daily_ledger()))
     t.start()
@@ -409,10 +410,10 @@ def test_a_run_that_crashed_does_not_leave_the_lock_held(monkeypatch, tmp_path):
 
     def boom(p):
         raise RuntimeError("disk vanished")
-    monkeypatch.setattr(dl, "_default_du_kb", boom)
+    monkeypatch.setattr(dl, "du_many", lambda paths: {str(p): boom(p) for p in paths})
     with pytest.raises(RuntimeError):
         dl.run_daily_ledger()
-    monkeypatch.setattr(dl, "_default_du_kb", lambda p: 1)
+    monkeypatch.setattr(dl, "du_many", lambda paths: {str(p): 1 for p in paths})
     assert not dl.run_daily_ledger().get("busy")
 
 
@@ -426,8 +427,149 @@ def test_the_lock_is_held_across_processes(monkeypatch, tmp_path):
                                f"print('held', flush=True); time.sleep(30)"], stdout=subprocess.PIPE, text=True)
     try:
         assert holder.stdout.readline().strip() == "held"
-        monkeypatch.setattr(dl, "_default_du_kb", lambda p: pytest.fail("measured while another run held the lock"))
+        monkeypatch.setattr(dl, "du_many", lambda paths: pytest.fail("measured while another run held the lock"))
         assert dl.run_daily_ledger().get("busy") is True
     finally:
         holder.kill()
         holder.wait()
+
+
+# ── ticket 1574: explain the whole disk ("other" was 140–173 GB of 239) ──────────────────────────────────────
+
+DF = """Filesystem     1024-blocks      Used  Available Capacity  Mounted on
+/dev/disk3s1s1   239362496  16761308   15980432    52%    /
+/dev/disk3s6     239362496   4195164   15980432    21%    /System/Volumes/VM
+/dev/disk3s2     239362496  15959920   15980432    50%    /System/Volumes/Preboot
+/dev/disk3s4     239362496    952052   15980432     6%    /System/Volumes/Update
+/dev/disk1s2        512000      6164     494200     2%    /System/Volumes/xarts
+/dev/disk3s5     239362496 182821532   15980432    92%    /System/Volumes/Data
+/dev/disk3s1     239362496  16761308   15980432    52%    /System/Volumes/Update/mnt1
+/dev/disk5s1    5000000000 100000000 4900000000     2%    /Volumes/MARVIN-Cold
+"""
+
+
+def test_system_volumes_and_swap_come_from_the_data_volumes_container_counted_once():
+    v = dl.system_volumes(DF)
+    assert v["swap_vm"] == 4195164
+    assert v["system_volumes"] == 16761308 + 15959920 + 952052      # / once (not again as Update/mnt1); no disk1
+    assert v["data_volume"] == 182821532
+
+
+def test_system_volumes_of_unreadable_df_is_empty():
+    assert dl.system_volumes("garbage") == {}
+
+
+def _tree(root, paths):
+    for p in paths:
+        f = root / p
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text("x")
+
+
+def test_complement_lists_what_no_named_path_covers_without_overlap(tmp_path):
+    _tree(tmp_path, ["Library/Caches/a", "Library/Mail/m", "Library/Logs/l", ".cache/pip/p", ".cache/uv/u",
+                     "Documents/d", "code/c", "big.iso"])
+    covered = {tmp_path / "Library" / "Caches", tmp_path / ".cache" / "pip", tmp_path / "Documents"}
+    got = {p.relative_to(tmp_path).as_posix() for p in dl.complement(tmp_path, covered)}
+    assert got == {"Library/Mail", "Library/Logs", ".cache/uv", "code", "big.iso"}
+
+
+def test_complement_skips_symlinks(tmp_path):
+    (tmp_path / "real").mkdir()
+    (tmp_path / "link").symlink_to(tmp_path / "real")
+    assert [p.name for p in dl.complement(tmp_path, set())] == ["real"]
+
+
+def test_one_du_run_counts_a_hard_linked_file_once(tmp_path):
+    a, b = tmp_path / "a", tmp_path / "b"
+    a.mkdir()
+    b.mkdir()
+    (a / "f").write_bytes(b"\0" * 3 * 1024 * 1024)
+    for n in ("f", "g", "h"):
+        os.link(a / "f", b / n)
+    sizes = dl.du_many([a, b])
+    assert sizes[str(a)] >= 3000 and sizes[str(b)] < 100      # three links, counted once, under the first path
+
+
+def test_du_many_reports_protected_paths_and_zero_for_missing(monkeypatch, tmp_path):
+    ok = tmp_path / "ok"
+    ok.mkdir()
+    sizes = dl.du_many([ok, tmp_path / "missing"])
+    assert sizes[str(tmp_path / "missing")] == 0 and isinstance(sizes[str(ok)], int)
+
+
+def test_every_kb_of_used_space_lands_in_a_category_within_two_percent(monkeypatch, tmp_path):
+    monkeypatch.setattr(dl, "HOME", tmp_path)
+    _tree(tmp_path, ["Documents/d", "projects/p", "Library/Caches/c", "Library/Mail/m"])
+    sizes = {tmp_path / "Documents": 10_000, tmp_path / "projects": 50_000, tmp_path / "Library" / "Caches": 7_000,
+             tmp_path / "Library" / "Mail": 3_000, Path("/Applications"): 20_000}
+    cats = dl.measure_categories(du=lambda p: sizes.get(Path(p), 0), df_text=DF)
+    used = 239362496 - 15980432
+    full = dl.with_other(cats, used)
+    named = sum(v for k, v in full.items() if k != "other")
+    assert abs(named + full["other"] - used) <= 0.02 * used
+    assert full["home_other"] == 53_000 and full["applications"] == 20_000
+    assert full["system_volumes"] == 16761308 + 15959920 + 952052 and full["swap_vm"] == 4195164
+
+
+def test_big_uncategorised_home_folders_are_named_in_the_breakdown(monkeypatch, tmp_path):
+    monkeypatch.setattr(dl, "HOME", tmp_path)
+    _tree(tmp_path, ["projects/p", "tiny/t"])
+    sizes = {tmp_path / "projects": 5 * 1048576, tmp_path / "tiny": 100}
+    breakdown = {}
+    dl.measure_categories(du=lambda p: sizes.get(Path(p), 0), df_text="", breakdown=breakdown)
+    assert breakdown == {"projects": 5 * 1048576}
+
+
+def test_unexplained_remainder_is_labelled_not_dropped():
+    import disk_categories as dc
+    assert "unreadable" in dc.CATEGORY_INFO["other"]["description"].lower()
+
+
+def test_what_grew_names_the_top_three_over_a_week():
+    import disk_categories as dc
+    rows = [{"device": "m", "date": "2026-11-20", "categories": {"a": 10, "b": 10, "c": 10, "d": 10, "e": 10}},
+            {"device": "m", "date": "2026-11-27", "categories": {"a": 20, "b": 10, "c": 10, "d": 10, "e": 10}},
+            {"device": "m", "date": "2026-12-04", "categories": {"a": 15, "b": 90, "c": 40, "d": 5, "e": 11}}]
+    assert dc.what_grew(rows, "m") == [("b", 80), ("c", 30), ("e", 1)]   # against the entry a week back; growth only
+
+
+def test_what_grew_needs_two_entries():
+    import disk_categories as dc
+    assert dc.what_grew([{"device": "m", "date": "2026-12-04", "categories": {"a": 1}}], "m") == []
+
+
+# ── 2026-12-04 finding: merge-gate copies are APFS clones. du counted 55 of them as 36 GB; deleting 19 freed 0 MB. ─
+
+def test_clone_copies_are_left_out_of_temp_and_counted(monkeypatch, tmp_path):
+    monkeypatch.setattr(dl, "HOME", tmp_path / "home")
+    (tmp_path / "home").mkdir()
+    folders = tmp_path / "folders"
+    utmp = folders / "vv" / "x" / "T"
+    _tree(utmp, ["mr-merge-gate-1-aaa/f", "mr-merge-gate-2-bbb/f", "real-temp/f"])
+    _tree(folders, ["vv/x/C/cache/f", "zz/other/f"])
+    monkeypatch.setattr(dl, "SYSTEM_PATHS", {"applications": tmp_path / "Applications"})
+    monkeypatch.setattr(dl, "TEMP_ROOT", folders)
+    monkeypatch.setattr(dl, "USER_TEMP", utmp)
+    seen = []
+    extra = {}
+    cats = dl.measure_categories(du=lambda p: seen.append(Path(p)) or 100, df_text="", extra=extra)
+    assert not any("mr-merge-gate" in str(p) for p in seen)
+    assert cats["temp"] == 300                        # real-temp, C/cache, zz/other
+    assert extra["clone_copies"] == 2
+
+
+def test_the_test_guard_refuses_any_path_under_the_machine_wide_folders():
+    import disk_ledger
+    with pytest.raises(AssertionError):
+        disk_ledger.du_many([Path("/private/var/folders/xx")])
+
+
+def test_the_headroom_card_names_what_grew_this_week():
+    import health_checks as hc
+    ledger = [{"device": "m", "date": "2026-11-27", "free_kb": 30 * 1048576, "total_kb": 228 * 1048576,
+               "categories": {"temp": 1048576, "swap_vm": 1048576}},
+              {"device": "m", "date": "2026-12-04", "free_kb": 20 * 1048576, "total_kb": 228 * 1048576,
+               "categories": {"temp": 9 * 1048576, "swap_vm": 3 * 1048576}}]
+    detail = hc.headroom_detail_with_growth("forecast text", ledger)
+    assert "Temp folders +8.0 GB" in detail and "Swap +2.0 GB" in detail and detail.startswith("forecast text")

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { mergeOrder, mainStateFrom, enrichForOrder, closesRefs, ordinal } from '../webhook-server/merge_order.js'
+import { mergeOrder, mainStateFrom, enrichForOrder, closesRefs, ordinal, stillHeld, holdReason, HOLD_UNTIL } from '../webhook-server/merge_order.js'
 
 // marvin#231: the merge queue's order and each PR's one line. These try to break it with the cases that broke the
 // hand-merging on 2026-10-30 (stacked PRs, main red, answers not built) and with malformed input.
@@ -279,5 +279,24 @@ describe('checks the gate runs itself', () => {
       const prs = enrichForOrder([pr(1093, { statusCheckRollup: cancelledPython })], { repo: REPO, gateCovers: junk })
       expect(mergeOrder(prs, green_main, q(1093)).next).toBeNull()
     }
+  })
+})
+
+// marvin#845/#940: memory pressure hold waits until the queue re-approves when pressure is normal
+describe('memory pressure hold', () => {
+  it('MEMORY_PRESSURE is in HOLD_UNTIL with key "memory"', () => {
+    expect(HOLD_UNTIL.MEMORY_PRESSURE).toBe('memory')
+  })
+
+  it('a memory hold stays held unconditionally (cleared only by fresh approve)', () => {
+    const hold = { until: 'memory', reason: 'memory pressure', key: null, notBefore: null, code: 'MEMORY_PRESSURE' }
+    expect(stillHeld(hold, pr(1), green_main)).toBe(true)
+    expect(stillHeld(hold, pr(1), green_main, Date.now() + 1000000)).toBe(true)
+  })
+
+  it('a memory hold has a human-readable reason', () => {
+    const hold = { until: 'memory', reason: 'memory pressure', code: 'MEMORY_PRESSURE' }
+    expect(holdReason(hold)).toContain('memory pressure')
+    expect(holdReason(hold)).toContain('memory to free up')
   })
 })

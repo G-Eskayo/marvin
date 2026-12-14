@@ -475,6 +475,7 @@ UNION_MERGE_PATHS = (
     "/quarantine.md",
     "/improvement-queue.md",
     "/projects/*/memory/MEMORY.md",   # the memory index; notes are edited in place and auto-resolved instead
+    "/briefs/*.read",                 # mark-read sidecars: union both machines' read times
 )
 _UNION_BEGIN = "# >>> code_sync: union merge for files every machine appends to (ADR 0076; managed, edits are replaced)"
 _UNION_END = "# <<< code_sync"

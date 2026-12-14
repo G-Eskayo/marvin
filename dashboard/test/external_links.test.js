@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { openLink, windowOpenHandler } from '../electron/main/external_links.js'
+import { openLink, windowOpenHandler, navigationGuard } from '../electron/main/external_links.js'
 
 // A fake execFile: answers each call from a queue of errors and records what was asked.
 function fakeRun(errors = []) {
@@ -69,5 +69,58 @@ describe('A link that would open a new window', () => {
   it('still denies the window when opening the link throws', () => {
     const handler = windowOpenHandler(() => { throw new Error('boom') })
     expect(handler({ url: PR })).toEqual({ action: 'deny' })
+  })
+})
+
+describe('Frame navigation to external URLs', () => {
+  it('opens safe external URLs in the browser and prevents default navigation', () => {
+    const asked = []
+    const event = { preventDefault: () => {} }
+    const guard = navigationGuard((u) => { asked.push(u) })
+    guard(event, PR)
+    expect(asked).toEqual([PR])
+  })
+
+  it('prevents navigation but does not open the browser for unsafe URLs', () => {
+    const asked = []
+    let prevented = false
+    const event = { preventDefault: () => { prevented = true } }
+    const guard = navigationGuard((u) => { asked.push(u) })
+    guard(event, 'javascript:alert(1)')
+    expect(asked).toEqual([])
+    expect(prevented).toBe(true)
+  })
+
+  it('prevents navigation for file://, data:, and custom schemes', () => {
+    const event = { preventDefault: () => {} }
+    const guard = navigationGuard(() => {})
+    const unsafe = [
+      'file:///etc/passwd',
+      'data:image/png;base64,iVBORw0KGgo=',
+      'x-apple-script://run',
+      'vbscript:alert(1)',
+    ]
+    for (const url of unsafe) {
+      let prevented = false
+      const e = { preventDefault: () => { prevented = true } }
+      const asked = []
+      const g = navigationGuard((u) => { asked.push(u) })
+      g(e, url)
+      expect(prevented).toBe(true)
+      expect(asked).toEqual([])
+    }
+  })
+
+  it('still opens the URL when the open callback throws', () => {
+    let prevented = false
+    const event = { preventDefault: () => { prevented = true } }
+    const asked = []
+    const guard = navigationGuard((u) => {
+      asked.push(u)
+      throw new Error('boom')
+    })
+    expect(() => guard(event, PR)).not.toThrow()
+    expect(prevented).toBe(true)
+    expect(asked).toEqual([PR])
   })
 })
