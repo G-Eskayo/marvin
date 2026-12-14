@@ -20,6 +20,7 @@
 // Cost: O(T + P + Q) to build, then a sort per section.
 import { describePrState } from './prState.js'
 import { deriveStageStrip } from './stage_strip.js'
+import { blocksGraph, transitiveUnblocks } from './unblocks.js'
 
 export const SECTIONS = ['stuck', 'yours', 'marvin', 'next', 'waiting']
 // I5: MARVIN's stuck steps restart after 30 min.
@@ -86,7 +87,7 @@ function needsInfoStep(t, step) {
 // One ticket's next step. ctx: { live: Map<key, {machine}>, events: Map<key, events[]>, queued: Map<key, position>, now }
 export function ticketStep(t, ctx = {}) {
   const now = ctx.now ?? Date.now()
-  const labels = new Set(t.labels || [])
+  const labels = new Set((t.labels || []).map((l) => l.name || l))
   const key = keyOf(t.repo, t.number)
   const events = ctx.events?.get(key) || []
   const live = ctx.live?.get(key) || null
@@ -139,8 +140,11 @@ export function ticketStep(t, ctx = {}) {
 export function prStep(pr, ctx = {}) {
   const now = ctx.now ?? Date.now()
   const mq = pr.mergeQueue || null
-  const kind = describePrState(pr).kind
   const ticketKey = pr.ticketRef != null ? keyOf(pr.repo, pr.ticketRef) : null
+  const t = ticketKey ? ctx.tickets?.get(ticketKey) || null : null
+  const tLabels = new Set((t?.labels || []).map((l) => l.name || l)) // names, whether labels come as strings or objects
+  // Pass ticket labels to describePrState so it can correctly check approved-look (which is on the ticket, not the PR)
+  const kind = describePrState(pr, { ticketLabels: t?.labels || [] }).kind
   const live = ticketKey ? ctx.live?.get(ticketKey) : null
   const events = ticketKey ? ctx.events?.get(ticketKey) || [] : []
   const step = (owner, verb, section, extra = {}) => ({ owner, verb, section, phase: null, ...extra })
@@ -156,8 +160,6 @@ export function prStep(pr, ctx = {}) {
   // (ready-for-human, or parked after failed builds with a question: his move), its place in the pipeline's queue
   // (Up next), the next scan (within SCAN_GRACE_MS of the last change). Nothing else -> Stuck, saying what's wrong.
   // PR 1553 sat as "Being fixed" for 3 days while its ticket had been parked to the owner.
-  const t = ticketKey ? ctx.tickets?.get(ticketKey) || null : null
-  const tLabels = new Set(t?.labels || [])
   const owed = (problem, verb, phase, changedAt = null) => {
     if (live) return mine(verb, phase)
     if (tLabels.has('ready-for-human') || (tLabels.has('needs-info') && /^Pipeline failed/.test(t?.reason || '')))
@@ -195,6 +197,14 @@ export function prStep(pr, ctx = {}) {
   // Nothing retakes a failed screenshot yet: past the grace this is Stuck, as MR Review already groups it.
   if (kind === 'needs-images') return owed('Screenshots missing', 'Adding images', 'review')
   if (kind === 'waiting-checks') return mine('Checks running', 'review')
+  // A draft with approved mockups: waiting for approval, or building after approval.
+  if (kind === 'draft-mockup') {
+    return step('owner', 'Approve the look', 'yours')
+  }
+  if (kind === 'draft' && tLabels.has('approved-look')) {
+    // Approved-look draft awaiting build: use owed logic to decide who builds
+    return owed('Approved design', 'Building approved design', 'build')
+  }
   // marvin#1214: a draft offers no Approve (#848), so it is never the owner's move by itself. Since #1502 a build that
   // code review held is kept as a draft labelled review-findings: MARVIN's while a run works its ticket, else it waits.
   if (kind === 'draft') {
@@ -253,6 +263,16 @@ export function buildNow(sources = {}, now = Date.now()) {
     if (!queued.has(k) || r.position < queued.get(k)) queued.set(k, r.position)
   }
   const ticketByKey = new Map(tickets.map((t) => [keyOf(t.repo, t.number), t]))
+  // Build one blocksGraph per repo for unblocks data
+  const graphByRepo = new Map()
+  const ticketsByRepo = new Map()
+  for (const t of tickets) {
+    if (!ticketsByRepo.has(t.repo)) ticketsByRepo.set(t.repo, [])
+    ticketsByRepo.get(t.repo).push(t)
+  }
+  for (const [repo, repoTickets] of ticketsByRepo) {
+    graphByRepo.set(repo, blocksGraph(repoTickets, repo))
+  }
   const ctx = { live, events, queued, now, tickets: ticketByKey }
   const items = []
   const covered = new Set()
@@ -301,10 +321,24 @@ export function buildNow(sources = {}, now = Date.now()) {
       priority: null, since: ms(p.added), worker: null, events: [] })
   }
 
+  // Build ticket maps once per repo for O(1) unblocks lookups
+  const ticketMapsByRepo = new Map()
+  for (const [repo, repoTickets] of ticketsByRepo.entries()) {
+    ticketMapsByRepo.set(repo, new Map(repoTickets.map((t) => [t.number, t])))
+  }
+
   for (const item of items) {
     item.step = nextStep(item, ctx)
     item.project = item.repo ? projectChip(item.repo, projects) : null
     item.startedAt = item.step.section === 'marvin' ? runStart(item.events) : null
+    // Attach unblocks data to yours-section tickets only
+    if (item.step.section === 'yours' && item.type === 'ticket' && item.repo && item.number) {
+      const graph = graphByRepo.get(item.repo)
+      const ticketMap = ticketMapsByRepo.get(item.repo)
+      if (graph && ticketMap) {
+        item.unblocks = transitiveUnblocks(item.number, item.repo, graph, ticketMap)
+      }
+    }
   }
 
   const sections = Object.fromEntries(SECTIONS.map((s) => [s, items.filter((i) => i.step.section === s)]))

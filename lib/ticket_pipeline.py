@@ -58,7 +58,7 @@ import project_catalog  # noqa: E402
 import ticket_evidence  # noqa: E402
 import project_onboard  # noqa: E402
 import dispatch_concurrency  # noqa: E402
-from mr_raiser import REVIEW_FINDINGS_LABEL  # noqa: E402
+from mr_raiser import REVIEW_FINDINGS_LABEL, APPROVED_LOOK_LABEL  # noqa: E402
 from sandbox_orchestration import _branch_for  # noqa: E402
 
 VENV_PYTHON = str(Path.home() / ".agents" / "venv" / "bin" / "python")
@@ -115,7 +115,7 @@ def _label_for_device(device_id: str) -> str:
     return "mac-mini" if device_id.startswith("mac-mini") else "macbook-pro"
 
 
-HOLD_LABELS = frozenset({"pinned", "hold", "held"})  # a person's hands off: never dispatched, never sent back (#387)
+HOLD_LABELS = ticket_policy.HOLD_LABELS  # single source of truth from ticket_policy.py
 UNSCORED_RANK = 2  # a ticket the prioritizer hasn't scored yet counts as middle priority
 
 
@@ -194,6 +194,7 @@ def _unclaimed_ready_tickets(repo: str = REPO, issues: list[dict] | None = None)
     ready = [i for i in issues if eligible(i)]
     _score_ready(ready, issues, open_numbers, repo)
     facts = _evidence_facts(repo) if ready else None
+    _LAST_FACTS[repo] = (facts, issues)    # the scan's _close_shipped reuses these: no second read (marvin#1702)
     if facts is not None:  # unreadable evidence must not stall dispatch: fall back to the old behaviour
         kept = []
         for i in ready:
@@ -281,6 +282,39 @@ def _unclaimed_ready_tickets(repo: str = REPO, issues: list[dict] | None = None)
     return _lanes(ready, issues)
 
 
+# repo -> (evidence facts, open issues) from this process's last ready-list read. Selecting stays read-only (the
+# dashboard's queue strip and rework_status call it); only the scan acts on what it found, in _close_shipped.
+_LAST_FACTS: dict[str, tuple[dict | None, list[dict]]] = {}
+
+
+def _close_shipped(repo: str, run=subprocess.run) -> list[int]:
+    """Close open tickets that shipped from their own pipeline branch with "Part of" in the PR (marvin#1702).
+
+    Uses the facts and issue list the scan's pickup just read, so it makes no read of its own. Without them (GitHub
+    unreadable, or no ready tickets this scan) it does nothing and the next scan tries again. A refused close is not
+    reported as closed. Claims and ready-for-agent go too, so the board stops showing the ticket as queued."""
+    facts, issues = _LAST_FACTS.get(repo, (None, []))
+    closed = []
+    for n, pr in ticket_evidence.shipped_tickets(issues, facts):
+        issue = next((i for i in issues if i.get("number") == n), {})
+        stale = [l for l in ticket_policy.label_names(issue) if l.startswith("claimed:") or l == "ready-for-agent"]
+        if stale:
+            run(["gh", "issue", "edit", str(n), "--repo", repo, "--remove-label", ",".join(stale)],
+                capture_output=True, text=True, timeout=30)
+        done = run(["gh", "issue", "close", str(n), "--repo", repo, "--reason", "completed", "--comment",
+                    f"Shipped in PR #{pr}: the pipeline's own build of this ticket (branch "
+                    f"`{ticket_evidence._pipeline_branch(repo, n)}`), merged. Its description said \"Part of\", so GitHub "
+                    f"didn't close the ticket. Closed by the ticket scan (marvin#1702)."],
+                   capture_output=True, text=True, timeout=30)
+        if done.returncode == 0:
+            closed.append(n)
+            print(f"{LOG_PREFIX} closed {repo}#{n}: shipped in PR #{pr}", file=sys.stderr)
+        else:
+            print(f"{LOG_PREFIX} {repo}#{n}: shipped in PR #{pr} but closing it failed, next scan tries again: "
+                  f"{(done.stderr or '').strip()[:160]}", file=sys.stderr)
+    return closed
+
+
 def _lanes(ready: list[dict], issues: list[dict]) -> list[dict]:
     """The dispatch order across lanes, each lane one ticket at a time beside the builds:
       - finishing (label review-findings, #1542): a review-held draft goes first. Gil's rule, "finish old work before
@@ -294,10 +328,10 @@ def _lanes(ready: list[dict], issues: list[dict]) -> list[dict]:
 
     def running(label):
         return any(has(i, label) and any(n.startswith("claimed:") for n in ticket_policy.label_names(i)) for i in issues)
-    finishing = [i for i in ready if has(i, REVIEW_FINDINGS_LABEL)]
-    research = [i for i in ready if has(i, "research") and not has(i, REVIEW_FINDINGS_LABEL)]
-    builds = [i for i in ready if not has(i, REVIEW_FINDINGS_LABEL) and not has(i, "research")]
-    return ([] if running(REVIEW_FINDINGS_LABEL) else finishing[:1]) + ([] if running("research") else research[:1]) + builds
+    finishing = [i for i in ready if has(i, REVIEW_FINDINGS_LABEL) or has(i, APPROVED_LOOK_LABEL)]
+    research = [i for i in ready if has(i, "research") and not has(i, REVIEW_FINDINGS_LABEL) and not has(i, APPROVED_LOOK_LABEL)]
+    builds = [i for i in ready if not has(i, REVIEW_FINDINGS_LABEL) and not has(i, APPROVED_LOOK_LABEL) and not has(i, "research")]
+    return ([] if running(REVIEW_FINDINGS_LABEL) or running(APPROVED_LOOK_LABEL) else finishing[:1]) + ([] if running("research") else research[:1]) + builds
 
 
 MAX_REENGAGE_ATTEMPTS = 3
@@ -685,6 +719,7 @@ def _run_ticket_agents(step, summary) -> None:
         step("Ticket agents", f"{res['applied']} applied, {res['proposed']} proposed, {res['failed']} failed")
         _update_board_lifecycle(snap, step)
         _auto_merge_shadow(step)
+        _auto_merge_execute(step)
         elsewhere = ticket_agents.ready_elsewhere(snap, executable)
         if elsewhere:
             def why(r):
@@ -716,8 +751,13 @@ def _live_runs() -> set[tuple[str, int]] | None:
 
 
 def _auto_merge_shadow(step) -> None:
-    """ADR 0064 (#341): what auto-merge would do with each open PR, recorded until Gil switches it on."""
+    """ADR 0064 (#341): what auto-merge would do with each open PR, recorded until Gil switches it on. Only on the
+    primary (marvin#1724): a standby's own copy went stale and made its session report nag after the switch-on."""
     try:
+        import machine_profile
+        if not machine_profile.is_primary():
+            step("Auto-merge shadow", "skipped: only the primary Mac records it")
+            return
         import auto_merge_shadow
         seen = auto_merge_shadow.run()
         would = sum(1 for s in seen if s["current"]["verdict"] == "auto")
@@ -726,6 +766,21 @@ def _auto_merge_shadow(step) -> None:
         auto_merge_regression.run()
     except Exception as e:  # noqa: BLE001 -- bookkeeping, never blocks dispatch
         print(f"{LOG_PREFIX} auto-merge shadow: {e}", file=sys.stderr)
+
+
+def _auto_merge_execute(step, log_path: Path | None = None) -> None:
+    """ADR 0064 (#343): queue the next fully eligible PR for auto-merge (lib/auto_merge_executor.py), in the background:
+    a PR that is next in line answers only when its merge is done, and the scan never waits on a merge. The executor
+    itself checks the switch, the primary, the queue and main. Best effort, never blocks dispatch."""
+    log_path = log_path or Path.home() / ".claude" / "logs" / "auto-merge-executor.log"
+    try:
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        with open(log_path, "a") as log:
+            subprocess.Popen([sys.executable, str(Path(__file__).with_name("auto_merge_executor.py")), "run"],
+                             stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)
+        step("Auto-merge", f"executor started (log: {log_path})")
+    except Exception as e:  # noqa: BLE001
+        print(f"{LOG_PREFIX} auto-merge executor not started: {e}", file=sys.stderr)
 
 
 def _update_board_lifecycle(snap, step) -> None:
@@ -830,16 +885,19 @@ def _build_wrapper_command(issue_number: int, repo: str = REPO, run_id: str = ""
     the pre-#95 raw-prompt dispatch this replaced. Another project's ticket is named
     `owner/repo#n` and gets its own log file. run_id is threaded through
     the environment so run_ticket.py can check it on release."""
+    import host_os
     if repo == REPO:
-        return (
+        cmd = (
             f"MARVIN_RUN_ID={run_id} {VENV_PYTHON} {RUN_TICKET_SCRIPT} {issue_number} "
             f"> ~/dispatch_issue{issue_number}.log 2>&1"
         )
-    slug = repo.split("/")[-1].lower()
-    return (
-        f"MARVIN_RUN_ID={run_id} {VENV_PYTHON} {RUN_TICKET_SCRIPT} {repo}#{issue_number} "
-        f"> ~/dispatch_{slug}_issue{issue_number}.log 2>&1"
-    )
+    else:
+        slug = repo.split("/")[-1].lower()
+        cmd = (
+            f"MARVIN_RUN_ID={run_id} {VENV_PYTHON} {RUN_TICKET_SCRIPT} {repo}#{issue_number} "
+            f"> ~/dispatch_{slug}_issue{issue_number}.log 2>&1"
+        )
+    return host_os.low_priority_shell_wrapper(cmd)
 
 
 def _due_for(repo: str) -> dict | None:
@@ -1085,6 +1143,8 @@ def _select_for_profile(profile: dict, settings: dict | None = None, taken: dict
 
 
 def main() -> None:
+    import failure_detail
+    failure_detail.stamp_stderr()      # ticket-pipeline-error.log lines start with when (#240)
     dry_run = "--dry-run" in sys.argv
     if dry_run:  # a preview records nothing
         _scan(lambda *a, **k: None, dry_run=True)
@@ -1202,6 +1262,10 @@ def _scan(run, dry_run: bool) -> str | None:
         ready = _unclaimed_ready_tickets() if r == REPO else _unclaimed_ready_tickets(repo=r)
         if ready:
             pools[r] = list(ready)
+    if not dry_run:
+        shipped = [f"{r.split('/')[-1]}#{n}" for r in repos for n in _close_shipped(r)]
+        if shipped:
+            step("Shipped tickets", "closed (merged from their pipeline branch): " + ", ".join(shipped))
 
     if not repos:
         summary("dispatch paused by the circuit breaker")
@@ -1402,19 +1466,15 @@ def _box_route(repo: str, ticket: dict, settings: dict) -> tuple[bool, str | Non
 
 
 def _box_fallback(repo, rest, settings, step, summary, fail, dry_run) -> dict | None:
-    """The first ticket in `rest` (queue order) the box builds now, dispatched; None when there is none. Only tickets
-    labelled linux-ok are asked about (a label check is free; routes reads the registry and Tailscale), and a refusal
-    that isn't about the ticket itself (box offline, slot taken, lane resting) ends the search: no later ticket fits
-    either. O(len(rest)) label checks, at most one routes call per linux-ok ticket until the first box-wide refusal."""
+    """The first ticket in `rest` (queue order) the box builds now, dispatched; None when there is none. Tickets are
+    asked about in order (via _box_route), which now auto-decides linux-safety from text when no label is present.
+    A refusal that isn't about the ticket itself (box offline, slot taken, lane resting) ends the search: no later
+    ticket fits either. O(len(rest)) routes calls until the first box-wide refusal."""
     try:
         import box_build
-        label = box_build.LINUX_LABEL
-        names = box_build._label_names
     except Exception:  # noqa: BLE001 -- the box lane is extra: it must never stop the Macs' dispatch
         return None
     for ticket in rest:
-        if label not in names(ticket):
-            continue
         ok, why = _box_route(repo, ticket, settings)
         if ok:
             return ticket if _dispatch_to_box(repo, ticket, step, summary, fail, dry_run) == "started" else None

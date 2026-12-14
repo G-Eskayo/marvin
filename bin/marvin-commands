@@ -1,0 +1,9 @@
+#!/bin/bash
+# marvin: pack: core | summary: List marvin's commands and check their declarations (lib/command_catalog.py)
+# side-effects: false
+# Runs from any folder: the catalog is of this checkout unless --repo says otherwise.
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+PY="${MARVIN_PYTHON:-$HOME/.agents/venv/bin/python}"
+[ -x "$PY" ] || PY=python3
+exec "$PY" "$REPO_ROOT/lib/command_catalog.py" "$@"
