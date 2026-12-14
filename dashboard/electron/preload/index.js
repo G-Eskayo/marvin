@@ -37,6 +37,8 @@ contextBridge.exposeInMainWorld('api', {
     clearSentBack: (url) => ipcRenderer.invoke('mr:clearSentBack', url),
     sendBackForOptions: (payload) => ipcRenderer.invoke('mr:sendBackForOptions', payload),
     deny: (payload) => ipcRenderer.invoke('mr:deny', payload),
+    revert: (payload) => ipcRenderer.invoke('mr:revert', payload),
+    revertDependents: (payload) => ipcRenderer.invoke('mr:revertDependents', payload),
     ticketContext: (ticketRef, repo) => ipcRenderer.invoke('mr:ticketContext', ticketRef, repo),
     // A PR description image as a data: URL, fetched by the main process (private repos need the credential).
     image: (url, kind) => ipcRenderer.invoke('mr:image', url, kind),

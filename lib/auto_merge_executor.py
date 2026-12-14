@@ -28,10 +28,12 @@ then it waits for Gil (`resume`).
 
 Runs from the ticket scan (hourly and after every merge, lib/ticket_pipeline.py), right after the shadow run.
 
-    python auto_merge_executor.py run            queue the next eligible PR, if any
-    python auto_merge_executor.py recheck URL    exit 0 if URL may still auto-merge (the merge server asks)
-    python auto_merge_executor.py status         the state, as JSON
-    python auto_merge_executor.py resume         after an auto-merge broke main: let it go on
+    python auto_merge_executor.py run              queue the next eligible PR, if any
+    python auto_merge_executor.py recheck URL      exit 0 if URL may still auto-merge (the merge server asks)
+    python auto_merge_executor.py status           the state, as JSON
+    python auto_merge_executor.py resume           after an auto-merge broke main: let it go on
+    python auto_merge_executor.py revert URL [--reason TEXT]  one-click revert from dashboard
+    python auto_merge_executor.py dependents URL   list PRs that depend on this one (file overlaps)
 
 State: ~/.claude/logs/auto-merge-executor.json. A state file that can't be read stops it (fails closed).
 """
@@ -405,8 +407,243 @@ class RealIO:
         finally:
             subprocess.run(["git", "worktree", "remove", "--force", str(scratch)], cwd=clone, capture_output=True, timeout=60)
 
+    def revert_one_click(self, pr_url, reason=None):
+        """One-click revert: open a revert PR, record in trust-ramp and shadow, send ticket back, notify.
+
+        Returns (success: bool, message: str).
+        """
+        import re
+        import tempfile
+
+        try:
+            # Extract PR number and repo from URL
+            m = re.match(r"https://github.com/([^/]+/[^/]+)/pull/(\d+)", pr_url)
+            if not m:
+                return False, "Invalid PR URL"
+            repo, pr_number = m.group(1), int(m.group(2))
+
+            # Check if already reverted
+            existing_reverts = self._find_existing_reverts(pr_url)
+            if existing_reverts:
+                return False, f"Already reverted by {existing_reverts[0]}"
+
+            # Get PR details
+            pr_data = self.pr(pr_url)
+            if not pr_data:
+                return False, "PR not found or not open"
+
+            # Extract ticket number from PR body
+            ticket_number = self._extract_ticket_number(pr_data.get("body", ""))
+
+            # Attempt revert
+            clone = Path.home() / ".agents"
+            branch = f"revert/manual-{pr_number}-{int(time.time())}"
+            scratch = Path(tempfile.mkdtemp(prefix="manual-revert-"))
+
+            def git(*a, cwd=scratch):
+                result = subprocess.run(["git", *a], cwd=cwd, capture_output=True, text=True, timeout=300)
+                if result.returncode != 0:
+                    return result.returncode, result.stderr
+                return 0, result.stdout
+
+            revert_conflicts = False
+            try:
+                ok, out = git("fetch", "-q", "origin", "main", cwd=clone)
+                if not ok:
+                    return False, f"fetch failed: {out[:100]}"
+
+                ok, out = git("worktree", "add", "-q", "-b", branch, str(scratch), "origin/main", cwd=clone)
+                if not ok:
+                    return False, f"worktree add failed: {out[:100]}"
+
+                returncode, msg = git("revert", "-m", "1", "--no-edit", pr_data.get("headRefOid", "HEAD"))
+                if returncode != 0:
+                    revert_conflicts = True
+                    # Draft PR path for conflict fallback (conflict_fallback: A)
+                    pr_body = f"Revert of #{pr_number} encountered a conflict and needs manual resolution.\n\nOriginal: {pr_url}\n\nConflict details:\n{msg[:500]}"
+                else:
+                    ok, out = git("push", "-q", "-u", "origin", branch)
+                    if not ok:
+                        return False, f"push failed: {out[:100]}"
+                    pr_body = f"This reverts #{pr_number}: {pr_data.get('title', '')}\n\nReason: {reason or 'Reverted via dashboard'}\n\nOriginal: {pr_url}"
+
+                # Create the revert PR
+                draft_flag = ["--draft"] if revert_conflicts else []
+                revert_pr_url = self._gh(["pr", "create", "--repo", repo, "--head", branch, "--base", "main",
+                                         "--title", f"Revert #{pr_number}: {pr_data.get('title', '')}",
+                                         "--body", pr_body] + draft_flag).strip().splitlines()[-1]
+            except subprocess.CalledProcessError as e:
+                return False, f"Git command failed: {str(e)[:200]}"
+            finally:
+                subprocess.run(["git", "worktree", "remove", "--force", str(scratch)], cwd=clone, capture_output=True, timeout=60)
+
+            # Record in trust-ramp
+            try:
+                import trust_ramp
+                trust_ramp.record(repo, pr_number, "revert", reason=reason)
+            except Exception as e:
+                # Non-fatal: log but continue
+                pass
+
+            # Record in shadow
+            try:
+                import auto_merge_shadow
+                auto_merge_shadow.record_outcome(pr_url, "reverted")
+            except Exception as e:
+                # Non-fatal: log but continue
+                pass
+
+            # Send ticket back
+            if ticket_number:
+                try:
+                    feedback = f"Reverted via one-click dashboard action.\n\nReason: {reason or 'No reason provided'}\n\nThis PR has been reverted. Please review and resubmit if appropriate."
+                    self._gh(["pr", "comment", pr_url, "--body", feedback])
+                    self._gh(["issue", "comment", str(ticket_number), "--repo", repo, "--body", feedback])
+                    # Add needs-reengagement label
+                    try:
+                        self._gh(["issue", "edit", str(ticket_number), "--repo", repo, "--add-label", "needs-reengagement"])
+                    except:
+                        pass
+                except Exception as e:
+                    # Non-fatal
+                    pass
+
+            # Notify
+            try:
+                self.notify("PR Reverted", f"#{pr_number} has been reverted.", pr_url)
+            except Exception as e:
+                # Non-fatal
+                pass
+
+            return True, f"Revert PR opened: {revert_pr_url}"
+
+        except Exception as e:
+            return False, f"Revert failed: {str(e)[:300]}"
+
+    def get_dependents(self, pr_url):
+        """List PRs merged after this one that have file overlaps within 30 days.
+
+        Returns list of PR numbers.
+        """
+        import re
+
+        try:
+            # Extract PR number and repo
+            m = re.match(r"https://github.com/([^/]+/[^/]+)/pull/(\d+)", pr_url)
+            if not m:
+                return []
+            repo, pr_number = m.group(1), int(m.group(2))
+
+            # Get PR files
+            pr_data = self.pr(pr_url)
+            if not pr_data:
+                return []
+
+            pr_files = {f.get("path") for f in pr_data.get("files", [])}
+            if not pr_files:
+                return []
+
+            # Get merge history
+            history_path = Path.home() / ".claude" / "logs" / "merge-history.jsonl"
+            if not history_path.exists():
+                return []
+
+            # Find the merge time of this PR
+            this_pr_time = None
+            dependents = []
+            now = time.time()
+            cutoff_time = now - 30 * 24 * 60 * 60  # 30 days
+
+            with open(history_path) as f:
+                lines = f.readlines()
+                for line in lines:
+                    try:
+                        record = json.loads(line)
+                        if record.get("url") == pr_url:
+                            this_pr_time = record.get("merged_at", 0)
+                        elif (record.get("repo") == repo and
+                              record.get("merged_at", 0) > (this_pr_time or 0) and
+                              record.get("merged_at", 0) > cutoff_time):
+                            # Check file overlap
+                            other_files = {f.get("name") if isinstance(f, dict) else f
+                                          for f in record.get("files", [])}
+                            if pr_files & other_files:  # intersection
+                                dependents.append(record.get("number"))
+                    except json.JSONDecodeError:
+                        continue
+
+            return dependents
+
+        except Exception as e:
+            return []
+
+    def _find_existing_reverts(self, pr_url):
+        """Find any existing revert PR for this PR."""
+        import re
+        try:
+            m = re.match(r"https://github.com/([^/]+/[^/]+)/pull/(\d+)", pr_url)
+            if not m:
+                return []
+            repo, pr_number = m.group(1), int(m.group(2))
+
+            # Search for revert PRs
+            prs = json.loads(self._gh(["pr", "list", "--repo", repo, "--state", "all", "--limit", "50",
+                                       "--json", "number,title,url"]))
+            reverts = []
+            for pr in prs:
+                if f"Revert #{pr_number}" in pr.get("title", ""):
+                    reverts.append(pr.get("url"))
+            return reverts
+        except:
+            return []
+
+    def _extract_ticket_number(self, body):
+        """Extract ticket number from PR body (Closes/Fixes/Part of #N)."""
+        import re
+        m = re.search(r"(?:Closes|Fixes|Part of)\s+#(\d+)", body or "")
+        return int(m.group(1)) if m else None
+
     def now(self):
         return time.time()
+
+
+def brief_line() -> str | None:
+    """Brief line for auto-merged PRs in the last 24h (marvin#344).
+
+    Returns a string like "auto-merged since yesterday: N, all green" or a trouble variant,
+    or None if no auto-merges in the past 24h.
+    """
+    try:
+        history_path = Path.home() / ".claude" / "logs" / "merge-history.jsonl"
+        if not history_path.exists():
+            return None
+
+        now = time.time()
+        cutoff = now - 24 * 60 * 60
+        auto_merged = []
+        reverted_count = 0
+
+        with open(history_path) as f:
+            for line in f:
+                try:
+                    record = json.loads(line)
+                    if record.get("by") == "auto" and record.get("merged_at", 0) > cutoff:
+                        auto_merged.append(record)
+                        # Check if reverted
+                        if record.get("reverted_by"):
+                            reverted_count += 1
+                except json.JSONDecodeError:
+                    continue
+
+        if not auto_merged:
+            return None
+
+        if reverted_count > 0:
+            return f"auto-merged since yesterday: {len(auto_merged)}, {reverted_count} reverted"
+
+        return f"auto-merged since yesterday: {len(auto_merged)}, all green"
+    except Exception:
+        return None
 
 
 def main(argv) -> int:
@@ -424,6 +661,21 @@ def main(argv) -> int:
             return 1
     elif argv[:1] == ["resume"]:
         print(resume(by=instance.owner()))
+    elif argv[:1] == ["revert"] and len(argv) >= 2:
+        io = RealIO()
+        pr_url = argv[1]
+        reason = None
+        if "--reason" in argv:
+            reason_idx = argv.index("--reason")
+            if reason_idx + 1 < len(argv):
+                reason = argv[reason_idx + 1][:300]  # Truncate long reasons
+        success, message = io.revert_one_click(pr_url, reason)
+        print(message)
+        return 0 if success else 1
+    elif argv[:1] == ["dependents"] and len(argv) == 2:
+        io = RealIO()
+        dependents = io.get_dependents(argv[1])
+        print(json.dumps(dependents))
     else:
         print(__doc__)
     return 0

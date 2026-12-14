@@ -224,6 +224,9 @@ const { host: defaultWebhookHost } = resolveServiceDefaults()
 const MR_WEBHOOK_URL = process.env.MARVIN_MR_WEBHOOK_URL || `http://${defaultWebhookHost}:7878/approve`
 // Same reference receiver, second endpoint -- ADR 0025's Deny action.
 const MR_DENY_WEBHOOK_URL = process.env.MARVIN_MR_DENY_WEBHOOK_URL || `http://${defaultWebhookHost}:7878/deny`
+// marvin#344: one-click revert from dashboard
+const MR_REVERT_WEBHOOK_URL = process.env.MARVIN_MR_REVERT_WEBHOOK_URL || `http://${defaultWebhookHost}:7878/revert`
+const MR_REVERT_DEPENDENTS_WEBHOOK_URL = process.env.MARVIN_MR_REVERT_DEPENDENTS_WEBHOOK_URL || `http://${defaultWebhookHost}:7878/revert-dependents`
 // Where the webhook-server process forwards its /mr-ready ping (see
 // dashboard/webhook-server/refresh_relay.js) so an already-open window
 // refreshes immediately instead of waiting on its own fallback poll.
@@ -1304,6 +1307,34 @@ function registerMrReviewHandlers() {
     if (mergeOps.cancelQueued(url)) pushMergeOp(url, { state: 'idle' })
     mrActions.denied({ url, ticketNumber, action })
     return { done: true, cancelled: false }
+  })
+
+  // marvin#344: one-click revert from dashboard
+  ipcMain.handle('mr:revert', async (_event, { number, url, reason }) => {
+    assertActsHere()
+    assertMergeable(url)
+    const { response } = await dialog.showMessageBox(mainWindow, {
+      type: 'warning',
+      buttons: ['Cancel', 'Revert PR'],
+      defaultId: 0,
+      cancelId: 0,
+      message: `Revert PR #${number}?`,
+      detail: `This will open a revert PR for ${url} and send the original ticket back for re-engagement.`
+    })
+    if (response !== 1) {
+      return { done: false, cancelled: true }
+    }
+    const { status, body } = await postJson(MR_REVERT_WEBHOOK_URL, { pr_url: url, reason })
+    mrActions.reverted({ url, reason })
+    return { done: status === 200, cancelled: false, message: body?.message }
+  })
+
+  // marvin#344: list dependent PRs for revert confirmation
+  ipcMain.handle('mr:revertDependents', async (_event, { url }) => {
+    assertActsHere()
+    assertMergeable(url)
+    const { status, body } = await postJson(MR_REVERT_DEPENDENTS_WEBHOOK_URL, { pr_url: url })
+    return { dependents: body?.dependents || [], error: body?.error }
   })
 }
 

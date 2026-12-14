@@ -11,6 +11,7 @@ import { snapshotExec } from './pr_snapshot.js'
 import { createMergeTracker, createInflightStore, takeInterruptedMerges, recordMergeDuration, estimateMergeMs, machineLoad, approveResponder, wantsStream, createMergeLatch, alreadyMergingBody } from './merge_progress.js'
 import { resolveDeviceId, peerHosts, isPrimaryHost } from '../electron/main/device_identity.js'
 import { sendFeedback, dropEntirely, handleDenyRequest } from './deny.js'
+import { revertPr, getDependents } from './revert.js'
 import { forwardRefreshPing } from './refresh_relay.js'
 import { announceMergeHost, relayMergeHostUp } from './merge_host_announce.js'
 import { createStageRelay, createLiveMerges, allowedPeerAddress, cleanStageMessage, stageFanOut } from './merge_stage_relay.js'
@@ -312,6 +313,39 @@ const server = createServer(async (req, res) => {
     try { body = await readJsonBody(req) } catch { /* answered below */ }
     const prUrl = typeof body?.pr_url === 'string' && body.pr_url.startsWith('https://github.com/') ? body.pr_url : null
     res.writeHead(prUrl ? 200 : 400, { 'Content-Type': 'application/json' }).end(JSON.stringify({ forgotten: prUrl ? await forgetQueuedMerge(prUrl) : false }))
+    return
+  }
+
+  // Handle revert and revert-dependents routes (marvin#344)
+  if (req.method === 'POST' && (req.url === '/revert' || req.url.startsWith('/revert?'))) {
+    let payload
+    try {
+      payload = await readJsonBody(req)
+    } catch (err) {
+      res.writeHead(400, { 'Content-Type': 'application/json' }).end(
+        JSON.stringify({ success: false, error: err.message })
+      )
+      return
+    }
+    const { pr_url: prUrl, reason } = payload
+    const { status, body } = await revertPr(prUrl, reason)
+    res.writeHead(status, { 'Content-Type': 'application/json' }).end(JSON.stringify(body))
+    return
+  }
+
+  if (req.method === 'POST' && (req.url === '/revert-dependents' || req.url.startsWith('/revert-dependents?'))) {
+    let payload
+    try {
+      payload = await readJsonBody(req)
+    } catch (err) {
+      res.writeHead(400, { 'Content-Type': 'application/json' }).end(
+        JSON.stringify({ dependents: [], error: err.message })
+      )
+      return
+    }
+    const { pr_url: prUrl } = payload
+    const { status, body } = await getDependents(prUrl)
+    res.writeHead(status, { 'Content-Type': 'application/json' }).end(JSON.stringify(body))
     return
   }
 

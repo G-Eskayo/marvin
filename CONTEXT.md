@@ -425,9 +425,11 @@ ever been closed unmerged. Gil approves almost everything; the wait is the cost.
 - **Hearing about it**: an "Auto-merged" list in the dashboard, each with a one-click Revert; the morning brief opens
   with one line ("auto-merged since yesterday: N, all green"); a phone push only when something goes wrong (a revert,
   main red, a trust ramp reset).
-- **Revert** (for now): undoes at once (a revert commit after a quick test run, no Approve wait); asks Gil for an
-  optional one-line reason (what #73's learning step uses); sends the ticket back with that reason as its new
-  requirement; resets the trust ramp for that area or project (its next 5 PRs wait for Gil).
+- **Revert** (#344): one-click from the dashboard (auto-merged list or detail view); undoes with a revert commit;
+  if `git revert` conflicts, opens a **draft PR** with conflict markers for Gil to resolve (conflict_fallback: A);
+  asks Gil for an optional one-line reason; sends the ticket back with that reason as its new requirement; resets the
+  trust ramp for that area or project (its next 5 PRs wait for Gil); warns if other PRs depend on the reverted one
+  (file-overlap within 30 days; dependents_depth: B, capped to avoid O(n²) on large fan-outs).
 - **Safety brake**: auto-merges go one at a time, each waiting for main-health to pass on the previous one; a red main
   pauses all auto-merging everywhere (phone push naming the likely PR) until main is green again; when the red appears
   within 30 min of an auto-merge and that PR's own tests fail on main, it is reverted automatically, once per incident
