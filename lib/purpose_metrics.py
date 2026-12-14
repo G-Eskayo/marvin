@@ -140,12 +140,59 @@ def _failed_headless_runs(path: Path | None = None, days: float = 1, now: dateti
                      if r.get("exit_code") not in (0, None) and (w := _when(r.get("at"))) and w >= cut))
 
 
+def _unmoved_candidate_model_share() -> float:
+    """marvin#1177: share of plan usage for candidate model moves that haven't been made yet.
+
+    Reads model_usage.report()'s candidate moves. For each move, looks up the absolute output
+    of the model being replaced (saves_vs) in that kind, weighted by the kind's share of total
+    output. Sums uniquely by (kind, saves_vs) to avoid counting duplicates.
+
+    If no candidates exist, raises ValueError (nothing measured, not 0.0 fabricated).
+    """
+    import model_usage
+    result = model_usage.report(days=30, min_sample=20)
+    moves = result.get("candidate_moves", [])
+    cells = result.get("cells", [])
+
+    if not moves:
+        raise ValueError("no candidate moves: per-model quality not yet available")
+
+    if not cells:
+        raise ValueError("no usage data to measure against")
+
+    # Calculate total output across all kinds
+    total_output = sum(c.get("output", 0) for c in cells)
+    if total_output == 0:
+        raise ValueError("no output measured")
+
+    # Deduplicate by (kind, saves_vs) and sum weighted shares
+    seen = set()
+    total_share = 0.0
+    for move in moves:
+        saves_vs_model = move.get("saves_vs")
+        kind = move.get("kind")
+        key = (kind, saves_vs_model)
+        if key in seen:
+            continue
+        seen.add(key)
+
+        # Find the cell for (kind, saves_vs_model) and get its absolute share of total output
+        for cell in cells:
+            if cell.get("kind") == kind and cell.get("model") == saves_vs_model:
+                cell_output = cell.get("output", 0)
+                total_share += cell_output / total_output
+                break
+
+    return total_share
+
+
 MEASURES: dict[str, Callable[[], float]] = {
     "headless-refusals-per-week": lambda: float(_headless_bash()[0]),
     "headless-bash-calls-per-week": lambda: float(_headless_bash()[1]),
     "github-calls-per-day": lambda: _github_calls(),
     "failed-headless-runs-per-day": lambda: _failed_headless_runs(),
     "ci-python-tests-minutes": lambda: _ci_python_minutes(),
+    "unmoved-candidate-model-share": _unmoved_candidate_model_share,
 }
 # ── open PRs that conflict with main (marvin#1678, PRD #1676) ───────────────
 # Read from the github-feed cache the merge server writes (dashboard/webhook-server/github_feed_writer.js): every
