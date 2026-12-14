@@ -1,8 +1,9 @@
 import { describe, it, expect } from 'vitest'
-// Workshop deny and section-move motion (marvin#1738, round 2 after the owner's comment on PR 1740): a deny fades the
-// card out from its right edge to its left; a card changing section lifts, travels to its new place while the rows there
-// make room, and sets down. The mock-up's script sets globalThis.DenyMotion (a classic script, so the page opens from
-// Finder).
+// Workshop deny and section-move motion (marvin#1738, round 3 after the owner's decisions on PR 1740): two motions for
+// two actions. A deny is the blue merge motion's mirror: an amber fill with the light bar on its leading edge crosses
+// the card right to left, the closing sweep a third behind, then the gap closes. A section move (e.g. Your move to
+// Waiting on something else) lifts the card, travels it to its new place while the rows make room, and sets it down.
+// The mock-up's script sets globalThis.DenyMotion (a classic script, so the page opens from Finder).
 import '../../docs/design/1738-workshop-deny-motion/deny_motion.js'
 import { TIMING as MERGE_TIMING, REDUCED_MOVE as MERGE_REDUCED, LAG as MERGE_LAG } from '../src/lib/merge_motion.js'
 
@@ -12,68 +13,85 @@ const rowOf = (plan, row) => plan.phases.filter((p) => p.row === row)
 const at = (plan, row, t) => D.frame(rowOf(plan, row), t)
 const range = (plan, step = 20) => Array.from({ length: Math.floor(plan.total / step) + 1 }, (_, i) => i * step)
 
-describe('same family as the merge motion', () => {
-  it('keeps the merge motion\'s close, gap and Reduce Motion move', () => {
+describe('the deny is the merge motion\'s mirror', () => {
+  it('uses the merge motion\'s sweep, lag, close and Reduce Motion move', () => {
     for (const k of ['sweep', 'close', 'gapOpen', 'fade']) expect(D.TIMING[k]).toBe(MERGE_TIMING[k])
-    expect(D.REDUCED_MOVE).toBe(MERGE_REDUCED)
     expect(D.LAG).toBe(MERGE_LAG)
+    expect(D.REDUCED_MOVE).toBe(MERGE_REDUCED)
   })
 
-  it('offers the fade at the merge\'s pace (its sweep plus the trailing third, about 0.78 s) or slower (1.2 s)', () => {
-    expect(D.FADE.merge).toBe(MERGE_TIMING.sweep + Math.round(MERGE_TIMING.sweep * MERGE_LAG))
-    expect(D.FADE.merge).toBeGreaterThan(740)
-    expect(D.FADE.merge).toBeLessThan(820)
-    expect(D.FADE.slower).toBe(1200)
+  it('at merge pace, the fill and the closing sweep run exactly as the merge\'s do (about 0.78 s across)', () => {
+    const plan = D.planDeny({ pace: 'merge' })
+    const fill = find(plan, 'leave', 'fill'), clear = find(plan, 'leave', 'clear')
+    expect([fill.start, fill.end]).toEqual([0, MERGE_TIMING.sweep])
+    expect(clear.start).toBe(Math.round(MERGE_TIMING.sweep * MERGE_LAG))
+    expect(clear.end - clear.start).toBe(MERGE_TIMING.sweep)
+    expect(clear.end).toBeGreaterThan(740)
+    expect(clear.end).toBeLessThan(820)
   })
 
-  it('refuses an answer it does not know, instead of playing something else', () => {
-    expect(() => D.planDeny({ sequence: 'explode' })).toThrow(/sequence/)
-    expect(() => D.planDeny({ pace: 'warp' })).toThrow(/pace/)
-    expect(() => D.planDeny({ lift: 'huge' })).toThrow(/lift/)
-    expect(() => D.planDeny({ path: 'loop' })).toThrow(/path/)
-  })
-})
-
-describe('the deny fade: right edge to left, no band', () => {
-  const plan = D.planLeave({ pace: 'merge' })
-
-  it('starts fully visible and wipes away from the right first', () => {
-    expect(D.alphaAt(at(plan, 'leave', 0), 99)).toBe(1)
-    expect(D.alphaAt(at(plan, 'leave', 0), 1)).toBe(1)
-    const fade = find(plan, 'leave', 'fade')
-    const mid = at(plan, 'leave', (fade.start + fade.end) / 2)
-    expect(D.alphaAt(mid, 90)).toBeLessThan(D.alphaAt(mid, 10))
+  it('at the slower pace, crosses in 1.2 s with the same third-of-a-card lag', () => {
+    const plan = D.planDeny({ pace: 'slower' })
+    const fill = find(plan, 'leave', 'fill'), clear = find(plan, 'leave', 'clear')
+    expect(clear.end).toBe(1200)
+    expect(clear.start / (fill.end - fill.start)).toBeCloseTo(D.LAG, 2)
   })
 
-  it('has a soft edge (a gradient, not a hard cut) that moves leftward', () => {
-    const fade = find(plan, 'leave', 'fade')
-    const mid = at(plan, 'leave', (fade.start + fade.end) / 2)
-    const soft = [0, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100].map((x) => D.alphaAt(mid, x)).filter((a) => a > 0 && a < 1)
-    expect(soft.length).toBeGreaterThan(0)
-    const early = at(plan, 'leave', fade.start + 150), late = at(plan, 'leave', fade.end - 150)
-    expect(late.mask.edge).toBeLessThan(early.mask.edge)
-    expect(mid.band).toBeUndefined()
-  })
-
-  it('is gone everywhere when the fade ends, then the gap closes', () => {
-    const fade = find(plan, 'leave', 'fade'), close = find(plan, 'leave', 'close')
-    for (const x of [0, 50, 100]) expect(D.alphaAt(at(plan, 'leave', fade.end), x)).toBe(0)
-    expect(close.start).toBe(fade.end)
+  it('closes the gap after the closing sweep, at the merge\'s pace', () => {
+    const plan = D.planDeny({})
+    const clear = find(plan, 'leave', 'clear'), close = find(plan, 'leave', 'close')
+    expect(close.start).toBe(clear.end)
+    expect(close.end - close.start).toBe(MERGE_TIMING.close)
     expect(at(plan, 'leave', plan.total).height).toBe(0)
   })
 
-  it('takes the pace that was picked', () => {
-    const slow = D.planLeave({ pace: 'slower' })
-    const f = find(slow, 'leave', 'fade')
-    expect(f.end - f.start).toBe(D.FADE.slower)
+  it('goes right to left: halfway, the left of the card still shows and the amber band rides its right-hand edge', () => {
+    const plan = D.planDeny({})
+    const fill = find(plan, 'leave', 'fill'), clear = find(plan, 'leave', 'clear')
+    const f = at(plan, 'leave', (fill.start + clear.end) / 2)
+    expect(plan.direction).toBe('rtl')
+    expect(f.lo).toBe(0)
+    expect(f.hi).toBeGreaterThan(0)
+    expect(f.hi).toBeLessThan(100)
+    expect(f.band.hi).toBeCloseTo(f.hi)
+    expect(f.band.lo).toBeGreaterThan(0)
+    const early = at(plan, 'leave', fill.start + 150), late = at(plan, 'leave', clear.end - 150)
+    expect(late.band.lo).toBeLessThan(early.band.lo)
   })
 
-  it('shows "↩ Sent back" while it fades, or never, as picked', () => {
-    const fade = find(plan, 'leave', 'fade')
-    const t = (fade.start + fade.end) / 2
-    expect(at(D.planLeave({ label: 'show' }), 'leave', t).label).toBeGreaterThan(0)
-    for (const s of range(D.planLeave({ label: 'hide' }))) expect(at(D.planLeave({ label: 'hide' }), 'leave', s).label).toBe(0)
+  it('starts as the whole card and leaves nothing behind', () => {
+    const plan = D.planDeny({})
+    expect(at(plan, 'leave', 0)).toMatchObject({ lo: 0, hi: 100, band: null, height: 1 })
+    const gone = at(plan, 'leave', find(plan, 'leave', 'clear').end)
+    expect(gone.hi).toBe(0)
+    expect(gone.band).toBeNull()
+  })
+
+  it('is amber with the light bar on its leading edge, the left, since it crosses right to left', () => {
+    expect(D.AMBER.core).toBe('#f59e0b')
+    const plan = D.planDeny({})
+    const fill = find(plan, 'leave', 'fill')
+    expect(at(plan, 'leave', (fill.start + fill.end) / 2).band.lightbar).toBe('left')
+  })
+
+  it('shows "↩ Sent back" on the band, or not, as picked', () => {
+    const fill = find(D.planDeny({}), 'leave', 'fill')
+    const t = (fill.start + fill.end) / 2
+    expect(at(D.planDeny({ label: 'show' }), 'leave', t).label).toBeGreaterThan(0)
+    const hidden = D.planDeny({ label: 'hide' })
+    for (const s of range(hidden)) expect(at(hidden, 'leave', s).label).toBe(0)
     expect(D.LABEL).toBe('↩ Sent back')
+  })
+
+  it('has no travel and no arrival anywhere: the card only leaves', () => {
+    const plan = D.planDeny({})
+    expect(rowOf(plan, 'card')).toHaveLength(0)
+    expect(rowOf(plan, 'dest')).toHaveLength(0)
+  })
+
+  it('refuses a pace or label it does not know', () => {
+    expect(() => D.planDeny({ pace: 'warp' })).toThrow(/pace/)
+    expect(() => D.planDeny({ label: 'maybe' })).toThrow(/label/)
   })
 })
 
@@ -97,7 +115,7 @@ describe('a section move: lift, travel while the rows make room, set down', () =
     expect(at(plan, 'source', travel.end).height).toBe(0)
   })
 
-  it('really travels: the card goes from its old place (0) to its new one (1), raised the whole way', () => {
+  it('really travels: from its old place (0) to its new one (1), raised the whole way', () => {
     const travel = find(plan, 'card', 'travel')
     expect(at(plan, 'card', 0)).toMatchObject({ travel: 0, lift: 0 })
     const mid = at(plan, 'card', (travel.start + travel.end) / 2)
@@ -107,7 +125,7 @@ describe('a section move: lift, travel while the rows make room, set down', () =
     expect(at(plan, 'card', plan.total)).toMatchObject({ travel: 1, lift: 0 })
   })
 
-  it('lifts subtly (1.02 and a soft shadow) or more (1.05 and a deep shadow), as picked', () => {
+  it('lifts subtly (1.02, soft shadow) or more (1.05, deep shadow), as picked', () => {
     const top = (p) => at(p, 'card', find(p, 'card', 'travel').start)
     expect(top(D.planMove({ lift: 'subtle' })).scale).toBeCloseTo(1.02)
     expect(top(D.planMove({ lift: 'pronounced' })).scale).toBeCloseTo(1.05)
@@ -116,58 +134,44 @@ describe('a section move: lift, travel while the rows make room, set down', () =
   })
 
   it('goes straight, or bows out in a slight arc and comes back, as picked', () => {
-    for (const s of range(D.planMove({ path: 'straight' }))) expect(at(D.planMove({ path: 'straight' }), 'card', s).x).toBe(0)
+    const straight = D.planMove({ path: 'straight' })
+    for (const s of range(straight)) expect(at(straight, 'card', s).x).toBe(0)
     const arc = D.planMove({ path: 'arc' })
     const travel = find(arc, 'card', 'travel')
     expect(at(arc, 'card', (travel.start + travel.end) / 2).x).toBeGreaterThan(0)
     expect(at(arc, 'card', arc.total).x).toBe(0)
   })
-})
 
-describe('the deny sequence: the owner picks', () => {
-  it('lift and travel only: the denied card travels to "MARVIN is on it" with no fade at all', () => {
-    const plan = D.planDeny({ sequence: 'travelOnly' })
-    expect(find(plan, 'leave', 'fade')).toBeUndefined()
-    expect(find(plan, 'card', 'travel')).toBeDefined()
+  it('has no amber and no "Sent back": a move is not a deny', () => {
+    for (const s of range(plan)) expect(at(plan, 'card', s).label).toBe(0)
+    expect(rowOf(plan, 'leave')).toHaveLength(0)
   })
 
-  it('fade out, then land: the card fades right to left, then sets down in its new place without travelling', () => {
-    const plan = D.planDeny({ sequence: 'fadeThenLand' })
-    const fade = find(plan, 'leave', 'fade'), open = find(plan, 'dest', 'gapOpen')
-    expect(fade.start).toBe(0)
-    expect(open.start).toBe(fade.end)
-    expect(find(plan, 'card', 'travel')).toBeUndefined()
-    const appear = find(plan, 'card', 'appear'), set = find(plan, 'card', 'setDown')
-    const during = at(plan, 'card', (appear.start + appear.end) / 2)
-    expect(during.travel).toBe(1) // already at its new place
-    expect(during.lift).toBe(1)
-    expect(during.opacity).toBeGreaterThan(0)
-    expect(during.opacity).toBeLessThan(1)
-    expect(set.start).toBe(appear.end)
-    expect(at(plan, 'card', plan.total)).toMatchObject({ lift: 0, opacity: 1, travel: 1 })
-  })
-
-  it('the card is not drawn at its new place before it gets there', () => {
-    const plan = D.planDeny({ sequence: 'fadeThenLand' })
-    expect(at(plan, 'card', 0).opacity).toBe(0)
+  it('refuses a lift or path it does not know', () => {
+    expect(() => D.planMove({ lift: 'huge' })).toThrow(/lift/)
+    expect(() => D.planMove({ path: 'loop' })).toThrow(/path/)
   })
 })
 
 describe('Reduce Motion', () => {
-  for (const sequence of D.SEQUENCES) {
-    it(`${sequence}: no wipe, no lift, no travel; a fade and 0.2 s moves; the words still show`, () => {
-      const plan = D.planDeny({ sequence, reduced: true, path: 'arc', lift: 'pronounced' })
-      for (const s of range(plan)) {
-        const c = at(plan, 'card', s)
-        expect(c.scale).toBe(1)
-        expect(c.x).toBe(0)
-        expect(c.travel).toBe(1) // drawn at its new place, never moving across the list
-        expect(at(plan, 'leave', s).mask).toBeNull()
-      }
-      expect(find(plan, 'leave', 'close').end - find(plan, 'leave', 'close').start).toBe(D.REDUCED_MOVE)
-      expect(find(plan, 'dest', 'gapOpen').end - find(plan, 'dest', 'gapOpen').start).toBe(D.REDUCED_MOVE)
-      const fade = find(plan, 'leave', 'fade')
-      expect(at(plan, 'leave', (fade.start + fade.end) / 2).label).toBeGreaterThan(0)
-    })
-  }
+  it('deny: a fade, then the 0.2 s close; no band; the words still show', () => {
+    const plan = D.planDeny({ reduced: true })
+    const fade = find(plan, 'leave', 'fade'), close = find(plan, 'leave', 'close')
+    expect(close.start).toBe(fade.end)
+    expect(close.end - close.start).toBe(D.REDUCED_MOVE)
+    for (const s of range(plan)) expect(at(plan, 'leave', s).band).toBeNull()
+    expect(at(plan, 'leave', (fade.start + fade.end) / 2).label).toBeGreaterThan(0)
+  })
+
+  it('move: no lift and no travel; a fade where it was, 0.2 s moves, and a fade in at its new place', () => {
+    const plan = D.planMove({ reduced: true, lift: 'pronounced', path: 'arc' })
+    for (const s of range(plan)) {
+      const c = at(plan, 'card', s)
+      expect(c.scale).toBe(1)
+      expect(c.x).toBe(0)
+      expect(c.travel).toBe(1)
+    }
+    expect(find(plan, 'leave', 'close').end - find(plan, 'leave', 'close').start).toBe(D.REDUCED_MOVE)
+    expect(find(plan, 'dest', 'gapOpen').end - find(plan, 'dest', 'gapOpen').start).toBe(D.REDUCED_MOVE)
+  })
 })

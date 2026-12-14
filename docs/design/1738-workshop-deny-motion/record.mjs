@@ -1,4 +1,4 @@
-// Records the #1738 deny and section-move mock-up: one variant per option in the PR's Decisions, and Reduce Motion. The page renders
+// Records the #1738 deny and section-move mock-up: the deny at each pace, the section move per lift and path, and Reduce Motion. The page renders
 // each frame as a pure function of t, so this seeks t frame by frame and ffmpeg assembles an MP4 and a GIF per variant,
 // plus a PNG still at `still` (ms) to show mid-motion where a GIF won't play.
 //
@@ -20,23 +20,21 @@ const CHROME = process.env.CHROME || '/Applications/Google Chrome.app/Contents/M
 const FPS = 25
 const HOLD = 600 // ms held on the first and last frame, so each loop of the GIF reads as before and after
 const W = 1000
-const H = 560
+const H = 600
 const out = process.argv[2]
 if (!out) {
   console.error('usage: node docs/design/1738-workshop-deny-motion/record.mjs <outDir>')
   process.exit(1)
 }
-// One per option in the PR's Decisions, each changing one thing from the first (lift and travel only, merge pace, words
-// shown, subtle lift, straight path), so each shows the difference it makes.
+// One per option worth watching in the PR's Decisions: the deny at each pace, and the section move with each lift and
+// path (each changing one thing from subtle and straight), plus the deny under Reduce Motion.
 const VARIANTS = [
-  { name: 'deny-lift-and-travel', q: { sequence: 'travelOnly' }, still: 440 },
-  { name: 'deny-fade-then-land', q: { sequence: 'fadeThenLand' }, still: 390 },
-  { name: 'fade-slower', q: { sequence: 'fadeThenLand', pace: 'slower' }, still: 600 },
-  { name: 'fade-no-words', q: { sequence: 'fadeThenLand', label: 'hide' }, still: 390 },
-  { name: 'lift-pronounced', q: { sequence: 'travelOnly', lift: 'pronounced' }, still: 440 },
-  { name: 'path-arc', q: { sequence: 'travelOnly', path: 'arc' }, still: 440 },
-  { name: 'pr-leaves-the-page', q: { scene: 'leaves' }, still: 390 },
-  { name: 'reduced-motion', q: { sequence: 'travelOnly', reduced: '1' }, still: 120 }
+  { name: 'deny-merge-pace', q: { scene: 'deny', pace: 'merge' }, still: 390 },
+  { name: 'deny-slower', q: { scene: 'deny', pace: 'slower' }, still: 600 },
+  { name: 'move-subtle-straight', q: { scene: 'move', lift: 'subtle', path: 'straight' }, still: 440 },
+  { name: 'move-pronounced', q: { scene: 'move', lift: 'pronounced', path: 'straight' }, still: 440 },
+  { name: 'move-arc', q: { scene: 'move', lift: 'subtle', path: 'arc' }, still: 440 },
+  { name: 'deny-reduced-motion', q: { scene: 'deny', reduced: '1' }, still: 120 }
 ]
 
 mkdirSync(out, { recursive: true })
