@@ -45,6 +45,53 @@ def _read(path: Path) -> list[dict]:
         return []
 
 
+class UnreadableStageLog(Exception):
+    """A stage log that exists but isn't a JSON list: never merged over or deleted."""
+
+
+def _read_strict(path: Path) -> list[dict]:
+    if not path.exists():
+        return []
+    try:
+        data = json.loads(path.read_text())
+    except (json.JSONDecodeError, OSError) as exc:
+        raise UnreadableStageLog(f"{path} can't be read: {exc}") from exc
+    if not isinstance(data, list):
+        raise UnreadableStageLog(f"{path} is not a list of events")
+    return data
+
+
+def _merge(*lists: list[dict]) -> list[dict]:
+    """Events from both files once each (an exact duplicate is one event, so a retried move adds nothing), by time."""
+    seen = {}
+    for e in (e for events in lists for e in events):
+        seen.setdefault(json.dumps(e, sort_keys=True), e)
+    return sorted(seen.values(), key=lambda e: e.get("timestamp", ""))
+
+
+def apply_move(src: Path, dst: Path) -> None:
+    """Move one old-named log onto its new name: merge, write atomically (temp file + os.replace, so a crash leaves
+    dst whole), then remove src. dst is re-read just before the replace so an event appended meanwhile is kept.
+    An unreadable src or dst raises UnreadableStageLog and nothing is changed. An empty src with no dst is removed
+    without writing an empty dst."""
+    import os
+    import tempfile
+    old = _read_strict(src)
+    if not old and not dst.exists():
+        src.unlink(missing_ok=True)
+        return
+    merged = _merge(old, _read_strict(dst))
+    fd, tmp = tempfile.mkstemp(dir=dst.parent, prefix=f".{dst.name}.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w") as f:
+            json.dump(_merge(merged, _read_strict(dst)), f, indent=2)
+        os.replace(tmp, dst)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
+    src.unlink(missing_ok=True)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--apply", action="store_true", help="move the files (default: only print the plan)")
@@ -54,10 +101,10 @@ def main(argv: list[str] | None = None) -> int:
     for src, dst in moves:
         print(f"{src.name} -> {dst.name}{' (merge)' if dst.exists() else ''}")
         if args.apply:
-            events = _read(dst) + _read(src)
-            events.sort(key=lambda e: e.get("timestamp", ""))
-            dst.write_text(json.dumps(events, indent=2))
-            src.unlink()
+            try:
+                apply_move(src, dst)
+            except UnreadableStageLog as exc:
+                print(f"  kept: {exc}")
     print(f"{len(moves)} file(s) {'moved' if args.apply else 'to move (dry run; --apply to move)'}")
     return 0
 
