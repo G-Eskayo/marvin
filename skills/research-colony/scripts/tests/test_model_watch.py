@@ -405,3 +405,10 @@ def test_main_run_end_to_end_on_files(env, monkeypatch, capsys):
     assert mw.main(["run", "--watchlist", str(env["wl"]), "--machines", str(env["mc"])]) == 0
     assert json.loads(capsys.readouterr().out)["new_models"] == 1
     assert mw.main(["show"]) == 0 and UNSLOTH in capsys.readouterr().out
+
+
+def test_the_state_and_alert_carry_the_model_name_and_size_in_gb(env):
+    env["run"](one_good_repo())
+    state = json.loads((env["tmp"] / "model-watch" / "models.json").read_text())[UNSLOTH]
+    assert state["model_name"] == "Qwen3-30B-A3B-GGUF" and state["author"] == "unsloth"
+    assert f"{SMALL_QUANT / GB:.1f} GB" == "8.5 GB" and ", 8.5 GB, 2.4 bpw," in env["told"][0][1]
