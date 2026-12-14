@@ -417,7 +417,7 @@ def health_row(report: dict) -> dict:
         tail = f". Couldn't check: {', '.join(r['label'] for r in unchecked)}" if unchecked else ""
         return _row("yellow", f"{len(findings)} to fix: {shown}{more}{tail}", value=len(findings))
     if rows and not checked:
-        return {**_row("unknown", "couldn't check any surface: " + "; ".join(f"{r['label']} ({r.get('why', '?')})" for r in unchecked)[:400]), "measured": False}
+        return _row("unknown", "couldn't check any surface: " + "; ".join(f"{r['label']} ({r.get('why', '?')})" for r in unchecked)[:400])
     if unchecked:
         return _row("yellow", "couldn't check " + "; ".join(f"{r['label']} ({r.get('why', '?')[:120]})" for r in unchecked)
                     + f". The other {len(checked)} match", value=0)

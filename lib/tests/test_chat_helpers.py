@@ -254,6 +254,74 @@ def test_the_hook_exits_0_when_the_logs_dir_cannot_be_written(tmp_path):
     assert p.returncode == 0 and p.stdout == ""
 
 
+# ── progress pane splitting (marvin#1077) ──────────────────────────────────
+
+def test_split_pane_absent_when_wezterm_env_missing(tmp_path, monkeypatch):
+    """split_pane is not attempted when WEZTERM_PANE or socket is missing."""
+    splits = []
+
+    def fake_split(*args, **kwargs):
+        splits.append((args, kwargs))
+
+    class FakeWezterm:
+        def split_pane(self, *args, **kwargs):
+            return fake_split(*args, **kwargs)
+
+    mock_wz = type("MockWz", (), {"Wezterm": FakeWezterm})()
+    monkeypatch.setitem(sys.modules, "wezterm_cli", mock_wz)
+
+    # No WEZTERM_PANE in env
+    ch._open_progress_split("a1", "/path/to/transcript", {})
+    assert len(splits) == 0
+
+
+def test_split_pane_silent_on_error(tmp_path, monkeypatch):
+    """_open_progress_split never raises, even if wezterm_cli fails."""
+    class FailingWezterm:
+        def __init__(self, **kwargs):
+            raise RuntimeError("Failed to create Wezterm")
+
+    mock_wz = type("MockWz", (), {"Wezterm": FailingWezterm})()
+    monkeypatch.setitem(sys.modules, "wezterm_cli", mock_wz)
+
+    # This should not raise
+    ch._open_progress_split("a1", "/path/to/transcript", {"WEZTERM_PANE": "5", "WEZTERM_UNIX_SOCKET": "/s"})
+
+
+def test_no_split_when_wezterm_env_absent(tmp_path, monkeypatch):
+    """split_pane is not attempted when WEZTERM env variables are absent."""
+    e = env(tmp_path)
+    splits = []
+
+    def fake_split(*args, **kwargs):
+        splits.append((args, kwargs))
+
+    class FakeWezterm:
+        def split_pane(self, *args, **kwargs):
+            return fake_split(*args, **kwargs)
+
+    mock_wz = type("MockWz", (), {"Wezterm": FakeWezterm})()
+    monkeypatch.setitem(sys.modules, "wezterm_cli", mock_wz)
+
+    # No WEZTERM_PANE or WEZTERM_UNIX_SOCKET
+    ch._open_progress_split("a1", e["transcript"], {})
+    assert len(splits) == 0
+
+
+def test_concurrent_start_events_dont_interfere(tmp_path, monkeypatch):
+    """Multiple concurrent start events create separate job docs."""
+    e = env(tmp_path)
+    fire(e, "start", agent_id="a1", agent_type="general-purpose")
+    fire(e, "start", agent_id="a2", agent_type="general-purpose")
+
+    assert (e["jobs"] / "helper-a1.json").exists()
+    assert (e["jobs"] / "helper-a2.json").exists()
+    d1 = json.loads((e["jobs"] / "helper-a1.json").read_text())
+    d2 = json.loads((e["jobs"] / "helper-a2.json").read_text())
+    assert d1["helper"]["agent_id"] == "a1"
+    assert d2["helper"]["agent_id"] == "a2"
+
+
 # ── the map's Work half hears about it (#854) ───────────────────────────────
 
 def test_the_real_hook_tells_the_map_when_a_helper_starts_and_stops_not_on_every_event(tmp_path, monkeypatch):
@@ -289,4 +357,41 @@ def test_a_map_nudge_that_blows_up_never_breaks_the_hook(tmp_path, monkeypatch):
     monkeypatch.setattr(ch, "_jobs_dir", lambda: e["jobs"])
     monkeypatch.setattr(ch, "_sessions_path", lambda: e["sessions"])
     ch.handle("start", json.dumps({"session_id": SESSION, "agent_id": "a1", "agent_type": "g"}), machine="m", now=T0)
+    assert doc(e, "a1")["runs"][-1]["status"] == "running"
+
+
+# ── handle threads the environment and the splitter, so tests never open real panes (review findings) ──
+
+WEZ = {"WEZTERM_PANE": "5", "WEZTERM_UNIX_SOCKET": "/s"}
+
+
+def test_start_opens_the_progress_split_with_the_environment_it_was_given(tmp_path):
+    e = env(tmp_path)
+    calls = []
+    ch.handle("start", json.dumps({"session_id": SESSION, "agent_id": "a1", "agent_type": "general-purpose",
+                                   "transcript_path": e["transcript"], "cwd": "/w"}),
+              jobs_dir=e["jobs"], sessions_path=e["sessions"], machine="m", now=T0,
+              env=WEZ, open_split=lambda aid, tp, env, job_doc: calls.append((aid, tp, env, job_doc)))
+    assert calls == [("a1", e["transcript"], WEZ, e["jobs"] / "helper-a1.json")]
+    assert doc(e, "a1")["runs"][-1]["status"] == "running"
+
+
+def test_a_test_that_passes_no_environment_never_splits(tmp_path, monkeypatch):
+    """Even when the suite itself runs inside WezTerm (WEZTERM_PANE set), handle uses only what it's given."""
+    monkeypatch.setenv("WEZTERM_PANE", "1")
+    monkeypatch.setenv("WEZTERM_UNIX_SOCKET", "/real")
+    e = env(tmp_path)
+    calls = []
+    monkeypatch.setattr(ch, "_open_progress_split", lambda *a, **k: calls.append(a))
+    fire(e, "start", agent_id="a1", agent_type="general-purpose")
+    assert calls == []
+
+
+def test_the_job_doc_is_recorded_even_when_the_split_fails(tmp_path):
+    e = env(tmp_path)
+    def boom(*a, **k):
+        raise RuntimeError("wezterm gone")
+    ch.handle("start", json.dumps({"session_id": SESSION, "agent_id": "a1", "agent_type": "general-purpose",
+                                   "transcript_path": e["transcript"], "cwd": "/w"}),
+              jobs_dir=e["jobs"], sessions_path=e["sessions"], machine="m", now=T0, env=WEZ, open_split=boom)
     assert doc(e, "a1")["runs"][-1]["status"] == "running"
