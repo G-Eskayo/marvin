@@ -32,3 +32,7 @@ Rules:
 - For codebase questions, search with grep (`rg`) first.
 - Use graphify for structure questions: who calls or imports X, what a module touches (`graphify path "<A>" "<B>"`, `graphify explain "<concept>"`). `graphify-out/GRAPH_REPORT.md` is for broad architecture review only.
 - The graph rebuilds itself after commits, merges and rebases (`lib/graphify_freshness.py`, marvin#691); the Health card "Code graph is current" shows when it hasn't.
+
+## Command discovery: marvin-commands
+
+`marvin-commands` lists marvin's commands (lib/, skills/*/scripts/, bin/) with each one's path, summary and declared pack; it reads files and never runs them. `marvin-commands --json | jq '.["<name>"]'` for one, then read the file. See `docs/agents/command-catalog.md`.

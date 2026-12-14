@@ -250,6 +250,7 @@ def _no_real_auto_merge_shadow(monkeypatch):
     # The shadow step reads real PRs and writes the real shadow state; tests opt in by replacing it.
     import ticket_pipeline
     monkeypatch.setattr(ticket_pipeline, "_auto_merge_shadow", lambda step: None)
+    monkeypatch.setattr(ticket_pipeline, "_auto_merge_execute", lambda step: None)   # #343: never the real queue
 
 
 @pytest.fixture(autouse=True)

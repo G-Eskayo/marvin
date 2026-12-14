@@ -58,7 +58,7 @@ import project_catalog  # noqa: E402
 import ticket_evidence  # noqa: E402
 import project_onboard  # noqa: E402
 import dispatch_concurrency  # noqa: E402
-from mr_raiser import REVIEW_FINDINGS_LABEL  # noqa: E402
+from mr_raiser import REVIEW_FINDINGS_LABEL, APPROVED_LOOK_LABEL  # noqa: E402
 from sandbox_orchestration import _branch_for  # noqa: E402
 
 VENV_PYTHON = str(Path.home() / ".agents" / "venv" / "bin" / "python")
@@ -328,10 +328,10 @@ def _lanes(ready: list[dict], issues: list[dict]) -> list[dict]:
 
     def running(label):
         return any(has(i, label) and any(n.startswith("claimed:") for n in ticket_policy.label_names(i)) for i in issues)
-    finishing = [i for i in ready if has(i, REVIEW_FINDINGS_LABEL)]
-    research = [i for i in ready if has(i, "research") and not has(i, REVIEW_FINDINGS_LABEL)]
-    builds = [i for i in ready if not has(i, REVIEW_FINDINGS_LABEL) and not has(i, "research")]
-    return ([] if running(REVIEW_FINDINGS_LABEL) else finishing[:1]) + ([] if running("research") else research[:1]) + builds
+    finishing = [i for i in ready if has(i, REVIEW_FINDINGS_LABEL) or has(i, APPROVED_LOOK_LABEL)]
+    research = [i for i in ready if has(i, "research") and not has(i, REVIEW_FINDINGS_LABEL) and not has(i, APPROVED_LOOK_LABEL)]
+    builds = [i for i in ready if not has(i, REVIEW_FINDINGS_LABEL) and not has(i, APPROVED_LOOK_LABEL) and not has(i, "research")]
+    return ([] if running(REVIEW_FINDINGS_LABEL) or running(APPROVED_LOOK_LABEL) else finishing[:1]) + ([] if running("research") else research[:1]) + builds
 
 
 MAX_REENGAGE_ATTEMPTS = 3
@@ -719,6 +719,7 @@ def _run_ticket_agents(step, summary) -> None:
         step("Ticket agents", f"{res['applied']} applied, {res['proposed']} proposed, {res['failed']} failed")
         _update_board_lifecycle(snap, step)
         _auto_merge_shadow(step)
+        _auto_merge_execute(step)
         elsewhere = ticket_agents.ready_elsewhere(snap, executable)
         if elsewhere:
             def why(r):
@@ -750,8 +751,13 @@ def _live_runs() -> set[tuple[str, int]] | None:
 
 
 def _auto_merge_shadow(step) -> None:
-    """ADR 0064 (#341): what auto-merge would do with each open PR, recorded until Gil switches it on."""
+    """ADR 0064 (#341): what auto-merge would do with each open PR, recorded until Gil switches it on. Only on the
+    primary (marvin#1724): a standby's own copy went stale and made its session report nag after the switch-on."""
     try:
+        import machine_profile
+        if not machine_profile.is_primary():
+            step("Auto-merge shadow", "skipped: only the primary Mac records it")
+            return
         import auto_merge_shadow
         seen = auto_merge_shadow.run()
         would = sum(1 for s in seen if s["current"]["verdict"] == "auto")
@@ -760,6 +766,21 @@ def _auto_merge_shadow(step) -> None:
         auto_merge_regression.run()
     except Exception as e:  # noqa: BLE001 -- bookkeeping, never blocks dispatch
         print(f"{LOG_PREFIX} auto-merge shadow: {e}", file=sys.stderr)
+
+
+def _auto_merge_execute(step, log_path: Path | None = None) -> None:
+    """ADR 0064 (#343): queue the next fully eligible PR for auto-merge (lib/auto_merge_executor.py), in the background:
+    a PR that is next in line answers only when its merge is done, and the scan never waits on a merge. The executor
+    itself checks the switch, the primary, the queue and main. Best effort, never blocks dispatch."""
+    log_path = log_path or Path.home() / ".claude" / "logs" / "auto-merge-executor.log"
+    try:
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        with open(log_path, "a") as log:
+            subprocess.Popen([sys.executable, str(Path(__file__).with_name("auto_merge_executor.py")), "run"],
+                             stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)
+        step("Auto-merge", f"executor started (log: {log_path})")
+    except Exception as e:  # noqa: BLE001
+        print(f"{LOG_PREFIX} auto-merge executor not started: {e}", file=sys.stderr)
 
 
 def _update_board_lifecycle(snap, step) -> None:

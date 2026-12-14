@@ -2,7 +2,6 @@ import { useEffect, useState } from 'react'
 import { useScrollPlace } from './ScrollPlaces.jsx'
 import ProjectBoard from './ProjectBoard.jsx'
 import DashboardHome from './DashboardHome.jsx'
-import ActivityBanner from './ActivityBanner.jsx'
 import NextUpQueue from './NextUpQueue.jsx'
 import ProjectsProgressView from './ProjectGoals.jsx'
 
@@ -21,7 +20,6 @@ export default function ActivityBoard({ onOpenWorkshop, onOpenMr, onOpenDocs, on
 
   return (
     <>
-      <ActivityBanner />
       <NextUpQueue onOpenTicket={onOpenTicket} />
       {view === 'home' ? (
         <>

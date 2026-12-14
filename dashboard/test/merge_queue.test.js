@@ -689,3 +689,34 @@ describe('memory pressure hold', () => {
     expect(stored().items).toEqual([])
   })
 })
+
+// marvin#343: the auto-merge executor queues a PR with by 'auto'; the runner hands the queued item to `run`, so the merge
+// server can re-check it right before merging. A re-check that says no drops it quietly: not a failure for the owner.
+describe('auto-merge items (marvin#343)', () => {
+  it('run is told who queued the PR', async () => {
+    const w = world([{ number: 4 }])
+    const seen = []
+    const run = w.run
+    w.run = async (u, attach, item) => { seen.push(item?.by); return run(u, attach) }
+    const { queue } = make(w)
+    await queue.approve(REPO, url(4), { by: 'auto' })
+    expect(seen).toEqual(['auto'])
+    expect(w.merged).toEqual([4])
+  })
+
+  it('a re-check that says no drops the PR from the queue without a failure, and the next one goes on', async () => {
+    const w = world([{ number: 4 }, { number: 5 }])
+    w.outcome = (n) => (n === 4 ? { body: { code: 'AUTO_RECHECK', message: 'a new commit touches a core file' } } : { result: { merged: true } })
+    const { store, queue } = make(w)
+    await queue.approve(REPO, url(4), { by: 'auto' })
+    await queue.approve(REPO, url(5))
+    const r = store.forRepo(REPO)
+    expect(r.items).toEqual([])
+    expect(r.failed[url(4)]).toBeUndefined()
+    expect(w.merged).toEqual([5])
+  })
+
+  it('outcomeFor: AUTO_RECHECK is dropped, with its reason', () => {
+    expect(outcomeFor({ body: { code: 'AUTO_RECHECK', message: 'main is red\nmore' } })).toEqual({ kind: 'dropped', code: 'AUTO_RECHECK', reason: 'main is red' })
+  })
+})
