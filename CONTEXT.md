@@ -55,8 +55,10 @@ Configuration lives at `~/.agents/instance/config/traffic.json`:
 - `launch_moments`: optional array of `{date, event, description}` markers (e.g., major release dates)
   to annotate the traffic charts with significant moments
 
-The job tolerates 14-day API retention (GitHub deletes older traffic data), and marks gaps honestly in the
-ledger. Fetch outcomes are classified per repo: success (200), deferred (202, rate-limited), not-found (404),
+GitHub keeps 14 daily buckets; each run records every complete UTC day it still holds (so a missed run is
+backfilled) and never today's partial bucket. A later run merges into a day and never replaces a recorded number
+with a failure. A day GitHub returned no bucket for has no views/clones field: a gap, never a zero. The 14-day
+snapshot (referrers, popular paths, stars) is stored on the last complete day. Fetch outcomes are classified per repo: success (200), deferred (202, rate-limited), not-found (404),
 forbidden (403), non-JSON response, or error. The Mini's Accounts check (`check_github_traffic_access`) reads
 the last run timestamp from `~/.claude/logs/github-traffic-state.json`, written by the fetch.
 

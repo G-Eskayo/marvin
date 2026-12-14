@@ -396,3 +396,41 @@ def test_github_traffic_access_no_data_recorded_is_failed(tmp_path):
     r = row("github-traffic-access", c)
     assert r["state"] == "failed"
     assert "no data recorded" in r["detail"]
+
+
+@pytest.mark.parametrize("details,detail", [
+    ([{"repo": "o/r", "error": "views: forbidden, clones: forbidden"}], "all repos failed: views: forbidden, clones: forbidden"),
+    ([{"repo": "o/r", "error": "x" * 300}], "all repos failed: " + "x" * 100),
+    ([{"repo": "o/r"}], "all repos failed: unknown"),
+    (["just a string"], "all repos failed: unknown"),
+    ([], "all repos failed"),
+    (None, "all repos failed"),
+    ("not a list", "all repos failed"),
+])
+def test_github_traffic_access_failed_detail_names_the_first_error(tmp_path, details, detail):
+    logs = tmp_path / ".claude" / "logs"
+    logs.mkdir(parents=True, exist_ok=True)
+    state = {"last_run": NOW.isoformat(), "status": "failed", "entries_recorded": 0, "failed_details": details}
+    (logs / "github-traffic-state.json").write_text(json.dumps(state))
+    r = row("github-traffic-access", ctx(home_with(tmp_path), now=NOW))
+    assert (r["state"], r["detail"]) == ("failed", detail)
+
+
+def test_github_traffic_access_reports_a_token_without_push_access(tmp_path, monkeypatch):
+    """End to end: the daily fetch gets 403 on every traffic endpoint; the Accounts row must say failed, and why."""
+    import github_traffic as gt
+    from unittest.mock import patch
+    logs = tmp_path / ".claude" / "logs"
+    logs.mkdir(parents=True)
+    monkeypatch.setattr(gt, "LOGS", logs)
+    monkeypatch.setattr(gt, "LEDGER_PATH", logs / "github-traffic.jsonl")
+    monkeypatch.setattr(gt, "STATE_PATH", logs / "github-traffic-state.json")
+    monkeypatch.setattr(gt, "_get_repos", lambda: ["owner/repo"])
+    monkeypatch.setattr(gt.machine_profile, "registry_id", lambda: "mac-mini-1")
+    forbidden = (1, json.dumps({"status": 403, "message": "Must have push access to repository"}))
+    with patch("github_traffic._run_gh", return_value=forbidden):
+        gt.run_daily_traffic()
+    last_run = json.loads((logs / "github-traffic-state.json").read_text())["last_run"]
+    r = row("github-traffic-access", ctx(home_with(tmp_path), now=datetime.fromisoformat(last_run)))
+    assert r["state"] == "failed"
+    assert "views: forbidden" in r["detail"]

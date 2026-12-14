@@ -63,14 +63,17 @@ def _run_gh(repo: str, path: str) -> tuple[int, str]:
         return -1, ""
 
 
-def _extract_daily_data(data_array: list, date_str: str) -> dict | None:
-    """Extract the daily data for a specific date from GitHub's data array."""
-    for item in data_array:
-        if isinstance(item, dict):
-            ts = item.get("timestamp", "")
-            if ts.startswith(date_str):
-                return item
-    return None
+def _daily_buckets(payload, before: str) -> dict[str, dict]:
+    """GitHub's daily buckets ({timestamp, count, uniques}) for complete days (dates before `before`), by date.
+    Today's bucket is partial and never kept; odd shapes are skipped, never fatal."""
+    data = payload.get("data") if isinstance(payload, dict) else None
+    out = {}
+    for item in data if isinstance(data, list) else []:
+        ts = item.get("timestamp") if isinstance(item, dict) else None
+        if not isinstance(ts, str) or len(ts) < 10 or ts[:10] >= before:
+            continue
+        out[ts[:10]] = {"count": item.get("count", 0), "uniques": item.get("uniques", 0), "status": "success"}
+    return out
 
 
 def _classify_outcome(returncode: int, data: str) -> str:
@@ -97,83 +100,60 @@ def _classify_outcome(returncode: int, data: str) -> str:
     return f"error-{returncode}"
 
 
+def _fetch_json(repo: str, path: str) -> tuple[object, str]:
+    code, data = _run_gh(repo, path)
+    outcome = _classify_outcome(code, data)
+    return (json.loads(data) if outcome == "success" else None), outcome
+
+
 def fetch_repo_traffic(repo: str, device: str, now: datetime) -> dict:
-    """Fetch traffic data for a single repository."""
-    date_str = now.strftime("%Y-%m-%d")
-    entry = {"device": device, "repo": repo, "date": date_str, "at": now.isoformat()}
+    """One repo's traffic as {entries, problems}.
 
-    # Fetch traffic/views
-    code, data = _run_gh(repo, "traffic/views")
-    if code == 0:
-        try:
-            views = json.loads(data)
-            day_data = _extract_daily_data(views.get("data", []), date_str)
-            entry["views"] = {
-                "count": day_data.get("count", 0) if day_data else 0,
-                "uniques": day_data.get("uniques", 0) if day_data else 0,
-                "status": "success",
-            }
-        except ValueError:
-            entry["views"] = {"status": "non-json"}
-    else:
-        entry["views"] = {"status": _classify_outcome(code, data)}
+    entries: one per complete UTC day GitHub still holds (it keeps 14), so each run backfills the days it missed;
+    today's partial bucket is never stored. A day with no bucket gets no views/clones field: a gap, never a zero.
+    The 14-day snapshot (referrers, popular paths, stars) goes on the last complete day.
+    problems: "<endpoint>: <outcome>" for every endpoint that failed (403 = the token has no push access)."""
+    today = now.astimezone(timezone.utc).strftime("%Y-%m-%d")
+    yesterday = (now.astimezone(timezone.utc) - timedelta(days=1)).strftime("%Y-%m-%d")
+    problems: list[str] = []
+    days: dict[str, dict] = {}
 
-    # Fetch traffic/clones
-    code, data = _run_gh(repo, "traffic/clones")
-    if code == 0:
-        try:
-            clones = json.loads(data)
-            day_data = _extract_daily_data(clones.get("data", []), date_str)
-            entry["clones"] = {
-                "count": day_data.get("count", 0) if day_data else 0,
-                "uniques": day_data.get("uniques", 0) if day_data else 0,
-                "status": "success",
-            }
-        except ValueError:
-            entry["clones"] = {"status": "non-json"}
-    else:
-        entry["clones"] = {"status": _classify_outcome(code, data)}
+    def day(date: str) -> dict:
+        return days.setdefault(date, {"device": device, "repo": repo, "date": date})
 
-    # Fetch popular/referrers
-    code, data = _run_gh(repo, "traffic/popular/referrers")
-    if code == 0:
-        try:
-            referrers = json.loads(data)
-            entry["referrers"] = {
-                "data": referrers if isinstance(referrers, list) else [],
-                "status": "success",
-            }
-        except ValueError:
-            entry["referrers"] = {"status": "non-json"}
-    else:
-        entry["referrers"] = {"status": _classify_outcome(code, data)}
+    for field, path in (("views", "traffic/views"), ("clones", "traffic/clones")):
+        payload, outcome = _fetch_json(repo, path)
+        if outcome != "success":
+            problems.append(f"{field}: {outcome}")
+            continue
+        for date, numbers in _daily_buckets(payload, today).items():
+            day(date)[field] = numbers
 
-    # Fetch popular/paths
-    code, data = _run_gh(repo, "traffic/popular/paths")
-    if code == 0:
-        try:
-            paths = json.loads(data)
-            entry["paths"] = {
-                "data": paths if isinstance(paths, list) else [],
-                "status": "success",
-            }
-        except ValueError:
-            entry["paths"] = {"status": "non-json"}
-    else:
-        entry["paths"] = {"status": _classify_outcome(code, data)}
+    snapshot = day(yesterday)
+    snapshot["at"] = now.isoformat()
+    for field, path in (("referrers", "traffic/popular/referrers"), ("paths", "traffic/popular/paths")):
+        payload, outcome = _fetch_json(repo, path)
+        if outcome != "success":
+            problems.append(f"{field}: {outcome}")
+            snapshot[field] = {"status": outcome}
+        else:
+            snapshot[field] = {"data": payload if isinstance(payload, list) else [], "status": "success"}
+    payload, outcome = _fetch_json(repo, "")
+    snapshot["stargazers_count"] = payload.get("stargazers_count") if isinstance(payload, dict) else None
 
-    # Fetch stargazers count (from /repos endpoint)
-    code, data = _run_gh(repo, "")
-    if code == 0:
-        try:
-            repo_data = json.loads(data)
-            entry["stargazers_count"] = repo_data.get("stargazers_count", 0)
-        except ValueError:
-            entry["stargazers_count"] = None
-    else:
-        entry["stargazers_count"] = None
+    return {"entries": [days[d] for d in sorted(days)], "problems": problems}
 
-    return entry
+
+def _merge(old: dict, new: dict) -> dict:
+    """A later fetch of the same day adds what it has, but a failed endpoint never replaces a recorded success."""
+    merged = {**old, **new}
+    for field in ("views", "clones", "referrers", "paths"):
+        o, n = old.get(field), new.get(field)
+        if isinstance(o, dict) and o.get("status") == "success" and not (isinstance(n, dict) and n.get("status") == "success"):
+            merged[field] = o
+    if new.get("stargazers_count") is None and old.get("stargazers_count") is not None:
+        merged["stargazers_count"] = old["stargazers_count"]
+    return merged
 
 
 def append_entries(entries: list[dict]) -> None:
@@ -206,7 +186,7 @@ def append_entries(entries: list[dict]) -> None:
             for entry in entries:
                 key = (entry.get("device"), entry.get("repo"), entry.get("date"))
                 if key[0] and key[1] and key[2]:
-                    updated[key] = entry
+                    updated[key] = _merge(updated.get(key, {}), entry)
 
             # Write back as JSONL
             tmp = LEDGER_PATH.with_name(f".{LEDGER_PATH.name}.{os.getpid()}.tmp")
@@ -236,25 +216,32 @@ def run_daily_traffic() -> None:
         entries = []
         failed_repos = []
 
+        ok_repos = 0
         for repo in repos:
             try:
-                entry = fetch_repo_traffic(repo, device, now)
-                entries.append(entry)
-            except Exception as e:
+                result = fetch_repo_traffic(repo, device, now)
+            except Exception as e:  # noqa: BLE001 -- one repo's failure never blocks another
                 failed_repos.append({"repo": repo, "error": str(e)[:200]})
-                import sys
                 print(f"github_traffic: failed to fetch {repo}: {e}", file=sys.stderr)
+                continue
+            entries += result["entries"]
+            if result["problems"]:
+                failed_repos.append({"repo": repo, "error": ", ".join(result["problems"])[:200]})
+            else:
+                ok_repos += 1
 
         if entries:
             append_entries(entries)
 
-        # Write access state file for accounts check
-        status = "success" if entries and not failed_repos else ("partial" if entries else "failed")
+        # The Accounts check reads this: a repo counts only if every endpoint answered, so a token without push
+        # access (403 on traffic) is reported, not hidden behind the snapshot rows it could still read.
+        recorded = sum(1 for e in entries if any(e.get(f, {}).get("status") == "success" for f in ("views", "clones")))
+        status = "success" if not failed_repos and repos else ("partial" if ok_repos else "failed")
         state = {
             "last_run": now.isoformat(),
             "device": device,
             "repos_fetched": len(repos),
-            "entries_recorded": len(entries),
+            "entries_recorded": recorded,
             "failed_repos": len(failed_repos),
             "status": status,
         }
