@@ -342,7 +342,9 @@ function startPrCheckWatch() {
 const listOpenPrs = ({ light = false, fresh = false, background = false } = {}) => fetchOpenPrs(light, fresh, background)
 // Sent-back tickets' rework status spans every project (lib/rework_status.py reads GitHub): same rule as the queue.
 // #324: at most one run every 5 minutes, however many change pings arrive (each run reads every project).
-const reworkFromMemory = () => githubState.get('rework', null, () => { clearReworkCache(); return getReworkStatus() }, { safetyMs: 10 * 60_000, minIntervalMs: 5 * 60_000 })
+// marvin#1739: answered from memory and re-read behind (MR Review redraws when it lands), so a click never waits on the
+// rework script reading GitHub; only the first read after launch waits.
+const reworkFromMemory = () => githubState.get('rework', null, () => { clearReworkCache(); return getReworkStatus() }, { safetyMs: 10 * 60_000, minIntervalMs: 5 * 60_000, background: true, onBackground: (value) => { if (value) mainWindow?.webContents.send('mr:refresh') } })
 
 async function ghIssueView(issueNumber, repo = MARVIN_REPO) {
   return JSON.parse(await ghOut(['issue', 'view', String(issueNumber), '--repo', repo, '--json', 'number,title,body']))
@@ -1153,7 +1155,8 @@ function registerMrReviewHandlers() {
     .map(({ id, name, catalogName, repo, status, aliases }) => ({ id, name, catalogName, repo, status, aliases })))
   ipcMain.handle('mr:helperTabs', () => readHelperTabs())
   ipcMain.handle('mr:list', async () => {
-    if (!fixturePrs && !pullOnly) listOpenPrs().then((prs) => stackRetarget.check(prs)).catch(() => {})
+    // From memory like the list itself (marvin#1739): this check must not send its own read to GitHub on every click.
+    if (!fixturePrs && !pullOnly) listOpenPrs({ background: true }).then((prs) => stackRetarget.check(prs)).catch(() => {})
     const list = await mrList()
     catchUpMerges(list)
     return list
@@ -1394,6 +1397,20 @@ function registerShowHandlers() {
     win.show()
     win.focus()
     const send = () => { if (!win.isDestroyed()) win.webContents.send('show:openInDocs', target) }
+    if (win.webContents.isLoading()) win.webContents.once('did-finish-load', send)
+    else send()
+    return { ok: true }
+  })
+  ipcMain.handle('show:openInWorkshop', (event) => {
+    const item = showWindows.itemOf(event.sender)
+    if (!item?.pr?.number) return { ok: false }
+    const target = { repo: item.pr.repo, pr: item.pr.number }
+    if (!mainWindow || mainWindow.isDestroyed()) createWindow()
+    const win = mainWindow
+    if (win.isMinimized()) win.restore()
+    win.show()
+    win.focus()
+    const send = () => { if (!win.isDestroyed()) win.webContents.send('show:openInWorkshop', target) }
     if (win.webContents.isLoading()) win.webContents.once('did-finish-load', send)
     else send()
     return { ok: true }
