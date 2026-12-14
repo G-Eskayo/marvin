@@ -68,15 +68,15 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         return host_header in (f"127.0.0.1:{server_port}", f"localhost:{server_port}")
 
     def _is_path_allowed(self, path: str) -> bool:
-        """Check if the requested path is in the allowed list."""
-        path = path.lstrip("/")
-        if not path or path == "index.html":
-            return True
-        parts = path.split("/")
-        if not parts:
+        """Is the file this request would really serve on the allowlist? Judged on what translate_path makes of it
+        (query and fragment dropped, %-escapes undone, ".." normalised), resolved, inside the served folder: the raw
+        path is never trusted ("/index.html?wallpaper=1" is the page; "/vendor/../map_server.py" is not vendor)."""
+        try:
+            root = Path(self.directory).resolve()
+            rel = Path(self.translate_path(path)).resolve().relative_to(root)
+        except (ValueError, OSError):
             return False
-        root = parts[0]
-        return root in ALLOWED_PATHS
+        return not rel.parts or rel.parts[0] in ALLOWED_PATHS
 
     def do_GET(self):
         """Serve GET requests only if Host header and path are allowed."""

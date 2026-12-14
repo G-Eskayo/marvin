@@ -322,3 +322,78 @@ def test_handler_allows_sidecar_data(tmp_path):
 if __name__ == "__main__":
     import pytest
     pytest.main([__file__, "-v"])
+
+
+# ── review round 2: query strings, traversal, and what the handler really serves ──────────────────────────────────
+
+import http.client  # noqa: E402
+
+import pytest  # noqa: E402
+
+
+@pytest.fixture
+def site(tmp_path):
+    (tmp_path / "index.html").write_text("<html>map</html>")
+    (tmp_path / "vendor").mkdir()
+    (tmp_path / "vendor" / "motion.js").write_text("motion")
+    (tmp_path / "tree-data.json").write_text("{}")
+    (tmp_path / "map_server.py").write_text("SECRET SOURCE")
+    (tmp_path / "install.sh").write_text("SECRET INSTALL")
+    outside = tmp_path.parent / f"{tmp_path.name}-outside.txt"
+    outside.write_text("OUTSIDE")
+    srv = ms.make_server(tmp_path, 0)
+    port = srv.server_address[1]
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+
+    def get(raw_path, method="GET", host=None):
+        c = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        c.putrequest(method, raw_path, skip_host=True)
+        c.putheader("Host", host or f"127.0.0.1:{port}")
+        c.endheaders()
+        r = c.getresponse()
+        body = r.read()
+        c.close()
+        return r.status, body
+    yield get
+    srv.shutdown()
+    srv.server_close()
+    outside.unlink(missing_ok=True)
+
+
+@pytest.mark.parametrize("path", ["/index.html?wallpaper=1", "/?wallpaper=1", "/index.html?a=1&b=2", "/index.html#top"])
+def test_the_page_loads_with_the_query_desktoplive_sends(site, path):
+    """Review finding: DesktopLive asks for /index.html?wallpaper=1 and always got a 404 (the error page, no map)."""
+    assert site(path) == (200, b"<html>map</html>")
+
+
+def test_vendor_and_data_files_load_with_a_query_too(site):
+    assert site("/vendor/motion.js?v=12") == (200, b"motion")
+    assert site("/tree-data.json?t=1") == (200, b"{}")
+
+
+@pytest.mark.parametrize("path", [
+    "/vendor/../map_server.py", "/vendor/%2e%2e/map_server.py", "/vendor/%2E%2E/install.sh", "/vendor/..%2finstall.sh",
+    "/tree-data.json/../map_server.py", "/vendor/./../install.sh", "/map_server.py", "/install.sh",
+    "/map_server.py?x=index.html", "/vendor/../../" + "x", "//map_server.py", "/%2e%2e/%2e%2e/etc/passwd",
+])
+def test_nothing_outside_the_allowlist_is_served_however_the_path_is_spelled(site, path):
+    status, body = site(path)
+    assert status == 404 and b"SECRET" not in body and b"OUTSIDE" not in body, path
+
+
+def test_head_obeys_the_same_rules(site):
+    assert site("/index.html?wallpaper=1", method="HEAD")[0] == 200
+    assert site("/vendor/../map_server.py", method="HEAD")[0] == 404
+
+
+def test_a_foreign_host_is_refused_before_anything_else(site):
+    assert site("/index.html", host="evil.example:80")[0] == 403
+    assert site("/index.html", host="evil.example:80", method="HEAD")[0] == 403
+    assert site("/vendor/../map_server.py", host="localhost:1")[0] == 403
+
+
+def test_main_serve_uses_the_port_and_returns_what_serve_returns(monkeypatch):
+    seen = []
+    monkeypatch.setattr(ms, "serve", lambda port: seen.append(port) or 0)
+    assert ms.main(["serve", "--port", "9999"]) == 0 and seen == [9999]
+    assert ms.main(["serve"]) == 0 and seen[-1] == ms.DEFAULT_PORT

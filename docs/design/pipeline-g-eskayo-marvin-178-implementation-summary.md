@@ -8,17 +8,18 @@ Implemented a local HTTP server infrastructure for the MARVIN brain-map wallpape
 ### Python Server
 - **`brain-map/map_server.py`** — HTTP server for the brain-map directory
   - Binds to 127.0.0.1 (hard-coded, no parameter to widen)
-  - Serves index.html, vendor/*, tree-data.json, and all other map files
+  - Serves only an allowlist: index.html, vendor/*, tree-data.json, activity.jsonl, work.json (judged on the resolved path, so a query string is fine and `..` can't escape it); anything else is a 404
   - Handler based on site_demo.py pattern: no directory listings, Cache-Control: no-cache, X-Content-Type-Options: nosniff
   - CLI: `map_server.py serve [--port N]`
   - Port: 8488 (verified as free in existing codebase)
 
-- **`brain-map/tests/test_map_server.py`** — Unit tests (9 tests, all passing)
+- **`brain-map/tests/test_map_server.py`** — Unit tests (34 as pytest counts them, all passing as of 2026-12-14)
   - Tests handler doesn't list directories (404)
   - Tests serving HTML, JSON, nested files
   - Tests no-cache and X-Content-Type-Options headers
   - Tests 404 for missing files
   - Tests loopback binding
+  - Tests the Host check (403), the allowlist, the page with DesktopLive's `?wallpaper=1` query, and traversal spellings (`..`, `%2e%2e`, `..%2f`)
   - Run: `python -m pytest brain-map/tests/test_map_server.py -v`
 
 ### Launchd Agent
@@ -33,7 +34,7 @@ Implemented a local HTTP server infrastructure for the MARVIN brain-map wallpape
   - `mapServerDownHTML() -> String` — returns a dark fallback frame showing "Map server unavailable"
   - Port constant matches map_server.py's DEFAULT_PORT (8488)
 
-- **`brain-map/DesktopLive/tests/MapServerTests.swift`** — 2 tests for MapServer.swift
+- **`brain-map/DesktopLive/tests/MapServerTests.swift`** — one test file, 22 checks, for MapServer.swift
   - Tests URL construction (scheme, host, port, path, query)
   - Tests fallback HTML contains required text and styling, no external resources
   - Run via: bash brain-map/DesktopLive/test.sh
@@ -96,12 +97,12 @@ Implemented a local HTTP server infrastructure for the MARVIN brain-map wallpape
 ## Testing Status
 
 ### Unit Tests
-- **Python:** 9/9 tests passing ✅
+- **Python:** 34 passing (2026-12-14). The earlier "9/9" missed that the page request returned 404
   - Handler behavior (no listings, correct headers)
   - File serving (HTML, JSON, nested, missing)
   - Binding validation
 
-- **Swift:** 2/2 tests passing ✅ (via test.sh)
+- **Swift:** MapServerTests, 22 checks, passing (via test.sh)
   - URL construction (multiple ports, query params)
   - Fallback HTML (content, styling, no external resources)
 
