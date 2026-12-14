@@ -1,5 +1,7 @@
 # Changelog
 
+- MR Review opens instantly: saved list first, list served from memory ([#1741](https://github.com/G-Eskayo/marvin/pull/1741))
+
 - Approve on a draft mock-up PR starts the build on the same PR instead of merging ([#1666](https://github.com/G-Eskayo/marvin/pull/1666))
 
 - Workshop screenshot script: render the Now view from sample data for PR evidence ([#1730](https://github.com/G-Eskayo/marvin/pull/1730))
