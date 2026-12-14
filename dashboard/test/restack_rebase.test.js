@@ -65,8 +65,11 @@ describe('rebaseAndRetest restacking a PR onto its base PR (marvin#1680)', () =>
     commit(repo, 'a2.txt', 'more\n', 'A: second')
     sh('git', ['push', '-q', 'origin', 'base'], repo)
     const runTests = vi.fn().mockResolvedValue(undefined)
+    const before = remoteSha(repo, 'child')
     const r = await rebaseAndRetest('child', realExec, repo, runTests, 'base', null, null, undefined, roomy)
-    expect(r).toEqual({ ok: true })
+    // main (#1094) also returns the pushed commit (sha) and the head before it (preSha) for the post-gate CI wait
+    expect(r).toEqual({ ok: true, sha: remoteSha(repo, 'child'), preSha: before })
+    expect(r.sha).not.toBe(before)
     expect(runTests).toHaveBeenCalledTimes(1)
     expect(filesOn(repo, 'child')).toEqual(['README.md', 'a.txt', 'a2.txt', 'b.txt'])
   })
@@ -77,8 +80,9 @@ describe('rebaseAndRetest restacking a PR onto its base PR (marvin#1680)', () =>
     sh('git', ['reset', '-q', '--hard', 'main'], repo)
     commit(repo, 'a.txt', 'a-rewritten\n', 'A: rewritten')
     sh('git', ['push', '-q', '--force', 'origin', 'base'], repo)
+    const before = remoteSha(repo, 'child')
     const r = await rebaseAndRetest('child', realExec, repo, async () => {}, 'base', null, null, undefined, roomy, null, null, { onto: oldBase })
-    expect(r).toEqual({ ok: true })
+    expect(r).toEqual({ ok: true, sha: remoteSha(repo, 'child'), preSha: before })
     expect(logOn(repo, 'child')).toEqual(['B: work', 'A: rewritten', 'init'])
   })
 

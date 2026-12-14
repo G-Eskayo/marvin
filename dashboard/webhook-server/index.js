@@ -566,6 +566,8 @@ function queuedPendingHeads() {
 // GitHub change crashed the merge server (2026-12-04 to 2026-12-12).
 let githubFeed = null
 let supportSync = () => {}
+// marvin#1680: the auto-restack, built at startup (below). Module scope for the same reason as githubFeed (#1731).
+let restacker = null
 
 // Extracted handler for repository changes (GitHub webhook or gh-watch): refreshes facts, kicks merge queue, notifies dashboards.
 // Shared by /github-webhook, /github-webhook-relay, and gh_watch's change-detector (the ETag backstop).
@@ -582,6 +584,8 @@ function onRepoChanged(repo) {
   // marvin#231: a PR updated, a ticket labelled, main's CI opening or closing its main-red ticket: the queue looks
   // again (answers first, so a just-built PR is seen built).
   refreshFacts().finally(() => mergeQueue.kick(repo).catch(() => {}))
+  // marvin#1680: a push to a base PR restacks the PRs stacked on it.
+  restacker?.check(repo).catch((e) => console.error(`[restack] ${repo}: ${String(e?.message || e).slice(0, 300)}`))
   forwardRefreshPing(DASHBOARD_REFRESH_URL, (url) => postJson(url, { topics: ['activity', 'mr'], source: `github:${repo}` }))
   forwardRefreshPing(MOBILE_REFRESH_URL, postJson)
 }
@@ -645,7 +649,7 @@ server.listen(PORT, () => {
   }
   // marvin#1680: a push to a PR that has PRs stacked on it restacks them onto its new head (restack.js), on the same
   // change ping as everything else. One restack per repo at a time; a ping mid-restack starts it over.
-  const restacker = createRestacker({
+  restacker = createRestacker({
     exec: promisify(execFile),
     where: (repo) => restackWhere(repo),
     restackBranch,

@@ -379,8 +379,27 @@ describe('wiring (marvin#1680)', () => {
     const { readFileSync } = await import('fs')
     const src = readFileSync(new URL('../webhook-server/index.js', import.meta.url), 'utf8')
     const ping = src.slice(src.indexOf('startChangeWatch({'))
-    expect(ping).toMatch(/restacker\.check\(repo\)/)
+    expect(ping).toMatch(/ping: onRepoChanged/)   // main (#1731): the change ping runs onRepoChanged, which restacks
+    expect(src).toMatch(/restacker\?\.check\(repo\)/)
     expect(src).toMatch(/createRestacker\(\{[\s\S]*restackBranch,[\s\S]*repair: restackRepair/)
     expect(src).toMatch(/where: \(repo\) => restackWhere\(repo\)/)
+  })
+})
+
+// After merging main (#1731 moved the change handler to module-level onRepoChanged), the restack must still run on
+// every change ping, and from a name that handler can see (a const in the startup callback crashed every change).
+describe('restack wiring in the merge server (#1680 x #1731)', () => {
+  it('onRepoChanged starts a restack for the changed repo', async () => {
+    const { readFileSync } = await import('fs')
+    const pathMod = await import('path')
+    const acorn = await import('acorn')
+    const src = readFileSync(pathMod.resolve(import.meta.dirname, '..', 'webhook-server', 'index.js'), 'utf-8')
+    const ast = acorn.parse(src, { ecmaVersion: 'latest', sourceType: 'module' })
+    const fn = ast.body.find((s) => s.type === 'FunctionDeclaration' && s.id.name === 'onRepoChanged')
+    expect(fn).toBeTruthy()
+    const body = src.slice(fn.body.start, fn.body.end)
+    expect(body).toMatch(/restacker\?\.check\(repo\)\.catch\(/)
+    // after the support early-return: a support repo is not a code repo
+    expect(body.indexOf('restacker')).toBeGreaterThan(body.indexOf('return'))
   })
 })
