@@ -1,0 +1,70 @@
+## North-star fit
+
+**Reuses before adding anything new:**
+- `lib/sandbox_orchestration.py:_create_worktree_from_branch` + `execute_review_findings_ticket` (lines 724–845) — the *only* existing "resume work on an already-open PR's own branch" path, built for `review-findings` drafts. The mock-up build needs exactly this (worktree from `origin/<branch>`, not a fresh worktree off `main`), so it's extended rather than duplicated.
+- `lib/ticket_pipeline.py`'s `review-findings` lane (`REVIEW_FINDINGS_LABEL`, eligibility check lines 190–300, `_lanes` lines 284–300) and `lib/run_ticket.py:_review_work`/`build()` (lines 335–418) — the label-driven "pick this up on its own branch, cap the rounds, park to a person" loop. A second label (`approved-look`) rides the same choke points instead of a parallel mechanism.
+- `dashboard/src/lib/next_step.js` (already merged, ADR 0080/I4's spine) already special-cases `pr.mockups?.length` for the **non-draft** `ready` kind (`next_step.js:208`, `"Approve the look"`). This ticket only needs the **draft** branch of the same function and of `prState.js` to follow the same convention — not a new module.
+- `dashboard/electron/main/mockups.js:detectMockups` and `mr_review.js:419` already compute `pr.mockups` for every PR, draft or not. No new detection code.
+- `docs/agents/decisions-format.md` + `dashboard/webhook-server/decisions_gate.js` — the one existing "askable question" format and gate. The "a revision must end with a question" criterion reuses this format (`<!-- marvin:decisions -->`) instead of inventing a second question mechanism.
+
+**Why this is the simplest sufficient approach:** the alternative — a brand-new "build dispatch" subsystem — would duplicate worktree/branch/round-cap/park-to-person logic that `review-findings` already pays for. Riding the same label mechanism means `ticket_pipeline.py`'s lane fairness, the round cap, and the park-to-person fallback all apply for free.
+
+**Where it spends/saves:** spends nothing extra in GitHub calls beyond what `review-findings` already costs per scan (one `gh pr view` per labelled ticket); saves a second worktree/branch-resume implementation and a second lane.
+
+**Phone-OS direction:** a transition inside `next_step()`, read by every surface (dashboard, Mobile, `marvin next`) — exactly I4's intent, so Mobile gets this for free once it reads `next_step`.
+
+**Leaves the owner more capable, not passive:** one button he already knows (Approve) now means the thing he actually wants on a mock-up ("build it"); he still explicitly gates every look change and still answers any real choice — nothing is taken off his plate that needs his judgment.
+
+**Correcting a stated fit:** the ticket's "North star: 3, human experience" claim holds, but note the ticket's own code pointer is stale — `prState.js`'s current comment cites `marvin#848`, not the sentence quoted in the ticket; the real blocker today is `DRAFT_KEEPS`/the `isDraft` collapse added for #848, which hides Approve on **every** draft, mock-up or not. That's the actual line this ticket must change.
+
+## Scope note (checked against ADR 0080 / `docs/life-of-a-ticket.md`)
+
+ADR 0080's "Where every open piece fits" table assigns #729 to **I4 only** ("approving a look starts the build… a transition in `next_step`"); the "ends with a question, never silence" behaviour is assigned to **I3 / PR #738** (merged as a *design-only* doc, not wired — #737 is paused). Since #729's acceptance criteria still carry that bullet verbatim from before the split, this plan implements a **minimal, self-contained version scoped to this ticket's own loop** (the mock-up build round), not #738's general variations/owner-decisions-follow-up system. If #737/#738 land later, this piece folds into it rather than being replaced.
+
+## Decisions
+
+<!-- marvin:decisions -->
+### ticketless-mockup: A draft mock-up PR with no linked ticket (`pr.ticketRef` is null) — what does pressing the build-Approve do?
+- [ ] A: Refuse with a clear reason on the card ("This PR isn't linked to a ticket; add `Part of #N` to its description so the build can be dispatched on its branch"). Approve stays available once linked. No new ticket is filed automatically. (recommended — avoids inventing ticket-filing policy decisions like title/labels/project for a ticket nobody asked for; the pipeline already requires a ticket number everywhere else it resumes a branch)
+- [ ] B: File a new ticket automatically (title from the PR, `ready-for-agent` + `approved-look` labels, body `Part of #<pr>`), then dispatch as usual.
+
+### design-question-scope: The "every design revision ends with an askable question" criterion — which revisions does it cover for this ticket?
+- [ ] A: Only revisions the *new* approved-look build loop itself pushes (this ticket's own round-by-round pushes to the same PR, mirroring `review-findings`'s cap/park behaviour) — not #738's general "any MARVIN edit to any PR" mechanism, which stays #737/#738's job. (recommended — keeps this ticket's surface area to its own loop)
+- [ ] B: Block on #737/#738 landing first and only wire this ticket's loop into that mechanism once it exists.
+<!-- /marvin:decisions -->
+
+## Tests first
+
+From "How we'll try to break it":
+1. **Double-press / both Macs:** pressing the build-Approve twice (or from two dashboards) in quick succession results in exactly one build dispatch — the second press is a no-op (ticket already carries `approved-look`, or is already `claimed:*`), tested against a fake GitHub double-call.
+2. **Stale draft view:** PR was draft+mock-up when loaded, but GitHub now reports `isDraft: false` by the time Approve is pressed — the server-side handler re-reads `isDraft` fresh (reusing `readyIfDraft`'s own live `gh pr view`) and merges instead of building; never builds a PR GitHub says is ready.
+3. **Screenshot, not mock-up:** a draft whose only image is a plain screenshot in the body (no `docs/design/**/index.html` file, no `<!-- marvin:mockup -->` marker) — `pr.mockups` is empty, so `describePrState` keeps today's "Draft" (Approve hidden), not the build-Approve.
+4. **Dispatch failure (no machine / disk floor):** the scan's preflight (`disk_triggers.preflight`, same as `build()` line 392) refuses — the PR gets a comment saying why, the ticket keeps `approved-look` + `ready-for-agent` (not dropped), and the dashboard's Approve/"MARVIN's next step" stays visible, never silently lost.
+5. **Branch deleted after the mock-up:** `_create_worktree_from_branch`'s existing "could not fetch origin/<branch>" path returns a clear `branch_unavailable` reason — surfaced as a plain-words PR comment and `Draft` + nothing-is-fixing-it (Stuck), not a crash, not a bare stack trace.
+6. **Pending Decisions on a mock-up draft:** a draft mock-up PR that also has an unanswered required Decisions question keeps `decisions-pending` (disabled Approve) — the build-Approve kind never overrides an existing block.
+7. **Round cap reached:** after N finishing rounds the build still isn't done — parks to a person (reusing `_park_stuck_ticket`/`REVIEW_ROUND_CAP`'s pattern) instead of looping forever.
+8. **Malformed/huge mock-up marker:** a `<!-- marvin:mockup ... -->` body with a path-traversal or absurdly long value — already rejected by `cleanPagePath`/`MAX_MOCKUPS` (existing); add a regression test that the build-Approve path calls the same `detectMockups`, not a second, looser detector.
+9. **Wrong permissions / wrong machine:** the webhook server processing the build-Approve runs on a Mac with no clone of the PR's repo — same `NO_MERGE_PROFILE`/`no clone` refusal path `defaultGateContext` already throws for merges, reused for the build dispatch's repo resolution.
+10. **Concurrency with an in-flight review-findings round on the same ticket:** `approved-look` and `review-findings` must never both be "the lane" for one ticket at once — one playing the build round at a time, same as `_lanes`' `finishing[:1]` guarding against a pile of drafts taking every slot.
+11. **A person's mistake — pressing build-Approve on a PR that's actually ready-for-merge but the dashboard's cached card is stale:** covered by test 2; add the inverse (ready PR, stale cache says draft) to confirm Approve still merges.
+
+Specific unit/integration tests to write, by file:
+- `dashboard/src/lib/prState.test.js`: new cases — draft+mockups+clean → new `draft-mockup` kind, `approve: 'enabled'`; draft+mockups+pending-decisions → `decisions-pending` kind unchanged; draft+mockups+checks-failing → unchanged; draft, no mockups → unchanged (`draft`, hidden); non-draft ready+mockups → unchanged (`ready`, "Approve the look" already exists via `next_step`).
+- `dashboard/src/lib/next_step.test.js`: `prStep` for the new `draft-mockup` kind returns `{ owner: 'owner', verb: 'Approve the look', section: 'yours' }`; after the ticket gets `approved-look` + a live run, `prStep` returns MARVIN's move (`phase: 'build'`), matching the "`next_step` shows the owner's move before Approve and MARVIN's after" criterion.
+- `dashboard/webhook-server` (new `approve_look.js` or equivalent, see task list): fresh-state re-check (test 2), idempotency (test 1), dispatch-failure passthrough (test 4), repo/profile refusal (test 9).
+- `lib/test_sandbox_orchestration.py` (or wherever `_create_worktree_from_branch`/`execute_review_findings_ticket` are tested today): branch-unavailable case already covered for review-findings — add the equivalent call shape for the generalized "resume on branch" path if it's refactored (see task 3).
+- `lib/test_ticket_pipeline.py` / `test_run_ticket.py`: eligibility + lane test for `approved-look` mirroring the existing `review-findings` tests (stale label cleared, PR must be open+draft, lane cap, round cap → park).
+- `dashboard/src/components/MrReview.test.jsx`: `handleApprove` on a `draft-mockup` card hits the right IPC call and renders "build started", not "merged".
+
+## Task List
+
+1. **`prState.js`** (`dashboard/src/lib/prState.js`): change `describePrState` so a draft with `pr.mockups?.length` does **not** collapse into the generic `draft` bucket when the underlying state is `ready` — instead return a new kind (e.g. `draft-mockup`) with `approve: 'enabled'`, headline "Approve the look?", wording that it starts the build, not a merge. A draft mock-up that's `decisions-pending`, `needs-options`, `checks-failed`, `conflict`, etc. keeps that existing kind untouched (today's blocking rules still apply before the look can be approved). A draft with no mock-up keeps exactly today's behaviour.
+2. **`next_step.js`** (`dashboard/src/lib/next_step.js`): in `prStep`, add the `draft-mockup` kind → `step('owner', 'Approve the look', 'yours')`; extend the existing `draft` branch (around line 200) so a PR whose ticket now carries the new op-label is MARVIN's move (`phase: 'build'`) via the same `live`/`owed()` machinery already used for `review-findings`.
+3. **Webhook server**: add a new handler (reusing `index.js`'s `/approve` route — fresh server-side `gh pr view --json isDraft,body,files` re-check, mirroring `readyIfDraft`'s pattern, decides merge-vs-build) that, for a draft with mock-ups: (a) resolves the PR's ticket (`parseTicketRef`, refuse per Decision `ticketless-mockup` if none), (b) idempotently adds a new ticket label (e.g. `approved-look`) if not already present, (c) posts one PR comment saying the look was approved and the build is starting, (d) records a stage event so `phaseOf` reads `build`, (e) triggers the same scan-kick `scanNow()` pattern used elsewhere (not a timer) so it starts within one scan, not up to an hour's wait. Returns a `buildStarted` outcome the renderer understands (extend `statusFromOp`/`handleApprove` in `MrReview.jsx`, not a new modal).
+4. **`lib/sandbox_orchestration.py`**: generalize `execute_review_findings_ticket` into a shared "resume on existing branch, with initial feedback" helper (keep `_create_worktree_from_branch` and `_measure_base` as-is; parameterize the `initial_feedback` dict instead of hard-coding "code review found must-fix issues"), used by both the existing review-findings path and the new approved-look path with feedback describing "build the real implementation behind the approved mock-up at `<path>`".
+5. **`lib/run_ticket.py`**: add `APPROVED_LOOK_LABEL` and an `_approved_look_work()` mirroring `_review_work()` (stale-label cleanup when the PR's no longer open+draft, park-to-person at the round cap); wire into `build()`'s dispatch branch alongside the existing `review` check.
+6. **`lib/ticket_pipeline.py`**: extend the eligibility/validation block (lines 190–300) and `_lanes()` to recognize `APPROVED_LOOK_LABEL` the same way as `REVIEW_FINDINGS_LABEL` (one finishing slot, not starved by new builds, per Gil's existing "finish old work before new" rule already coded there).
+7. **Design-revision question gate** (per Decision `design-question-scope`, option A): wherever the approved-look loop's executor pushes a revision that isn't yet done (parked, or a genuine choice to make), ensure the PR body carries an open `<!-- marvin:decisions -->` block before the round ends; if the executor left none, append a minimal generic one ("What now?" — "Build it as shown" / "Keep revising"). Reuses the existing Decisions format/gate (`decisions_gate.js`, `Decisions.jsx`) — no new UI.
+8. **`config/playbooks/ios-app.md`**: add a line under stage 2 ("Design") naming this hand-off explicitly — pressing Approve on a draft mock-up PR starts stage 3 (Build) on the same PR/branch, rather than opening a new one.
+9. **Tests**: write every case listed above, before/alongside the corresponding code change (TDD), including the negative cases (no silent merge-on-stale-draft, no double-dispatch, no infinite loop past the round cap).
+10. Verify end-to-end against the loop test scaffolding ADR 0080 calls for (I1–I3's loop test, if already runnable) by adding this ticket's case: fake draft mock-up PR → approve the look → build dispatches on the same branch → finishes → PR undrafts → normal merge flow.

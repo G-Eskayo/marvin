@@ -468,6 +468,21 @@ def test_needs_person_is_either_label_and_survives_garbage():
     assert not pol.needs_person(None) and not pol.needs_person([])
 
 
+def test_is_held_checks_all_hold_labels():
+    import ticket_policy as pol
+    assert pol.is_held(["hold"]) and pol.is_held(["held"]) and pol.is_held(["pinned"])
+    assert pol.is_held(["hold", "ready-for-agent"]) and pol.is_held({"pinned", "ready-for-human"})
+    assert not pol.is_held(["ready-for-agent", "needs-reengagement"])
+    assert not pol.is_held(None) and not pol.is_held([])
+
+
+def test_triage_verdict_skips_held_tickets():
+    import ticket_policy as pol
+    for hold_label in ["hold", "held", "pinned"]:
+        result = pol.triage_verdict(issue(labels=[hold_label], body="## What to build\nFoo\n## Acceptance\n- [ ] Done"))
+        assert result is None, f"should skip {hold_label}-labeled tickets"
+
+
 def test_automated_comment_kinds():
     import ticket_policy as pol
     assert pol.automated_comment(f"{pol.AGENT_COMMENT_PREFIX} re-queued") == "bot"
