@@ -297,3 +297,20 @@ for _, a in ipairs(argv) do assert(not tostring(a):match('/tmp/'), 'no temp file
 wezterm.log_info('LUA_ARGV OK')
 """)
     assert "LUA_ARGV OK" in out
+
+
+def test_marvin_apply_loads_the_palette_alongside_readability(tmp_path):
+    """marvin.lua must load both the command palette (#1076) and readability (#1073).
+
+    They were added on separate branches at the same line; a merge that keeps only one side
+    would silently drop the palette actions or the glass/size keys.
+    """
+    out = _lua(tmp_path, """
+local marvin = require('marvin')
+local cfg = wezterm.config_builder()
+marvin.apply(cfg)
+assert(package.loaded['command_palette_marvin'], 'palette module not loaded by marvin.apply')
+assert(package.loaded['readability'], 'readability module not loaded by marvin.apply')
+wezterm.log_info('LUA_BOTH_LOADED OK')
+""")
+    assert "LUA_BOTH_LOADED OK" in out
