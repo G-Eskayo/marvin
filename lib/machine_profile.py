@@ -183,6 +183,29 @@ def registry_id() -> str:
     return machine_label()  # not registered yet — fall back to the plain label
 
 
+def primary() -> tuple[str, str] | None:
+    """The primary Mac (id, Tailscale hostname): the first macOS desktop with a hostname in marvin-network.json (the
+    Mini). None when there is none, or the registry can't be read: a one-Mac install, which is its own primary.
+    The same rule as skills/safety-monitor/scripts/shared_labels.primary()."""
+    try:
+        devices = json.loads(NETWORK_PATH.read_text()).get("devices", {})
+    except (OSError, ValueError, AttributeError):
+        return None
+    if not isinstance(devices, dict):
+        return None
+    for dev, info in devices.items():
+        if isinstance(info, dict) and info.get("kind") == "desktop" and info.get("os", "macos") == "macos" \
+                and info.get("tailscale_hostname"):
+            return dev, info["tailscale_hostname"]
+    return None
+
+
+def is_primary() -> bool:
+    """Whether this Mac is the primary (marvin#1724: one source of truth for state only the primary keeps)."""
+    p = primary()
+    return p is None or registry_id() == p[0]
+
+
 def pull_only() -> bool:
     """True on a pull-only node (ADR 0069: mac-mini-2012): it mirrors code, never pushes, never writes GitHub or the
     synced ~/.claude, and holds no secrets. The registry tracks this via an explicit `pull_only` bool on each

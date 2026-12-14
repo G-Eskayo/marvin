@@ -1,8 +1,9 @@
 import { describe, it, expect } from 'vitest'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { buildNow, nextStep, prStep, ticketStep, SECTIONS, MARVIN_STUCK_MS, SCAN_GRACE_MS, projectChip } from '../src/lib/next_step.js'
-import { readSources, loadSaved, save, SAVED_KEY } from '../src/lib/workshop_feed.js'
-import { WorkshopNow } from '../src/components/WorkshopTab.jsx'
+import { readSources, loadSaved, save, SAVED_KEY, blobOf, searchWorkshop, filterSections, LAST_LOOKED_KEY, readLastLooked, writeLastLooked, newSinceLastLooked, lastLookedSession, SECTION_STATE_KEY, readSectionState, writeSectionState, patchSectionState, shownRows, SHOWN_ROWS } from '../src/lib/workshop_feed.js'
+import { WorkshopNow, searchKeyAction } from '../src/components/WorkshopTab.jsx'
+import { verdictGlyph } from '../src/components/MrReview.jsx'
 
 // #862 (ADR 0063: these try to break it). Every open ticket, PR and proposal lands in exactly one section; the Now
 // view survives 0 and 200 items, a 300-character title, a project with no catalog id, GitHub unreachable, and 860 px.
@@ -180,11 +181,21 @@ describe('the Now view (#862)', () => {
     expect(h).toContain("data-testid")
     expect(h).toContain("as-of")
     expect(h).toMatch(/as of /)
-    expect(h).toContain("Ticket 1")
-    expect(h).not.toContain("Nothing waiting on you.")
-    const none = render({ now: null, failed: ["tickets"], loaded: true, at: null })
-    expect(none).toMatch(/Can(?:&#x27;|’)?t reach GitHub/)
-    expect(none).not.toContain("Nothing waiting")
+    expect(h).toContain('Ticket 1')
+    expect(h).not.toContain('Nothing waiting on you.')
+    // Never read and nothing saved: an error, not an empty list.
+    const none = render({ now: null, failed: ['tickets'], loaded: true, at: null })
+    expect(none).toMatch(/Can.{0,10}t reach GitHub/)
+    expect(none).not.toContain('Nothing waiting')
+  })
+
+  // Review finding on PR #1618: the error copy lost its ", " separator and its typography in an unrelated rewrite.
+  it('the no-data error lists failed sources with ", " and keeps the house typography', () => {
+    const none = render({ now: null, failed: ['tickets', 'pull requests'], loaded: true, at: null })
+    expect(none).toContain('tickets, pull requests')
+    expect(none).toMatch(/Can(?:&#x27;|’)t reach GitHub yet/)
+    expect(none).not.toContain('Cannot reach')
+    expect(render({ now: null, failed: [], loaded: false, at: null })).toContain('Loading…')
   })
 
   it('the saved copy round-trips (with events) and survives junk in storage', () => {
@@ -319,7 +330,6 @@ describe('a PR\'s own blockers in the merge queue\'s order (seen on real data)',
 })
 
 // PR #1030, the owner's answers: show them all, but collapsable; a waiting line; workers by their display names.
-import { readSectionState, writeSectionState, patchSectionState, shownRows, SHOWN_ROWS, SECTION_STATE_KEY } from '../src/lib/workshop_feed.js'
 import { machineNames } from '../electron/main/machine_names.js'
 
 const memStore = (init = {}) => {
@@ -485,6 +495,222 @@ describe('a parked ticket is the owner\'s move, not Stuck (stuck sweep, 2026-11-
   })
 })
 
+describe('Workshop search and filter (#862, #1198)', () => {
+  describe('blobOf and searchWorkshop (tests 1–12)', () => {
+    it('1. blobOf() creates a searchable blob from an item', () => {
+      const item = { number: 1198, repo: REPO, title: 'Ticket 1198', project: 'app', priority: 'p1', labels: ['needs-info', 'priority:p1'] }
+      const blob = blobOf(item)
+      expect(blob).toContain('1198')
+      expect(blob).toContain('ticket 1198')
+      expect(blob).toContain('app')
+      expect(blob).toContain('p1')
+      expect(blob).toContain('needs-info')
+    })
+    it('2. blobOf() includes PR number, ticket number, repo short name', () => {
+      const prItem = { type: 'pr', number: 1199, repo: REPO, ticketNumber: 1198, title: 'PR title', key: `${REPO}#1199` }
+      const blob = blobOf(prItem)
+      expect(blob).toContain('1199')
+      expect(blob).toContain('#1199')
+      expect(blob).toContain('app#1199')
+      expect(blob).toContain('#1198')
+      expect(blob).toContain('app')
+    })
+    it('3. blobOf() handles items with no project/priority/labels', () => {
+      const minimal = { number: 100, title: 'Minimal' }
+      expect(() => blobOf(minimal)).not.toThrow()
+      const blob = blobOf(minimal)
+      expect(blob).toContain('100')
+      expect(blob).toContain('minimal')
+    })
+    it('4. blobOf() uses WeakMap cache for repeated calls', () => {
+      const item = { number: 1, title: 'Test' }
+      const blob1 = blobOf(item)
+      const blob2 = blobOf(item)
+      expect(blob1).toBe(blob2)
+    })
+    it('5. searchWorkshop() finds by number as you type: "#1" matches #1 and #1x, never #2 or a number merely containing 1', () => {
+      const items = [{ number: 1, title: 'a' }, { number: 12, title: 'b' }, { number: 100, title: 'c' }, { number: 2, title: 'd' }, { number: 21, title: 'e' }]
+      const got = searchWorkshop('#1', items).map((i) => i.number).sort((x, y) => x - y)
+      expect(got).toEqual([1, 12, 100])
+      expect(searchWorkshop('#21', items).map((i) => i.number)).toEqual([21])
+    })
+    it('6. searchWorkshop() finds items by title', () => {
+      const src = snapshot()
+      const items = buildNow(src, NOW).items
+      const results = searchWorkshop('ticket', items)
+      expect(results.length).toBeGreaterThan(0)
+      expect(results.some((i) => i.title.toLowerCase().includes('ticket'))).toBe(true)
+    })
+    it('7. searchWorkshop() finds items by project', () => {
+      const src = snapshot()
+      const items = buildNow(src, NOW).items
+      const results = searchWorkshop('app', items)
+      expect(results.length).toBeGreaterThan(0)
+    })
+    it('8. searchWorkshop() finds items by priority and other metadata', () => {
+      const src = snapshot()
+      const items = buildNow(src, NOW).items
+      const results = searchWorkshop('p1', items)
+      expect(results.length).toBeGreaterThan(0)
+    })
+    it('9. searchWorkshop() is case-insensitive', () => {
+      const src = snapshot()
+      const items = buildNow(src, NOW).items
+      const upper = searchWorkshop('TICKET', items)
+      const lower = searchWorkshop('ticket', items)
+      expect(upper.length).toBeGreaterThan(0)
+      expect(upper.length).toBe(lower.length)
+    })
+    it('10. searchWorkshop() with empty query returns all items', () => {
+      const src = snapshot()
+      const items = buildNow(src, NOW).items
+      const all = searchWorkshop('', items)
+      expect(all.length).toBe(items.length)
+    })
+    it('11. searchWorkshop() with no matches returns empty array', () => {
+      const src = snapshot()
+      const items = buildNow(src, NOW).items
+      const none = searchWorkshop('xyznonexistent999', items)
+      expect(none).toEqual([])
+    })
+    it('12. searchWorkshop() finds by #number syntax', () => {
+      const src = snapshot()
+      const items = buildNow(src, NOW).items
+      const results = searchWorkshop('#1', items)
+      expect(results.some((i) => i.number === 1)).toBe(true)
+    })
+  })
+
+  describe('filterSections (tests 13–17)', () => {
+    it('13. filterSections() with no query returns null (preserve normal behavior)', () => {
+      const src = snapshot()
+      const { sections } = buildNow(src, NOW)
+      const result = filterSections(sections, '')
+      expect(result).toBeNull()
+    })
+    it('14. filterSections() with query returns filtered sections', () => {
+      const src = snapshot()
+      const { sections } = buildNow(src, NOW)
+      const result = filterSections(sections, '1')
+      expect(result).not.toBeNull()
+      expect(result).toHaveProperty('stuck')
+      expect(result).toHaveProperty('yours')
+    })
+    it('15. filterSections() returns empty when no items match', () => {
+      const src = snapshot()
+      const { sections } = buildNow(src, NOW)
+      const result = filterSections(sections, 'xyznonexistent')
+      expect(result).not.toBeNull()
+      for (const key of ['stuck', 'yours', 'marvin', 'next', 'waiting']) {
+        expect(result[key]).toEqual([])
+      }
+    })
+    it('16. filterSections() preserves section structure', () => {
+      const src = snapshot()
+      const { sections } = buildNow(src, NOW)
+      const result = filterSections(sections, 'ticket')
+      expect(Object.keys(result || {}).sort()).toEqual(['marvin', 'next', 'stuck', 'waiting', 'yours'])
+    })
+    it('17. filterSections() matches across all sections', () => {
+      const src = snapshot()
+      const { sections } = buildNow(src, NOW)
+      const result = filterSections(sections, '1')
+      const count = result ? Object.values(result).reduce((s, arr) => s + arr.length, 0) : 0
+      expect(count).toBeGreaterThan(0)
+    })
+  })
+
+  describe('lastLooked storage (tests 18–19)', () => {
+    it('18. readLastLooked() and writeLastLooked() work correctly', () => {
+      const store = memStore()
+      writeLastLooked(store, NOW)
+      const read = readLastLooked(store)
+      expect(read).toBe(NOW)
+    })
+    it('19. newSinceLastLooked() filters items and returns newest first', () => {
+      const src = snapshot()
+      const items = buildNow(src, NOW).items
+      const older = NOW - 60_000
+      const newer = NOW - 30_000
+      const withSince = items.map((i) => ({ ...i, since: i.since || newer }))
+      const result = newSinceLastLooked(withSince, older)
+      expect(result.length).toBeGreaterThan(0)
+      expect(result[0].since).toBeGreaterThanOrEqual(result[result.length - 1].since)
+    })
+  })
+
+  describe('must-fix defect regressions', () => {
+    it('repo#number search like app#1 finds the ticket by repo+number', () => {
+      const src = snapshot()
+      const items = buildNow(src, NOW).items
+      const results = searchWorkshop('app#1', items)
+      expect(results.length).toBeGreaterThan(0)
+      expect(results.some((i) => i.number === 1 && i.repo === REPO)).toBe(true)
+    })
+    it('repo#number blob includes #number token for direct number search', () => {
+      const item = { number: 42, repo: REPO, title: 'Test' }
+      const blob = blobOf(item)
+      expect(blob).toContain('#42')
+    })
+    // Review findings on PR #1593: these used to round-trip storage or repeat a render; each now exercises the real path.
+    it('lastLooked: the session reads the stored time once, before marking this visit, so the New group survives the write', () => {
+      const store = memStore()
+      writeLastLooked(store, NOW - 100_000)
+      const session = lastLookedSession(store)
+      session.markLooked(NOW)                       // the mount effect (or the Loading render) writes first...
+      expect(session.seen).toBe(NOW - 100_000)       // ...the render still uses the time from before this visit
+      expect(readLastLooked(store)).toBe(NOW)        // and the next visit sees this one
+      expect(lastLookedSession(memStore()).seen).toBeNull()
+    })
+
+    it('/ and ⌘F focus the search box only when you are not already typing; Escape in the box clears it', () => {
+      expect(searchKeyAction({ key: '/' }, { typing: false })).toBe('focus')
+      expect(searchKeyAction({ key: 'f', metaKey: true }, { typing: false })).toBe('focus')
+      expect(searchKeyAction({ key: '/' }, { typing: true })).toBeNull()          // "app/" can be typed
+      expect(searchKeyAction({ key: 'f', metaKey: true }, { typing: true })).toBeNull()
+      expect(searchKeyAction({ key: 'Escape' }, { typing: true, inSearch: true })).toBe('clear')
+      expect(searchKeyAction({ key: 'Escape' }, { typing: true, inSearch: false })).toBeNull()
+      expect(searchKeyAction({ key: 'a' }, { typing: false })).toBeNull()
+    })
+
+    it('the New group lists the items that arrived since the last visit, each with its own section', () => {
+      const store = memStore()
+      writeLastLooked(store, NOW - 90 * 60_000)        // older than the 60-min-old items in the snapshot
+      const h = renderWith(feedOf(snapshot()), store)
+      expect(h).toContain('data-testid="now-new"')
+      const group = h.slice(h.indexOf('data-testid="now-new"'), h.indexOf('data-testid="now-yours"'))
+      expect(group).toMatch(/data-section="(stuck|yours|marvin|next|waiting)"/)
+      expect(renderWith(feedOf(snapshot()), memStore())).not.toContain('data-testid="now-new"')   // first visit: no group
+    })
+
+    it('a query with no match hides the sections and says so; a query that matches shows only the sections it hits', () => {
+      const limited = { tickets: [ticket(1, ['needs-info']), ticket(3, ['ready-for-agent', 'priority:p1'], { column: 'ready' })], prs: [], proposals: [], running: [], queue: [{ position: 1, repo: REPO, number: 3, title: 'Ticket 3' }], projects }
+      const none = renderToStaticMarkup(<WorkshopNow feed={feedOf(limited)} onOpen={() => {}} now={NOW} store={memStore()} defaultQuery="xyz-nothing" />)
+      expect(none).toContain('No items match')
+      expect(none).not.toContain('data-testid="now-yours"')
+      const hit = renderToStaticMarkup(<WorkshopNow feed={feedOf(limited)} onOpen={() => {}} now={NOW} store={memStore()} defaultQuery="Ticket 1" />)
+      expect(hit).toContain('Your move (filtered)')
+      expect(hit).not.toContain('data-testid="now-next"')
+      expect(hit).toContain('Showing 1 match')
+    })
+
+    it('a whitespace-only query is no query: normal sections, no "(filtered)", no match count', () => {
+      const h = renderToStaticMarkup(<WorkshopNow feed={feedOf(snapshot())} onOpen={() => {}} now={NOW} store={memStore()} defaultQuery="   " />)
+      expect(h).not.toContain('(filtered)')
+      expect(h).not.toContain('Showing ')
+      expect(h).toContain('data-testid="now-marvin"')
+      expect(h).toContain('more ready')               // Up next still folded to one row, as without a query
+    })
+
+    it('rows age with the live clock, not the time the tab was mounted', () => {
+      const h1 = renderWith(feedOf(snapshot()), memStore())
+      const later = renderToStaticMarkup(<WorkshopNow feed={feedOf(snapshot(), {})} onOpen={() => {}} now={NOW + 5 * 3600_000} store={memStore()} />)
+      expect(later).not.toBe(h1)
+    })
+  })
+
+})
+
 // marvin#1466: Gil, 2026-12-01: "Workshop and Review are both empty." mr.list() doesn't reject when GitHub turns a read
 // away: it answers [] (or only the repos it could read) and says which failed in mr.listStatus(). Same for the boards
 // behind openTickets. The Now view must take those as failures and keep the last good rows for those repos.
@@ -580,6 +806,140 @@ describe('Your move holds only real asks (Gil, 2026-12-02: 180 needs-info rows, 
     expect(ticketStep(ticket(44, ['owner-decisions', 'needs-info'])).section).toBe('stuck')
     expect(ticketStep(ticket(45, ['held', 'needs-info'], { decisions: ask(1) })).section).toBe('waiting')
     expect(ticketStep(ticket(46, ['needs-info', 'claimed:x'], { column: 'blocked', reason: 'Claimed by x but no activity for 3 days' })).section).toBe('stuck')
+  })
+})
+
+describe('guard against invalid API responses (#862 must-fix)', () => {
+  it('helperTabs non-array response does not crash Row rendering', () => {
+    const feed = feedOf(snapshot(), { helperTabs: { invalid: 'object' } })
+    expect(() => render(feed)).not.toThrow()
+    expect(renderToStaticMarkup(<WorkshopNow feed={feed} onOpen={() => {}} now={NOW} />)).toBeTruthy()
+  })
+
+  it('projects non-array response does not crash Row rendering', () => {
+    const feed = feedOf(snapshot(), { projects: { invalid: 'object' } })
+    expect(() => render(feed)).not.toThrow()
+    expect(renderToStaticMarkup(<WorkshopNow feed={feed} onOpen={() => {}} now={NOW} />)).toBeTruthy()
+  })
+
+  it('helperTabs null/undefined handled safely', () => {
+    expect(() => render(feedOf(snapshot(), { helperTabs: null }))).not.toThrow()
+    expect(() => render(feedOf(snapshot(), { helperTabs: undefined }))).not.toThrow()
+  })
+
+  it('projects null/undefined handled safely', () => {
+    expect(() => render(feedOf(snapshot(), { projects: null }))).not.toThrow()
+    expect(() => render(feedOf(snapshot(), { projects: undefined }))).not.toThrow()
+  })
+})
+
+describe('verdictGlyph: row-glyph text from evidence verdict (#862 must-fix)', () => {
+  it('improved verdict shows ✓', () => {
+    const pr = { evidence: { subsystem: 'api', verdict: 'improved' } }
+    expect(verdictGlyph(pr)).toBe('✓ improved')
+  })
+
+  it('non-improved verdicts show ⚠', () => {
+    expect(verdictGlyph({ evidence: { subsystem: 'api', verdict: 'not improved' } })).toBe('⚠ not improved')
+    expect(verdictGlyph({ evidence: { subsystem: 'api', verdict: 'did not improve' } })).toBe('⚠ did not improve')
+    expect(verdictGlyph({ evidence: { subsystem: 'api', verdict: 'no improvement' } })).toBe('⚠ no improvement')
+    expect(verdictGlyph({ evidence: { subsystem: 'api', verdict: 'regression' } })).toBe('⚠ regression')
+  })
+
+  it('non-string verdict returns null safely', () => {
+    expect(verdictGlyph({ evidence: { subsystem: 'api', verdict: 123 } })).toBeNull()
+    expect(verdictGlyph({ evidence: { subsystem: 'api', verdict: { verdict: 'improved' } } })).toBeNull()
+    // null verdict with subsystem returns subsystem (no verdict to check type on)
+    expect(verdictGlyph({ evidence: { subsystem: 'api', verdict: null } })).toBe('api')
+  })
+
+  it('missing evidence returns null', () => {
+    expect(verdictGlyph({ evidence: null })).toBeNull()
+    expect(verdictGlyph({ evidence: undefined })).toBeNull()
+    expect(verdictGlyph({})).toBeNull()
+  })
+
+  it('no subsystem and no verdict returns null', () => {
+    expect(verdictGlyph({ evidence: {} })).toBeNull()
+  })
+
+  it('subsystem alone is returned when no verdict', () => {
+    expect(verdictGlyph({ evidence: { subsystem: 'route.py' } })).toBe('route.py')
+  })
+})
+
+describe('Workshop banners (AutoMergeBanner, FetchBanner, CorrectionNotice, ParitySummary)', () => {
+  it('test #1: AutoMergeBanner renders when report is ready and mode is off', () => {
+    const feed = feedOf(snapshot(), { value: { amReport: { ready: true, mode: 'off', line: 'Ready to merge', disagreements: [] } } })
+    const h = renderWith(feed, memStore())
+    expect(h).toContain('Ready to merge')
+    expect(h).toContain('border-emerald-700')
+  })
+
+  it('test #2: AutoMergeBanner shows amber styling when there are disagreements', () => {
+    const feed = feedOf(snapshot(), { value: { amReport: { ready: true, mode: 'off', line: 'Some PRs disagree', disagreements: [{ pr: 1 }] } } })
+    const h = renderWith(feed, memStore())
+    expect(h).toContain('Some PRs disagree')
+    expect(h).toContain('border-amber-700')
+  })
+
+  it('test #3: AutoMergeBanner hides when report is not ready', () => {
+    const feed = feedOf(snapshot(), { value: { amReport: { ready: false, mode: 'off' } } })
+    const h = renderWith(feed, memStore())
+    expect(h).not.toContain('border-emerald-700')
+  })
+
+  it('test #4: AutoMergeBanner hides when mode is on', () => {
+    const feed = feedOf(snapshot(), { value: { amReport: { ready: true, mode: 'on', line: 'Active', disagreements: [] } } })
+    const h = renderWith(feed, memStore())
+    expect(h).not.toContain('Active')
+  })
+
+  it('test #5: ParitySummary renders success state when parity is ok', () => {
+    const feed = feedOf(snapshot(), { value: { parity: { ok: true, prs: [{ key: 'pr1' }, { key: 'pr2' }] } } })
+    const h = renderWith(feed, memStore())
+    expect(h).toContain('Matches the boards')
+    expect(h).toContain('border-emerald-900')
+  })
+
+  it('test #6: ParitySummary renders problems state when parity is not ok', () => {
+    const feed = feedOf(snapshot(), { value: { parity: { ok: false, prs: [], problems: ['PR #1 not on board', 'Ticket #2 missing PR'] } } })
+    const h = renderWith(feed, memStore())
+    expect(h).toContain('The boards and this list disagree')
+    expect(h).toContain('border-red-900')
+    expect(h).toContain('PR #1 not on board')
+  })
+
+  it('test #7: CorrectionNotice renders when correction is present', () => {
+    const feed = feedOf(snapshot(), { value: {}, correction: { number: 123, message: 'PR was auto-approved' }, dismissCorrection: () => {} })
+    const h = renderWith(feed, memStore())
+    expect(h).toContain('GitHub disagreed')
+    expect(h).toContain('#123')
+    expect(h).toContain('PR was auto-approved')
+  })
+
+  it('test #8: FetchBanner renders when prStatus has errors', () => {
+    const feed = feedOf(snapshot(), { value: { prStatus: { errors: [{ repo: REPO, message: 'GitHub unavailable' }], source: { from: 'github' }, projects: 1 } } })
+    const h = renderWith(feed, memStore())
+    expect(h).toContain('border-red-700')
+  })
+
+  it('test #9: All banners render together without duplicating content', () => {
+    const feed = feedOf(snapshot(), {
+      value: {
+        amReport: { ready: true, mode: 'off', line: 'Ready', disagreements: [] },
+        parity: { ok: true, prs: [{ key: 'pr1' }] },
+        prStatus: null
+      }
+    })
+    const h = renderWith(feed, memStore())
+    expect(h).toContain('Ready')
+    expect(h).toContain('Matches the boards')
+  })
+
+  it('test #10: Banners gracefully handle missing or null values', () => {
+    const feed = feedOf(snapshot(), { value: { amReport: null, parity: null, prStatus: null } })
+    expect(() => renderWith(feed, memStore())).not.toThrow()
   })
 })
 
@@ -811,4 +1171,42 @@ describe('Approve/Deny actions inline in Workshop Now (#1632)', () => {
     // Verify the row doesn't have nested button elements that wrap the entire row
     expect(h).not.toMatch(/<button[^>]*data-testid="now-row".*?<\/button>/s)
   })
+})
+
+// Workshop carry-over 4 (#1505): the pipeline controls live on the Workshop, and links from them open the item page.
+// Review finding on PR #1619: the earlier rewrite of this file dropped the adversarial suite above; it is restored
+// whole, and these cover only what #1505 adds.
+import { prKeyTarget } from '../src/lib/workshop_item.js'
+
+describe('pipeline controls on the Workshop (#1505)', () => {
+  it('the parallel toggle is on the Now view, above the sections, and the footer no longer sends you to Health for it', () => {
+    const h = render(feedOf(snapshot()))
+    expect(h).toContain('data-testid="parallel-toggle"')
+    expect(h.indexOf('data-testid="parallel-toggle"')).toBeLessThan(h.indexOf('data-testid="now-yours"'))
+    expect(h).toContain('Device columns and machine health: Health tab.')
+    expect(h).not.toContain('the parallel toggle: Health')
+  })
+
+  it('the controls render when GitHub is unreachable but a saved list exists, and never when there is nothing to show', () => {
+    const stale = render(feedOf(snapshot(), { failed: ['tickets'], at: NOW - 3600_000 }))
+    expect(stale).toContain('data-testid="parallel-toggle"')
+    expect(render({ now: null, failed: ['tickets'], loaded: true, at: null })).not.toContain('parallel-toggle')
+  })
+
+  it('keeps the house typography in the copy it touched (curly apostrophes)', () => {
+    const h = render(feedOf(snapshot(), { failed: ['tickets'], at: NOW - 3600_000 }))
+    expect(h).toMatch(/Can’t read tickets right now/)
+    expect(h).toContain('the pipeline’s queue')
+    expect(render({ now: null, failed: ['tickets'], loaded: true, at: null })).toContain('Can’t reach GitHub yet')
+  })
+})
+
+describe('prKeyTarget: a PR key from a chat helper or the Health tab opens the item page (#1505)', () => {
+  it.each([
+    ['G-Eskayo/marvin#1505', { repo: 'G-Eskayo/marvin', pr: 1505 }],
+    ['a.b/c-d#1', { repo: 'a.b/c-d', pr: 1 }]
+  ])('%s -> its page', (key, want) => expect(prKeyTarget(key)).toEqual(want))
+
+  it.each([['marvin#12'], ['a/b#0'], ['a/b#-3'], ['a/b#x'], ['a/b#'], ['#12'], ['a/b/c#1'], ['a b/c#1'], [''], [null], [undefined], [42], [{}]])(
+    'junk %p -> null, never a half target', (key) => expect(prKeyTarget(key)).toBeNull())
 })

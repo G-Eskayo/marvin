@@ -300,6 +300,7 @@ export function createMergeTracker({ url, repo = null, machineId = null, emit = 
 // dies mid-merge the connection drops, which the dashboard reads as "interrupted" at once.
 export const NDJSON = 'application/x-ndjson'
 export const wantsStream = (accept) => String(accept || '').toLowerCase().includes(NDJSON)
+const APPROVE_KEEPALIVE_MS = 10_000
 
 export function approveResponder(res, { streaming }) {
   if (streaming) {
@@ -307,11 +308,21 @@ export function approveResponder(res, { streaming }) {
     res.on?.('error', () => {}) // the reader went away: the merge carries on
   }
   const line = (v) => JSON.stringify(v) + '\n'
+  let keepalive = null
   return {
     event(ev) {
-      if (streaming && !res.writableEnded && !res.destroyed) res.write(line({ type: 'progress', event: ev }))
+      if (streaming && !res.writableEnded && !res.destroyed) {
+        if (!keepalive) {
+          keepalive = setInterval(() => {
+            if (!res.writableEnded && !res.destroyed) res.write(line({ type: 'ping' }))
+          }, APPROVE_KEEPALIVE_MS)
+          res.once?.('close', () => { if (keepalive) clearInterval(keepalive) })
+        }
+        res.write(line({ type: 'progress', event: ev }))
+      }
     },
     result(status, body) {
+      if (keepalive) clearInterval(keepalive)
       if (streaming) {
         if (!res.writableEnded) res.end(line({ type: 'result', status, body }))
       } else {
