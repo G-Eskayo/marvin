@@ -89,15 +89,21 @@ export function createGithubState({ now = Date.now, safetyMs = SAFETY_MS, cooldo
       return e.value
     }
 
-    // Background mode: return stale value at once, kick fetch without awaiting
-    if (background && !fresh && e.has && !genCheck) {
+    // Background mode: return the remembered value at once and re-read behind it, whether the repo changed or the copy
+    // is only past its age limit (marvin#1739: that case made a click wait on GitHub). One re-read at a time.
+    // A changed repo is re-read at once, as before; a copy that is only old waits out a backoff or the gate's cooldown
+    // (handled below, which also answers from memory).
+    const coolingUntil = Math.max(e.retryAt || 0, cooldownUntil())
+    if (background && !fresh && e.has && (!genCheck || now() >= coolingUntil)) {
       hits += 1
+      if (e.pending) return e.value
       reads += 1
       const since = seq
       if (!reading.has(key)) reading.set(key, [])
       reading.get(key).push(since)
-      // Fire off the fetch in the background without awaiting, deferred to next tick
-      setImmediate(() => startFetch(key, gen, since, fetch, onBackground).catch(() => {}))
+      const pending = new Promise((resolve) => setImmediate(resolve)).then(() => startFetch(key, gen, since, fetch, onBackground))
+      entries.set(key, { ...e, pending })
+      pending.catch(() => {})
       return e.value
     }
 

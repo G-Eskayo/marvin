@@ -8,7 +8,7 @@ local M = { NAME = 'look' }
 local HERE = ((package.searchpath('marvin_look', package.path) or ''):match('(.*/)')) or './'
 local AGENTS = HERE .. '../../'
 
-local function read_palette()
+function M.read_palette()
   local f = io.open(AGENTS .. 'config/palette/wezterm.json', 'r')
   if not f then return nil end
   local text = f:read('*a')
@@ -104,11 +104,14 @@ function M.focus_handler(t, s, call_after)
     local id = tostring(window:window_id())
     local target = window:is_focused() and s.focused or s.unfocused
     local current = (window:get_config_overrides() or {}).window_background_opacity or s.focused
+    -- A window someone made solid (readability.lua's toggle, #1073) stays solid: the fade only moves glass.
+    if current >= 1.0 and s.focused < 1.0 then return end
     if math.abs(current - target) < 0.001 then return end
     gen[id] = (gen[id] or 0) + 1
     local mine = gen[id]
     local function set_glass(alpha)
       local overrides = window:get_config_overrides() or {}
+      if (overrides.window_background_opacity or 0) >= 1.0 and s.focused < 1.0 then return end  -- made solid mid-fade
       overrides.window_background_opacity = alpha
       overrides.colors = M.colors(t, alpha)
       overrides.window_frame = M.frame(t, alpha)
@@ -129,7 +132,7 @@ function M.focus_handler(t, s, call_after)
 end
 
 function M.apply(config)
-  local t = read_palette()
+  local t = M.read_palette()
   if t then
     config.colors = M.colors(t, t.glass_focused or 0.6)
     config.window_background_opacity = t.glass_focused or 0.6

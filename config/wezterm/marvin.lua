@@ -44,6 +44,24 @@ function M.apply(config)
       wezterm.log_error('marvin: ' .. (module.NAME or 'unknown') .. ' failed: ' .. tostring(err))
     end
   end
+  -- Bindings and controls that belong to no one module (main's, kept beside the modules that took the rest of the old
+  -- apply): the chat-helper splits (marvin#1077) and the readability keys (#1073), which need the palette.
+  local keys = config.keys or {}
+  table.insert(keys, { key = 'd', mods = 'CMD', action = wezterm.action.SplitPane { direction = 'Right' } })
+  table.insert(keys, { key = 't', mods = 'CMD|SHIFT',
+    action = wezterm.action.SplitPane {
+      direction = 'Right',
+      command = { args = { os.getenv('HOME') .. '/.agents/venv/bin/python',
+                           os.getenv('HOME') .. '/.agents/lib/chat_tests_split.py' } }
+    }
+  })
+  config.keys = keys
+
+  local t = look and look.read_palette and look.read_palette() or nil
+  pcall(function() require('readability').apply(config, t, {
+    size_keys = 'B',      -- new dedicated keys (CMD+SHIFT+= and CMD+SHIFT+-)
+    toggle_key = 'A',     -- CMD+SHIFT+G (Glass)
+  }) end)  -- glass/solid + crisp sizes (#1073)
   return config
 end
 
