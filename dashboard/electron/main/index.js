@@ -161,7 +161,7 @@ import { listJobs } from './jobs.js'
 import { readTicketAgents, readTicketAgentsFresh } from './ticket_agents.js'
 import { getUsageReport } from './usage_report.js'
 import { startRefreshServer, parseRefreshPort } from './refresh_server.js'
-import { isEvidenceCapture, installCaptureGuard } from './capture_mode.js'
+import { isEvidenceCapture, hiddenCapture, installCaptureGuard } from './capture_mode.js'
 import { adoptLoginShellPath, adoptSharedGhToken, useGhGate } from './path.js'
 import { postTicketInput } from './ticket_input.js'
 import { createImageLoader, mediaFileFor } from './pr_images.js'
@@ -175,7 +175,7 @@ import { readFileForView, fileFromBuffer } from './outbox.js'
 import { resolveLocalClone } from './docs_local.js'
 import { resolveServiceDefaults, resolveDeviceId, peerHosts, primaryDeviceId, isPrimaryHost, primaryHostTailscaleName } from './device_identity.js'
 import { createHelpersReader } from './chat_helpers.js'
-import { createChatsReader, createChatSender } from './chat_tabs.js'
+import { createChatsReader, createChatSender, createOriginOf } from './chat_tabs.js'
 import { isPullOnlyNode, createFeedSource, createRemoteFeedSource, feedOnlyGh, readNetworkRegistry, assertActsHere as assertPullOnlyActs, canMergeHere, withReadOnlyReason, FALLBACK_STALE_MS } from './github_feed.js'
 import { createGithubReads, readOpenPrsList, createFollowUp } from './github_reads.js'
 import { createAccounts } from './accounts.js'
@@ -184,6 +184,7 @@ import { createLoops } from './loops.js'
 
 // The pipeline's screenshot copy runs unattended beside the real dashboard: log, never show a modal (#384).
 if (isEvidenceCapture(process.env)) installCaptureGuard(process)
+if (hiddenCapture(process.env)) app.dock?.hide()
 
 // Every IPC handler below is timed into ~/.claude/logs/dashboard-timing.jsonl (#236); must run before any is registered.
 instrumentIpc(ipcMain)
@@ -341,7 +342,9 @@ function startPrCheckWatch() {
 const listOpenPrs = ({ light = false, fresh = false, background = false } = {}) => fetchOpenPrs(light, fresh, background)
 // Sent-back tickets' rework status spans every project (lib/rework_status.py reads GitHub): same rule as the queue.
 // #324: at most one run every 5 minutes, however many change pings arrive (each run reads every project).
-const reworkFromMemory = () => githubState.get('rework', null, () => { clearReworkCache(); return getReworkStatus() }, { safetyMs: 10 * 60_000, minIntervalMs: 5 * 60_000 })
+// marvin#1739: answered from memory and re-read behind (MR Review redraws when it lands), so a click never waits on the
+// rework script reading GitHub; only the first read after launch waits.
+const reworkFromMemory = () => githubState.get('rework', null, () => { clearReworkCache(); return getReworkStatus() }, { safetyMs: 10 * 60_000, minIntervalMs: 5 * 60_000, background: true, onBackground: (value) => { if (value) mainWindow?.webContents.send('mr:refresh') } })
 
 async function ghIssueView(issueNumber, repo = MARVIN_REPO) {
   return JSON.parse(await ghOut(['issue', 'view', String(issueNumber), '--repo', repo, '--json', 'number,title,body']))
@@ -392,6 +395,7 @@ function loadAppPage(win, hash = '') {
 }
 
 function createWindow() {
+  const hidden = hiddenCapture(process.env)
   mainWindow = new BrowserWindow({
     width: 1280,
     height: 820,
@@ -402,16 +406,18 @@ function createWindow() {
     backgroundColor: '#0f1117',
     vibrancy: 'under-window',
     show: false,
+    ...(hidden && { paintWhenInitiallyHidden: true }),
     webPreferences: {
       preload: preloadPath(),
       nodeIntegration: false,
       contextIsolation: true,
-      sandbox: false
+      sandbox: false,
+      ...(hidden && { backgroundThrottling: false })
     }
   })
 
   mainWindow.on('ready-to-show', () => {
-    mainWindow.show()
+    if (!hidden) mainWindow.show()
   })
   // Closed while the app keeps running (macOS; a `marvin show` window still open, #715): every later
   // `mainWindow?.webContents.send` must find no window, not a destroyed one ("Object has been destroyed").
@@ -1149,7 +1155,8 @@ function registerMrReviewHandlers() {
     .map(({ id, name, catalogName, repo, status, aliases }) => ({ id, name, catalogName, repo, status, aliases })))
   ipcMain.handle('mr:helperTabs', () => readHelperTabs())
   ipcMain.handle('mr:list', async () => {
-    if (!fixturePrs && !pullOnly) listOpenPrs().then((prs) => stackRetarget.check(prs)).catch(() => {})
+    // From memory like the list itself (marvin#1739): this check must not send its own read to GitHub on every click.
+    if (!fixturePrs && !pullOnly) listOpenPrs({ background: true }).then((prs) => stackRetarget.check(prs)).catch(() => {})
     const list = await mrList()
     catchUpMerges(list)
     return list
@@ -1321,6 +1328,23 @@ function registerShowHandlers() {
     return { ok: true }
   }
 
+  const originOf = createOriginOf()
+  const focusChat = (id) => {
+    const marvinSessionPy = join(homedir(), '.agents/lib/marvin_session.py')
+    return new Promise((resolve, reject) => {
+      execFile(join(homedir(), '.agents/venv/bin/python'), [marvinSessionPy, 'focus', '--id', String(id)],
+        { timeout: 5000 }, (err, stdout) => {
+          if (err) return reject(err)
+          try {
+            const result = JSON.parse(String(stdout).trim().split('\n').pop())
+            if (result.ok) resolve()
+            else reject(new Error(result.error || 'Focus failed'))
+          } catch (e) {
+            reject(e)
+          }
+        })
+    })
+  }
   const showWindows = createShowWindows({
     BrowserWindow,
     session,
@@ -1341,7 +1365,7 @@ function registerShowHandlers() {
     readFileForView,
     fileFromBuffer,
     openTicket,
-    focusApp: () => app.focus({ steal: true }),
+    focusApp: hiddenCapture(process.env) ? () => {} : () => app.focus({ steal: true }),
     devOrigin: process.env['ELECTRON_RENDERER_URL'] || null,
     // Each project's earlier items (the history strip), per machine: ~/.agents/var/show-history.json.
     history: {
@@ -1357,13 +1381,16 @@ function registerShowHandlers() {
     // was moved to.
     WebContentsView,
     bounds: createBoundsStore(join(app.getPath('userData'), 'show-window-bounds.json')),
-    screenAreas: () => screen.getAllDisplays().map((d) => d.workArea)
+    screenAreas: () => screen.getAllDisplays().map((d) => d.workArea),
+    originOf,
+    focusChat
   })
   ipcMain.handle('show:current', (event) => showWindows.current(event.sender))
   ipcMain.handle('show:read', (event) => showWindows.read(event.sender))
   ipcMain.handle('show:select', (event, id) => showWindows.select(event.sender, String(id || '')))
   ipcMain.handle('show:image', (event, src) => showWindows.image(event.sender, src))
   ipcMain.handle('show:webBounds', (event, rect) => showWindows.setWebBounds(event.sender, rect))
+  ipcMain.handle('show:jumpBack', (event) => showWindows.jumpBack(event.sender))
   ipcMain.handle('show:openLink', (_event, url) => openLink(String(url || ''), { openExternal: shell.openExternal }))
   // "Open in Docs": the main window comes forward on the Docs tab at this item (an outbox file as its deliverable, a
   // clone file as its doc, anything else at its project).
@@ -1385,6 +1412,20 @@ function registerShowHandlers() {
     win.show()
     win.focus()
     const send = () => { if (!win.isDestroyed()) win.webContents.send('show:openInDocs', target) }
+    if (win.webContents.isLoading()) win.webContents.once('did-finish-load', send)
+    else send()
+    return { ok: true }
+  })
+  ipcMain.handle('show:openInWorkshop', (event) => {
+    const item = showWindows.itemOf(event.sender)
+    if (!item?.pr?.number) return { ok: false }
+    const target = { repo: item.pr.repo, pr: item.pr.number }
+    if (!mainWindow || mainWindow.isDestroyed()) createWindow()
+    const win = mainWindow
+    if (win.isMinimized()) win.restore()
+    win.show()
+    win.focus()
+    const send = () => { if (!win.isDestroyed()) win.webContents.send('show:openInWorkshop', target) }
     if (win.webContents.isLoading()) win.webContents.once('did-finish-load', send)
     else send()
     return { ok: true }

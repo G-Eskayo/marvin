@@ -79,7 +79,7 @@ export function cleanRepoPath(p) {
 //   { kind: 'pr', repo, number?, ref?, path, line? } a file on a PR branch or a ref (repo-relative), optionally at a line
 //   { kind: 'ticket', repo, number }              a GitHub issue/PR in a repo
 //   { kind: 'url', url }                          a web address (shown as a link Gil opens in his browser)
-// plus optional { project, label }. Returns { ok: true, req } or { ok: false, reason }.
+// plus optional { project, label, fromChat }. Returns { ok: true, req } or { ok: false, reason }.
 export function parseShowRequest(body) {
   const b = body && typeof body === 'object' ? body : {}
   const extra = {}
@@ -93,6 +93,9 @@ export function parseShowRequest(body) {
     const line = Number(b.line)
     if (!(Number.isInteger(line) && line > 0)) return { ok: false, reason: 'Bad line number' }
     extra.line = line
+  }
+  if (b.fromChat != null) {
+    if (typeof b.fromChat === 'string' && /^[0-9a-f]{16}$/.test(b.fromChat)) extra.fromChat = b.fromChat
   }
   if (b.kind === 'file') {
     if (typeof b.path !== 'string' || !path.isAbsolute(b.path)) return { ok: false, reason: 'A file must be named by its absolute path' }

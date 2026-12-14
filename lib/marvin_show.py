@@ -231,7 +231,7 @@ def _same(a: Path, b: Path) -> bool:
 def build_request(target: str | None = None, *, ticket: int | None = None, pr: int | None = None, repo: str | None = None,
                   project: str | None = None, topic: str | None = None, label: str | None = None, line: int | None = None,
                   cwd: str, projects: list[dict], outbox: Path = OUTBOX, today: date | None = None,
-                  home: Path = HOME, branch_exists=None) -> tuple[dict, str]:
+                  home: Path = HOME, branch_exists=None, env: dict | None = None) -> tuple[dict, str]:
     """The /show body for what was named, and one line saying what happens. Copies a temp file first."""
     if ticket is not None:
         if target is not None or pr is not None or line is not None:
@@ -249,6 +249,17 @@ def build_request(target: str | None = None, *, ticket: int | None = None, pr: i
     if target is None:
         raise Refused("No target given")
     extra = {k: v for k, v in (("label", label),) if v}
+    # fromChat: the requesting chat's opaque id, only when in a real pane and not a helper/plain shell
+    if env is None:
+        env = os.environ
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    try:
+        import session_work
+        chat_key = session_work.env_chat_key(env)
+        if chat_key:
+            extra["fromChat"] = session_work.chat_id(chat_key)
+    except Exception:
+        pass
     if pr is not None or (repo and not target.startswith(("http://", "https://", "/"))):
         repo = repo or repo_of_dir(cwd)
         if not repo:
@@ -537,7 +548,7 @@ def main(argv: list[str] | None = None) -> int:
     projects = read_catalog()
     try:
         body, what = build_request(a.target, ticket=a.ticket, pr=a.pr, repo=a.repo, project=a.project, topic=a.topic,
-                                   label=a.label, line=a.line, cwd=a.cwd or os.getcwd(), projects=projects)
+                                   label=a.label, line=a.line, cwd=a.cwd or os.getcwd(), projects=projects, env=os.environ)
     except Refused as e:
         print(f"marvin show: {e}", file=sys.stderr)
         return 2

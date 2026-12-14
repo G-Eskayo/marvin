@@ -92,7 +92,9 @@ export function createShowWindows({
   WebContentsView = null, // Electron's; without it a web address is only the link card
   webPartition = SHOW_WEB_PARTITION,
   bounds = null, // show_bounds.js createBoundsStore: the last moved show window's place
-  screenAreas = () => [] // the screens' work areas, so a saved place on an unplugged screen isn't used
+  screenAreas = () => [], // the screens' work areas, so a saved place on an unplugged screen isn't used
+  originOf = null, // marvin#1066: async (id) => { id, ticket, repo, title } | null
+  focusChat = null // marvin#1066: (id) => void, focuses the chat with that id
 }) {
   const byProject = new Map() // project id -> { win, item, frameId }
   let past = null // project id -> [{ id, label, kind, at, request }], newest first
@@ -220,9 +222,13 @@ export function createShowWindows({
       const project = req.project || ctx.projects?.find?.((p) => p.repo === req.repo)?.id || null
       return { ok: true, ticket: { label: `${req.repo}#${req.number}`, project } }
     }
+    let origin = null
+    if (req.fromChat && originOf) {
+      origin = await originOf(req.fromChat)
+    }
     if (req.kind === 'url') {
       const project = projectFor(req, ctx)
-      return { ok: true, item: { kind: 'link', url: req.url, label: req.label || req.url, project } }
+      return { ok: true, item: { kind: 'link', url: req.url, label: req.label || req.url, project, origin } }
     }
     if (req.kind === 'file') {
       const c = checkPath(req.path, { roots: roots() })
@@ -230,7 +236,7 @@ export function createShowWindows({
       const project = projectFor(req, { ...ctx, real: c.real })
       const label = req.label || path.basename(c.real)
       const kind = viewKind(c.real)
-      const item = { kind, label, path: c.real, size: c.size, project, read: { local: c.real } }
+      const item = { kind, label, path: c.real, size: c.size, project, origin, read: { local: c.real } }
       if (req.line != null) item.line = req.line
       return { ok: true, item }
     }
@@ -246,7 +252,7 @@ export function createShowWindows({
     if (!first.ok) return { ok: false, reason: first.reason || 'not found on the branch' }
     const project = projectFor(req, ctx)
     const label = req.label || `${path.posix.basename(req.path)}${req.number ? ` · PR #${req.number}` : ''}`
-    const item = { kind: viewKind(req.path), label, path: req.path, size: first.body.length, project, pr: { repo: req.repo, number: req.number, ref: target.ref }, read: { target, file: req.path, first } }
+    const item = { kind: viewKind(req.path), label, path: req.path, size: first.body.length, project, origin, pr: { repo: req.repo, number: req.number, ref: target.ref }, read: { target, file: req.path, first } }
     if (req.line != null) item.line = req.line
     return { ok: true, item }
   }
@@ -360,7 +366,7 @@ export function createShowWindows({
     const key = JSON.stringify({ ...request, label: undefined })
     const list = pastOf(projectId).filter((e) => JSON.stringify({ ...e.request, label: undefined }) !== key)
     const id = newId()
-    list.unshift({ id, label: item.label, kind: item.kind, at: now(), request })
+    list.unshift({ id, label: item.label, kind: item.kind, at: now(), request, origin: item.origin })
     past[projectId] = list.slice(0, HISTORY_CAP)
     try {
       history?.save(past)
@@ -374,7 +380,7 @@ export function createShowWindows({
   function publicItem(item) {
     if (!item) return null
     const { read: _read, ...rest } = item
-    const strip = pastOf(item.project.id).map(({ id, label, kind, at }) => ({ id, label, kind, at }))
+    const strip = pastOf(item.project.id).map(({ id, label, kind, at, origin }) => ({ id, label, kind, at, origin }))
     return { ...rest, history: strip }
   }
 
@@ -418,6 +424,22 @@ export function createShowWindows({
     return entryOf(webContents)?.item || null
   }
 
+  // marvin#1066: focus the chat that asked to show the current item. Returns { ok, reason? }.
+  async function jumpBack(webContents) {
+    const entry = entryOf(webContents)
+    if (!entry?.item?.origin) return { ok: false, reason: 'No origin to jump back to' }
+    // Re-validate liveness: the chat might have closed since the item was shown.
+    const current = originOf ? await originOf(entry.item.origin.id) : null
+    if (!current) return { ok: false, reason: 'The chat is no longer open' }
+    if (!focusChat) return { ok: false, reason: 'Chat focus not configured' }
+    try {
+      await focusChat(entry.item.origin.id)
+      return { ok: true }
+    } catch (e) {
+      return { ok: false, reason: String(e?.message || 'Focus failed') }
+    }
+  }
+
   // An image a shown markdown file embeds (`shots/x.png`), next to that file: inside the allowed folders for a local
   // file, on the same commit for a PR file. { ok, dataUrl } | { ok: false, reason }.
   async function image(webContents, src) {
@@ -445,5 +467,5 @@ export function createShowWindows({
     return f.kind === 'image' ? { ok: true, dataUrl: f.dataUrl } : no(f.reason || 'not an image')
   }
 
-  return { show, select, current, read, image, itemOf, setWebBounds, handle, _byProject: byProject, _frames: frames }
+  return { show, select, current, read, image, itemOf, setWebBounds, jumpBack, handle, _byProject: byProject, _frames: frames }
 }

@@ -557,3 +557,43 @@ describe('tickets via openTicket', () => {
     expect(result).toMatchObject({ ok: false, reason: 'Ticket not found' })
   })
 })
+
+describe('marvin show links back (marvin#1066)', () => {
+  it('a show without a pane works as before (no origin)', async () => {
+    const a = put('agents/a.md', 'A')
+    const mockOriginOf = vi.fn()  // should not be called
+    const { sw, windows } = make({ originOf: mockOriginOf })
+    // Show without fromChat
+    const r = await sw.show({ kind: 'file', path: a })
+    expect(r.ok).toBe(true)
+    const item = sw.current(windows[0].webContents)
+    expect(item.origin).toBeNull()
+    expect(mockOriginOf).not.toHaveBeenCalled()
+  })
+
+  it('a malformed fromChat id is dropped at parseShowRequest', async () => {
+    // Invalid formats should be silently dropped
+    const a = put('agents/a.md', 'A')
+    const mockOriginOf = vi.fn()
+    const { sw, windows } = make({ originOf: mockOriginOf })
+
+    for (const bad of ['not-hex', '0123456789abcde', '0123456789abcdef0', '0123456789ABCDEF', '', null]) {
+      const r = await sw.show({ kind: 'file', path: a, fromChat: bad })
+      expect(r.ok).toBe(true)
+      const item = sw.current(windows[0].webContents)
+      expect(item.origin).toBeNull()
+    }
+    expect(mockOriginOf).not.toHaveBeenCalled()
+  })
+
+  it('jumpBack exported and works without originOf configuration', async () => {
+    const a = put('agents/a.md', 'A')
+    const { sw, windows } = make({ originOf: null, focusChat: null })
+
+    await sw.show({ kind: 'file', path: a })
+    const result = await sw.jumpBack(windows[0].webContents)
+
+    // With no originOf, jumpBack should fail gracefully
+    expect(result.ok).toBe(false)
+  })
+})

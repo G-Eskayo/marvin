@@ -88,7 +88,7 @@ export async function approveOnAnyMachine(prUrl, machines, { send, onSwitch = ()
 const endpoint = (m, name) => m.url.replace(/\/approve$/, `/${name}`)
 const repoOf = (prUrl) => (String(prUrl).match(/github\.com\/([^/]+\/[^/]+)\/pull\//) || [])[1] || ''
 
-async function getJson(url, init, timeoutMs) {
+export async function getJson(url, init, timeoutMs) {
   const res = await fetch(url, { ...init, signal: AbortSignal.timeout(timeoutMs) })
   if (!res.ok) throw new Error(`${url} answered ${res.status}`)
   return res.json()

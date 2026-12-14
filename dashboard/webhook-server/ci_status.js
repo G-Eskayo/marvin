@@ -4,6 +4,7 @@ import path from 'path'
 import { MergeFailure, refusal } from './failure.js'
 
 const FAILED = new Set(['FAILURE', 'TIMED_OUT', 'CANCELLED', 'ACTION_REQUIRED', 'STARTUP_FAILURE'])
+export const CI_CHECKS_TIMEOUT_MS = 70 * 60_000
 
 // What GitHub says about a PR's checks (`gh pr view --json statusCheckRollup`): none / passing / pending / failing.
 // Handles both kinds of entry: Actions check runs and the older commit statuses.
@@ -132,4 +133,91 @@ export async function postGateStatus(prUrl, exec, names = []) {
   } catch {
     return false
   }
+}
+
+// After the gate passes, waits for all required checks on the pushed commit to pass on GitHub (marvin#1094).
+// names: list of check names from requiredCheckNames(). If empty, returns immediately (nothing to wait for).
+// sha: the commit sha that was pushed (HEAD right before the push).
+// preSha: the origin HEAD before the rebase (used to detect if the PR head was force-pushed by someone else).
+// sleep: optional function (ms) => Promise; defaults to setTimeout.
+// timeoutMs: how long to wait; defaults to CI_CHECKS_TIMEOUT_MS (70 min).
+// pollMs: how often to check; defaults to 10 seconds.
+// now: optional function () => number; defaults to Date.now.
+// Throws MergeFailure with codes: CI_FAILED (action reengage), CI_TIMEOUT (action escalate), or HEAD_MOVED (action escalate).
+export async function waitForRequiredChecks(prUrl, exec, names, { sha, preSha, sleep = null, timeoutMs = CI_CHECKS_TIMEOUT_MS, pollMs = 10_000, now = Date.now } = {}) {
+  if (!Array.isArray(names) || !names.length) return
+  if (!sha) {
+    // Required checks but no pushed commit to wait on: never merge unverified (#1580; the gap #1094 closes).
+    throw new MergeFailure(refusal('CI_UNVERIFIED', 'escalate',
+      "the gate couldn't tell which commit it pushed, so GitHub's required checks can't be confirmed on it",
+      'Nothing is wrong with the PR as far as anyone knows. Approve again; if it repeats, the merge server needs a look.'))
+  }
+  if (!/^[0-9a-f]{40}$/.test(sha)) throw new Error('invalid sha')
+
+  const sleepFn = sleep || ((ms) => new Promise((r) => setTimeout(r, ms)))
+  const startTime = now()
+  const deadline = startTime + timeoutMs
+  const requiredNames = new Set(names)
+  let shaConfirmed = false  // Track when GitHub has registered our pushed commit
+
+  while (now() < deadline) {
+    let rollup, headRefOid
+    try {
+      const fields = ['statusCheckRollup', 'headRefOid']
+      const { stdout } = await exec('gh', ['pr', 'view', prUrl, '--json', fields.join(',')])
+      const parsed = JSON.parse(stdout)
+      rollup = parsed.statusCheckRollup
+      headRefOid = parsed.headRefOid
+    } catch {
+      await sleepFn(pollMs)
+      continue
+    }
+
+    // Verify the pushed commit is registered on GitHub (headRefOid must match what we pushed)
+    if (headRefOid !== sha) {
+      // The old head (preSha) still showing: GitHub hasn't registered the push yet, keep waiting.
+      // Any other head, or the old one after ours was seen: someone else pushed (HEAD_MOVED), at once, not after 70 min.
+      const someoneElse = preSha ? headRefOid !== preSha : false
+      if (shaConfirmed || someoneElse) {
+        throw new MergeFailure(refusal('HEAD_MOVED', 'escalate',
+          'the PR head was force-pushed by someone else while waiting for checks to pass',
+          'This is a timing issue, not a problem with the PR. Approve again when ready.'))
+      }
+      await sleepFn(pollMs)
+      continue
+    }
+
+    // GitHub has now registered our pushed commit
+    shaConfirmed = true
+
+    // Filter to only required checks, using per-name dedup (checkRuns)
+    const runs = checkRuns(rollup)
+    const required = runs.filter((r) => requiredNames.has(r.name))
+    const missing = [...requiredNames].filter((n) => !runs.some((r) => r.name === n))
+
+    // All required checks must be present and passing
+    if (missing.length > 0) {
+      await sleepFn(pollMs)
+      continue
+    }
+
+    const failing = required.filter((r) => r.status === 'failed')
+    const pending = required.filter((r) => !r.done)
+
+    if (failing.length > 0) {
+      throw new MergeFailure(refusal('CI_FAILED', 'reengage',
+        `GitHub's checks failed on the merged commit: ${failing.map((r) => r.name).join(', ')}`,
+        'Fix what the failing checks report. The PR was sent back for rework.', 'reengage'))
+    }
+
+    if (pending.length === 0) return
+
+    // All required checks are present and pending: keep waiting
+    await sleepFn(pollMs)
+  }
+
+  // Timed out
+  throw new MergeFailure(refusal('CI_TIMEOUT', 'escalate',
+    `GitHub's checks did not finish within ${Math.max(1, Math.round(timeoutMs / 60000))} min on the merged commit`,
+    'Wait for them to finish, then verify the commit is green. The PR was not sent back.'))
 }

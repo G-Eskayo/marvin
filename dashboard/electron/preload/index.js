@@ -180,6 +180,7 @@ contextBridge.exposeInMainWorld('api', {
     image: (src) => ipcRenderer.invoke('show:image', src),
     openInDocs: () => ipcRenderer.invoke('show:openInDocs'),
     openLink: (url) => ipcRenderer.invoke('show:openLink', url),
+    jumpBack: () => ipcRenderer.invoke('show:jumpBack'),
     // A shown web page is drawn by the main process in the area this page reserves for it.
     setWebBounds: (rect) => ipcRenderer.invoke('show:webBounds', rect),
     onWeb: (callback) => {
@@ -201,6 +202,12 @@ contextBridge.exposeInMainWorld('api', {
       const listener = (_e, target) => callback(target)
       ipcRenderer.on('show:openTicket', listener)
       return () => ipcRenderer.removeListener('show:openTicket', listener)
+    },
+    openInWorkshop: () => ipcRenderer.invoke('show:openInWorkshop'),
+    onOpenInWorkshop: (callback) => {
+      const listener = (_e, target) => callback(target)
+      ipcRenderer.on('show:openInWorkshop', listener)
+      return () => ipcRenderer.removeListener('show:openInWorkshop', listener)
     }
   },
   portfolio: {
