@@ -266,7 +266,7 @@ export function mergeOrder(openPrs, mainState, queue) {
       why = failed[up.url] ? { reason: `waits for #${up.number} (it failed: ${short(failed[up.url].reason, 60)})` } : { reason: `waits for #${up.number} (it's built on it)` }
     }
     if (!why && main.pending) {
-      const reason = main.mainCi === 'unreachable' ? "can't reach GitHub to check main" : main.rerunning ? 'main: re-running a failed check' : "CI is still checking main"
+      const reason = main.mainCi === 'unreachable' ? "can't reach GitHub to check main" : main.rerunning ? 'main: re-running a failed check' : 'CI is still checking main'
       why = { reason }
     }
     if (!why && main.red && !isFix(p)) {
