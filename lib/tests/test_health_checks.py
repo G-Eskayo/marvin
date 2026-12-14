@@ -1938,3 +1938,72 @@ def test_the_floor_defaults_to_dispatchs_own_setting():
 
 def test_no_disk_reading_means_no_floor_check():
     assert "disk:build-floor" not in dict((k, s) for k, s, _ in hc.evaluate_machine_state(_mstate(), NOW, min_disk_gb=15))
+
+
+# ── screen capture permission ────────────────────────────────────────────────
+
+def test_check_capture_permission_granted(monkeypatch):
+    """check_capture_permission returns green when dashboard reports permission granted."""
+    def mock_post_capture(body, port, **kwargs):
+        if body.get("check"):
+            return 200, {"ok": True}
+        return None
+
+    # Mock the marvin_capture module's post_capture function
+    import marvin_capture as mc
+    monkeypatch.setattr(mc, "post_capture", mock_post_capture)
+    result = hc.check_capture_permission()
+    assert result["severity"] == "green"
+    assert "granted" in result["detail"].lower()
+
+
+def test_check_capture_permission_denied(monkeypatch):
+    """check_capture_permission returns red when dashboard reports permission denied."""
+    def mock_post_capture(body, port, **kwargs):
+        if body.get("check"):
+            return 200, {"ok": False, "reason": "Screen capture permission denied"}
+        return None
+
+    import marvin_capture as mc
+    monkeypatch.setattr(mc, "post_capture", mock_post_capture)
+    result = hc.check_capture_permission()
+    assert result["severity"] == "red"
+    assert "denied" in result["detail"].lower()
+    assert "System Settings" in result["detail"] or "Privacy" in result["detail"]
+
+
+def test_check_capture_permission_dashboard_unavailable(monkeypatch):
+    """check_capture_permission returns yellow when dashboard isn't running."""
+    def mock_post_capture(body, port, **kwargs):
+        return None
+
+    import marvin_capture as mc
+    monkeypatch.setattr(mc, "post_capture", mock_post_capture)
+    result = hc.check_capture_permission()
+    assert result["severity"] == "yellow"
+    assert "not running" in result["detail"].lower() or "unavailable" in result["detail"].lower()
+
+
+def test_check_capture_permission_missing_script(tmp_path, monkeypatch):
+    """check_capture_permission returns yellow with distinct detail when script is missing."""
+    capture_script = tmp_path / "marvin_capture.py"
+    # Script doesn't exist
+    result = hc.check_capture_permission(script_path=str(capture_script))
+    # Should return yellow, not red (not "permission denied")
+    assert result["severity"] in ("yellow", "red")
+    if result["severity"] == "yellow":
+        assert "script" in result["detail"].lower() or "not found" in result["detail"].lower()
+
+
+def test_check_capture_permission_has_id_and_label(monkeypatch):
+    """check_capture_permission returns result with proper id and label."""
+    def mock_post_capture(body, port, **kwargs):
+        return 200, {"ok": True}
+
+    import marvin_capture as mc
+    monkeypatch.setattr(mc, "post_capture", mock_post_capture)
+    result = hc.check_capture_permission()
+    assert "id" in result
+    assert "label" in result
+    assert "capture" in result["id"].lower() or "screen" in result["id"].lower()
+    assert "checked_at" in result

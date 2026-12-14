@@ -2143,6 +2143,40 @@ def _mirror_health():
     return mirror_health
 
 
+def check_capture_permission(script_path: str | None = None) -> dict:
+    """Check if screen capture is working: script exists, dashboard is running, and permission is granted."""
+    import marvin_capture as mc
+    cid = "capture:permission"
+    label = "Screen capture permission"
+
+    # Check if the script exists
+    script = Path(script_path) if script_path else Path(__file__).resolve().parent / "marvin_capture.py"
+    if not script.exists():
+        return _result(cid, label, "yellow", f"marvin_capture.py not found at {script}")
+
+    # Try to check permission via dashboard
+    try:
+        result = mc.post_capture({"check": True}, port=mc.DEFAULT_PORT, timeout=10)
+        if result is None:
+            # Dashboard not running
+            return _result(cid, label, "yellow", "Dashboard app not running (couldn't check permission); start the app or use 'marvin-capture --check' manually")
+
+        status, answer = result
+        if status == 200 and answer.get("ok"):
+            return _result(cid, label, "green", "Screen capture permission granted")
+
+        reason = answer.get("reason", "unknown error")
+        if "permission" in reason.lower() and "denied" in reason.lower():
+            # Enhance the reason if it doesn't already include the settings path
+            if "System Settings" not in reason and "Privacy" not in reason:
+                reason = f"{reason} — System Settings → Privacy & Security → Screen Recording"
+            return _result(cid, label, "red", f"Permission denied — {reason}")
+
+        return _result(cid, label, "yellow", f"Dashboard check failed: {reason}")
+    except Exception as exc:
+        return _result(cid, label, "yellow", f"Couldn't check permission: {type(exc).__name__}: {str(exc)[:100]}")
+
+
 def default_checks(reach: dict[str, str] | None = None, reach_results: list[dict] | None = None) -> list[tuple]:
     """Every check the sweep runs, in the order the Health tab shows them. `reach` maps machine:<id> -> severity from
     the reachability check, which runs first; `reach_results` are its rows, listed where they always appeared."""
