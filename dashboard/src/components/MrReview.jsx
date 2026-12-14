@@ -50,6 +50,17 @@ function VerdictBadge({ verdict }) {
   )
 }
 
+// Row-glyph text representation of evidence/verdict, for the meta line in Now view.
+export function verdictGlyph(pr) {
+  if (!pr?.evidence) return null
+  const { subsystem, verdict } = pr.evidence
+  if (!subsystem && !verdict) return null
+  if (!verdict) return subsystem
+  if (typeof verdict !== 'string') return null
+  const short = verdict.toLowerCase() === 'improved' ? '✓' : '⚠'
+  return `${short} ${verdict}`
+}
+
 // Exported so MrDetail.jsx can render the same table without duplicating it.
 export function EvidenceTable({ metrics }) {
   if (metrics.length === 0) {

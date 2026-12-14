@@ -1,5 +1,7 @@
 # Changelog
 
+- Approve on a draft mock-up PR starts the build on the same PR instead of merging ([#1666](https://github.com/G-Eskayo/marvin/pull/1666))
+
 - Workshop screenshot script: render the Now view from sample data for PR evidence ([#1730](https://github.com/G-Eskayo/marvin/pull/1730))
 
 - Auto-merge executor + safety brake: one at a time after main-health, pause on red, one auto-revert (ADR 0064) ([#1726](https://github.com/G-Eskayo/marvin/pull/1726))
