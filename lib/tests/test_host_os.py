@@ -234,3 +234,12 @@ def test_the_real_taskpolicy_path_exists_on_this_mac():
     if _sys.platform != "darwin":
         pytest.skip("macOS only")
     assert __import__("os").access(host_os.TASKPOLICY_BIN, __import__("os").X_OK)
+
+
+def test_graphical_session_lookup_captures_pgrep_and_gives_up_within_5_seconds(monkeypatch):
+    seen = {}
+    monkeypatch.setattr(host_os.sys, "platform", "linux")
+    monkeypatch.setattr(host_os.subprocess, "run",
+                        lambda cmd, **k: seen.update(k) or subprocess.CompletedProcess(cmd, 1, "", ""))
+    assert host_os.graphical_session_env() == {}
+    assert seen.get("capture_output") is True and seen.get("text") is True and 0 < seen.get("timeout", 0) <= 5

@@ -137,3 +137,21 @@ def test_macos_path_is_used_when_host_os_is_unavailable(monkeypatch):
     monkeypatch.setattr(nf.subprocess, "run", _ran(calls))
     nf.desktop("title", "message")
     assert calls[0][0] == "osascript"
+
+
+def test_notify_send_is_captured_and_bounded_so_a_hung_desktop_cannot_stall_an_alert(monkeypatch):
+    seen = {}
+    monkeypatch.setattr(nf.host_os, "os_name", lambda: "linux")
+    monkeypatch.setattr(nf.shutil, "which", lambda name: "/usr/bin/notify-send" if name == "notify-send" else None)
+    monkeypatch.setattr(nf.subprocess, "run", lambda cmd, **k: seen.update(k) or SimpleNamespace(returncode=0, stderr=b""))
+    assert nf.desktop("t", "m") == "sent"
+    assert seen.get("capture_output") is True and 0 < seen.get("timeout", 0) <= 5
+
+
+def test_a_long_notify_send_error_keeps_only_its_last_line_cut_to_120_chars(monkeypatch):
+    monkeypatch.setattr(nf.host_os, "os_name", lambda: "linux")
+    monkeypatch.setattr(nf.shutil, "which", lambda name: "/usr/bin/notify-send" if name == "notify-send" else None)
+    monkeypatch.setattr(nf.subprocess, "run", _ran([], rc=2, stderr=b"first line\n" + b"E" * 300 + b"\n"))
+    with pytest.raises(RuntimeError) as err:
+        nf.desktop("t", "m")
+    assert str(err.value) == "notify-send exited 2: " + "E" * 120

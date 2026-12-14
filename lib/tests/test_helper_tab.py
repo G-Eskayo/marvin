@@ -544,3 +544,29 @@ def test_launch_on_linux_uses_wezterm_start_with_graphical_session_env(monkeypat
     assert result == 0
     assert started_with_env[0] is not None
     assert started_with_env[0].get("DISPLAY") == ":0"
+
+
+def test_no_graphical_session_has_its_own_exit_code_4(monkeypatch, capsys):
+    """bin/helper-tab callers tell the refusals apart by exit code: no display is 4, not memory's 3 or the disk's."""
+    monkeypatch.setenv("HELPER_TAB_SKIP_DISK_CHECK", "1")
+    monkeypatch.setattr(ht, "_list_panes", lambda: [])
+    monkeypatch.setattr(ht.host_os, "os_name", lambda: "linux")
+    monkeypatch.setattr(ht.host_os, "graphical_session_env", lambda: {})
+    assert ht.launch("G", "w", ["true"], "/tmp") == 4
+    assert len({4, ht.MEMORY_REFUSED_RC, ht.DISK_REFUSED_RC}) == 3
+    assert "no graphical session" in capsys.readouterr().err
+
+
+def test_a_failed_open_of_wezterm_on_macos_raises_instead_of_waiting_for_a_window(monkeypatch):
+    monkeypatch.setenv("HELPER_TAB_SKIP_DISK_CHECK", "1")
+    monkeypatch.setattr(ht, "_list_panes", lambda: [])
+    monkeypatch.setattr(ht.host_os, "os_name", lambda: "macos")
+    monkeypatch.setattr(ht.time, "sleep", lambda s: pytest.fail("waited for a window that never opened"))
+
+    def failing_open(cmd, check=False, **k):
+        if check:
+            raise subprocess.CalledProcessError(1, cmd)
+        return subprocess.CompletedProcess(cmd, 1)
+    monkeypatch.setattr(ht.subprocess, "run", failing_open)
+    with pytest.raises(subprocess.CalledProcessError):
+        ht.launch("G", "w", ["true"], "/tmp")
