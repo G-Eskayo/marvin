@@ -1354,3 +1354,25 @@ def test_running_the_module_passes_its_own_arguments_to_main(tmp_path):
     out = subprocess.run([sys.executable, str(lib / "morning_brief.py"), "speak"], cwd=tmp_path, env=env,
                          capture_output=True, text=True, timeout=60)
     assert (out.returncode, out.stdout.strip()) == (0, "No brief for today yet.")
+
+
+def test_sbir_rows_come_from_the_engines_own_monitor_reading_its_state_under_home(tmp_path, monkeypatch):
+    """The real import path, sandboxed: the brief loads skills/research-colony/scripts/sbir_monitor.py beside this
+    engine (never a stray module of the same name earlier on sys.path), and that monitor reads its state under
+    $HOME, here a temp dir with one matched topic."""
+    import sys
+    home = tmp_path / "home"
+    state = home / ".agents" / "var" / "sbir"
+    state.mkdir(parents=True)
+    (state / "topics.json").write_text(json.dumps(
+        {"t1": {"matched": True, "listed": True, "record": {"code": "AF261", "dates": {"closes": "2026-12-20"}}}}))
+    stray = tmp_path / "stray"
+    stray.mkdir()
+    (stray / "sbir_monitor.py").write_text("def load_state():\n    return {}\n")
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.delitem(sys.modules, "sbir_monitor", raising=False)
+    monkeypatch.setattr(sys, "path", [str(stray)] + [p for p in sys.path if "research-colony" not in p])
+    rows = mb._sbir_topic_deadlines()
+    assert [(r["project"], r["milestone"], r["hard"]) for r in rows] == [("AF261", "closes", True)]
+    engine = Path(mb.__file__).resolve().parents[1]
+    assert Path(sys.modules["sbir_monitor"].__file__).resolve() == engine / "skills" / "research-colony" / "scripts" / "sbir_monitor.py"
