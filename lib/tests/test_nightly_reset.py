@@ -555,6 +555,7 @@ def test_command_output_that_isnt_utf8_never_crashes_the_guard():
 def test_restart_calls_announce_shutting_down(tmp_path):
     """When restarting with a device, announce("shutting-down") is called (best-effort, non-blocking)."""
     announces = []
+    seen_cfg = []
     old_peer_announce = None
     old_nightly_announce = None
     old_go_token = None
@@ -563,6 +564,7 @@ def test_restart_calls_announce_shutting_down(tmp_path):
         old_peer_announce = peer_care.announce
         def fake_peer_announce(word, cfg):
             announces.append(("peer_care", word))
+            seen_cfg.append(cfg)
         peer_care.announce = fake_peer_announce
 
         # Also mock nightly_reset.announce to avoid SSH calls
@@ -592,6 +594,7 @@ def test_restart_calls_announce_shutting_down(tmp_path):
                            announce=fake_nightly_announce)
         assert ok
         assert ("peer_care", "shutting-down") in announces
+        assert seen_cfg == [CFG], "the restart's own config goes to the watchers' announce, not a reload"
     finally:
         if old_peer_announce:
             import peer_care

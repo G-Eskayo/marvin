@@ -38,7 +38,7 @@ import subprocess
 import sys
 import time
 from dataclasses import asdict, dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Callable
 
@@ -571,7 +571,9 @@ def read_ipn(lines, peers: list[str], *, online: Callable, handle: Callable, sta
         cur = online()
         for p in went_offline(seen, cur):
             _record_online(state_dir, p, False, now())
-            handle(p, "tailscale-offline")
+            # A laptop going offline is a lid closing, not an outage: no incident, no fix ladder, no owner alert.
+            if (_registry().get(p) or {}).get("kind") != "laptop":
+                handle(p, "tailscale-offline")
         for p in came_back(seen, cur):
             _record_online(state_dir, p, True, now())
             if load_incident(state_dir, p):
@@ -655,49 +657,41 @@ def peer_state(peer: str, cfg: dict, state_dir: Path = STATE_DIR, now: Callable 
         except (ValueError, TypeError):
             pass
 
-    # Compare word and online status: discard the word only if it contradicts the online status
-    # and the contradiction is outside the grace window (allowing time for Tailscale IPN delay).
-    # Agreeing states (sleeping + offline, awake + online) are always kept; only contradictions matter.
-    use_word = True
-    if word and word_at and online is not None and online_at:
-        word_contradicts_online = (
-            (word in ("sleeping", "shutting-down") and online is True) or
-            (word == "awake" and online is False)
-        )
-        if word_contradicts_online and word_at < online_at:
-            # Word contradicts online status and arrived before it (e.g., word "awake" then went offline).
-            # Check if the contradiction is outside the grace window.
-            word_grace_seconds = cfg.get("word_grace_seconds", 0)
-            grace_window = (online_at - word_at).total_seconds()
-            if grace_window > word_grace_seconds:
-                # Contradiction outside grace window: discard the stale word
-                use_word = False
+    # A word is only ever an excuse for being offline ("sleeping", "shutting-down"); being awake is read from the
+    # online edges, never from a word. An excuse stops counting when (a) the peer has come online since it (beyond the
+    # IPN grace), or (b) it outlives its limit: a restart that should be back within minutes, or a desktop that should
+    # not sleep for hours. Without the limit a hang after the word, or a failed authrestart, would hide forever.
+    grace = timedelta(seconds=cfg.get("word_grace_seconds", 30))
+    limits = cfg.get("word_max_minutes") or {}
+    excuse = word if word in ("sleeping", "shutting-down") and word_at else None
+    expired = False
+    if excuse and online is True and online_at and online_at > word_at + grace:
+        excuse = None  # back online since the word: stale
+    if excuse:
+        limit = limits.get(excuse)
+        if excuse == "sleeping" and kind == "laptop":
+            limit = None  # a laptop may sleep for days
+        if limit is not None and now() - word_at > timedelta(minutes=limit):
+            excuse, expired = None, True
 
-    if not use_word:
+    if online is True and not excuse:
+        state = "awake"
+    elif excuse:
+        state = "asleep"
+    elif online is False or expired:
+        state = "gone-quiet"
+        since = max(t for t in (online_at if online is False else None,
+                                word_at + timedelta(minutes=limits.get(word, 0)) if expired else None) if t)
+        grace_quiet = timedelta(minutes=cfg.get("gone_quiet_grace_minutes", 10))
+        red = kind != "laptop" and online is False and now() - since > grace_quiet
+    elif word == "awake":
+        state = "awake"  # said so, and no edge has said otherwise since this watcher started
+    else:
+        state = "gone-quiet"  # no word, no edge: no evidence either way, so never red
+    # Report only a word that still counts: a live excuse, or "awake" that no offline edge has contradicted since.
+    if (word in ("sleeping", "shutting-down") and not excuse) or (word == "awake" and online is False):
         word = None
         word_at = None
-
-    if word in ("sleeping", "shutting-down"):
-        state = "asleep"
-    elif word == "awake":
-        state = "awake"
-    elif online is True:
-        state = "awake"
-    elif online is False and not word:
-        state = "gone-quiet"
-        grace_minutes = cfg.get("gone_quiet_grace_minutes", 10)
-        grace_hours = grace_minutes / 60.0
-        if kind != "laptop" and grace_hours > 0 and online_at:
-            hours = max(0, (now() - online_at).total_seconds() / 3600)
-            red = hours > grace_hours
-        elif kind != "laptop" and not online_at:
-            red = True
-    elif online is None and not word:
-        state = "gone-quiet"
-        # No online data, no word: shouldn't be red without evidence
-        red = False
-    else:
-        state = "unknown"
 
     return {"peer": peer, "word": word, "word_at": word_at.isoformat() if word_at else None,
             "online": online, "online_at": online_at.isoformat() if online_at else None,

@@ -16,6 +16,7 @@
   "wake_wait_seconds": 120,
   "gone_quiet_grace_minutes": 10,
   "word_grace_seconds": 30,
+  "word_max_minutes": {"shutting-down": 15, "sleeping": 120},
   "smart_plugs": {},
   "remote_unlock": {"mac-mini-1": true}
 }

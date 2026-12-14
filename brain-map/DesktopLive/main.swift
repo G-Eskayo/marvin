@@ -296,22 +296,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate {
                 switch label {
                 case "sleep", "screens-sleep", "session-inactive":
                     self.liveness.pause()
-                    self.announcePeerState("sleeping")
                 case "wake", "screens-wake", "session-active":
                     self.liveness.resume(at: Date())
                     self.scheduleReconcile(label)
-                    self.announcePeerState("awake")
                 default: break
                 }
+                // Peer care (#898): only real system sleep and wake are told to the watchers. Screens sleeping or the
+                // session going inactive leave the Mac running, and calling that "sleeping" would excuse a hang.
+                if label == "sleep" { self.announcePeerState("sleeping") }
+                if label == "wake" { self.announcePeerState("awake") }
             }
         }
-        // Peer care: announce shutdown before the system powers off
-        ws.addObserver(forName: NSWorkspace.willPowerOffNotification,
-                       object: nil, queue: .main) { [weak self] _ in
-            guard let self = self else { return }
-            eventLog.write("shutdown-notification", "peer-care")
-            self.announcePeerState("shutting-down")
-        }
+        // No "shutting-down" from here: willPowerOffNotification also fires on logout, which leaves the Mac up.
+        // Planned restarts say it from nightly_reset.restart instead.
         NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification,
                                                object: nil, queue: .main) { [weak self] _ in
             guard let self = self else { return }
@@ -343,21 +340,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate {
         }.joined(separator: ";")
     }
 
-    // Announce peer state (sleeping, awake, shutting-down) to this machine's watchers (best-effort, non-blocking)
+    // Tell this machine's watchers a word (sleeping, awake) through `peer_care.py announce`: best-effort, off the main
+    // thread, one at a time, and a repeat of the word just sent is skipped. Not delayed: after willSleep the Mac has
+    // only seconds before it sleeps.
+    let announceQueue = DispatchQueue(label: "desktoplive.peer-care")
+    var lastAnnounced: String?
+
     func announcePeerState(_ word: String) {
+        if lastAnnounced == word { return }
+        lastAnnounced = word
         let home = NSHomeDirectory()
-        let script = "\(home)/.agents/venv/bin/python"
+        let python = "\(home)/.agents/venv/bin/python"
         let lib = "\(home)/.agents/lib/peer_care.py"
-        // Run on background queue to avoid blocking the main thread
-        DispatchQueue.global(qos: .background).async {
+        announceQueue.async {
             let process = Process()
-            process.executableURL = URL(fileURLWithPath: script)
+            process.executableURL = URL(fileURLWithPath: python)
             process.arguments = [lib, "announce", word]
             do {
                 try process.run()
                 process.waitUntilExit()
+                if process.terminationStatus != 0 {
+                    let code = process.terminationStatus
+                    DispatchQueue.main.async { eventLog.write("peer-care-announce", "word", word, "exit", "\(code)") }
+                }
             } catch {
-                // Best-effort: log but don't crash
+                let why = "\(error)"
+                DispatchQueue.main.async { eventLog.write("peer-care-announce", "word", word, "error", why) }
             }
         }
     }
