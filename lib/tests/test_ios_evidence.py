@@ -411,3 +411,11 @@ def test_a_failed_launch_before_any_video_was_written_still_raises_the_launch_er
             return 0
     with pytest.raises(RuntimeError, match="launch failed"):
         ec.capture_ios_simulator(tmp_path, REC, run=FakeRun(fail_on="launch", tmp_path=tmp_path), sleep=lambda s: None, popen=Silent)
+
+
+def test_a_recording_that_wrote_no_file_reports_that_not_a_missing_file_error(tmp_path):
+    class Silent(FakePopen):
+        def wait(self, timeout=None):
+            return 0
+    with pytest.raises(RuntimeError, match="did not produce a valid MOV"):
+        ec.capture_ios_simulator(tmp_path, REC, run=FakeRun(tmp_path=tmp_path), sleep=lambda s: None, popen=Silent)
