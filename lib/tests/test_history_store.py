@@ -850,3 +850,26 @@ def test_migration_records_survive_across_db_closes(tmp_path):
     assert record["status"] == "applied"
     assert record["detail"] == "First session"
     db2.close()
+
+
+def test_a_version_1_store_gets_both_the_migration_ledger_and_the_vitals_tables(tmp_path):
+    """Main added the vitals tables (#1227) to the version-1 schema without a bump, so a store already at 1 never
+    got them; #1195's bump to 2 brings both its migrations_applied table and the vitals tables on the next open."""
+    p = tmp_path / "marvin.db"
+    hs.connect(p).close()
+    raw = sqlite3.connect(p)
+    for t in ("migrations_applied", "vitals_samples", "vitals_hourly", "vitals_daily"):
+        raw.execute(f"DROP TABLE {t}")
+    raw.execute("PRAGMA user_version = 1")
+    raw.commit()
+    raw.close()
+
+    c = hs.connect(p)
+    tables = {r[0] for r in c.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+    assert {"migrations_applied", "vitals_samples", "vitals_hourly", "vitals_daily"} <= tables
+    assert c.execute("PRAGMA user_version").fetchone()[0] == 2
+    hs.record_migration(c, "0001_x", "applied")
+    c.execute("INSERT INTO vitals_samples(timestamp, sample_data) VALUES (?, ?)", (1000.0, '{"cpu": 5}'))
+    assert hs.get_migration(c, "0001_x")["status"] == "applied"
+    assert hs.rollup_vitals(c, now=2000.0)["hourly_buckets"] == 1
+    c.close()

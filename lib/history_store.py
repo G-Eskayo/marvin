@@ -58,7 +58,8 @@ COPY_PAGES = 4096  # pages per backup step (16 MB at 4 KB pages): bounded memory
 # Version 1 = #621. The old history.db is version 0 (same tables, no ticket column, no views). The schema is applied
 # once per version inside one BEGIN IMMEDIATE, never on every connect: per-connect DROP/CREATE VIEW raced between two
 # opens ("view already exists") and invalidated other connections' prepared statements.
-SCHEMA_VERSION = 2   # 2: migrations_applied (#1195). Existing stores at 1 get it on their next open.
+SCHEMA_VERSION = 2   # 2: migrations_applied (#1195) and the vitals tables (#1227). Existing stores at 1 get both on
+                     # their next open (the vitals tables came in without a version bump, so stores at 1 lacked them).
 _SCHEMA = [
     """CREATE TABLE IF NOT EXISTS events(
         id INTEGER PRIMARY KEY,           -- rowid order: what the backup ships incrementally (G3)
