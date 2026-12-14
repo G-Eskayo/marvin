@@ -54,6 +54,12 @@ the ticket assumed.
   sender location (DesktopLive extension vs. standalone agent) confirmed in marvin#847 and reflected in 
   `config/peer_care.json` (`gone_quiet_grace_minutes: 10`, `word_grace_seconds: 30`) and DesktopLive's 
   `observeSystemEvents()` extension (Option A, sender-location decision).
+  Review round 2 (2026-12-14) narrowed this. Only real system sleep and wake are announced; screens sleeping or
+  an inactive session leave the Mac running. "shutting-down" comes only from `nightly_reset`'s planned restart,
+  because `willPowerOffNotification` also fires on logout. A word only excuses being offline (being up is read
+  from the edges), and it expires after `word_max_minutes` (shutting-down 15, sleeping 120; laptops exempt from
+  the sleep limit), so a word can never hide a hang indefinitely. A laptop going offline records the edge but
+  opens no incident.
 
 ## Alternatives considered
 
