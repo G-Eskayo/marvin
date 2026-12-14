@@ -177,7 +177,10 @@ export function metaFor(item, section, now = Date.now()) {
     parts.push('proposal')
   }
   if (section === 'yours') {
-    if (item.type === 'ticket') parts.push('ticket', (item.step.verb === 'Give info' || /^Answer \d+ decision/.test(item.step.verb)) ? 'needs-info' : 'ready-for-human')
+    if (item.type === 'ticket') {
+      parts.push('ticket', (item.step.verb === 'Give info' || /^Answer \d+ decision/.test(item.step.verb)) ? 'needs-info' : 'ready-for-human')
+      if (item.unblocks?.count > 0) parts.push(`unblocks ${item.unblocks.count}`)
+    }
     if (pr?.checks?.state === 'passing') parts.push('checks passed')
     if (pr?.mockups?.length) parts.push('mock-up')
     if (queueReason(pr) && item.step.verb !== 'Approve') parts.push(queueReason(pr))
@@ -240,30 +243,42 @@ function Row({ item, section, onOpen, reload, now, projects = [], helperTabs = [
   }
 
   return (
-    <Wrapper {...wrapperProps} data-testid="now-row" data-section={section} data-key={item.key}
-      className={`flex w-full min-w-0 flex-col gap-2 px-4 py-3 text-left hover:bg-white/[0.03] lg:flex-row lg:items-center lg:gap-0 ${isPrRow ? 'cursor-pointer' : ''}`}>
-      <span className={`shrink-0 text-sm font-semibold lg:w-[164px] ${VERB_TONE[section]}`}>{leftLabel(item, section, now)}</span>
-      <span className="flex w-full min-w-0 flex-1 items-center gap-4 lg:w-auto">
-        <span className="min-w-0 flex-1">
-          <span className="block break-words text-sm text-neutral-100 [overflow-wrap:anywhere]">{item.title}</span>
-          <span className="mt-0.5 block break-words text-xs text-neutral-500 [overflow-wrap:anywhere]">
-            <Chip project={item.project} />
-            {metaFor(item, section, now).join(' · ')}{verdict ? ` · ${verdict}` : ''}{helper ? ` · ${helper.label}` : ''}
-          </span>
-          {strip.length > 0 && (
-            <span className="mt-1.5 flex gap-1" aria-label="stages">
-              {strip.map((s, i) => <span key={i} className={`h-[3px] w-[22px] rounded-sm ${BAR[s] || BAR.pending}`} />)}
+    <div>
+      <Wrapper {...wrapperProps} data-testid="now-row" data-section={section} data-key={item.key}
+        className={`flex w-full min-w-0 flex-col gap-2 px-4 py-3 text-left hover:bg-white/[0.03] lg:flex-row lg:items-center lg:gap-0 ${isPrRow ? 'cursor-pointer' : ''}`}>
+        <span className={`shrink-0 text-sm font-semibold lg:w-[164px] ${VERB_TONE[section]}`}>{leftLabel(item, section, now)}</span>
+        <span className="flex w-full min-w-0 flex-1 items-center gap-4 lg:w-auto">
+          <span className="min-w-0 flex-1">
+            <span className="block break-words text-sm text-neutral-100 [overflow-wrap:anywhere]">{item.title}</span>
+            <span className="mt-0.5 block break-words text-xs text-neutral-500 [overflow-wrap:anywhere]">
+              <Chip project={item.project} />
+              {metaFor(item, section, now).join(' · ')}{verdict ? ` · ${verdict}` : ''}{helper ? ` · ${helper.label}` : ''}
             </span>
-          )}
-          {isPrRow && section === 'yours' && (
-            <div onClick={(e) => e.stopPropagation()} onKeyDown={(e) => e.stopPropagation()} className="mt-3">
-              <ApproveDenyActions pr={item.pr} onApproved={reload} onDenied={reload} />
-            </div>
-          )}
+            {strip.length > 0 && (
+              <span className="mt-1.5 flex gap-1" aria-label="stages">
+                {strip.map((s, i) => <span key={i} className={`h-[3px] w-[22px] rounded-sm ${BAR[s] || BAR.pending}`} />)}
+              </span>
+            )}
+            {isPrRow && section === 'yours' && (
+              <div onClick={(e) => e.stopPropagation()} onKeyDown={(e) => e.stopPropagation()} className="mt-3">
+                <ApproveDenyActions pr={item.pr} onApproved={reload} onDenied={reload} />
+              </div>
+            )}
+          </span>
+          <span className="shrink-0 text-xs text-neutral-400">{rightLabel(item, section, now)}</span>
         </span>
-        <span className="shrink-0 text-xs text-neutral-400">{rightLabel(item, section, now)}</span>
-      </span>
-    </Wrapper>
+      </Wrapper>
+      {section === 'yours' && item.unblocks?.count > 0 && (
+        <div className="border-t border-neutral-800 px-4 py-2 text-xs text-neutral-400">
+          <p className="font-medium">Unblocks {item.unblocks.count}:</p>
+          <ul className="ml-2 space-y-0.5">
+            {item.unblocks.items.map((u) => (
+              <li key={u.number} className="truncate">• {u.title}</li>
+            ))}
+          </ul>
+        </div>
+      )}
+    </div>
   )
 }
 
@@ -284,6 +299,8 @@ export function searchKeyAction(e, { typing = false, inSearch = false } = {}) {
 const storageOf = () => {
   try { return globalThis.localStorage } catch { return null }
 }
+
+const ACTIVITY_BANNER_IDS = ['pipeline:breaker', 'deploy:missing:']
 
 export function WorkshopNow({ feed, onOpen, onOpenMr, onOpenTicket, now = Date.now(), store = storageOf(), defaultQuery = '' }) {
   const [sectionState, setSectionState] = useState(() => readSectionState(store))
@@ -358,7 +375,7 @@ export function WorkshopNow({ feed, onOpen, onOpenMr, onOpenTicket, now = Date.n
 
   return (
     <div className="flex flex-col gap-4 p-6">
-      <ActivityBanner />
+      <ActivityBanner ids={ACTIVITY_BANNER_IDS} />
       <AutoMergeBanner report={feed.value?.amReport} />
       <FetchBanner status={feed.value?.prStatus} />
       {feed.correction && <CorrectionNotice notice={feed.correction} onDismiss={feed.dismissCorrection} />}
