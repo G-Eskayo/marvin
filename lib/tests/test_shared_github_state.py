@@ -507,3 +507,19 @@ def test_a_direct_pr_read_that_answers_garbage_raises(monkeypatch):
     monkeypatch.setattr(gh_env, "run", lambda cmd, check=True, **kw: subprocess.CompletedProcess(cmd, 0, '{"a": 1}', ""))
     with pytest.raises(gh_etag_cache.GhListError):
         sgs._real_direct_prs(REPO, "open")
+
+
+def test_the_direct_merged_pr_read_asks_for_mergedAt_so_a_reopened_ticket_stays_open(monkeypatch):
+    """#1702's closer leaves a ticket a person reopened after its PR merged (closedAt >= mergedAt). Merged PRs never
+    come from the feed, so this read is their only source: without mergedAt every reopened ticket looks unordered."""
+    import subprocess
+    import gh_env
+    seen = []
+
+    def fake_run(cmd, check=True, **kw):
+        seen.append(cmd)
+        return subprocess.CompletedProcess(cmd, 0, "[]", "")
+    monkeypatch.setattr(gh_env, "run", fake_run)
+    sgs._real_direct_prs(REPO, "merged")
+    fields = seen[0][seen[0].index("--json") + 1].split(",")
+    assert {"number", "body", "headRefName", "mergedAt"} <= set(fields)

@@ -8,7 +8,7 @@ board (open and recent closed issues), rewritten when the change watch sees GitH
 each quiet round. This module answers those two callers from it.
 
     open_issues(repo)       every open issue, shaped like gh_etag_cache's list (number, title, labels, dates, body)
-    prs(repo, state)        "open" or "merged" PRs: number, body, headRefName (what ticket_evidence reads)
+    prs(repo, state)        "open" or "merged" PRs: number, body, headRefName, + mergedAt if merged (ticket_evidence)
     SharedStateError        nothing could answer; a GhListError, so it reads as "unknown", never as "no tickets"
 
 Where an answer comes from, in order:
@@ -120,7 +120,9 @@ def _real_direct_open_issues(repo: str) -> list[dict]:
 
 def _real_direct_prs(repo: str, state: str) -> list[dict]:
     import gh_env
-    cmd = ["gh", "pr", "list", "-R", repo, "--state", state, "--limit", "200", "--json", "number,body,headRefName"]
+    # Merged PRs also carry mergedAt: ticket_evidence.shipped_tickets (#1702) orders it against a ticket's closedAt.
+    fields = "number,body,headRefName,mergedAt" if state == "merged" else "number,body,headRefName"
+    cmd = ["gh", "pr", "list", "-R", repo, "--state", state, "--limit", "200", "--json", fields]
     try:
         r = gh_env.run(cmd, check=False)
     except gh_env.GhError as e:
