@@ -1,6 +1,6 @@
 import MrHistory from './MrHistory.jsx'
 import { prFetchBanner } from '../lib/pr_fetch_status.js'
-import { withLastGood } from '../lib/last_good_prs.js'
+import { withLastGood, savedOpenPrs } from '../lib/last_good_prs.js'
 import { cleanIpcError } from '../lib/ipcError.js'
 import { useEffect, useRef, useState } from 'react'
 import ProposalsSection from './ProposalsSection.jsx'
@@ -48,6 +48,17 @@ function VerdictBadge({ verdict }) {
       {verdict}
     </span>
   )
+}
+
+// Row-glyph text representation of evidence/verdict, for the meta line in Now view.
+export function verdictGlyph(pr) {
+  if (!pr?.evidence) return null
+  const { subsystem, verdict } = pr.evidence
+  if (!subsystem && !verdict) return null
+  if (!verdict) return subsystem
+  if (typeof verdict !== 'string') return null
+  const short = verdict.toLowerCase() === 'improved' ? '✓' : '⚠'
+  return `${short} ${verdict}`
 }
 
 // Exported so MrDetail.jsx can render the same table without duplicating it.
@@ -556,12 +567,12 @@ function PrCard({ pr, parity, onOpenTicket, onApproved, onDenied, onSelect, wait
           <PrQueueLine pr={pr} />
           {pr.hasSchema ? (
             <>
-              {pr.evidence.subsystem && (
+              {pr.evidence?.subsystem && (
                 <p className="text-xs text-neutral-500">
                   {pr.evidence.subsystem} <VerdictBadge verdict={pr.evidence.verdict} />
                 </p>
               )}
-              {pr.evidence.device && (
+              {pr.evidence?.device && (
                 <p className="mt-1 text-xs text-neutral-500">
                   Device: <span className="font-mono text-neutral-300">{pr.evidence.device}</span>
                 </p>
@@ -582,12 +593,12 @@ function PrCard({ pr, parity, onOpenTicket, onApproved, onDenied, onSelect, wait
           <ApproveDenyActions pr={pr} onApproved={onApproved} onDenied={onDenied} />
         </div>
       </div>
-      {pr.hasSchema ? (
+      {pr.hasSchema && Array.isArray(pr.evidence?.metrics) ? (
         <EvidenceTable metrics={pr.evidence.metrics} />
       ) : (
         <p className="whitespace-pre-wrap font-mono text-xs text-neutral-500">
-          {pr.rawBody.slice(0, 400)}
-          {pr.rawBody.length > 400 ? '…' : ''}
+          {(pr.rawBody || '').slice(0, 400)}
+          {(pr.rawBody || '').length > 400 ? '…' : ''}
         </p>
       )}
     </div>
@@ -680,7 +691,8 @@ export function CorrectionNotice({ notice, onDismiss = null }) {
 
 function OpenPrs({ nav, onOpenDocs, onOpenBoard, onOpenTicket, onCount }) {
   const [fetchStatus, setFetchStatus] = useState(null)
-  const [prs, setPrs] = useState(null)
+  // marvin#1739: the last list read, drawn at once; reload() replaces it in place when the live read answers.
+  const [prs, setPrs] = useState(() => savedOpenPrs(window.localStorage))
   const [error, setError] = useState(null)
   const [selected, setSelected] = useState(null)
   const [parity, setParity] = useState(null)
@@ -732,6 +744,7 @@ function OpenPrs({ nav, onOpenDocs, onOpenBoard, onOpenTicket, onCount }) {
   // keep running while a detail view is open since `selected` doesn't
   // depend on `prs`.
   useEffect(() => {
+    if (prs) onCount?.(prs.length) // the saved list's count, until the live read answers (#1739)
     reload()
     const interval = setInterval(reload, MR_LIST_REFRESH_MS)
     const unsubscribe = window.api.mr.onRefresh(reload)

@@ -58,7 +58,7 @@ import project_catalog  # noqa: E402
 import ticket_evidence  # noqa: E402
 import project_onboard  # noqa: E402
 import dispatch_concurrency  # noqa: E402
-from mr_raiser import REVIEW_FINDINGS_LABEL  # noqa: E402
+from mr_raiser import REVIEW_FINDINGS_LABEL, APPROVED_LOOK_LABEL  # noqa: E402
 from sandbox_orchestration import _branch_for  # noqa: E402
 
 VENV_PYTHON = str(Path.home() / ".agents" / "venv" / "bin" / "python")
@@ -328,10 +328,10 @@ def _lanes(ready: list[dict], issues: list[dict]) -> list[dict]:
 
     def running(label):
         return any(has(i, label) and any(n.startswith("claimed:") for n in ticket_policy.label_names(i)) for i in issues)
-    finishing = [i for i in ready if has(i, REVIEW_FINDINGS_LABEL)]
-    research = [i for i in ready if has(i, "research") and not has(i, REVIEW_FINDINGS_LABEL)]
-    builds = [i for i in ready if not has(i, REVIEW_FINDINGS_LABEL) and not has(i, "research")]
-    return ([] if running(REVIEW_FINDINGS_LABEL) else finishing[:1]) + ([] if running("research") else research[:1]) + builds
+    finishing = [i for i in ready if has(i, REVIEW_FINDINGS_LABEL) or has(i, APPROVED_LOOK_LABEL)]
+    research = [i for i in ready if has(i, "research") and not has(i, REVIEW_FINDINGS_LABEL) and not has(i, APPROVED_LOOK_LABEL)]
+    builds = [i for i in ready if not has(i, REVIEW_FINDINGS_LABEL) and not has(i, APPROVED_LOOK_LABEL) and not has(i, "research")]
+    return ([] if running(REVIEW_FINDINGS_LABEL) or running(APPROVED_LOOK_LABEL) else finishing[:1]) + ([] if running("research") else research[:1]) + builds
 
 
 MAX_REENGAGE_ATTEMPTS = 3
@@ -751,8 +751,13 @@ def _live_runs() -> set[tuple[str, int]] | None:
 
 
 def _auto_merge_shadow(step) -> None:
-    """ADR 0064 (#341): what auto-merge would do with each open PR, recorded until Gil switches it on."""
+    """ADR 0064 (#341): what auto-merge would do with each open PR, recorded until Gil switches it on. Only on the
+    primary (marvin#1724): a standby's own copy went stale and made its session report nag after the switch-on."""
     try:
+        import machine_profile
+        if not machine_profile.is_primary():
+            step("Auto-merge shadow", "skipped: only the primary Mac records it")
+            return
         import auto_merge_shadow
         seen = auto_merge_shadow.run()
         would = sum(1 for s in seen if s["current"]["verdict"] == "auto")

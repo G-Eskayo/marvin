@@ -371,3 +371,48 @@ describe('createGithubState.patch: apply what the dashboard just wrote', () => {
     expect(s.localSeq()).toBe(before + 1)
   })
 })
+
+// marvin#1739: a click never waits on GitHub when something is remembered. Background mode answered from memory only
+// when the repo had changed; a copy merely past its age limit made the click wait for the re-read.
+describe('background reads answer from memory, whatever made the copy old (#1739)', () => {
+  it('a copy past its age limit (same generation) is answered at once and re-read behind', async () => {
+    let t = 0
+    const s = createGithubState({ now: () => t })
+    let release
+    let fetches = 0
+    const slow = () => { fetches += 1; return new Promise((r) => { release = r }) }
+    await s.get('rework', null, async () => 'old', { safetyMs: 1000 })
+    t += 5000
+    const seen = []
+    const got = await s.get('rework', null, slow, { safetyMs: 1000, background: true, onBackground: (v) => seen.push(v) })
+    expect(got).toBe('old')
+    await new Promise((r) => setImmediate(r))
+    expect(fetches).toBe(1)
+    release('new')
+    await new Promise((r) => setImmediate(r))
+    expect(seen).toEqual(['new'])
+    expect(await s.get('rework', null, slow, { safetyMs: 1000 })).toBe('new')
+  })
+
+  it('repeated background reads while one re-read is on its way start no second one', async () => {
+    let t = 0
+    const s = createGithubState({ now: () => t })
+    await s.get('prs', 'o/a', async () => 'v1')
+    s.changed('o/a')
+    t += 31 * 60_000
+    let fetches = 0
+    let release
+    const slow = () => { fetches += 1; return new Promise((r) => { release = r }) }
+    for (let i = 0; i < 5; i++) expect(await s.get('prs', 'o/a', slow, { background: true })).toBe('v1')
+    await new Promise((r) => setImmediate(r))
+    expect(fetches).toBe(1)
+    release('v2')
+    await new Promise((r) => setImmediate(r))
+    expect(await s.get('prs', 'o/a', slow)).toBe('v2')
+  })
+
+  it('with nothing remembered, a background read still waits for the first answer', async () => {
+    const s = createGithubState({ now: () => 0 })
+    expect(await s.get('prs', 'o/a', async () => 'first', { background: true })).toBe('first')
+  })
+})
