@@ -1,9 +1,11 @@
 import { describe, it, expect, vi } from 'vitest'
 import { mkdtempSync, rmSync, mkdirSync, writeFileSync } from 'fs'
+import { execFileSync } from 'child_process'
 import { tmpdir } from 'os'
 import path from 'path'
 import { createDocsService, MASTER_ID } from '../electron/main/docs_service.js'
 import { createSavedDocs, gitBlobSha } from '../electron/main/docs_saved.js'
+import * as inst from '../electron/main/instance.js'
 
 const rec = (over) => ({
   id: 'p1',
@@ -28,6 +30,32 @@ const withDir = async (fn) => {
 }
 const svc = (cat, extra = {}) =>
   createDocsService({ getCatalog: () => cat, exec: vi.fn(async () => { throw new Error('404') }), readMaster: () => '# Where things are\n', fallbackRepos: () => [], ...extra })
+
+function withOwner(owner, fn) {
+  const root = mkdtempSync(path.join(tmpdir(), 'docsservice-owner-test-'))
+  const engine = mkdtempSync(path.join(root, 'engine-'))
+  execFileSync('git', ['init', '-q', engine])
+  if (owner) {
+    execFileSync('git', ['-C', engine, 'remote', 'add', 'origin', `https://github.com/${owner}/marvin.git`])
+  }
+  const instDir = mkdtempSync(path.join(root, 'inst-'))
+  if (owner) {
+    writeFileSync(path.join(instDir, 'instance.json'), JSON.stringify({ owner }))
+  }
+  const savedEngine = process.env.MARVIN_ENGINE_DIR
+  const savedInst = process.env.MARVIN_INSTANCE_DIR
+  process.env.MARVIN_ENGINE_DIR = engine
+  process.env.MARVIN_INSTANCE_DIR = instDir
+  inst.reset()
+  return Promise.resolve(fn()).finally(() => {
+    if (savedEngine === undefined) delete process.env.MARVIN_ENGINE_DIR
+    else process.env.MARVIN_ENGINE_DIR = savedEngine
+    if (savedInst === undefined) delete process.env.MARVIN_INSTANCE_DIR
+    else process.env.MARVIN_INSTANCE_DIR = savedInst
+    inst.reset()
+    rmSync(root, { recursive: true, force: true })
+  })
+}
 
 describe('repos', () => {
   it('lists the master doc first, then every catalog project with id, name and status', async () => {
@@ -297,4 +325,36 @@ describe('localDocs: a mid-work clone is searched from its saved GitHub copy (#6
     const s = svc(catalog(rec(), rec({ id: 'p2', repo: null })))
     expect(s.freshenTargets().map((p) => p.id)).toEqual(['p1'])
   })
+})
+
+describe('docs_service uses the instance owner, not a hardcoded value', () => {
+  it('when no catalog exists, fallback repos use owner() in the repo path', () =>
+    withOwner('alt-owner', async () => {
+      const exec = vi.fn(async () => ({ stdout: Buffer.from('# test ctx\n').toString('base64') }))
+      const s = svc(null, { fallbackRepos: () => [{ name: 'test-repo' }], exec })
+      // tree calls the internal find() which builds the repo path; it will call exec with the right owner
+      const t = await s.tree('test-repo')
+      expect(t.tree).toBeDefined()
+      // Check that the calls use alt-owner, not G-Eskayo
+      const calls = exec.mock.calls.map((c) => c[1].join(' '))
+      expect(calls.some((c) => c.includes('alt-owner'))).toBe(true)
+      expect(calls.every((c) => !c.includes('G-Eskayo'))).toBe(true)
+    }))
+})
+
+describe('docs_service: the fallback record carries owner() into the saved copy', () => {
+  // #1633 review: tree() without a saved copy strips the owner (ghName) before docs.js, so only the saved-copy path
+  // exercises the record's own `repo`.
+  it('with no catalog, the saved copy is read under owner()/name', () =>
+    withOwner('alt-owner', async () => {
+      const keys = []
+      const saved = {
+        peek: (full) => { keys.push(['peek', full]); return { tree: [{ path: 'CONTEXT.md', label: 'CONTEXT.md' }], files: {} } },
+        content: async (full, file) => { keys.push(['content', full, file]); return '# ctx\n' }
+      }
+      const s = svc(null, { fallbackRepos: () => [{ name: 'test-repo' }], saved })
+      expect((await s.tree('test-repo')).source).toBe('github')
+      expect(await s.content('test-repo', 'CONTEXT.md')).toBe('# ctx\n')
+      expect(keys).toEqual([['peek', 'alt-owner/test-repo'], ['content', 'alt-owner/test-repo', 'CONTEXT.md']])
+    }))
 })

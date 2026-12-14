@@ -13,12 +13,14 @@ vi.mock('../webhook-server/changelog.js', () => ({ applyVersionBump: vi.fn().moc
 import { mergePr, memoryGuardCheck, kickMemoryGuard } from '../webhook-server/merge.js'
 
 const PR = 'https://github.com/G-Eskayo/marvin/pull/851'
+const PUSHED = 'd'.repeat(40)   // the commit the gate pushed: the CI wait refuses without one (#1580)
 
 function ghExec() {
   return vi.fn(async (cmd, args) => {
     if (cmd === 'gh' && args[0] === 'pr' && args[1] === 'view') {
       const fields = args[args.indexOf('--json') + 1] || ''
-      if (fields.includes('statusCheckRollup')) return { stdout: JSON.stringify({ statusCheckRollup: [] }), stderr: '' }
+      // The gate's CI wait (#1094, #1580) reads the pushed commit's required checks: green here.
+      if (fields.includes('statusCheckRollup')) return { stdout: JSON.stringify({ headRefOid: PUSHED, statusCheckRollup: [{ __typename: 'CheckRun', name: 'Rules', status: 'COMPLETED', conclusion: 'SUCCESS', completedAt: '2026-12-10T00:00:00Z' }] }), stderr: '' }
       if (fields.includes('isDraft')) return { stdout: JSON.stringify({ isDraft: false }), stderr: '' }
       if (fields.includes('baseRefName')) return { stdout: 'main\n', stderr: '' }
       return { stdout: JSON.stringify({ labels: [], comments: [], mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN' }), stderr: '' }
@@ -29,12 +31,12 @@ function ghExec() {
 }
 
 const gated = () => vi.fn().mockResolvedValue({ gate: true, headRefName: 'ticket/851-x', body: 'Closes #851' })
-const run = (exec, gate, rebase, deps) => mergePr(PR, exec, () => {}, () => {}, gate, rebase, vi.fn(), vi.fn(), deps)
+const run = (exec, gate, rebase, deps) => mergePr(PR, exec, () => {}, () => {}, gate, rebase, vi.fn(), vi.fn(), { requiredChecks: () => ['Rules'], ...deps })
 
 describe('the merge gate under memory pressure', () => {
   it('refuses before the rebase + retest, with the plain message, and never merges', async () => {
     const exec = ghExec()
-    const rebase = vi.fn().mockResolvedValue({ ok: true })
+    const rebase = vi.fn().mockResolvedValue({ ok: true, sha: PUSHED })
     const memoryCheck = vi.fn().mockResolvedValue({ ok: false, queued: true, message: "The Mac mini's memory is under pressure, so PR #851 waits." })
     await expect(run(exec, gated(), rebase, { memoryCheck })).rejects.toMatchObject({
       payload: { code: 'MEMORY_PRESSURE', stage: 'gate', action: 'retry', message: expect.stringContaining('so PR #851 waits') }
@@ -45,13 +47,13 @@ describe('the merge gate under memory pressure', () => {
   })
 
   it('goes ahead when memory is normal', async () => {
-    const rebase = vi.fn().mockResolvedValue({ ok: true })
-    await run(ghExec(), gated(), rebase, { memoryCheck: vi.fn().mockResolvedValue({ ok: true }) })
+    const rebase = vi.fn().mockResolvedValue({ ok: true, sha: PUSHED })
+    await run(ghExec(), gated(), rebase, { memoryCheck: vi.fn().mockResolvedValue({ ok: true, sha: PUSHED }) })
     expect(rebase).toHaveBeenCalled()
   })
 
   it('a broken check never blocks a merge (same as an unreadable disk)', async () => {
-    const rebase = vi.fn().mockResolvedValue({ ok: true })
+    const rebase = vi.fn().mockResolvedValue({ ok: true, sha: PUSHED })
     await run(ghExec(), gated(), rebase, { memoryCheck: vi.fn().mockRejectedValue(new Error('spawn ENOENT')) })
     expect(rebase).toHaveBeenCalled()
   })
@@ -105,5 +107,40 @@ describe('kickMemoryGuard', () => {
 
   it('never throws', () => {
     expect(() => kickMemoryGuard(() => { throw new Error('EAGAIN') })).not.toThrow()
+  })
+})
+
+// #998 review: withMergeMark's finally runs before index.js clears the merge's in-flight record and before its
+// post-merge jobs, so it must not start the webhook-restart check (the queue's afterRun does, restartAfterRun).
+describe('withMergeMark and the webhook restart', () => {
+  it('does not start a restart check when a merge ends', async () => {
+    const spawned = []
+    const { withMergeMark } = await import('../webhook-server/merge.js')
+    const hold = vi.fn(async () => ({ release: vi.fn() }))
+    await withMergeMark(async () => 'done', { hold, kick: () => spawned.push('kick') })
+    expect(spawned).toEqual(['kick'])
+  })
+  it('repoJobsBusy: false when no merge or post-merge job is queued or running', async () => {
+    const { repoJobsBusy } = await import('../webhook-server/merge.js')
+    expect(repoJobsBusy()).toBe(false)
+  })
+})
+
+// marvin#845/#940: memory pressure hold waits until memory_guard re-approves
+describe('memory pressure refusal creates a hold with no queue timer', () => {
+  it('the memory pressure refusal is retryable with action retry', async () => {
+    const exec = ghExec()
+    const rebase = vi.fn().mockResolvedValue({ ok: true, sha: PUSHED })
+    const memoryCheck = vi.fn().mockResolvedValue({ ok: false, queued: true, message: "The Mac mini's memory is under pressure" })
+    await expect(
+      mergePr(PR, exec, () => {}, () => {}, gated(), rebase, vi.fn(), vi.fn(), { memoryCheck })
+    ).rejects.toMatchObject({
+      payload: {
+        code: 'MEMORY_PRESSURE',
+        stage: 'gate',
+        action: 'retry',
+        retryable: true
+      }
+    })
   })
 })

@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, readFileSync, existsSync } from 'fs'
 import { tmpdir } from 'os'
 import path from 'path'
 import { _defaultRunTests, pytestParallelArgs, holdTestSlot, withMergeMark } from '../webhook-server/merge.js'
-import { vitestIsHeavy, takeSlotForVitest } from '../webhook-server/test_slot.js'
+import { vitestIsHeavy, takeSlotForVitest, vitestWorkers } from '../webhook-server/test_slot.js'
 
 // marvin#940: the merge gate's tests go through this machine's one test slot (lib/test_slot.py), first in line, and
 // size their workers to free memory instead of the core count. The holder is a real process on a real lock in a temp
@@ -161,4 +161,39 @@ describe('withMergeMark: a merge is marked from the Approve to its end, then the
     expect(during).toBe(true)
     expect(pending()).toBe(false)
   }, 15_000)
+})
+
+// marvin#1628: every vitest run is sized to free memory at vitest's own footprint, wherever it starts (a build's
+// measure, a helper, the gate). On 2026-12-07 an unsized build run put ~49 GB of workers on the 16 GB Mini.
+describe('vitestWorkers: the cap vitest.config.js always sets', () => {
+  const answer = (stdout) => vi.fn(async () => ({ stdout }))
+
+  it('asks test_slot.py for the vitest-sized count', async () => {
+    const run = answer('3\n')
+    expect(await vitestWorkers({ env: {}, run })).toBe(3)
+    expect(run.mock.calls[0][1].slice(-3)).toEqual(['workers', '--runner', 'vitest'])
+  })
+
+  it("the gate's pytest-sized MARVIN_TEST_WORKERS never raises it", async () => {
+    expect(await vitestWorkers({ env: { MARVIN_TEST_WORKERS: '10' }, run: answer('3') })).toBe(3)
+  })
+
+  it('a lower explicit MARVIN_TEST_WORKERS wins', async () => {
+    expect(await vitestWorkers({ env: { MARVIN_TEST_WORKERS: '1' }, run: answer('3') })).toBe(1)
+  })
+
+  it('an unreadable count is the small safe number, never vitest\'s one-per-core default', async () => {
+    expect(await vitestWorkers({ env: {}, run: vi.fn(async () => { throw new Error('no python') }) })).toBe(2)
+    expect(await vitestWorkers({ env: {}, run: answer('garbage') })).toBe(2)
+    expect(await vitestWorkers({ env: { MARVIN_TEST_WORKERS: 'auto' }, run: answer('0') })).toBe(2)
+  })
+
+  it('an explicit count still applies when test_slot.py is unreadable', async () => {
+    expect(await vitestWorkers({ env: { MARVIN_TEST_WORKERS: '1' }, run: answer('') })).toBe(1)
+  })
+
+  it('a real test_slot.py answers with a positive whole number', async () => {
+    const n = await vitestWorkers({ env: {} })
+    expect(Number.isInteger(n) && n >= 1).toBe(true)
+  })
 })
