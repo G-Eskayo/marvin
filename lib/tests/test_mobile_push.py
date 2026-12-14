@@ -177,3 +177,29 @@ def test_deliver_push_requires_sent_greater_than_zero():
 
     with pytest.raises(RuntimeError, match='no tokens registered'):
       mobile_push.deliver_push('Title', 'Body', 'http://example.com')
+
+
+def test_a_hung_deliver_server_holds_the_alert_path_at_most_3_seconds():
+  """Every alert waits on this call: a deliver server that accepts but never answers must not stall the others."""
+  seen = {}
+
+  def hang(req, timeout=None):
+    seen['timeout'] = timeout
+    raise urllib.error.URLError('timed out')
+
+  with patch('urllib.request.urlopen', side_effect=hang):
+    with pytest.raises(RuntimeError, match='deliver server unreachable'):
+      mobile_push.deliver_push('T', 'B')
+  assert seen['timeout'] is not None and 0 < seen['timeout'] <= 3
+
+
+@pytest.mark.parametrize('data', [{}, {'sent': 0}, None])
+def test_an_ok_reply_that_sent_to_no_phone_is_not_a_delivery(data):
+  """ok:true with no sent count (or zero) means no phone got it: never report "sent"."""
+  body = {'ok': True} if data is None else {'ok': True, 'data': data}
+  mock_response = MagicMock()
+  mock_response.read.return_value = json.dumps(body).encode('utf-8')
+  with patch('urllib.request.urlopen') as mock_urlopen:
+    mock_urlopen.return_value.__enter__.return_value = mock_response
+    with pytest.raises(RuntimeError, match='no tokens registered'):
+      mobile_push.deliver_push('T', 'B')

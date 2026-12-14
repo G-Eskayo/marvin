@@ -277,3 +277,24 @@ def test_the_cli_test_alert_exits_non_zero_when_nothing_was_delivered(chans, mon
     monkeypatch.setattr(mn, "phone_notify", boom)
     assert mn.main(["test"]) == 1
     assert mn.main(["rm", "-rf"]) == 2
+
+
+def test_a_failed_phone_push_still_reports_it_was_attempted_and_not_succeeded(chans, monkeypatch):
+    def refused(*a, **k):
+        raise RuntimeError("deliver server unreachable")
+    monkeypatch.setattr(mn, "phone_notify", refused)
+    out = mn._fire("MARVIN: x", "m")
+    assert out["push_attempted"] is True and out["push_succeeded"] is False
+    assert "phone" not in out["delivered"] and "unreachable" in out["channels"]["phone"]
+
+
+def test_the_vitals_phone_probe_gives_up_within_a_second(monkeypatch, tmp_path):
+    """Vitals asks "Can MARVIN reach you?" on render: a deliver port that never answers must not hold it up."""
+    import socket
+    seen = {}
+    def hang(addr, timeout=None):
+        seen["timeout"] = timeout
+        raise socket.timeout("timed out")
+    monkeypatch.setattr(socket, "create_connection", hang)
+    assert mn.reach(tmp_path / "jobs")["phone"] == "unreachable"
+    assert seen["timeout"] is not None and 0 < seen["timeout"] <= 1
