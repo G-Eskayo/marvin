@@ -577,3 +577,54 @@ assert(type(config) == 'table', 'config was destroyed')
 wezterm.log_info('EMPTY_OK')
 """)
     assert "EMPTY_OK" in out, out
+
+
+# ── review round (2026-12-14): one copy of each module, and main's additions carried through the split ──────────────
+
+def test_each_module_has_one_copy_under_a_marvin_name():
+    """look.lua and tab_bar.lua were byte-for-byte copies nothing loaded: two places to drift, and generic names on a
+    package.path other configs share. Only the marvin_-prefixed modules may exist."""
+    here = REPO / "config" / "wezterm"
+    assert not (here / "look.lua").exists() and not (here / "tab_bar.lua").exists()
+    bodies = {}
+    for f in here.glob("*.lua"):
+        bodies.setdefault(f.read_text(), []).append(f.name)
+    assert not [names for names in bodies.values() if len(names) > 1]
+    loads = set(__import__("re").findall(r"safe_require\('([^']+)'\)", (here / "marvin.lua").read_text()))
+    assert loads == {"marvin_look", "marvin_tab_bar"}
+
+
+def test_the_split_keeps_mains_keys_and_readability_with_the_palette(tmp_path):
+    out = _lua(tmp_path, f"""
+package.path = package.path .. ';{REPO}/config/wezterm/?.lua'
+local M = require('marvin')
+M.apply(config)
+local function has(key, mods)
+  for _, k in ipairs(config.keys or {{}}) do if k.key == key and k.mods == mods then return true end end
+  return false
+end
+assert(has('d', 'CMD'), 'split-right key missing')
+assert(has('t', 'CMD|SHIFT'), 'tests-in-a-split key missing')
+assert(has('=', 'CMD|SHIFT') and has('-', 'CMD|SHIFT'), 'crisp size keys missing')
+assert(has('g', 'CMD|SHIFT'), 'glass/solid toggle missing')
+local t = require('marvin_look').read_palette()
+assert(t and t.glass_focused, 'the palette the toggle restores glass from did not load')
+""")
+    assert "LUA DONE" in out, out
+
+
+def test_the_look_modules_focus_handler_keeps_a_solid_window_solid(tmp_path):
+    out = _lua(tmp_path, f"""
+package.path = package.path .. ';{REPO}/config/wezterm/?.lua'
+local look = require('marvin_look')
+local t = look.read_palette()
+local o = {{ window_background_opacity = 1.0 }}
+local w = {{ window_id = function() return 7 end, is_focused = function() return false end,
+            get_config_overrides = function() return o end, set_config_overrides = function(_, x) o = x end }}
+look.focus_handler(t, look.glass_settings(t), function(_, f) f() end)(w)
+assert(o.window_background_opacity == 1.0, 'focus fade turned a solid window to glass')
+o = {{ window_background_opacity = 0.6 }}
+look.focus_handler(t, look.glass_settings(t), function(_, f) f() end)(w)
+assert(o.window_background_opacity < 0.6, 'glass did not fade on focus loss')
+""")
+    assert "LUA DONE" in out, out
