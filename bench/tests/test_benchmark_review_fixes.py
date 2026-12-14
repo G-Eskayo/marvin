@@ -436,3 +436,48 @@ def test_embedding_consistency_below_the_bar_fails():
     off = gate.evaluate_embeddings("m", [[1.0, 0.0]], [[0.0, 1.0]])
     assert not off.passed and off.embedding_consistency == pytest.approx(0.0, abs=1e-6)
     assert "Mean consistency" in off.errors[0]
+
+
+def test_the_embed_task_returns_each_texts_vector(monkeypatch):
+    class W:
+        def __init__(self, client):
+            pass
+
+        def embeddings(self, model, input_texts, request_id):
+            return [[float(len(input_texts[0]))]], v1_client.RequestMetrics(request_id=request_id, model=model,
+                                                                             total_duration_ms=1.0)
+    monkeypatch.setattr(bo, "MetricsWrapper", W)
+    monkeypatch.setattr(bo, "V1Client", lambda url: None)
+    o = bo.BenchmarkOrchestrator.__new__(bo.BenchmarkOrchestrator)
+    out = o.run_embed_task("e", "http://h", [0, 1])
+    assert len(out) == 2 and all(r["embedding"] == [float(len(r["input"]))] for r in out)
+    assert {r["metrics"]["request_id"] for r in out} == {"e-embed-0", "e-embed-1"}
+
+
+def test_a_single_embedding_is_unwrapped_too(monkeypatch):
+    c = v1_client.V1Client("http://h")
+    assert c.timeout == 300.0 and v1_client.RequestMetrics("r", "m", 1.0).thinking_detected_in_response is False
+    monkeypatch.setattr(c, "_post_json", lambda *a, **k: {"data": [{"embedding": [9.0]}]})
+    assert c.embeddings("e", "x")[0] == [[9.0]]
+
+
+def test_two_ttfts_are_enough_for_percentiles(monkeypatch):
+    w = metrics_wrapper.MetricsWrapper(_FakeClient([_m("1", 10), _m("2", 30)]))
+    monkeypatch.setattr(w, "_sample_memory", lambda: None)
+    w.chat_completions("m", [], request_id="1")
+    w.chat_completions("m", [], request_id="2")
+    b = w.get_batch_metrics("m")
+    assert (b.ttft_ms_p50, b.ttft_ms_p95) == (30, 30)
+
+
+def test_a_second_writer_on_the_same_folder_is_fine_and_arms_default_to_four_slots(tmp_path):
+    result_writer.ResultWriter(tmp_path / "r")
+    result_writer.ResultWriter(tmp_path / "r")
+    assert arm_scheduler.ArmConfig(name="A", engine="ollama", base_url="", models=[]).max_concurrency == 4
+
+
+@pytest.mark.skipif(not Path("/proc/self/status").exists(), reason="Linux memory path")
+def test_linux_memory_samples_have_no_compressed_figure():
+    w = metrics_wrapper.MetricsWrapper(None)
+    w._sample_memory()
+    assert w.memory_samples[-1].compressed_mb == 0 and w.memory_samples[-1].timestamp_ms > 1e12
