@@ -19,6 +19,28 @@ import value_metrics
 import metrics_registry
 import ticket_stages
 
+_REAL_WATERMARK = value_metrics._WATERMARK_FILE
+
+
+@pytest.fixture(autouse=True)
+def _sandbox(tmp_path, monkeypatch):
+    """No test reads or writes the host's state: the after-merge watermark, the metric snapshots, the ticket stages
+    and the inbox all point into this test's own folder (review finding: two hand-off tests used the real watermark,
+    so a real one could no-op them and each run moved production idempotency state). A test may patch these again."""
+    box = tmp_path / "_sandbox"
+    monkeypatch.setattr(value_metrics, "_WATERMARK_FILE", box / "watermark.json")
+    monkeypatch.setattr(metrics_registry, "METRICS_DIR", box / "metrics")
+    monkeypatch.setattr(ticket_stages, "STAGES_DIR", box / "ticket-stages")
+    added = []
+    monkeypatch.setattr(value_metrics.inbox, "add", lambda pile, item, *a, **k: added.append((pile, item)) or ({}, True))
+    return box
+
+
+def test_the_sandbox_keeps_every_test_off_the_hosts_files(_sandbox):
+    assert value_metrics._WATERMARK_FILE != _REAL_WATERMARK
+    assert _sandbox in value_metrics._WATERMARK_FILE.parents
+    assert _sandbox in metrics_registry.METRICS_DIR.parents and _sandbox in ticket_stages.STAGES_DIR.parents
+
 
 class TestCatalogueValidation:
     def test_validate_catalogue_accepts_real_catalogue(self):
@@ -116,16 +138,24 @@ class TestIsPublicEligible:
         assert not value_metrics.is_public_eligible("test-metric", history)
 
     def test_single_trigger_event_never_eligible(self):
-        """Snapshots from only one trigger event (all merged on same day) don't qualify."""
-        base = datetime(2026, 12, 1, 0, 0, 0, tzinfo=timezone.utc)
-        history = [
-            {
-                "timestamp": (base + timedelta(hours=i)).isoformat(),
-                "metrics": {"test-metric": {"value": 100 + i, "higher_is_better": True}},
-            }
-            for i in range(5)
-        ]
+        """Enough snapshots over enough days, but from too few trigger events: only the trigger rule can refuse it.
+        (The old version spanned 4 hours, so the 7-day rule refused it first and the trigger rule was never tested.)"""
+        base = datetime(2026, 12, 1, 9, 0, 0, tzinfo=timezone.utc)
+        # 5 snapshots, span 8 days, but only 2 trigger events (two dates): the bar is 5 / 7 / 3
+        stamps = [base + timedelta(minutes=i) for i in range(4)] + [base + timedelta(days=8)]
+        history = [{"timestamp": t.isoformat(), "metrics": {"test-metric": {"value": 100 + i}}} for i, t in enumerate(stamps)]
+        assert len(history) >= value_metrics.EVIDENCE_BAR_SNAPSHOTS
         assert not value_metrics.is_public_eligible("test-metric", history)
+        # Control: the same history with one more trigger event in between is eligible
+        history[1]["timestamp"] = (base + timedelta(days=4)).isoformat()
+        assert value_metrics.is_public_eligible("test-metric", history)
+
+    def test_the_span_rule_alone_refuses_a_short_history(self):
+        base = datetime(2026, 12, 1, 9, 0, 0, tzinfo=timezone.utc)
+        history = [{"timestamp": (base + timedelta(days=d)).isoformat(), "metrics": {"m": {"value": d}}} for d in (0, 1, 2, 3, 6)]
+        assert not value_metrics.is_public_eligible("m", history)  # 5 snapshots, 5 trigger events, span 6 days
+        history[-1]["timestamp"] = (base + timedelta(days=7)).isoformat()
+        assert value_metrics.is_public_eligible("m", history)  # span exactly 7 days
 
     def test_enough_snapshots_enough_days_enough_triggers_eligible(self):
         """With threshold A (5 snapshots, 7 days, 3 triggers), eligibility is granted."""
