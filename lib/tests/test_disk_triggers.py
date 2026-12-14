@@ -25,6 +25,7 @@ GiB = 2**30
 NOW = datetime(2026, 10, 29, 12, 0, tzinfo=timezone.utc)
 
 
+
 # ── pre-flight: check free space before heavy work starts ───────────────────────────────────────────────────────
 
 def _free_seq(*values):
@@ -483,3 +484,87 @@ def test_reclaim_also_trims_pytest_temp_dirs(monkeypatch):
     monkeypatch.setattr(cs, "trim_pytest_temps", lambda **k: {"removed": ["pytest-1"], "kept": [], "freed_bytes": 4 * GiB})
     r = dt.reclaim()
     assert r["freed_bytes"] == 4 * GiB and "pytest temp" in r["detail"]
+
+
+# ── Time Machine local snapshots already on the backup drive (marvin#1520, 2026-12-02) ──────────────────────────
+# The Mini held 12 GB in hourly local snapshots after a 10.6 GB cleanup: statvfs counts them as used, so dispatch's
+# floor refused work although every one was already on MARVIN-Cold. Only snapshots at or before the latest finished
+# backup go; no readable backup means nothing goes.
+
+LIST_OUT = ("Snapshot dates for volume group containing disk /:\n"
+            "2026-12-02-161242\n2026-12-02-171251\n2026-12-02-181336\n2026-12-02-191402\n")
+LATEST_OUT = "/Volumes/.timemachine/0CC6/2026-12-02-182017.backup/2026-12-02-182017.backup\n"
+
+
+def _tmutil(list_out=LIST_OUT, latest_out=LATEST_OUT, latest_rc=0, delete_rc=0):
+    calls = []
+
+    def run(cmd, **kw):
+        calls.append(cmd)
+        if cmd[:2] == ["tmutil", "listlocalsnapshotdates"]:
+            return subprocess.CompletedProcess(cmd, 0, list_out, "")
+        if cmd[:2] == ["tmutil", "latestbackup"]:
+            return subprocess.CompletedProcess(cmd, latest_rc, latest_out if latest_rc == 0 else "", "Failed to mount")
+        if cmd[:2] == ["tmutil", "deletelocalsnapshots"]:
+            return subprocess.CompletedProcess(cmd, delete_rc, "", "" if delete_rc == 0 else "not permitted")
+        raise AssertionError(f"unexpected command {cmd}")
+    return run, calls
+
+
+def _deleted(calls):
+    return [c[2] for c in calls if c[:2] == ["tmutil", "deletelocalsnapshots"]]
+
+
+@pytest.mark.real_reclaim_parts
+def test_only_snapshots_the_latest_backup_already_covers_are_deleted():
+    run, calls = _tmutil()
+    r = dt.thin_backed_up_snapshots(run=run, which=lambda _: "/usr/bin/tmutil", free=iter([GiB, 9 * GiB]).__next__)
+    assert _deleted(calls) == ["2026-12-02-161242", "2026-12-02-171251", "2026-12-02-181336"]
+    assert r["freed_bytes"] == 8 * GiB
+
+
+@pytest.mark.real_reclaim_parts
+def test_no_finished_backup_readable_means_no_snapshot_is_touched():
+    run, calls = _tmutil(latest_rc=1)
+    r = dt.thin_backed_up_snapshots(run=run, which=lambda _: "/usr/bin/tmutil", free=lambda: GiB)
+    assert _deleted(calls) == [] and r["freed_bytes"] == 0
+
+
+@pytest.mark.real_reclaim_parts
+@pytest.mark.parametrize("latest", ["", "garbage\n", "/Volumes/x/notadate.backup\n"])
+def test_an_unreadable_backup_date_touches_nothing(latest):
+    run, calls = _tmutil(latest_out=latest)
+    dt.thin_backed_up_snapshots(run=run, which=lambda _: "/usr/bin/tmutil", free=lambda: GiB)
+    assert _deleted(calls) == []
+
+
+@pytest.mark.real_reclaim_parts
+def test_snapshots_newer_than_the_backup_are_kept_even_when_all_are_newer():
+    run, calls = _tmutil(latest_out="/V/2026-12-01-090000.backup/2026-12-01-090000.backup\n")
+    dt.thin_backed_up_snapshots(run=run, which=lambda _: "/usr/bin/tmutil", free=lambda: GiB)
+    assert _deleted(calls) == []
+
+
+@pytest.mark.real_reclaim_parts
+def test_a_refused_delete_is_reported_and_the_rest_still_tried():
+    run, calls = _tmutil(delete_rc=1)
+    r = dt.thin_backed_up_snapshots(run=run, which=lambda _: "/usr/bin/tmutil", free=lambda: GiB)
+    assert len(_deleted(calls)) == 3 and "refused" in r["detail"]
+
+
+@pytest.mark.real_reclaim_parts
+def test_no_tmutil_on_this_machine_is_a_quiet_no_op():
+    r = dt.thin_backed_up_snapshots(run=lambda *a, **k: 1 / 0, which=lambda _: None, free=lambda: GiB)
+    assert r["freed_bytes"] == 0 and r["changed"] is False
+
+
+def test_reclaim_includes_backed_up_snapshots_and_empty_attempts(monkeypatch):
+    import download_cache
+    monkeypatch.setattr(cs, "clear_rebuildable", lambda: {"freed_bytes": 0})
+    monkeypatch.setattr(dt, "clean_merged_worktrees", lambda **k: {"freed_bytes": 0})
+    monkeypatch.setattr(cs, "trim_pytest_temps", lambda **k: {"freed_bytes": 0})
+    monkeypatch.setattr(download_cache, "enforce_cap", lambda **k: {"freed_bytes": 0})
+    monkeypatch.setattr(dt, "thin_backed_up_snapshots", lambda **k: {"freed_bytes": 5 * GiB})
+    monkeypatch.setattr(cs, "remove_empty_attempts", lambda **k: {"freed_bytes": 4 * GiB})
+    r = dt.reclaim()
+    assert r["freed_bytes"] == 9 * GiB and "snapshots" in r["detail"] and "empty attempts" in r["detail"]

@@ -1056,6 +1056,32 @@ class Drive:
             self.say(f"moved {item_id}: {raw_bytes / 1e9:.2f} GB as {stored / 1e9:.2f} GB, verified")
             return rec
 
+    def ensure(self, path: Path) -> Path | None:
+        """Restore from cold storage if path has a marker and is parked, otherwise return path unchanged.
+        Returns None only if the path doesn't exist and can't be restored."""
+        path = Path(os.path.abspath(os.path.expanduser(str(path))))
+        marker_file = path / MARKER_JSON
+
+        # If the path is already present (locally), use it as-is
+        if (path / ".git").exists() or (path / "package.json").exists():
+            return path
+
+        # If there's no marker, the path isn't parked
+        if not marker_file.exists():
+            return None if not path.exists() else path
+
+        try:
+            marker_data = json.loads(marker_file.read_text())
+            if marker_data.get("drive"):
+                item_id = marker_data.get("id")
+                if item_id:
+                    # Restore from cold drive
+                    return self.restore(item_id)
+        except (OSError, ValueError, json.JSONDecodeError):  # noqa: BLE001
+            pass  # Marker damaged or unreadable, continue
+
+        return path if path.exists() else None
+
     def restore(self, item_id: str) -> Path:
         """Unpack an item back where it came from, after checking the archive's sha256. Never overwrites a file."""
         import tarfile
@@ -1114,7 +1140,8 @@ class Drive:
     def reconcile(self) -> dict:
         """The catalog against the drive: rebuild a lost catalog from the drive's copy (M15), remove half-written
         temp files (M14), mark archives deleted by hand as missing (M6), list archives with no record (never
-        deleted: they aren't ours to judge)."""
+        deleted: they aren't ours to judge). Excludes build-cache/ from the orphan scan (temporary roots managed
+        separately)."""
         self._connected()
         out = {"rebuilt": 0, "temp_removed": [], "missing": [], "orphans": []}
         for p in sorted(self.root.rglob("*.partial")):
@@ -1128,8 +1155,12 @@ class Drive:
                 self.catalog.put({**rec, "tier": "missing"})
                 out["missing"].append(rec["id"])
         known = {r["location"] for r in records}
-        out["orphans"] = sorted(str(p.relative_to(self.root)) for p in self.root.rglob("*.tar.zst")
-                                if str(p.relative_to(self.root)) not in known)
+        # Exclude build-cache/ from orphan scan: temporary roots are managed by build_cache_root
+        out["orphans"] = sorted(
+            str(p.relative_to(self.root)) for p in self.root.rglob("*.tar.zst")
+            if str(p.relative_to(self.root)) not in known
+            and "build-cache" not in p.relative_to(self.root).parts
+        )
         self.catalog.copy_to(self.drive_catalog.path)
         return out
 
@@ -1141,6 +1172,18 @@ def default_drive() -> Drive:
     sys.path.insert(0, str(HERE))
     import machine_profile
     return Drive(root=root, machine=machine_profile.registry_id())
+
+
+def ensure_from_marker(path: Path) -> Path | None:
+    """Restore a folder from cold storage if it has a marker, else return None.
+    Used to fetch a parked clone/cache when it's needed. Returns the path if restored or already present."""
+    path = Path(os.path.abspath(os.path.expanduser(str(path))))
+    try:
+        drive = default_drive()
+        return drive.ensure(path)
+    except Exception:  # noqa: BLE001 -- marker damaged, cold drive unavailable, etc.
+        pass
+    return None
 
 
 def load_config(path: Path = CONFIG_PATH) -> dict:
@@ -1222,10 +1265,15 @@ def main(argv: list[str] | None = None) -> int:
                     help="done: merged/closed PRs only; parked: also idle attempts' output; finished: every worktree "
                          "whose run has ended (leftovers backed up to GitHub first). Default from config")
     mw.add_argument("--keep", action="append", default=[], help="a worktree folder name never to move (repeatable)")
+    mc = dsub.add_parser("move-clones", help="pack idle dev clones onto the drive")
+    mc.add_argument("--dry-run", action="store_true", help="list what would move, move nothing")
+    mc.add_argument("--keep", action="append", default=[], help="a clone folder name never to move (repeatable)")
     dsub.add_parser("scrub", help="re-read every archive on the drive and check its checksum")
     dsub.add_parser("reconcile", help="catalog against drive: rebuild, clean temp files, mark missing, list orphans")
     rs = dsub.add_parser("restore", help="unpack an item back where it came from")
     rs.add_argument("item_id")
+    de = dsub.add_parser("ensure", help="restore from cold drive if path has a marker, else return path unchanged")
+    de.add_argument("path", help="the folder path to restore if parked")
     dsub.add_parser("list", help="what the location catalog says is on the drive")
     a = ap.parse_args(argv)
     if a.cmd == "drive":
@@ -1287,6 +1335,17 @@ def _drive_main(a) -> int:
             if out["stopped"]:
                 print(f"stopped: {out['stopped']}", file=sys.stderr)
                 return UNREACHABLE
+        elif a.dcmd == "move-clones":
+            sys.path.insert(0, str(HERE))
+            import cleanup_sweep
+            out = cleanup_sweep.move_dev_clones_to_cold(drive, dry_run=a.dry_run, keep=a.keep)
+            rows = out["moved"]
+            print(("would move" if a.dry_run else "moved") + ":")
+            for m in rows:
+                print(f"  {m['path']}: {m['id']}")
+            print("not moved:")
+            for k in out["kept"]:
+                print(f"  {k['path']}: {k['reason']}")
         elif a.dcmd == "scrub":
             out = drive.scrub()
             print(json.dumps(out, indent=1))
@@ -1295,6 +1354,10 @@ def _drive_main(a) -> int:
             print(json.dumps(drive.reconcile(), indent=1))
         elif a.dcmd == "restore":
             print(drive.restore(a.item_id))
+        elif a.dcmd == "ensure":
+            result = drive.ensure(Path(a.path))
+            if result:
+                print(result)
         else:
             for r in drive.catalog.all():
                 print(f"  {r['id']}: {r['tier']}, {(r['size_raw'] or 0) / 1e9:.2f} GB as "

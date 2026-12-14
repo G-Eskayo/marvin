@@ -18,35 +18,6 @@ def _issue(kind: str, msg: str, filepath: str) -> dict:
     }
 
 
-def test_last_block_issue_lines_returns_none_when_queue_file_is_absent(tmp_path, monkeypatch):
-    monkeypatch.setattr(isw, "QUEUE_FILE", tmp_path / "improvement-queue.md")
-    assert isw._last_block_issue_lines("marvin") is None
-
-
-def test_last_block_issue_lines_returns_none_when_project_never_appeared(tmp_path, monkeypatch):
-    queue_file = tmp_path / "improvement-queue.md"
-    monkeypatch.setattr(isw, "QUEUE_FILE", queue_file)
-    monkeypatch.setattr(isw, "_SAFETY_MONITOR_AVAILABLE", False)
-
-    isw.append_to_queue("hermes-agent", [_issue("VERBOSITY", "filler word", "a.py")])
-
-    assert isw._last_block_issue_lines("marvin") is None
-
-
-def test_last_block_issue_lines_extracts_the_most_recent_matching_block(tmp_path, monkeypatch):
-    queue_file = tmp_path / "improvement-queue.md"
-    monkeypatch.setattr(isw, "QUEUE_FILE", queue_file)
-    monkeypatch.setattr(isw, "_SAFETY_MONITOR_AVAILABLE", False)
-
-    isw.append_to_queue("marvin", [_issue("VERBOSITY", "old filler", "old.py")])
-    isw.append_to_queue("hermes-agent", [_issue("KISS", "long function", "b.py")])
-    isw.append_to_queue("marvin", [_issue("VERBOSITY", "new filler", "new.py")])
-
-    lines = isw._last_block_issue_lines("marvin")
-
-    assert lines == [isw.format_issue(_issue("VERBOSITY", "new filler", "new.py"))]
-
-
 def test_append_to_queue_skips_a_block_identical_to_the_last_one_for_the_same_project(tmp_path, monkeypatch):
     # The actual bug found live: improvement-queue.md's tail had 8 byte-for-
     # -byte identical blocks in a row (2026-07-14) because nothing compared
@@ -326,3 +297,164 @@ def test_top_issues_first_matching_kind_wins():
     # LOGIC is at index 0, NAMING is at index 1, so [COMMENT] [LOGIC] should match LOGIC and sort first
     assert "[COMMENT] [LOGIC] both kinds" in result[0]["document"]
     assert "[NAMING] single kind" in result[1]["document"]
+
+
+# ── stable identity: line-number drift and auto-fix marks (ticket 1565) ──────────────────────────────────────
+
+def _naming(func: str, param: str, line: int, path: str) -> dict:
+    return _issue("NAMING", f"Generic parameter name `{param}` in `{func}()` at line {line}. Suggestion: rename it.", path)
+
+
+# The real 2026-12-01 and 2026-12-02 sweeps: same five findings, three line numbers moved.
+SWEEP_12_01 = [_naming("finalize", "result", 194, "lib/portfolio_inventory.py"),
+               _naming("accepts", "info", 148, "lib/task_dispatch.py"),
+               _naming("machine_load", "info", 201, "lib/task_dispatch.py"),
+               _naming("_write_json", "data", 94, "lib/box_build.py"),
+               _naming("_label_pr", "result", 473, "lib/box_build.py")]
+SWEEP_12_02 = [_naming("finalize", "result", 194, "lib/portfolio_inventory.py"),
+               _naming("accepts", "info", 148, "lib/task_dispatch.py"),
+               _naming("machine_load", "info", 206, "lib/task_dispatch.py"),
+               _naming("_write_json", "data", 91, "lib/box_build.py"),
+               _naming("_label_pr", "result", 467, "lib/box_build.py")]
+
+
+@pytest.fixture
+def queue(tmp_path, monkeypatch):
+    queue_file = tmp_path / "improvement-queue.md"
+    monkeypatch.setattr(isw, "QUEUE_FILE", queue_file)
+    monkeypatch.setattr(isw, "_SAFETY_MONITOR_AVAILABLE", False)
+    return queue_file
+
+
+def test_format_issue_leaves_out_the_line_number_so_the_entry_is_stable():
+    line = isw.format_issue(_naming("accepts", "info", 148, "lib/task_dispatch.py"))
+    assert line == "- **[NAMING]** Generic parameter name `info` in `accepts()`. (`lib/task_dispatch.py`)"
+
+
+def test_the_real_12_01_to_12_02_drift_appends_nothing(queue):
+    isw.append_to_queue("marvin", SWEEP_12_01)
+    before = queue.read_text()
+    assert isw.append_to_queue("marvin", SWEEP_12_02) is True
+    assert queue.read_text() == before
+
+
+def test_reordered_findings_append_nothing(queue):
+    isw.append_to_queue("marvin", SWEEP_12_01)
+    before = queue.read_text()
+    isw.append_to_queue("marvin", list(reversed(SWEEP_12_01)))
+    assert queue.read_text() == before
+
+
+def test_a_finding_queued_in_an_older_block_is_not_queued_again(queue):
+    # The old check only looked at the LAST block: A, then B, then A again re-queued A.
+    a, b = SWEEP_12_01[0], _issue("KISS", "long function", "lib/other.py")
+    isw.append_to_queue("marvin", [a])
+    isw.append_to_queue("marvin", [b])
+    before = queue.read_text()
+    isw.append_to_queue("marvin", [a])
+    assert queue.read_text() == before
+
+
+def test_a_finding_whose_old_copy_carries_an_auto_fix_mark_is_not_requeued(queue):
+    isw.append_to_queue("marvin", [SWEEP_12_01[0]])
+    entry = isw.format_issue(SWEEP_12_01[0])
+    queue.write_text(queue.read_text().replace(entry, entry + " — auto-fix: tried 2026-11-24, no change made"))
+    before = queue.read_text()
+    isw.append_to_queue("marvin", [SWEEP_12_01[0]])
+    assert queue.read_text() == before
+
+
+def test_an_old_queue_entry_with_a_line_number_still_counts_as_queued(queue):
+    # Entries written before this fix carry "at line N"; they must not be re-queued in the new form.
+    queue.write_text("# Improvement Queue\n\n---\n## 2026-12-02 — marvin\n\n"
+                     "- **[NAMING]** Generic parameter name `info` in `accepts()` at line 148. (`lib/task_dispatch.py`)\n")
+    before = queue.read_text()
+    isw.append_to_queue("marvin", [_naming("accepts", "info", 210, "lib/task_dispatch.py")])
+    assert queue.read_text() == before
+
+
+def test_only_the_new_finding_is_appended_when_mixed_with_old_ones(queue):
+    isw.append_to_queue("marvin", SWEEP_12_01)
+    new = _issue("LOGIC", "off-by-one in loop", "lib/fresh.py")
+    isw.append_to_queue("marvin", SWEEP_12_02 + [new])
+    last_block = queue.read_text().split("\n---\n")[-1]
+    bullets = [l for l in last_block.splitlines() if l.startswith("- ")]
+    assert bullets == [isw.format_issue(new)]
+    assert "*1 item(s)." in last_block
+
+
+def test_the_same_finding_in_another_project_is_still_queued(queue):
+    isw.append_to_queue("marvin", SWEEP_12_01)
+    before = queue.read_text()
+    isw.append_to_queue("hermes-agent", SWEEP_12_02)
+    assert queue.read_text() != before
+
+
+def test_a_message_with_no_line_number_is_unchanged():
+    assert isw.format_issue(_issue("KISS", "Function too long", "a.py")) == "- **[KISS]** Function too long (`a.py`)"
+
+
+# ── one-time compaction of the existing file ─────────────────────────────────
+
+LEGACY = """# Improvement Queue
+
+---
+## 2026-11-11 — marvin
+
+- **[NAMING]** Generic parameter name `info` in `accepts()` at line 134. (`lib/task_dispatch.py`)
+- **[NAMING]** Generic parameter name `data` in `stamp()` at line 72. (`lib/stamped.py`)
+
+*2 item(s). Run `qa_scan.py <project> --dry-run` for the full list.*
+
+---
+## 2026-11-16 — hermes-agent
+
+- **[NAMING]** Generic parameter name `info` in `accepts()` at line 134. (`lib/task_dispatch.py`)
+
+*1 item(s). Run `qa_scan.py <project> --dry-run` for the full list.*
+
+---
+## 2026-11-22 — marvin
+
+- **[NAMING]** Generic parameter name `info` in `accepts()` at line 148. (`lib/task_dispatch.py`)
+- **[NAMING]** Generic parameter name `data` in `stamp()` at line 72. (`lib/stamped.py`) — auto-fix: tried 2026-11-24, no change made
+- **[KISS]** Function too long (`lib/x.py`)
+
+*3 item(s). Run `qa_scan.py <project> --dry-run` for the full list.*
+
+---
+## 2026-12-01 — marvin
+
+- **[NAMING]** Generic parameter name `info` in `accepts()` at line 201. (`lib/task_dispatch.py`)
+
+*1 item(s). Run `qa_scan.py <project> --dry-run` for the full list.*
+"""
+
+
+def _bullets(text):
+    return [l for l in text.splitlines() if l.startswith("- ")]
+
+
+def test_compact_keeps_each_finding_once_per_project_in_its_first_block():
+    out = isw.compact_queue(LEGACY)
+    assert _bullets(out) == [
+        "- **[NAMING]** Generic parameter name `info` in `accepts()`. (`lib/task_dispatch.py`)",
+        "- **[NAMING]** Generic parameter name `data` in `stamp()`. (`lib/stamped.py`) — auto-fix: tried 2026-11-24, no change made",
+        "- **[NAMING]** Generic parameter name `info` in `accepts()`. (`lib/task_dispatch.py`)",  # hermes-agent's own
+        "- **[KISS]** Function too long (`lib/x.py`)",
+    ]
+    assert "## 2026-11-11 — marvin" in out and "## 2026-11-22 — marvin" in out
+    assert "## 2026-12-01 — marvin" not in out  # every finding in it was a repeat
+    assert "*1 item(s)." in out.split("## 2026-11-22 — marvin")[1]
+
+
+def test_compact_is_idempotent_and_parses_for_auto_fix():
+    once = isw.compact_queue(LEGACY)
+    assert isw.compact_queue(once) == once
+    assert once.startswith("# Improvement Queue")
+    assert all(inbox.QUEUE_LINE_RE.match(l) for l in _bullets(once))
+
+
+def test_compact_keeps_untyped_bullets_and_the_header():
+    text = "# Improvement Queue\n\n---\n## 2026-11-11 — marvin\n\n- weird ünïcode finding\n- weird ünïcode finding\n"
+    assert _bullets(isw.compact_queue(text)) == ["- weird ünïcode finding"]

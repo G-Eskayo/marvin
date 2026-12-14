@@ -14,7 +14,7 @@ import { listOpenPrsAcrossRepos } from './mr_repos.js'
 const LIGHT = ['number', 'title', 'url']
 const cut = (list, light) => (light && Array.isArray(list) ? list.map((p) => Object.fromEntries(LIGHT.map((f) => [f, p?.[f]]))) : list)
 
-export function createGithubReads({ githubState, feed = null, ghList, now = Date.now }) {
+export function createGithubReads({ githubState, feed = null, ghList, now = Date.now, onBackgroundRefresh = () => {} } = {}) {
   const kindOf = (light) => (feed ? 'prs' : light ? 'prs-light' : 'prs')
 
   // The newer of memory and the feed's entry; the feed's value is taken into memory (with the Mini's time) when newer.
@@ -33,10 +33,10 @@ export function createGithubReads({ githubState, feed = null, ghList, now = Date
     return feed.status().state === 'fresh'
   }
 
-  async function openPrs(repo, { light = false, fresh = false } = {}) {
-    if (!feed) return githubState.get(kindOf(light), repo, () => ghList(light)(repo), { fresh })
+  async function openPrs(repo, { light = false, fresh = false, background = false } = {}) {
+    if (!feed) return githubState.get(kindOf(light), repo, () => ghList(light)(repo), { fresh, background, onBackground: background ? onBackgroundRefresh : undefined })
     // A full list answers a light one, so the feed path keeps one kind in memory.
-    const direct = () => githubState.get('prs', repo, () => ghList(false)(repo), { fresh })
+    const direct = () => githubState.get('prs', repo, () => ghList(false)(repo), { fresh, background, onBackground: background ? onBackgroundRefresh : undefined })
     if (fresh || !(await feedFresh())) return cut(await direct(), light)
     let value
     try {
@@ -78,8 +78,8 @@ export function createGithubReads({ githubState, feed = null, ghList, now = Date
 // One MR Review listing: { prs (each with a numeric listedAt), errors, status }. `status` is what mr:listStatus hands
 // the screen: every failing repo is named (none silently vanish), and lastGoodAt is when the data shown was true --
 // the Mini's time for a feed read, this Mac's for a direct one -- kept from `previous` while anything is failing.
-export async function readOpenPrsList({ repos, reads, light = false, fresh = false, previous = null, now = Date.now }) {
-  const listed = await listOpenPrsAcrossRepos(repos, (repo) => reads.openPrs(repo, { light, fresh }), { listedAt: (repo) => reads.listedAt(repo, light) })
+export async function readOpenPrsList({ repos, reads, light = false, fresh = false, background = false, previous = null, now = Date.now }) {
+  const listed = await listOpenPrsAcrossRepos(repos, (repo) => reads.openPrs(repo, { light, fresh, background }), { listedAt: (repo) => reads.listedAt(repo, light) })
   const source = reads.source()
   const stale = reads.failing(light).filter((f) => !listed.errors.some((e) => e.repo === f.repo))
   const errors = [...listed.errors.map((e) => ({ repo: e.repo, message: e.message })), ...stale]

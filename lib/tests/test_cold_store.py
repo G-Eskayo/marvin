@@ -80,6 +80,39 @@ def _rsync_calls(world) -> int:
     return len(log.read_text().splitlines()) if log.exists() else 0
 
 
+def _flip_byte_at_offset(file_path: Path | str, offset: int) -> str:
+    """Generate a shell fragment that reads a byte at offset, computes its bitwise complement,
+    and writes it back with dd conv=notrunc. This guarantees the byte always changes regardless
+    of its original value, fixing test nondeterminism where a fixed byte value (like 'X') might
+    already match the original content.
+
+    Returns a shell command that can be embedded in an rsync wrapper body."""
+    return f"""byte=$(dd if="{file_path}" bs=1 skip={offset} count=1 2>/dev/null | od -An -tu1 | xargs)
+flipped=$((255 - byte))
+printf "\\\\$(printf '%03o' $flipped)" | dd of="{file_path}" bs=1 seek={offset} conv=notrunc 2>/dev/null"""
+
+
+# ---- regression guard: all 256 byte values ---
+
+@pytest.mark.parametrize("original_value", range(256))
+def test_flip_byte_at_offset_deterministically_changes_all_byte_values(tmp_path, original_value):
+    """Regression test: _flip_byte_at_offset must change the byte for every possible input value,
+    including the edge cases 0 and 255, so that corruption tests never accidentally pass when the
+    random bytes happen to already hold the target corruption byte. Anchored on byte 0x58 ('X')."""
+    target = tmp_path / "test-bytes.bin"
+    target.write_bytes(bytes([original_value]))
+
+    expected_flipped = 255 - original_value
+    cmd = _flip_byte_at_offset(target, 0)
+    import subprocess
+    subprocess.run(cmd, shell=True, check=True)
+
+    after_bytes = target.read_bytes()
+    after_value = after_bytes[0]
+    assert after_value == expected_flipped, \
+        f"Flip failed: byte {original_value} should flip to {expected_flipped}, got {after_value}"
+
+
 # ---- park -------------------------------------------------------------------------------------------------------
 
 def test_park_moves_the_folder_leaves_a_marker_and_ensure_brings_back_every_byte(world):
@@ -125,9 +158,10 @@ exec "$REAL" "$@"
 
 def test_a_file_corrupted_in_transit_is_caught_and_repaired_before_anything_is_deleted(world):
     target = world["cold"] / "eval-bench" / "data" / "models" / "big.bin"
+    flip_cmd = _flip_byte_at_offset(target, 1000)
     _rsync_wrapper(world, f"""
 "$REAL" "$@"; rc=$?
-if [ ! -f "$here/once" ]; then touch "$here/once"; printf 'X' | dd of="{target}" bs=1 seek=1000 conv=notrunc 2>/dev/null; fi
+if [ ! -f "$here/once" ]; then touch "$here/once"; {flip_cmd}; fi
 exit $rc
 """)
     before = _tree(world["data"])
@@ -138,9 +172,10 @@ exit $rc
 
 def test_corruption_that_keeps_happening_fails_the_park_and_keeps_the_local_copy(world):
     target = world["cold"] / "eval-bench" / "data" / "models" / "big.bin"
+    flip_cmd = _flip_byte_at_offset(target, 1000)
     _rsync_wrapper(world, f"""
 "$REAL" "$@"; rc=$?
-printf 'X' | dd of="{target}" bs=1 seek=1000 conv=notrunc 2>/dev/null
+{flip_cmd}
 exit $rc
 """)
     before = _tree(world["data"])
@@ -613,3 +648,41 @@ def test_cli_a_failed_repark_after_a_failing_command_reports_both_and_keeps_the_
                     "exit 4"]) == 4
     assert "in use" in capsys.readouterr().err
     assert cs.main(["ensure", str(world["data"]), "--part", "models", "--then-park", "--", "true"]) == cs.BUSY
+
+
+# ---- Drive.reconcile() excludes build-cache temp roots ────────────────────
+
+def test_drive_reconcile_excludes_build_cache_from_orphan_scan(tmp_path):
+    """Drive.reconcile() should exclude build-cache/ from the *.tar.zst orphan scan."""
+    import locations
+    root = tmp_path / "cold-drive"
+    root.mkdir()
+
+    # Create a catalog
+    catalog_path = root / ".marvin" / "locations.sqlite"
+    catalog = locations.Catalog(catalog_path)
+
+    # Create build-cache directory with a tar.zst file
+    build_cache = root / "build-cache"
+    build_cache.mkdir()
+    temp_root = build_cache / "pytest_basetemp"
+    temp_root.mkdir()
+    # This should NOT be reported as an orphan
+    orphan_in_build_cache = temp_root / "marvin-pytest-abc123.tar.zst"
+    orphan_in_build_cache.write_bytes(b"fake archive")
+
+    # Create a legitimate tar.zst outside build-cache (should be detected as orphan)
+    orphan_outside = root / "legitimate-orphan.tar.zst"
+    orphan_outside.write_bytes(b"fake archive")
+
+    # Create a Drive instance
+    drive = cs.Drive(root=root, machine="test-machine")
+
+    # Run reconcile
+    result = drive.reconcile()
+
+    # The orphan outside build-cache should be reported
+    assert "legitimate-orphan.tar.zst" in result["orphans"]
+
+    # The file inside build-cache should NOT be reported
+    assert not any("build-cache" in o for o in result["orphans"])

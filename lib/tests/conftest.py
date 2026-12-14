@@ -88,7 +88,7 @@ def _no_real_cold_drive(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
-def _no_du_on_the_real_home(monkeypatch):
+def _no_du_on_the_real_home(tmp_path_factory, monkeypatch):
     # The hang behind the merge gate's 20-minute cuts (pipeline review 2026-10-21, F3): a test reached the real
     # disk_ledger.du on ~/Documents, which blocks forever under launchd (iCloud/TCC). du runs only on temp folders in
     # tests; anything else fails at once, naming the path. Tests that inject their own du are unaffected.
@@ -101,6 +101,23 @@ def _no_du_on_the_real_home(monkeypatch):
             raise AssertionError(f"tests must not run du on the real home ({path}): pass du= or patch _default_du_kb")
         return real_du(path)
     monkeypatch.setattr(disk_ledger, "_default_du_kb", du_temp_only)
+    # ticket 1574: the joint walk (du_many) too, and never the machine-wide folders it adds (/Applications, ...):
+    # a test that reaches the daily run without its own stub fails at once instead of walking the real disk.
+    real_many = disk_ledger.du_many
+    system = [str(p) for p in disk_ledger.SYSTEM_PATHS.values()] + [str(disk_ledger.TEMP_ROOT)]
+
+    base = str(tmp_path_factory.getbasetemp().resolve())
+
+    def du_many_temp_only(paths):
+        for p in paths:
+            # A test's own tmp_path lives under /private/var/folders too: exempt this run's base temp, whatever its
+            # name (the merge gate passes --basetemp, so it isn't always pytest's default pytest-of-<user>).
+            under_system = any(str(p) == r or str(p).startswith(r + "/") for r in system) \
+                and not (str(p) == base or str(p).startswith(base + "/"))
+            if under_system or not real_home_guard.outside_real_home(p):
+                raise AssertionError(f"tests must not run du on {p}: pass du= / du_batch= or patch du_many")
+        return real_many(paths)
+    monkeypatch.setattr(disk_ledger, "du_many", du_many_temp_only)
 
 
 def pytest_terminal_summary(terminalreporter):
@@ -151,6 +168,13 @@ def _isolate_job_events(tmp_path_factory, monkeypatch):
     # Instrumented jobs write a run log; tests must never write the real ~/.claude/logs/jobs.
     import job_events
     monkeypatch.setattr(job_events, "JOBS_DIR", tmp_path_factory.mktemp("jobs"))
+
+
+@pytest.fixture(autouse=True)
+def _isolate_hold_info_cache(tmp_path_factory, monkeypatch):
+    # rework_status persists hold lookups between runs; tests must never write the real var/ cache.
+    import rework_status
+    monkeypatch.setattr(rework_status, "_HOLD_INFO_CACHE_PATH", tmp_path_factory.mktemp("holdinfo") / "hold-info.json")
 
 
 @pytest.fixture(autouse=True)
@@ -226,6 +250,7 @@ def _no_real_auto_merge_shadow(monkeypatch):
     # The shadow step reads real PRs and writes the real shadow state; tests opt in by replacing it.
     import ticket_pipeline
     monkeypatch.setattr(ticket_pipeline, "_auto_merge_shadow", lambda step: None)
+    monkeypatch.setattr(ticket_pipeline, "_auto_merge_execute", lambda step: None)   # #343: never the real queue
 
 
 @pytest.fixture(autouse=True)
@@ -307,12 +332,31 @@ def _isolate_github_usage(tmp_path_factory, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _isolate_gh_etag_cache(tmp_path_factory, monkeypatch):
+    # marvin#1501: issue-list pages are saved with their ETags; each test gets its own empty cache, never the real one
+    # and never a page another test saved.
+    import gh_etag_cache
+    monkeypatch.setattr(gh_etag_cache, "CACHE_DIR", tmp_path_factory.mktemp("gh-etag"))
+
+
+@pytest.fixture(autouse=True)
 def _isolate_node_modules_cache(tmp_path_factory, monkeypatch):
     # #687: worktree creation and the install sites seed node_modules from ~/.cache/marvin/node_modules. Never the real
     # cache from a test (and never a real `node --version` per call).
     import node_modules_seed
     monkeypatch.setattr(node_modules_seed, "CACHE_ROOT", tmp_path_factory.mktemp("node-modules-cache"))
     monkeypatch.setattr(node_modules_seed, "_runtime", lambda: "node-test")
+
+
+@pytest.fixture(autouse=True)
+def _isolate_session_report(tmp_path_factory, monkeypatch):
+    # marvin#1675: session_start_report.main() always saves the full report. Three tests called it without moving
+    # FULL_REPORT, so every suite run overwrote the real ~/.agents/var/session-start-report.md the hook points Gil to.
+    # The env var also covers a test that reloads the module (a reload resets FULL_REPORT from it).
+    import session_start_report
+    path = tmp_path_factory.mktemp("session-report") / "session-start-report.md"
+    monkeypatch.setenv("MARVIN_SESSION_REPORT", str(path))
+    monkeypatch.setattr(session_start_report, "FULL_REPORT", path)
 
 
 @pytest.fixture(autouse=True)
@@ -333,6 +377,19 @@ def _isolate_disk_triggers(tmp_path_factory, monkeypatch):
     d = tmp_path_factory.mktemp("disk-triggers")
     monkeypatch.setattr(disk_triggers, "LOG_PATH", d / "disk-triggers.jsonl")
     monkeypatch.setattr(download_cache, "CACHE_DIR", d / "marvin-downloads")
+
+
+@pytest.fixture(autouse=True)
+def _no_real_snapshots_or_attempts(request, monkeypatch):
+    # marvin#1520: reclaim() deletes Time Machine snapshots and empty pipeline worktrees; no test may reach the
+    # machine's real ones (preflight, helper_tab and health first aid all call it). Tests of those two parts mark
+    # themselves real_reclaim_parts and pass fakes or temp folders in.
+    if "real_reclaim_parts" in request.keywords:
+        return
+    import cleanup_sweep
+    import disk_triggers
+    monkeypatch.setattr(disk_triggers, "thin_backed_up_snapshots", lambda **k: {"freed_bytes": 0, "detail": "stubbed"})
+    monkeypatch.setattr(cleanup_sweep, "remove_empty_attempts", lambda **k: {"freed_bytes": 0, "detail": "stubbed"})
 
 
 @pytest.fixture(autouse=True)
@@ -384,3 +441,13 @@ def _no_real_tmutil(monkeypatch):
     # the stand-in answers every call with "no destinations", so the thin always skips. Tests inject run= instead.
     import cleanup_sweep
     monkeypatch.setattr(cleanup_sweep, "_tmutil", lambda *a: (1, "tests: no Time Machine destination\n"))
+
+
+@pytest.fixture(autouse=True)
+def _isolate_conflict_measure(tmp_path_factory, monkeypatch):
+    # marvin#1678: the morning brief records today's open-PRs-conflicting count. No test may write the real
+    # ~/.claude/logs/open-prs-conflicting.jsonl or count the real github-feed cache.
+    import purpose_metrics
+    d = tmp_path_factory.mktemp("conflict-measure")
+    monkeypatch.setattr(purpose_metrics, "CONFLICT_LOG", d / "open-prs-conflicting.jsonl")
+    monkeypatch.setattr(purpose_metrics, "FEED_PATH", d / "github-feed.json")
