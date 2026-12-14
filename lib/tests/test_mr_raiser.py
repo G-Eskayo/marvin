@@ -738,6 +738,25 @@ def test_a_failing_fit_check_never_blocks_the_pr(monkeypatch):
     mrr._post_fit_check("G-Eskayo/marvin#1", "/nowhere", "http://fake")  # must not raise
 
 
+def test_a_raised_pr_triggers_automatic_bench_check(repo_with_worktree):
+    # ADR 0086: when bench-relevant paths change, spawn a detached benchmark run.
+    checked = []
+    result = mrr.raise_mr(
+        "G-Eskayo/marvin#1", _passing_result(repo_with_worktree),
+        open_pr=lambda *a: "http://fake/pr/9", comment_on_ticket=lambda *a: None, notify=lambda *a: {},
+        bench_check=lambda ticket, worktree, url: checked.append((ticket, worktree, url)),
+        fit_check=lambda *a: None,  # skip fit_check for this test
+    )
+    assert result["raised"] is True
+    assert checked == [("G-Eskayo/marvin#1", _passing_result(repo_with_worktree)["worktree_path"], "http://fake/pr/9")]
+
+
+def test_a_failing_bench_check_never_blocks_the_pr(monkeypatch):
+    import bench_trigger
+    monkeypatch.setattr(bench_trigger, "submit", lambda *a: (_ for _ in ()).throw(RuntimeError("dispatch error")))
+    mrr._post_bench_check("G-Eskayo/marvin#1", "/nowhere", "http://fake")  # must not raise
+
+
 # ── code review result on the PR (2026-10-09): the review ran in the build loop, so the PR says what it found ──
 
 def _body_for(monkeypatch, comparison):

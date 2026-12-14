@@ -563,6 +563,18 @@ def _post_fit_check(ticket_ref: str, worktree_path, pr_url: str) -> None:
 _default_fit_check = _post_fit_check
 
 
+def _post_bench_check(ticket_ref: str, worktree_path, pr_url: str) -> None:
+    """Automatic benchmark triggering (ADR 0086). Best effort: fires off async work if bench-relevant paths changed."""
+    try:
+        import bench_trigger
+        bench_trigger.submit(ticket_ref, Path(worktree_path), pr_url)
+    except Exception as exc:  # noqa: BLE001
+        print(f"[mr_raiser] bench check skipped for {ticket_ref}: {exc}", file=sys.stderr)
+
+
+_default_bench_check = _post_bench_check
+
+
 def raise_mr(
     ticket_ref: str,
     execution_result: dict,
@@ -572,6 +584,7 @@ def raise_mr(
     comment_on_ticket: Callable[[str, str], None] | None = None,
     notify: Callable[[str, str], dict] | None = None,
     fit_check: Callable[[str, object, str], None] | None = None,
+    bench_check: Callable[[str, object, str], None] | None = None,
     open_draft_pr: Callable[..., str] | None = None,
     comment_draft_on_ticket: Callable[[str, str, list], None] | None = None,
 ) -> dict:
@@ -625,6 +638,7 @@ def raise_mr(
         _clear_approved_look(ticket_ref, pr_url)
     comment_on_ticket(ticket_ref, pr_url)
     (fit_check or _default_fit_check)(ticket_ref, worktree_path, pr_url)
+    (bench_check or _default_bench_check)(ticket_ref, worktree_path, pr_url)
     notify(ticket_ref, pr_url)
 
     return {"raised": True, "pr_url": pr_url, "reason": None}
