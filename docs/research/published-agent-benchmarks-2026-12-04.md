@@ -5,7 +5,7 @@
 **Scope (per #645's owner redirect, 2026-11-11):** desk research only, using published numbers. MARVIN-specific capabilities (cross-machine pipeline, memory/recall, ticket-to-merged-PR end-to-end) have no published benchmark and are flagged separately for potential Run 31's-harness reuse.
 
 **Research status (2026-12-04):** 
-- ✅ **SWE-bench Verified:** complete; primary sources; Tier 2 confidence
+- ◐ **SWE-bench Verified:** partial. Score, task count and license are checked against primary sources (2026-12-14, see the note under the table); $/task, $/run and task duration are still unsourced
 - ⏳ **Terminal-Bench, Aider polyglot, τ-bench, +1–2 additional:** pending web access to fetch repos and leaderboards (research fork hit permission limits in don't-ask mode; named candidates and additional search require WebFetch to verify maintenance, baseline scores, licensing, and cost from official sources)
 
 **Next step to complete this doc:** grant WebFetch permission or manually fetch the following URLs to populate the remaining rows:
@@ -23,7 +23,7 @@
 
 ### Named Candidates
 
-1. **SWE-bench Verified** (https://github.com/princeton-nlp/SWE-bench)
+1. **SWE-bench Verified** (https://github.com/SWE-bench/SWE-bench)
    - Status: **Maintained** — actively used for model evaluation through 2026; official leaderboard at https://huggingface.co/spaces/swe-bench/leaderboard
    - Focus: real GitHub issues + fixes from open-source Python repos
    - Latest published baseline (Tier 2): Claude Sonnet 4.5, 77.2%, 2025-09-29 [citation: Anthropic official announcement] — **Note:** newer leaderboard entries exist; check the official leaderboard for current baselines
@@ -54,19 +54,21 @@ Searching for: "agentic coding benchmark 2026", "AI code agent leaderboard", "to
 
 | Benchmark | Latest Model | Latest Score | Published Date | License | Task Count | $/Task (pub. or repro.) | Estimated $/Run | Task Shape vs ~10-min Framing | Repo | Confidence |
 |-----------|--------------|---------------|---|---------|-----------|-----------|-----------|-----------|-----------|-----------|
-| **SWE-bench Verified** | Claude Sonnet 4.5 | 77.2% pass@1 | 2025-09-29 | MIT | 500 real issues | (source needed) | (source needed) | Fix a real GitHub issue in Python. **Task duration and framing comparison require primary source.** | https://github.com/princeton-nlp/SWE-bench | Tier 2 (official announcement + leaderboard) |
-| **SWE-bench Lite** | (varies by leaderboard) | (varies) | 2024 | MIT | 300 issues (subset of full SWE-bench) | (source needed) | (source needed) | Subset of full SWE-bench; faster to run than Verified, same task shape. | https://github.com/princeton-nlp/SWE-bench | Tier 2 (official repo) |
+| **SWE-bench Verified** | Claude Sonnet 4.5 | 77.2% pass@1 | 2025-09-29 | MIT | 500 real issues | (source needed) | (source needed) | Fix a real GitHub issue in Python. **Task duration and framing comparison require primary source.** | https://github.com/SWE-bench/SWE-bench | Tier 2 (Anthropic's announcement for the score; task count and license checked 2026-12-14; leaderboard not fetched) |
+| **SWE-bench Lite** | (varies by leaderboard) | (varies) | 2024 | MIT | 300 issues (subset of full SWE-bench) | (source needed) | (source needed) | Subset of full SWE-bench; faster to run than Verified, same task shape. | https://github.com/SWE-bench/SWE-bench | Tier 3 (not yet checked against the repo or leaderboard) |
 | **Terminal-Bench** | (pending verification) | (pending) | (pending) | (pending) | (pending) | (pending) | (pending) | Execute a bash goal state; likely 2–5 min per task. | (pending URL) | *Needs web access to fetch leaderboard and repo* |
 | **Aider Polyglot** | (pending verification) | (pending) | (pending) | (pending) | (pending) | (pending) | (pending) | Multi-language code editing; task shape varies by language. | https://github.com/Aider-AI/aider | *Needs verification of polyglot-specific benchmark* |
 | **τ-bench** | (pending verification) | (pending) | (pending) | (pending) | (pending) | (pending) | (pending) | Conversational agent with tool use; multi-turn tasks. | (pending URL) | *Needs web access to verify active/maintained status* |
 
 **Note on SWE-bench data:** 
-- Task count and license verified from official SWE-bench repo (https://github.com/princeton-nlp/SWE-bench)
-- Latest published baseline (Anthropic Sonnet 4.5, 77.2%, 2025-09-29) from primary source; newer leaderboard entries may exist
+- **Task count (500):** checked 2026-12-14 against OpenAI's launch post (https://openai.com/index/introducing-swe-bench-verified/: "500 samples verified to be non-problematic by human annotators") and the benchmark site (https://swebench.com/verified). Epoch AI runs 484 of them on its own infrastructure (https://epoch.ai/benchmarks/swe-bench-verified), so a published score's denominator should be checked.
+- **License (MIT):** checked 2026-12-14 from the repo README's license section and the `swebench` PyPI classifier ("OSI Approved :: MIT License"); the LICENSE.md file itself was not opened. The repo moved from princeton-nlp to https://github.com/SWE-bench/SWE-bench. This is the harness's license; the task repositories carry their own.
+- **Latest baseline (Claude Sonnet 4.5, 77.2%, 2025-09-29):** from Anthropic's announcement (https://www.anthropic.com/news/claude-sonnet-4-5): averaged over 10 trials on all 500 tasks, no test-time compute, a bash + string-replace editing scaffold (82% with parallel compute). This is the vendor's own report, not an independent run; newer leaderboard entries may exist.
+- **Earlier wording corrected:** the first draft said these were "verified from the official repo" while web access was blocked for that session; they were not checked until 2026-12-14.
 - **Cost figures ("source needed"):** Current placeholders. SWE-bench's own papers and cost reports do not publish standardized $/task figures for agentic runs. Per-task cost depends on model (Claude tokens consumed), inference provider, and harness implementation. A reproduction report with cited model, tokens, and cost would be needed here (see "Cost-to-run reasoning" in Methodology section).
 - **Task duration (~10 min framing):** Needs primary source from official SWE-bench paper or documentation to verify duration per task.
 
-**Rows with "pending" fields** indicate that the research fork hit permission limits (WebFetch blocked in don't-ask mode). Completed SWE-bench data comes from primary sources in the repo's existing research docs (`local-models-review-2026-11-11.md` and Anthropic's official 2025-09-29 announcement). Remaining rows require manual fetching of repos and leaderboards to meet the "primary sources only" gate.
+**Rows with "pending" fields** indicate that the research fork hit permission limits (WebFetch blocked in don't-ask mode). The SWE-bench Verified score comes from Anthropic's 2025-09-29 announcement (primary). `local-models-review-2026-11-11.md` is an internal repo doc and counts as a **secondary** source (it quotes the announcement); the local-model scores taken from it are secondary too. Remaining rows require manual fetching of repos and leaderboards to meet the "primary sources only" gate.
 
 ### Reading this table
 
@@ -174,8 +176,8 @@ License field read from the benchmark repo's actual LICENSE file or metadata end
 
 **Current status (2026-12-04):**
 - ✅ **Decisions block:** validated against `decisions.js` parser rules (3 required choice questions, 3–4 options each, correct id format, no duplicates)
-- ✅ **SWE-bench Verified:** complete with primary sources (Anthropic announcement 2025-09-29, local research doc 2026-11-11)
-- ✅ **SWE-bench Lite:** added as a viable candidate (Tier 2 — official repo)
+- ◐ **SWE-bench Verified:** partial. Score (Anthropic announcement 2025-09-29, primary), task count and license (checked 2026-12-14) are sourced; $/task, $/run and task duration are "(source needed)"
+- ◐ **SWE-bench Lite:** listed as a candidate; its numbers are not yet checked against the repo (Tier 3)
 - ⏳ **Terminal-Bench, Aider polyglot, τ-bench, +1–2 additional:** blocked on WebFetch permission (need to fetch leaderboards and repos to verify maintenance, baseline scores, licensing, cost)
 
 **What's holding this back:**
@@ -188,7 +190,7 @@ The document is otherwise complete and ready for review. The only blocking issue
 
 **If this PR is opened as-is:**
 - The Decisions block is valid and will not be refused by the merge gate (`DECISIONS_UNPARSED` / `DECISIONS_NOT_ASKABLE`).
-- The table is transparently incomplete: SWE-bench fully sourced, others marked "pending verification."
+- The table is transparently incomplete: SWE-bench Verified's score, size and license are sourced, its costs and duration are not, and the others are marked "pending verification."
 - The owner can answer the Decisions questions (which benchmarks to pursue, whether to run MARVIN-niche head-to-head, where to live).
 - A follow-up commit can populate the remaining benchmarks once web access is available.
 

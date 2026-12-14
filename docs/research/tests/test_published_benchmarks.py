@@ -58,19 +58,59 @@ class TestPublishedBenchmarks:
             "Verified" not in description or "not" in description.lower()
         ), "Lite should not be described as a subset of Verified"
 
+    def _rows(self):
+        """{benchmark name: cells} for every row of the comparison table, keyed by its header names."""
+        lines = self.doc_content.splitlines()
+        head = next(i for i, l in enumerate(lines) if l.startswith("|") and "$/Task" in l)
+        names = [c.strip() for c in lines[head].strip().strip("|").split("|")]
+        rows = {}
+        for line in lines[head + 2:]:
+            if not line.startswith("|"):
+                break
+            cells = [c.strip() for c in line.strip().strip("|").split("|")]
+            rows[cells[0].strip("*")] = dict(zip(names, cells))
+        return rows
+
+    @staticmethod
+    def cost_is_sourced_or_marked(cell: str) -> bool:
+        """A cost is an explicit placeholder, free to self-host, or a figure that names where it came from."""
+        c = cell.lower()
+        if c in ("(source needed)", "(pending)") or c.startswith("free (self-hosted)"):
+            return True
+        has_figure = bool(re.search(r"\$\s*\d", cell))
+        names_source = bool(re.search(r"\(from [^)]+\)|https?://|\(reported\)|reproduction report", cell, re.I))
+        return has_figure and names_source
+
+    def test_the_cost_checker_accepts_sourced_figures_and_refuses_bare_ones(self):
+        ok = self.cost_is_sourced_or_marked
+        assert ok("(source needed)") and ok("(pending)") and ok("free (self-hosted)")
+        assert ok("$0.42 (from SWE-agent reproduction report, 2025-06)")
+        assert ok("~$210 (est.) (from https://example.org/costs)")
+        assert ok("$1,900 (reported)")
+        assert not ok("$0.42")
+        assert not ok("~$210 (est.)")
+        assert not ok("cheap")
+        assert not ok("")
+
     def test_cost_figures_have_sources(self):
-        """Cost per task must cite a source or reproduction report, not bare estimates."""
-        # Find the entire SWE-bench Verified row
-        swe_verified_row = re.search(
-            r"\|\s*\*\*SWE-bench Verified\*\*\s*\|.*?\|\s*([^|]*?)\s*\|\s*\(source needed\)",
-            self.doc_content,
-            re.DOTALL,
-        )
-        # The row must exist and must have "(source needed)" placeholder until a real source is found
-        assert swe_verified_row, (
-            "SWE-bench Verified row should mark unsourced costs as '(source needed)'. "
-            "Any sourced cost must include the source (e.g., 'reproduction report' or model/date)"
-        )
+        """Every $/Task and Estimated $/Run cell cites a source or says plainly that it has none."""
+        rows = self._rows()
+        assert "SWE-bench Verified" in rows
+        for name, row in rows.items():
+            for col in ("$/Task (pub. or repro.)", "Estimated $/Run"):
+                assert self.cost_is_sourced_or_marked(row[col]), f"{name}: {col} = {row[col]!r} has no source"
+
+    def test_nothing_unsourced_is_called_complete(self):
+        """A row with '(source needed)' fields can't be marked complete or fully sourced anywhere in the doc."""
+        rows = self._rows()
+        for name, row in rows.items():
+            if any(v == "(source needed)" for v in row.values()):
+                for claim in ("✅ **" + name + ":**", name + " fully sourced", name + ":** complete"):
+                    assert claim not in self.doc_content, f"{name} has unsourced fields but the doc says: {claim}"
+
+    def test_internal_repo_docs_are_never_called_primary(self):
+        for m in re.finditer(r"[^.\n]*local-models-review-2026-11-11\.md[^.\n]*", self.doc_content):
+            assert "primary sources in the repo" not in m.group(0), m.group(0)
 
     def test_swe_bench_verified_license_is_mit(self):
         """SWE-bench Verified LICENSE file is MIT, not Apache-2.0."""
