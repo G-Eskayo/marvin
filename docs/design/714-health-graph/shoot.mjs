@@ -44,7 +44,8 @@ const SHOTS = [
   ),
 ]
 
-const browser = await chromium.launch({ executablePath: CHROME, headless: true })
+// The page loads its logic as ES modules from file://, which Chrome refuses without this flag.
+const browser = await chromium.launch({ executablePath: CHROME, headless: true, args: ['--allow-file-access-from-files'] })
 try {
   for (const [direction, fixture, level, width] of SHOTS) {
     const page = await browser.newPage({ viewport: { width, height: 1200 }, deviceScaleFactor: 2 })

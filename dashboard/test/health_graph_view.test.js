@@ -1,4 +1,8 @@
 import { describe, it, expect } from 'vitest'
+import { readFileSync } from 'fs'
+import { execFileSync } from 'child_process'
+import path from 'path'
+import { fileURLToPath } from 'url'
 import {
   classifyNode,
   clusterNodes,
@@ -10,11 +14,20 @@ import {
   validateNode,
   getEmptyState,
   groupRepeatedFailures,
+  clusterSummary,
+  detailNode,
+  failingStep,
+  groupByModule,
+  timelineBySeverity,
   getClusterRepresentativeState,
   STATE,
   SEVERITY,
   STATE_STYLE,
 } from '../../docs/design/714-health-graph/health_graph_view.js'
+import { FIXTURES } from '../../docs/design/714-health-graph/sample_data.js'
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..')
+const MOCK = path.join(ROOT, 'docs', 'design', '714-health-graph')
 
 describe('health_graph_view', () => {
   // Test 0.5: Cluster representative state
@@ -307,11 +320,20 @@ describe('health_graph_view', () => {
 
   // Test 10: Concurrency/permissions explicitly out of scope
   describe('scope boundary', () => {
-    it('concurrency and permissions are out-of-scope (static HTML, no I/O)', () => {
-      // This is a documentation test: the pure logic module takes no I/O,
-      // so fcntl locks and file-permission failures are not reachable here.
-      // They are covered by lib/graphify_freshness.py in production code.
-      expect(true).toBe(true)
+    it('concurrency and permissions are out of scope: the mock-up does no I/O and production code never loads it', () => {
+      // Locks and file permissions live in lib/graphify_freshness.py; here there is nothing to lock or read.
+      for (const f of ['health_graph_view.js', 'sample_data.js']) {
+        const src = readFileSync(path.join(MOCK, f), 'utf8')
+        expect(src, f).not.toMatch(/\bfetch\(|XMLHttpRequest|localStorage|indexedDB|require\(|from ['"](fs|path|os|child_process)['"]|process\./)
+        for (const [, spec] of src.matchAll(/^import .* from ['"]([^'"]+)['"]/gm)) expect(spec.startsWith('./'), `${f} imports ${spec}`).toBe(true)
+      }
+      let users = ''
+      try {
+        users = execFileSync('git', ['grep', '-l', '714-health-graph', '--', 'dashboard/src', 'dashboard/electron', 'lib'], { cwd: ROOT, encoding: 'utf8' }).trim()
+      } catch (e) {
+        if (e.status !== 1) throw e // git grep exits 1 for "no match", which is the answer wanted
+      }
+      expect(users).toBe('')
     })
   })
 
@@ -386,4 +408,75 @@ describe('health_graph_view', () => {
       expect(level.name).toBe('failing-step')
     })
   })
+})
+
+
+// ── review round (2026-12-14) ─────────────────────────────────────────────────────────────────────────────────────
+const NOW = Date.parse('2026-12-14T12:00:00Z')
+const at = (sAgo) => new Date(NOW - sAgo * 1000).toISOString()
+const ok = (id, extra = {}) => ({ id, called: true, outcome: 'success', checked_at: at(10), tolerance_ms: 300000, ...extra })
+const bad = (id, cause, extra = {}) => ({ id, called: true, outcome: 'failed', cause, checked_at: at(10), tolerance_ms: 300000, ...extra })
+
+describe('cluster card wording says what the cluster holds', () => {
+  it('a mostly green cluster is not called failures', () => {
+    const c = { _clustered: true, cause: 'timeout', count: 50, nodes: [bad('a', 'timeout'), ...Array.from({ length: 49 }, (_, i) => ok(`n${i}`))] }
+    expect(clusterSummary(c, NOW)).toEqual({ title: 'timeout', line: '1 of 50 failed' })
+  })
+  it('an all-failed cluster is failures, and a clean one says none failed', () => {
+    expect(clusterSummary({ cause: 'network', count: 2, nodes: [bad('a', 'network'), bad('b', 'network')] }, NOW))
+      .toEqual({ title: 'network failures', line: 'all 2 failed' })
+    expect(clusterSummary({ cause: 'memory', count: 3, nodes: [ok('a'), ok('b'), ok('c')] }, NOW))
+      .toEqual({ title: 'memory', line: '3 checks, none failed' })
+  })
+  it('the hundreds-of-nodes fixture: no cluster card claims only failures when most passed', () => {
+    const clusters = clusterNodes(FIXTURES['hundreds-of-nodes'].nodes, 100)
+    for (const c of clusters) {
+      const failed = c.nodes.filter((n) => classifyNode(n, NOW).severity === 'red').length
+      const { title } = clusterSummary(c, NOW)
+      expect(title.endsWith('failures')).toBe(failed === c.nodes.length)
+    }
+  })
+})
+
+describe('levels 2 and 3 never invent a node', () => {
+  it('no nodes: a named empty state at both levels', () => {
+    expect(detailNode([])).toEqual({ empty: getEmptyState() })
+    expect(failingStep([], NOW)).toEqual({ empty: getEmptyState() })
+  })
+  it('level 2 shows the first real node', () => {
+    expect(detailNode([ok('x'), ok('y')])).toEqual({ node: ok('x') })
+  })
+  it('level 3 shows the first failing node, or says there is none', () => {
+    expect(failingStep([ok('a'), bad('b', 'timeout'), bad('c', 'x')], NOW)).toEqual({ node: bad('b', 'timeout') })
+    expect(failingStep([ok('a'), ok('b')], NOW)).toEqual({
+      none: { message: 'No failing step', detail: 'Nothing here failed: every check passed or has not run yet.' }
+    })
+  })
+})
+
+describe('direction B: a tree by module', () => {
+  it('groups by the id before its first dash, modules and members in a stable order, with failure counts', () => {
+    const tree = groupByModule([ok('graphify-query'), bad('graphify-rebuild', 'timeout'), ok('bash-rg'), ok('solo')], NOW)
+    expect(tree).toEqual([
+      { module: 'bash', nodes: [ok('bash-rg')], failed: 0 },
+      { module: 'graphify', nodes: [ok('graphify-query'), bad('graphify-rebuild', 'timeout')], failed: 1 },
+      { module: 'solo', nodes: [ok('solo')], failed: 0 },
+    ])
+  })
+  it('no nodes, no modules', () => expect(groupByModule([], NOW)).toEqual([]))
+})
+
+describe('direction C: a timeline, newest first within each severity', () => {
+  it('red first, then yellow, green, the rest (stale, unmonitored); newest first inside each', () => {
+    const nodes = [ok('old', { checked_at: at(200) }), bad('f1', 't', { checked_at: at(100) }), ok('new', { checked_at: at(5) }),
+      bad('f2', 't', { checked_at: at(20) }), { id: 'bare' }, { id: 'quiet', called: false, trigger: 'x', checked_at: at(30), tolerance_ms: 300000 }]
+    const groups = timelineBySeverity(nodes, NOW)
+    expect(groups.map((g) => [g.severity, g.nodes.map((n) => n.id)])).toEqual([
+      ['red', ['f2', 'f1']],
+      ['yellow', ['quiet']],
+      ['green', ['new', 'old']],
+      ['other', ['bare']],
+    ])
+  })
+  it('no nodes, no groups', () => expect(timelineBySeverity([], NOW)).toEqual([]))
 })

@@ -50,6 +50,13 @@
   .drill-btn.active { background: #1f40fb; color: #fff; border-color: #1f40fb; }
   .empty-state { text-align: center; padding: 40px 20px; color: #737373; }
   .empty-state p { margin: 8px 0; }
+  .row { display: grid; grid-template-columns: 10px 20px minmax(0, 1fr) auto auto; align-items: center; gap: 8px; padding: 6px 10px; border-radius: 6px; border: 1px solid; font-size: 12px; }
+  .row .row-id { color: #fff; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .row .row-state { color: #a3a3a3; } .row .row-when { color: #737373; font-variant-numeric: tabular-nums; }
+  .log, .tree-body { display: grid; gap: 4px; }
+  .tree-body { margin: 6px 0 12px 18px; padding-left: 10px; border-left: 1px solid #262626; }
+  .tree-module { margin-bottom: 8px; } .tree-head { font-family: ui-monospace, Menlo, monospace; font-size: 13px; color: #e5e5e5; margin: 6px 0; }
+  @media (max-width: 899px) { .row { grid-template-columns: 10px 20px minmax(0, 1fr); } .row .row-state, .row .row-when { grid-column: 3; } }
   @media (max-width: 899px) {
     .page { padding: 16px; }
     .grid { grid-template-columns: 1fr; }
@@ -70,6 +77,11 @@ import {
   getEmptyState,
   groupRepeatedFailures,
   getClusterRepresentativeState,
+  clusterSummary,
+  detailNode,
+  failingStep,
+  groupByModule,
+  timelineBySeverity,
   STATE_STYLE,
 } from './health_graph_view.js'
 
@@ -167,15 +179,16 @@ function renderClusteredView() {
   clustered.forEach((item) => {
     if (item._clustered) {
       const state = getClusterRepresentativeState(item)
+      const summary = clusterSummary(item, now)
       const style = STATE_STYLE[state.state]
       const severity = state.severity
       html += `<div class="card ${severity} new">
         <div class="head">
           <span class="dot"></span>
           <span class="icon">${esc(style.icon)}</span>
-          <h3>${esc(item.cause)} failures</h3>
+          <h3>${esc(summary.title)}</h3>
         </div>
-        <p>${item.count} failures grouped</p>
+        <p>${esc(summary.line)}</p>
       </div>`
     } else {
       const state = classifyNode(item, now)
@@ -189,16 +202,19 @@ function renderClusteredView() {
 
 function renderDrilldown() {
   const levelName = drilldownLevel.name
+  if (directionId === 'b' && (levelName === 'whole-graph' || levelName === 'cluster-or-file')) return renderTree(levelName === 'cluster-or-file')
+  if (directionId === 'c' && (levelName === 'whole-graph' || levelName === 'cluster-or-file')) return renderTimeline(levelName === 'cluster-or-file')
   if (levelName === 'whole-graph') {
     return renderAllStates().html
   } else if (levelName === 'cluster-or-file') {
     return renderClusteredView()
-  } else if (levelName === 'node-history') {
-    // Node history level
-    const node = fixture.nodes[0] || { id: 'example', called: true, outcome: 'success' }
-    const state = classifyNode(node, now)
-    const style = STATE_STYLE[state.state]
-
+  }
+  const named = (st) => `<div class="empty-state"><p>${esc(st.message)}</p><p class="muted">${esc(st.detail)}</p></div>`
+  if (levelName === 'node-history') {
+    const pick = detailNode(fixture.nodes)
+    if (pick.empty) return named(pick.empty)
+    const node = pick.node
+    const style = STATE_STYLE[classifyNode(node, now).state]
     return `<div class="box" style="margin-top: 0">
       <h4>Node History: ${esc(node.id)}</h4>
       <dl style="display: grid; grid-template-columns: max-content 1fr; gap: 10px 24px; font-size: 13px; margin: 0">
@@ -208,20 +224,61 @@ function renderDrilldown() {
         <dt>Cause</dt><dd>${node.cause ? esc(node.cause) : 'No cause'}</dd>
       </dl>
     </div>`
-  } else if (levelName === 'failing-step') {
-    // Failing step level
-    const node = fixture.nodes.find(n => classifyNode(n, now).severity === 'red') || fixture.nodes.find(n => n) || { id: 'example', called: true, outcome: 'success' }
-    const state = classifyNode(node, now)
-
+  }
+  if (levelName === 'failing-step') {
+    const pick = failingStep(fixture.nodes, now)
+    if (pick.empty) return named(pick.empty)
+    if (pick.none) return named(pick.none)
+    const node = pick.node
     return `<div class="box" style="margin-top: 0">
       <h4>Failing Step: ${esc(node.id)}</h4>
       <ul style="list-style: none; padding: 0; margin: 0; font-size: 12px; display: grid; gap: 6px">
         <li><span style="color: #f87171">✕</span> <span>Check failed: ${esc(node.outcome || 'unknown')}</span></li>
         <li><span style="color: #9ca3af">→</span> <span>Cause: ${esc(node.cause || 'investigation needed')}</span></li>
-        <li><span style="color: #9ca3af">→</span> <span>Timestamp: ${new Date(node.checked_at || Date.now()).toLocaleString()}</span></li>
+        <li><span style="color: #9ca3af">→</span> <span>Timestamp: ${node.checked_at ? new Date(node.checked_at).toLocaleString() : 'Unknown'}</span></li>
       </ul>
     </div>`
   }
+}
+
+// One line per node, for the tree (B) and the log (C): its mark, id, state and when.
+function nodeRow(node) {
+  const state = classifyNode(node, now)
+  const style = STATE_STYLE[state.state]
+  const when = node.checked_at ? new Date(node.checked_at).toLocaleTimeString() : 'never checked'
+  const opacity = state.state === 'stale' ? desaturateForStaleness(node, now) : 1.0
+  return `<div class="row ${style.severity}" data-node="${esc(node.id)}" style="opacity: ${opacity}">
+    <span class="dot"></span><span class="icon">${esc(style.icon)}</span>
+    <span class="row-id">${esc(node.id)}</span><span class="row-state">${esc(style.label)}${node.cause ? ` · ${esc(node.cause)}` : ''}</span>
+    <span class="row-when">${esc(when)}</span>
+  </div>`
+}
+
+// Direction B: level 0 is one card per module with its counts; level 1 opens every module into its nodes.
+function renderTree(open) {
+  const modules = groupByModule(fixture.nodes, now)
+  if (!modules.length) { const e = getEmptyState(); return `<div class="empty-state"><p>${esc(e.message)}</p><p class="muted">${esc(e.detail)}</p></div>` }
+  if (!open) {
+    return '<div class="grid">' + modules.map((m) => `<div class="card ${m.failed ? 'red' : 'green'} new" data-module="${esc(m.module)}">
+      <div class="head"><span class="dot"></span><span class="icon">${m.failed ? '✕' : '✓'}</span><h3>${esc(m.module)}/</h3></div>
+      <p>${m.nodes.length} check${m.nodes.length === 1 ? '' : 's'}${m.failed ? ` · ${m.failed} failed` : ' · none failed'}</p>
+    </div>`).join('') + '</div>'
+  }
+  return modules.map((m) => `<div class="tree-module"><div class="tree-head">▾ ${esc(m.module)}/ <span class="muted">${m.nodes.length} · ${m.failed} failed</span></div>
+    <div class="tree-body">${m.nodes.map(nodeRow).join('')}</div></div>`).join('')
+}
+
+// Direction C: level 0 is the whole log, newest first; level 1 groups it by severity, red first.
+function renderTimeline(grouped) {
+  const groups = timelineBySeverity(fixture.nodes, now)
+  if (!groups.length) { const e = getEmptyState(); return `<div class="empty-state"><p>${esc(e.message)}</p><p class="muted">${esc(e.detail)}</p></div>` }
+  if (!grouped) {
+    const t = (n) => (n.checked_at ? Date.parse(n.checked_at) : -Infinity)
+    return `<div class="log">${[...fixture.nodes].sort((a, b) => t(b) - t(a)).map(nodeRow).join('')}</div>`
+  }
+  const names = { red: 'Failed', yellow: 'Needs a look', green: 'Fine', other: 'Stale or unmonitored' }
+  return groups.map((g) => `<div class="tree-module"><div class="tree-head">${esc(names[g.severity])} <span class="muted">${g.nodes.length}</span></div>
+    <div class="log">${g.nodes.map(nodeRow).join('')}</div></div>`).join('')
 }
 
 function renderDataSources() {

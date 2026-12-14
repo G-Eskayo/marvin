@@ -21,7 +21,7 @@ docs/design/714-health-graph/
 
 ### ✓ Step 2: Pure Logic Module
 
-**File:** `health_graph_view.js` (172 lines)
+**File:** `health_graph_view.js` (301 lines)
 
 Implements all 7 state classifications:
 - `classifyNode()` — classified single node based on `called`, `outcome`, staleness
@@ -43,25 +43,30 @@ Implements all 7 state classifications:
 
 ### ✓ Step 3: Comprehensive Tests
 
-**File:** `dashboard/test/health_graph_view.test.js` (326 lines)
+**File:** `dashboard/test/health_graph_view.test.js` (482 lines)
 
-**All 29 tests passing:**
+**All 44 tests passing:**
 
 | Test Category | Tests | Status |
 |---------------|-------|--------|
 | Clustering | 3 | ✓ Passing |
+| Cluster representative state | 2 | ✓ Passing |
 | All-red rollup | 3 | ✓ Passing |
 | Colour-blind safety | 1 | ✓ Passing |
 | Empty state | 1 | ✓ Passing |
 | Malformed records | 2 | ✓ Passing |
 | Missing data sources | 2 | ✓ Passing |
-| Repeat failure grouping | 2 | ✓ Passing |
-| Staleness gradient | 3 | ✓ Passing |
+| Repeat failure grouping | 4 | ✓ Passing |
+| Staleness gradient | 4 | ✓ Passing |
 | Narrow width | 1 | ✓ Passing |
-| Scope boundary | 1 | ✓ Passing |
+| Scope boundary (no I/O, no production code loads it) | 1 | ✓ Passing |
 | State classification | 5 | ✓ Passing |
 | Drill-down levels | 5 | ✓ Passing |
-| **Total** | **29** | **✓ All passing** |
+| Cluster card wording | 3 | ✓ Passing |
+| Levels 2 and 3: named states, no invented node | 3 | ✓ Passing |
+| Direction B: tree by module | 2 | ✓ Passing |
+| Direction C: timeline by severity | 2 | ✓ Passing |
+| **Total** | **44** | **✓ All passing** |
 
 ### ✓ Step 4: Sample Fixtures
 
@@ -136,13 +141,13 @@ Implements all 7 state classifications:
 - ✓ Only new files in `docs/design/714-health-graph/` and `dashboard/test/health_graph_view.test.js`
 
 **Tests:**
-- ✓ All 29 tests passing in `health_graph_view.test.js`
+- ✓ All 44 tests passing in `health_graph_view.test.js`
 - ✓ Zero test failures or warnings (except unrelated MODULE_TYPELESS_PACKAGE_JSON warning)
 
 **Files Created:**
 ```
 docs/design/714-health-graph/
-  ├── health_graph_view.js (172 lines, pure logic)
+  ├── health_graph_view.js (301 lines, pure logic)
   ├── index.html (396 lines, interactive UI)
   ├── sample_data.js (88 lines, 9 fixtures)
   ├── shoot.mjs (57 lines, screenshot gen)
@@ -151,10 +156,10 @@ docs/design/714-health-graph/
   └── IMPLEMENTATION_SUMMARY.md (this file)
 
 dashboard/test/
-  └── health_graph_view.test.js (326 lines, 29 tests)
+  └── health_graph_view.test.js (482 lines, 44 tests)
 
 Total new lines: ~1,282
-Total test coverage: 29 scenarios, all passing
+Total test coverage: 44 tests, all passing
 ```
 
 ## Data Sources — Build-Ticket Gaps Identified
@@ -193,7 +198,7 @@ Then assemble PR with:
 - [x] README documents real vs. build-ticket-gap data sources
 - [x] shoot.mjs ready for local screenshot generation
 - [x] No production files changed (zero `dashboard/src`, `lib/`, or other product changes)
-- [x] All 29 tests passing
+- [x] All 44 tests passing
 
 ---
 

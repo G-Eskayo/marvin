@@ -243,3 +243,59 @@ export function groupRepeatedFailures(nodes) {
 
   return grouped
 }
+
+// ── review round (2026-12-14) ─────────────────────────────────────────────────────────────────────────────────────
+
+const failedIn = (nodes, now) => nodes.filter((n) => classifyNode(n, now).severity === SEVERITY.RED).length
+
+// What a cluster card says: "failures" only when every node in it failed. Clusters group by cause, and most nodes
+// in a cause bucket can be green (hundreds-of-nodes), so the count of failures is stated, never implied.
+export function clusterSummary(cluster, now = Date.now()) {
+  const nodes = cluster?.nodes || []
+  const failed = failedIn(nodes, now)
+  const cause = cluster?.cause || 'unknown'
+  if (nodes.length && failed === nodes.length) return { title: `${cause} failures`, line: `all ${failed} failed` }
+  if (failed === 0) return { title: cause, line: `${nodes.length} checks, none failed` }
+  return { title: cause, line: `${failed} of ${nodes.length} failed` }
+}
+
+// Level 2 (node history): the first real node, or the named empty state. Never an invented node.
+export function detailNode(nodes) {
+  return nodes && nodes.length ? { node: nodes[0] } : { empty: getEmptyState() }
+}
+
+// Level 3 (failing step): the first node that failed; the empty state with no nodes; and a named "none" when nothing
+// failed, rather than a passing node shown as "Check failed: success".
+export function failingStep(nodes, now = Date.now()) {
+  if (!nodes || !nodes.length) return { empty: getEmptyState() }
+  const node = nodes.find((n) => classifyNode(n, now).severity === SEVERITY.RED)
+  return node ? { node } : { none: { message: 'No failing step', detail: 'Nothing here failed: every check passed or has not run yet.' } }
+}
+
+// Direction B: a tree by module. The module is the id before its first dash (graphify-query → graphify), the nearest
+// stand-in for a file in fixtures that carry none. Modules sort by name; nodes keep their order.
+export function groupByModule(nodes, now = Date.now()) {
+  const byModule = new Map()
+  for (const n of nodes || []) {
+    const module = String(n.id ?? '').split('-')[0] || '(no id)'
+    if (!byModule.has(module)) byModule.set(module, [])
+    byModule.get(module).push(n)
+  }
+  return [...byModule.keys()].sort().map((module) => {
+    const members = byModule.get(module)
+    return { module, nodes: members, failed: failedIn(members, now) }
+  })
+}
+
+// Direction C: an event log, red first, then yellow, green and everything else (stale, unmonitored); newest first
+// inside each, undated last. Empty groups are left out.
+export function timelineBySeverity(nodes, now = Date.now()) {
+  const order = ['red', 'yellow', 'green', 'other']
+  const groups = Object.fromEntries(order.map((k) => [k, []]))
+  for (const n of nodes || []) {
+    const sev = classifyNode(n, now).severity
+    groups[order.includes(sev) ? sev : 'other'].push(n)
+  }
+  const t = (n) => (n.checked_at ? Date.parse(n.checked_at) : -Infinity)
+  return order.filter((k) => groups[k].length).map((severity) => ({ severity, nodes: [...groups[severity]].sort((a, b) => t(b) - t(a)) }))
+}

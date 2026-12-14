@@ -9,8 +9,8 @@ Open `index.html` straight from Finder in Chrome, or with `?direction=a|b|c&fixt
 Three selectable layout/grouping strategies for code health visualization:
 
 - **Direction A: Graph + Clustering** (`direction=a`) — force-directed graph with nodes clustered by cause above 100 nodes. Drill-down: whole graph → cluster → node history → failing step.
-- **Direction B: Hierarchical Tree** (`direction=b`) — tree hierarchy by file/module. Reflects code structure. (Rendered same as Direction A in this mock-up; real implementation would show tree structure.)
-- **Direction C: Timeline** (`direction=c`) — newest-first event log grouped by severity. Reflects temporal order. (Rendered same as Direction A in this mock-up; real implementation would show event order.)
+- **Direction B: Hierarchical Tree** (`direction=b`) — tree hierarchy by file/module. Reflects code structure. Level 0: one card per module with its check and failure counts; level 1: every module open into its checks. The module is the id before its first dash, standing in for a file until real nodes carry one.
+- **Direction C: Timeline** (`direction=c`) — newest-first event log grouped by severity. Reflects temporal order. Level 0: the whole log, newest first; level 1: grouped Failed / Needs a look / Fine / Stale or unmonitored, newest first in each.
 
 ## Fixtures
 

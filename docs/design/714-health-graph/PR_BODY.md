@@ -10,7 +10,7 @@ This PR delivers a static, offline-driveable mock-up for comparing 2–3 real, i
 
 1. **Pure logic module** (`docs/design/714-health-graph/health_graph_view.js`, tested) — state classification (7 states: called-expected, called-unexpected, missed, failed, repeat-failure-grouped-by-cause, unmonitored, stale), clustering for large graphs, colour-blind-safe styling (shape+icon independent of colour), drill-down level model (whole graph → cluster/file → node history → failing step), `source()` helper for data labeling, staleness gradient, and narrow-width flag.
 
-2. **Comprehensive tests** (`dashboard/test/health_graph_view.test.js`) — all 29 tests pass, covering all 10 scenarios from the ticket's "How we'll try to break it" section: hundreds of nodes, all-red rollup, colour-blind safety, empty input, malformed records, missing data sources, repeat failures grouped by cause, staleness gradient, narrow-width layout, and concurrency/permissions (explicitly out of scope).
+2. **Comprehensive tests** (`dashboard/test/health_graph_view.test.js`) — all 44 tests pass, covering all 10 scenarios from the ticket's "How we'll try to break it" section: hundreds of nodes, all-red rollup, colour-blind safety, empty input, malformed records, missing data sources, repeat failures grouped by cause, staleness gradient, narrow-width layout, and concurrency/permissions (explicitly out of scope).
 
 3. **Sample fixtures** (`sample_data.js`) — normal state, hundreds-of-nodes, all-red, empty, malformed-record, stale, missing-source, narrow-boundary, repeat-failures. Each demonstrates one edge case or requirement.
 
@@ -42,7 +42,7 @@ The screenshot script generates evidence covering:
 | C (Timeline) | 3 (normal, malformed, missing-source) | 0–2 | 1180, 820 | 18 |
 | **Total** | | | | **68 screenshots** |
 
-Each direction shows all 7 states and all drill-down levels at both normal (1180px) and narrow (< 900px) widths.
+Each direction draws its own first two levels: A as cause clusters, B as a module tree (one card per module, then every module open), C as an event log (newest first, then grouped by severity). Levels 2 and 3 (node history, failing step) are the same detail panels in all three, with named states when there is no node or nothing failed. All at normal (1180px) and narrow (< 900px) widths.
 
 **To generate evidence locally:**
 ```
@@ -76,7 +76,7 @@ Owner's answer will file a follow-up build ticket to implement the chosen direct
 - [x] README documents real vs. build-ticket-gap data sources
 - [x] shoot.mjs ready for local screenshot generation
 - [x] No production files changed (zero `dashboard/src`, `lib/`, or other product changes)
-- [x] All 29 tests passing
+- [x] All 44 tests passing
 
 ---
 
