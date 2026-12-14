@@ -3,6 +3,9 @@ import {
   latestRecordComment, clarifyComment, unparsedComment, regressedComment, handleIssue, createOwnerDecisionsWatch
 } from '../webhook-server/decisions_github_watch.js'
 import { parseDecisions } from '../webhook-server/decisions.js'
+import { readFileSync } from 'fs'
+import path from 'path'
+import * as acorn from 'acorn'
 
 const OWNER = 'owner-login'
 const REPO = 'o/r'
@@ -741,5 +744,26 @@ describe('createOwnerDecisionsWatch', () => {
     expect(graphqlCalls).toHaveLength(2)
     const userCalls = exec.mock.calls.filter((c) => c[0] === 'gh' && c[1][0] === 'api' && c[1][1] === 'user')
     expect(userCalls).toHaveLength(0)
+  })
+})
+
+describe('index.js wiring (marvin#1731 x #1205)', () => {
+  // Webhooks, the relay and gh_watch's change-detector all call the module-level onRepoChanged. The decisions watch
+  // must be reached from there, and through a module-scope binding: a const made inside the startup callback reads
+  // as "not defined" here and crashed the merge server on every GitHub change (marvin#1731).
+  const src = readFileSync(path.resolve(import.meta.dirname, '..', 'webhook-server', 'index.js'), 'utf8')
+  const ast = acorn.parse(src, { ecmaVersion: 'latest', sourceType: 'module' })
+  const fn = ast.body.find((s) => s.type === 'FunctionDeclaration' && s.id?.name === 'onRepoChanged')
+  const moduleLets = ast.body.filter((s) => s.type === 'VariableDeclaration').flatMap((s) => s.declarations.map((d) => d.id.name))
+
+  it('every GitHub change, webhook or watcher, is handed to the decisions watch', () => {
+    expect(fn).toBeTruthy()
+    expect(src.slice(fn.start, fn.end)).toMatch(/ownerDecisionsWatch\?\.onRepoChange\(repo\)\.catch\(/)
+  })
+
+  it('the watch is declared at module scope and only assigned at startup', () => {
+    expect(moduleLets).toContain('ownerDecisionsWatch')
+    expect(src).not.toMatch(/const ownerDecisionsWatch\b/)
+    expect(src).toMatch(/\n {2}ownerDecisionsWatch = createOwnerDecisionsWatch\(/)
   })
 })
