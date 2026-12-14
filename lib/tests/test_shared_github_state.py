@@ -234,3 +234,31 @@ def test_a_repo_missing_from_a_fresh_feed_is_read_directly_not_from_the_peer(iso
     monkeypatch.setattr(sgs, "_from_peer", lambda repo, kind: peer.append(repo) or ([{"number": 7}], ""))
     monkeypatch.setattr(sgs, "_direct_prs", lambda repo, state: [{"number": 8, "body": "", "headRefName": ""}])
     assert sgs.prs(REPO, "merged") == [{"number": 8, "body": "", "headRefName": ""}] and peer == []
+
+
+def test_a_lock_freed_within_the_wait_is_taken(isolated_paths, monkeypatch):
+    import fcntl
+    import threading
+    monkeypatch.setattr(sgs, "LOCK_WAIT_S", 5)
+    path = sgs.STATE_DIR / f"{sgs._slug('k2')}.lock"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    holder = open(path, "a")
+    fcntl.flock(holder, fcntl.LOCK_EX)
+    t = threading.Timer(0.2, lambda: (fcntl.flock(holder, fcntl.LOCK_UN), holder.close()))
+    t.start()
+    try:
+        with sgs._locked("k2"):
+            got_it = True
+    finally:
+        t.join()
+    assert got_it
+
+
+def test_a_failed_direct_read_is_logged_as_not_ok_and_recorded(isolated_paths, clock, monkeypatch):
+    monkeypatch.setattr(sgs, "_this_mac_is_producer", lambda: True)
+    with pytest.raises(sgs.SharedStateError, match="stubbed"):
+        sgs.prs(REPO, "merged")
+    lines = [json.loads(x) for x in sgs.LOG_PATH.read_text().splitlines()]
+    assert lines[-1]["ok"] is False and lines[-1]["list"] == "merged PRs" and "stubbed" in lines[-1]["error"]
+    with pytest.raises(sgs.SharedStateError, match="stubbed"):  # the recorded failure answers the next caller
+        sgs.prs(REPO, "merged")
