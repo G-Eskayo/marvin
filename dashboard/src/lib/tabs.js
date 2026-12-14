@@ -6,7 +6,8 @@ export const TABS = [
   { id: 'health', label: 'Health' },
   { id: 'docs', label: 'Docs' },
   { id: 'activity', label: 'Activity' },
-  { id: 'portfolio', label: 'Portfolio' }
+  { id: 'portfolio', label: 'Portfolio' },
+  { id: 'apps', label: 'Apps' }
 ]
 
 // The Support tab is on both ends of a support link (ADR 0073): the helper's counts what needs them, the helped

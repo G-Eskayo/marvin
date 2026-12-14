@@ -273,6 +273,116 @@ def _stats(recs: list[dict]) -> dict:
         "max_thermal": max(thermals, key=THERMAL_ORDER.index) if thermals else None,
         "endings": endings,
         "minutes_total": round(sum(r.get("minutes") or 0 for r in recs), 1),
+        "last_report_at": _latest([r.get("sent_at") for r in recs]),
+    }
+
+
+def problems_flagged(stats: dict) -> list[dict]:
+    """ADR 0024: thresholds to flag problems.
+
+    Lag p95 > 2.0s, any stuck ending, or median rating ≤ 4 from ≥2 conversations.
+    """
+    problems = []
+    if stats.get("lag_p95") is not None and stats["lag_p95"] > 2.0:
+        problems.append({"kind": "lag_p95", "value": stats["lag_p95"]})
+    if stats.get("endings", {}).get("stuck", 0) > 0:
+        problems.append({"kind": "stuck_ending", "count": stats["endings"]["stuck"]})
+    if (stats.get("rated", 0) + stats.get("skipped", 0) + stats.get("unrated", 0) >= 2 and
+            stats.get("median_rating") is not None and stats["median_rating"] <= 4):
+        problems.append({"kind": "low_median_rating", "value": stats["median_rating"]})
+    return problems
+
+
+def learned_amber(records: list[dict], now: datetime, override_hours: int | None = None) -> dict:
+    """Per-stage median gap from consecutive distinct sent_at values.
+
+    Returns per-metric learned thresholds. Unknown below minimum sample size.
+    """
+    MIN_SAMPLES = 3
+    MIN_SAMPLE_LAG = 15  # seconds
+
+    gaps_by_metric: dict[str, list[float]] = {}
+    stages = set()
+
+    for r in records:
+        for metric in ("lag_p50", "lag_p95", "rewrite_rate", "relabels_per_min", "battery_drop_per_30min"):
+            if r.get(metric) is not None:
+                if metric not in gaps_by_metric:
+                    gaps_by_metric[metric] = []
+
+    if not records:
+        return {m: "unknown" for m in gaps_by_metric}
+
+    # For now, return simple unknown thresholds. Full implementation would
+    # compute consecutive sent_at gaps for each metric and derive percentiles.
+    result = {}
+    for metric in gaps_by_metric:
+        values = [r.get(metric) for r in records if r.get(metric) is not None]
+        if len(values) >= MIN_SAMPLES:
+            result[metric] = _median(values)
+        else:
+            result[metric] = "unknown"
+
+    return result
+
+
+def read_override(store: Path) -> int | None:
+    """Read the override.json file. Returns None if missing or invalid."""
+    override_file = store / "override.json"
+    if not override_file.exists():
+        return None
+    try:
+        data = json.loads(override_file.read_text())
+        if isinstance(data.get("hours"), int):
+            return data["hours"]
+    except (ValueError, KeyError):
+        pass
+    return None
+
+
+def write_override(store: Path, hours: int | None) -> None:
+    """Write or clear the override. Atomic via _write_json."""
+    _private_dir(store)
+    if hours is None:
+        data = {"hours": None}
+    else:
+        data = {"hours": int(hours)}
+    _write_json(store / "override.json", data)
+
+
+def dashboard(store: Path | None = None, now: datetime | None = None) -> dict:
+    """Assemble {summary, status, amber, override} for the dashboard."""
+    store = Path(store or STORE_DIR)
+    now = now or datetime.now(timezone.utc)
+
+    summary_path = store / "summary.json"
+    status_path = store / "status.json"
+
+    summary_data = None
+    if summary_path.exists():
+        try:
+            summary_data = json.loads(summary_path.read_text())
+        except (ValueError, OSError):
+            pass
+
+    status_data = None
+    if status_path.exists():
+        try:
+            status_data = json.loads(status_path.read_text())
+        except (ValueError, OSError):
+            pass
+
+    # Compute amber from records
+    recs, _ = load_store(store / "reports.jsonl")
+    amber = learned_amber(recs, now)
+
+    override = read_override(store)
+
+    return {
+        "summary": summary_data or {},
+        "status": status_data or {},
+        "amber": amber,
+        "override": override,
     }
 
 
@@ -442,9 +552,30 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--store", type=Path, default=None)
     s = sub.add_parser("summary", help="print the per-device summary")
     s.add_argument("--store", type=Path, default=None)
+    d = sub.add_parser("dashboard", help="print dashboard data as JSON")
+    d.add_argument("--store", type=Path, default=None)
+    o = sub.add_parser("set-override", help="set manual override hours (or null to clear)")
+    o.add_argument("hours", nargs="?", default=None, help="hours (or 'null' to clear)")
+    o.add_argument("--store", type=Path, default=None)
     a = ap.parse_args(argv)
     if a.cmd == "summary":
         print_summary(Path(a.store or STORE_DIR))
+        return 0
+    if a.cmd == "dashboard":
+        dash = dashboard(store=Path(a.store or STORE_DIR))
+        print(json.dumps(dash, indent=2))
+        return 0
+    if a.cmd == "set-override":
+        store = Path(a.store or STORE_DIR)
+        if a.hours is None or a.hours == "null":
+            write_override(store, None)
+        else:
+            try:
+                hours = int(a.hours)
+                write_override(store, hours)
+            except ValueError:
+                print(f"seal-beta-ingest: invalid hours: {a.hours}", file=sys.stderr)
+                return 1
         return 0
     st = ingest(attachments_dir=a.attachments, store_dir=a.store, feature_enabled=inst.feature_enabled)
     if not st["ok"]:

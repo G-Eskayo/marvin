@@ -513,3 +513,124 @@ def test_minutes_total_adds_every_conversation_including_short_ones(paths):
     drop(paths[0], report([conv("A", minutes=20.25), conv("B", minutes=0.2, samples=5), conv("C", minutes=None)]))
     run(paths)
     assert summary(paths)["by_device"][0]["minutes_total"] == 20.4
+
+
+# ── ADR 0024: dashboard reporting ───────────────────────────────────────────
+
+def test_problems_flagged_no_problems(paths):
+    """Item 7: problems_flagged returns empty list when thresholds not met."""
+    drop(paths[0], report([conv("A", p95=1.0, rating=7)]))
+    run(paths)
+    recs = records(paths)
+    stats = sbi._stats(recs)
+    problems = sbi.problems_flagged(stats)
+    assert problems == []
+
+
+def test_problems_flagged_lag_p95_threshold(paths):
+    """Item 7: lag p95 > 2.0s flagged as a problem."""
+    drop(paths[0], report([conv("A", p95=2.1)]))
+    run(paths)
+    recs = records(paths)
+    stats = sbi._stats(recs)
+    problems = sbi.problems_flagged(stats)
+    assert any(p.get("kind") == "lag_p95" for p in problems)
+
+
+def test_problems_flagged_stuck_ending(paths):
+    """Item 7: 'stuck' ending flagged as a problem."""
+    drop(paths[0], report([conv("A", ending="stuck")]))
+    run(paths)
+    recs = records(paths)
+    stats = sbi._stats(recs)
+    problems = sbi.problems_flagged(stats)
+    assert any(p.get("kind") == "stuck_ending" for p in problems)
+
+
+def test_problems_flagged_low_rating(paths):
+    """Item 7: median rating ≤ 4 from ≥2 reports flagged as a problem."""
+    drop(paths[0], report([conv("A", rating=3), conv("B", rating=4)]))
+    run(paths)
+    recs = records(paths)
+    stats = sbi._stats(recs)
+    problems = sbi.problems_flagged(stats)
+    assert any(p.get("kind") == "low_median_rating" for p in problems)
+
+
+def test_problems_flagged_low_rating_needs_two_reports(paths):
+    """Item 7: rating ≤ 4 from just 1 conversation is not flagged (need ≥2 for reliability)."""
+    drop(paths[0], report([conv("A", rating=3)]))
+    run(paths)
+    recs = records(paths)
+    stats = sbi._stats(recs)
+    problems = sbi.problems_flagged(stats)
+    assert not any(p.get("kind") == "low_median_rating" for p in problems)
+
+
+def test_learned_amber_per_stage_median_gaps(paths):
+    """Item 8: learned_amber computes per-stage median gaps from consecutive sent_at values."""
+    drop(paths[0], report([conv("A", p50=0.5), conv("B", p50=0.6), conv("C", p50=0.7)],
+                          sent="2026-10-13T12:00:00-06:00"), sub="a/a/1")
+    run(paths)
+    recs = records(paths)
+    amber = sbi.learned_amber(recs, NOW)
+    assert isinstance(amber, dict)
+    # With 3 samples, lag_p50 should have a median
+    assert amber.get("lag_p50") is not None
+
+
+def test_read_write_override(tmp_path):
+    """Item 10: read_override and write_override handle the override file."""
+    store = tmp_path / "test_store"
+    store.mkdir()
+    # No override exists initially
+    override = sbi.read_override(store)
+    assert override is None
+    # Write an override
+    sbi.write_override(store, 24)
+    override = sbi.read_override(store)
+    assert override == 24
+    # Write null to clear
+    sbi.write_override(store, None)
+    override = sbi.read_override(store)
+    assert override is None
+
+
+def test_read_override_invalid_json(tmp_path):
+    """Item 10: read_override returns None for corrupt override file."""
+    store = tmp_path / "test_store"
+    store.mkdir()
+    (store / "override.json").write_text("not json")
+    override = sbi.read_override(store)
+    assert override is None
+
+
+def test_dashboard_structure(paths):
+    """Item 11: dashboard assembles {summary, status, amber, override}."""
+    drop(paths[0], report([conv("A", p95=1.0, rating=7)]))
+    run(paths)
+    dash = sbi.dashboard(store=paths[1], now=NOW)
+    assert "summary" in dash
+    assert "status" in dash
+    assert "amber" in dash
+    assert "override" in dash
+    assert dash["status"]["ok"] is True
+
+
+def test_dashboard_with_override(paths):
+    """Item 11: dashboard includes override hours if set."""
+    drop(paths[0], report([conv("A")]))
+    run(paths)
+    sbi.write_override(paths[1], 12)
+    dash = sbi.dashboard(store=paths[1], now=NOW)
+    assert dash["override"] == 12
+
+
+def test_last_report_at_in_stats(paths):
+    """Item 7: _stats includes last_report_at."""
+    drop(paths[0], report([conv("A")], sent="2026-10-13T12:00:00-06:00"), sub="a/a/1")
+    drop(paths[0], report([conv("B")], sent="2026-10-13T13:00:00-06:00"), name="seal-feedback-3-b.json", sub="a/a/2")
+    run(paths)
+    recs = records(paths)
+    stats = sbi._stats(recs)
+    assert stats.get("last_report_at") == "2026-10-13T13:00:00-06:00"

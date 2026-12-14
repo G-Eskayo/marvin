@@ -284,5 +284,9 @@ contextBridge.exposeInMainWorld('api', {
     input: (repo, number, body) => ipcRenderer.invoke('boards:input', repo, number, body),
     summary: (repo) => ipcRenderer.invoke('boards:summary', repo),
     completed: (repo) => ipcRenderer.invoke('boards:completed', repo)
+  },
+  sealBeta: {
+    view: () => ipcRenderer.invoke('sealBeta:view'),
+    setOverride: (hours) => ipcRenderer.invoke('sealBeta:setOverride', hours)
   }
 })

@@ -7,6 +7,7 @@ import DocsExplorer from '@components/DocsExplorer.jsx'
 import { warmDocs } from '@components/docs_warm.jsx'
 import ActivityBoard from '@components/ActivityBoard.jsx'
 import PortfolioHubGate from '@components/PortfolioHubGate.jsx'
+import AppsTabGate from '@components/AppsTabGate.jsx'
 import DispatchStatusBadge from '@components/DispatchStatusBadge.jsx'
 import MarvinButton from '@components/MarvinButton.jsx'
 import ActivityHover from '@components/ActivityHover.jsx'
@@ -190,6 +191,8 @@ export default function App() {
             <SupportTab nav={nav} />
           ) : activeTab === 'portfolio' ? (
             <PortfolioHubGate />
+          ) : activeTab === 'apps' ? (
+            <AppsTabGate />
           ) : (
             <ActivityBoard nav={nav} onOpenWorkshop={() => navigate('workshop')} onOpenMr={openPrKey} onOpenDocs={(projectId, path) => navigate('docs', { projectId, path })} onOpenTicket={(repo, number) => openItem(repo, number, 'ticket')} onOpenProject={(repo) => navigate('activity', { repo })} />
           )}

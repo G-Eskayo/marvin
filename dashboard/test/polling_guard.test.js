@@ -41,6 +41,7 @@ export const ALLOWLIST = {
   'electron/main/queue.js': { ttl: [1, 'read-through cache bound (60 s) on ticket_queue.py; no timer of its own'] },
   'electron/main/relations_service.js': { ttl: [1, 'read-through cache bound (60 s), invalidated by the board/docs triggers'] },
   'electron/main/rework.js': { ttl: [1, 'read-through cache bound (60 s); index.js calls it through github_state with minInterval'] },
+  'electron/main/seal_beta.js': { ttl: [1, 'read-through cache bound (60 s) on dashboard CLI call; no timer of its own'] },
   'electron/main/usage_report.js': { ttl: [1, 'read-through cache bound (60 s) on a local scan + ssh; no GitHub, no timer'] },
   // Servers.
   'webhook-server/merge_progress.js': { interval: [6, 'marvin#1488 keepalive: 10 s ping on the approve stream, started on first event, cleared on result or close'] },

@@ -160,6 +160,7 @@ import { buildWorkingNow } from './working.js'
 import { listJobs } from './jobs.js'
 import { readTicketAgents, readTicketAgentsFresh } from './ticket_agents.js'
 import { getUsageReport } from './usage_report.js'
+import { getSealBetaView, setSealBetaOverride } from './seal_beta.js'
 import { startRefreshServer, parseRefreshPort } from './refresh_server.js'
 import { isEvidenceCapture, hiddenCapture, installCaptureGuard } from './capture_mode.js'
 import { adoptLoginShellPath, adoptSharedGhToken, useGhGate } from './path.js'
@@ -445,6 +446,8 @@ function registerMetricsHandlers() {
   ipcMain.handle('metrics:subsystems', () => listSubsystems())
   ipcMain.handle('metrics:history', (_event, subsystem) => readHistory(subsystem))
   ipcMain.handle('metrics:usage', () => getUsageReport())
+  ipcMain.handle('sealBeta:view', () => getSealBetaView())
+  ipcMain.handle('sealBeta:setOverride', (_event, hours) => setSealBetaOverride(hours))
 }
 
 function registerDispatchHandlers() {

@@ -1,0 +1,16 @@
+1. **`lib/seal_beta_ingest.py`**: add `last_report_at` to `_stats()` (reuse existing `_latest()`), add `problems_flagged(stats)` implementing ADR 0024's thresholds (lag p95 > 2.0s; any `stuck` ending; median rating ≤ 4 from ≥2 reports — using the existing `reports` field), add `learned_amber(records, now, override_hours=None)` (per-stage median gap from consecutive distinct `sent_at` values, floor + multiplier constants, `unknown` below a minimum sample size), add `read_override(store)`/`write_override(store, hours)` (validated, atomic via existing `_write_json`), add a `dashboard(store=None, now=None)` function assembling `{summary, status, amber, override}`, and a `remote_dashboard()` helper that SSHes to each `machine_profile.remote_devices()` entry (reusing the existing SSH-options style from `health_checks.py`) when this machine isn't the ingest host (`SEAL_BETA_PLIST` not installed locally).
+2. **CLI**: add `dashboard` and `set-override <hours|null>` subcommands to `seal_beta_ingest.py`'s `main()`, printing JSON.
+3. **Python tests**: write items 1–12 above in `lib/tests/test_seal_beta_ingest.py` before writing the functions they test.
+4. **`dashboard/electron/main/seal_beta.js`** (new, mirrors `usage_report.js`): `getSealBetaView()` (TTL-cached `execFile` of the `dashboard` subcommand) and `setSealBetaOverride(hours)` (validates, then `execFile`s `set-override`).
+5. **JS tests**: write item 17–20 above for `seal_beta.js` before implementing it.
+6. **`dashboard/electron/main/index.js`**: register `ipcMain.handle('sealBeta:view', …)` and `ipcMain.handle('sealBeta:setOverride', …)`.
+7. **`dashboard/electron/preload/index.js`**: add the `sealBeta: { view, setOverride }` bridge entry.
+8. **`dashboard/src/lib/seal_beta_view.js`** (new): pure shaping — `DEFAULT_COLUMNS`/`ALL_COLUMNS`, `deviceRows(summary)`, `buildRows(summary)`, column formatting helpers (no HTML construction — plain strings only).
+9. **JS view-logic tests**: write items 13–16 above before `seal_beta_view.js`.
+10. **`dashboard/src/components/AppsTab.jsx`** (new): static one-entry app list (Seal Speak only), renders `SealSpeakSection`.
+11. **`dashboard/src/components/SealSpeakSection.jsx`** (new): fetches `window.api.sealBeta.view()` + the existing `seal:beta-ingest` entry from `window.api.health.status()`; renders the device table (grouped by device, build sub-rows) and the build table, both using `seal_beta_view.js`'s shaping and the default/"More" column toggle; renders the private notes list with a clear "never goes to GitHub" label; renders the learned-amber badge and a manual-override control calling `setOverride`.
+12. **`dashboard/src/components/AppsTabGate.jsx`** (new, copies `PortfolioHubGate.jsx`'s shape exactly, keyed to `features.seal_ingest`).
+13. **Component tests**: write items 21–25 above before/alongside 10–12.
+14. **`dashboard/src/lib/tabs.js`**: add `{ id: 'apps', label: 'Apps' }` to `TABS`.
+15. **`dashboard/src/App.jsx`**: import `AppsTabGate`, add the `activeTab === 'apps'` branch.
+16. Run the full Python suite and the full dashboard suite; confirm nothing else regressed (per CLAUDE.md's full-suite-before-hand-merge rule, even though this goes through the normal pipeline/PR path, not a hand-merge).
