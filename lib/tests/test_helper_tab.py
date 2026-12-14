@@ -24,6 +24,41 @@ def _normal_memory_pressure(monkeypatch):
     monkeypatch.setenv("MARVIN_MEMORY_PRESSURE_LEVEL", "normal")
 
 
+# A test that reaches a real window launch (`open -a WezTerm`, or wezterm_cli's own `start` on Linux) opens a window
+# on this machine. One without its own mocks did, under a mutant that broke the disk refusal: two WezTerm windows
+# from a shadow-mutation run were still open on the Mac mini two days later. Every test here fails loudly instead;
+# a test that wants a launch replaces subprocess.run or _wezterm itself, as before. Other commands run as normal.
+_REAL_RUN = subprocess.run
+
+
+class RealWindowLaunch(AssertionError):
+    pass
+
+
+@pytest.fixture(autouse=True)
+def _never_open_a_real_window(monkeypatch):
+    def guarded(cmd, *a, **k):
+        if isinstance(cmd, (list, tuple)) and cmd and str(cmd[0]) == "open":
+            raise RealWindowLaunch(f"a test tried to open a real window: {cmd[:4]}")
+        return _REAL_RUN(cmd, *a, **k)
+    monkeypatch.setattr(ht.subprocess, "run", guarded)
+    monkeypatch.setattr(ht.wezterm_cli.Wezterm, "start",
+                        lambda self, *a, **k: (_ for _ in ()).throw(RealWindowLaunch("a test tried to start real WezTerm")))
+
+
+def test_the_window_guard_stops_a_launch_that_got_past_its_checks(monkeypatch):
+    """What a mutant that breaks the disk or memory refusal does: launch() runs on with no window to reuse."""
+    monkeypatch.setenv("HELPER_TAB_SKIP_DISK_CHECK", "1")
+    monkeypatch.setattr(ht, "_list_panes", lambda: [])
+    monkeypatch.setattr(ht.host_os, "os_name", lambda: "macos")
+    with pytest.raises(RealWindowLaunch):
+        ht.launch("G", "w", ["true"], "/tmp")
+    monkeypatch.setattr(ht.host_os, "os_name", lambda: "linux")
+    monkeypatch.setattr(ht.host_os, "graphical_session_env", lambda: {"DISPLAY": ":0"})
+    with pytest.raises(RealWindowLaunch):
+        ht.launch("G", "w", ["true"], "/tmp")
+
+
 def pane(window, tab, pane_id, tab_title="", title="zsh"):
     return {"window_id": window, "tab_id": tab, "pane_id": pane_id, "tab_title": tab_title, "title": title}
 
