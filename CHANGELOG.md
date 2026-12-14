@@ -1,5 +1,7 @@
 # Changelog
 
+- Stamped copies part 3: Health shows each copy's source and age (layout B) ([#1605](https://github.com/G-Eskayo/marvin/pull/1605))
+
 - Dashboard Storage view: what's on MARVIN-Cold, where it came from, restore and pin ([#1611](https://github.com/G-Eskayo/marvin/pull/1611))
 
 - Local suite red on main: portfolio parity test fails whenever the dev site was restyled after the capture (7 cases, Mini only) ([#1701](https://github.com/G-Eskayo/marvin/pull/1701))
