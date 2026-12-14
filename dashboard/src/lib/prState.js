@@ -18,6 +18,12 @@ const DRAFT_KEEPS = new Set(['merging', 'queued', 'merged'])
 export function describePrState(pr, opts = {}) {
   const view = describeState(pr, opts)
   if (!pr.isDraft || DRAFT_KEEPS.has(view.kind)) return view
+  // A draft with mock-ups and ready underlying state: approve the look (start the build)
+  // Note: approved-look label is on the ticket, not the PR, so read from opts.ticketLabels (if provided)
+  const ticketLabels = opts.ticketLabels || []
+  if (view.kind === 'ready' && pr.mockups?.length && !ticketLabels.includes('approved-look')) {
+    return { ...view, kind: 'draft-mockup', tone: 'ready', headline: 'Approve the look?', detail: 'The design looks good here? Approve to start the build.', approve: 'enabled', note: null }
+  }
   if (view.kind === 'ready') {
     return { ...view, kind: 'draft', tone: 'wait', headline: 'Draft', detail: 'Approve shows once it is marked ready for review on GitHub.', approve: 'hidden', note: null }
   }
@@ -66,6 +72,12 @@ function describeState(pr, { status = 'idle', errorMessage = null, progress = fa
   }
 
   if (pr.sentBack) {
+    if (pr.rework?.state === 'held') {
+      return base('sent-back', 'blocked', 'On hold: this feedback waits for a person',
+        pr.rework.detail || 'The ticket is on hold. The pipeline will not rebuild it until the hold is lifted.',
+        'hidden', 'hidden',
+        { rework: pr.rework || null })
+    }
     return base('sent-back', 'blocked', 'Sent back for rework',
       "This PR's ticket was rejected, and a reworked version will update this same PR, so there is nothing to approve.",
       'hidden', 'hidden',

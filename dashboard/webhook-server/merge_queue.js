@@ -137,6 +137,8 @@ export function outcomeFor(outcome) {
   const b = outcome?.body
   const code = r?.code || b?.code || null
   if (CONFLICT_CODES.has(code)) return { kind: 'conflict', code }
+  // marvin#343: an auto-merge the executor re-checked right before merging and no longer allows: dropped, not failed.
+  if (code === 'AUTO_RECHECK') return { kind: 'dropped', code, reason: String(b?.message || r?.reason || code).split('\n')[0].slice(0, 200) }
   // marvin#1097: a temporary refusal holds the PR, queued, until what it waits on changes
   if (HOLD_UNTIL[code]) return { kind: 'hold', code, until: HOLD_UNTIL[code], reason: String(b?.message || r?.reason || code).split('\n')[0].slice(0, 200) }
   const reason = r ? String(r.reason || 'sent back for rework').split('\n').find((l) => l.trim() && !/^\*\*/.test(l.trim())) || code || 'sent back for rework'
@@ -144,7 +146,7 @@ export function outcomeFor(outcome) {
   return { kind: 'failed', code, reason: code && r ? `${code}: ${reason}` : reason }
 }
 
-// load(repo) -> { openPrs (enriched), mainState }; run(url, attach) -> { result } | { body } (the merge, through the
+// load(repo) -> { openPrs (enriched), mainState }; run(url, attach, item) -> { result } | { body } (the merge, through the
 // existing gate; `attach` is the Approve that asked for it, when it is still waiting for its answer); afterRun(repo):
 // waits for the merge's after-steps (stacked PRs moved onto main, the others conflict-checked) before deciding again;
 // onWaiting(repo, pr, entry): a queued PR is held by something MARVIN can act on (unbuilt answers, a conflict).
@@ -245,7 +247,7 @@ export function createMergeQueue({ store, load, run, afterRun = async () => {}, 
         log(`[merge-queue] ${repo}: merging #${prNumber(url)} (${out.order.length} queued)`)
         let outcome
         try {
-          outcome = await run(url, mine)
+          outcome = await run(url, mine, store.forRepo(repo).items.find((i) => i.url === url) || null)
         } catch (e) {
           outcome = { body: { code: 'UNKNOWN', message: String(e?.message || e) } }
         } finally {
@@ -253,6 +255,10 @@ export function createMergeQueue({ store, load, run, afterRun = async () => {}, 
         }
         const o = outcomeFor(outcome)
         if (o.kind === 'merged') store.merged(repo, url)
+        else if (o.kind === 'dropped') {
+          store.remove(repo, url)
+          log(`[merge-queue] ${repo}: #${prNumber(url)} dropped (auto-merge re-check): ${o.reason}`)
+        }
         else if (o.kind === 'conflict') store.markConflict(repo, url, out.heads.get(url), clock())
         else if (o.kind === 'hold') {
           const v = views.get(repo)

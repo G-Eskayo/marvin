@@ -13,6 +13,7 @@ STALE_CLAIM_HOURS = 48
 PRIORITY_LABELS = ("priority:p0", "priority:p1", "priority:p2", "priority:p3")
 STATE_LABELS = {"ready-for-agent", "ready-for-human", "needs-info", "needs-reengagement", "wontfix"}
 SKIP_LABELS = {"pinned"}  # a person has taken the wheel: no agent touches it
+HOLD_LABELS = frozenset({"pinned", "hold", "held"})  # a person's hands off: never dispatched, never sent back (#358)
 
 # ── needs a person (#605) ───────────────────────────────────────────────────
 # ONE state: a ticket labelled ready-for-human or needs-info is a person's, whatever else it still carries. On
@@ -26,6 +27,11 @@ NEEDS_PERSON_LABELS = frozenset({"ready-for-human", "needs-info"})
 def needs_person(names) -> bool:
     """O(L) in the ticket's labels, no I/O: the dispatcher already holds every label list it calls this on."""
     return bool(set(names or ()) & NEEDS_PERSON_LABELS)
+
+
+def is_held(names) -> bool:
+    """O(L) in the ticket's labels, no I/O: ticket is held by pinned/hold/held label."""
+    return bool(set(names or ()) & HOLD_LABELS)
 
 
 # ── whose comment is it (#605) ──────────────────────────────────────────────
@@ -294,11 +300,11 @@ def is_parent_prd(issue: dict) -> bool:
 
 def triage_verdict(issue: dict, recheck: bool = False) -> dict | None:
     """What to do with an untriaged ticket, deterministically (no model, no tokens): None if it is
-    already triaged or pinned. `state` is one of ready-for-agent / ready-for-human / needs-info.
+    already triaged, held, or pinned. `state` is one of ready-for-agent / ready-for-human / needs-info.
     `recheck`: look again at a needs-info ticket (the triage agent re-checks the ones it parked)."""
     names = set(label_names(issue))
     states = (STATE_LABELS - {"needs-info"}) if recheck else STATE_LABELS
-    if names & states or names & SKIP_LABELS or any(l.startswith("claimed:") for l in names):
+    if names & states or names & HOLD_LABELS or any(l.startswith("claimed:") for l in names):
         return None
     body = issue.get("body") or ""
     title = issue.get("title") or ""
