@@ -55,7 +55,7 @@ export function createRelationsService({ getRepos, getBoardData, getDocs, getPro
         for (const c of board.columns) {
           for (const card of [...c.cards, ...(c.archive || [])]) {
             columns.set(`${repo}#${card.number}`, c.id)
-            cards.set(`${repo}#${card.number}`, { repo, number: card.number, title: card.title, column: c.id, reason: card.reason, owner: card.owner, prs: card.prs, blockedBy: card.blockedBy || [] })
+            cards.set(`${repo}#${card.number}`, { repo, number: card.number, title: card.title, column: c.id, reason: card.reason, waitsFor: card.waitsFor || null, owner: card.owner, prs: card.prs, blockedBy: card.blockedBy || [] })
           }
         }
       } catch {

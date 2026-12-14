@@ -115,6 +115,29 @@ describe('deriveColumn', () => {
     const r = deriveColumn(issue(), ctx({ prs: [pr({ body })] }))
     expect(r.prs[0].hasDevEvidence).toBe(true)
   })
+
+  it('blocks a ready ticket due to a pickup hold on an overlapping PR', () => {
+    const hold = { waitsFor: { repo: 'o/r', pr: 5 }, reason: 'waits for PR #5 (lib/a.py)' }
+    const r = deriveColumn(issue({ labels: labels('ready-for-agent') }), ctx({ pickupHold: hold }))
+    expect(r.column).toBe('blocked')
+    expect(r.reason).toContain('waits for PR #5')
+    expect(r.waitsFor).toEqual({ repo: 'o/r', pr: 5 })
+  })
+
+  it('blocks a ready ticket due to a pickup hold on an overlapping claimed issue', () => {
+    const hold = { waitsFor: { repo: 'o/r', ticket: 2 }, reason: 'waits for #2 (lib/b.py)' }
+    const r = deriveColumn(issue({ labels: labels('ready-for-agent') }), ctx({ pickupHold: hold }))
+    expect(r.column).toBe('blocked')
+    expect(r.reason).toContain('waits for #2')
+    expect(r.waitsFor).toEqual({ repo: 'o/r', ticket: 2 })
+  })
+
+  it('ignores pickup holds on non-ready tickets', () => {
+    const hold = { waitsFor: { repo: 'o/r', pr: 5 }, reason: 'waits for PR #5' }
+    const r = deriveColumn(issue({ labels: labels('needs-info') }), ctx({ pickupHold: hold }))
+    expect(r.column).toBe('backlog')
+    expect(r.reason).not.toContain('waits for')
+  })
 })
 
 describe('buildBoard', () => {
@@ -129,6 +152,31 @@ describe('buildBoard', () => {
     const byId = Object.fromEntries(board.columns.map((c) => [c.id, c.cards.map((x) => x.number)]))
     expect(byId).toMatchObject({ ready: [1], done: [2], blocked: [3], backlog: [], progress: [], review: [] })
     expect(board.columns.flatMap((c) => c.cards).every((c) => c.title)).toBe(true)
+  })
+
+  it('includes pickup holds in the card data', () => {
+    const issues = [
+      issue({ number: 1, title: 'One', labels: labels('ready-for-agent') })
+    ]
+    const pickupHolds = {
+      '1': { waitsFor: { repo: 'o/r', pr: 5 }, reason: 'waits for PR #5 (lib/a.py)' }
+    }
+    const board = buildBoard({ repo: 'o/r', issues, prs: [], eventsByNumber: {}, liveNumbers: new Set(), pickupHoldsByNumber: pickupHolds })
+    const card = board.columns.find((c) => c.id === 'blocked').cards[0]
+    expect(card.waitsFor).toEqual({ repo: 'o/r', pr: 5 })
+    expect(card.reason).toContain('waits for PR #5')
+  })
+
+  it('appends filesUnknown note to idle ready/backlog tickets when their footprint is unknown', () => {
+    const issues = [
+      issue({ number: 1, title: 'One', labels: labels('ready-for-agent') })
+    ]
+    const pickupHolds = {
+      '1': { filesUnknown: true }
+    }
+    const board = buildBoard({ repo: 'o/r', issues, prs: [], eventsByNumber: {}, liveNumbers: new Set(), pickupHoldsByNumber: pickupHolds })
+    const card = board.columns.find((c) => c.id === 'ready').cards[0]
+    expect(card.reason).toContain("files unknown — can't check for conflicts")
   })
 })
 

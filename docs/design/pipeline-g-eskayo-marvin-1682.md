@@ -1,0 +1,93 @@
+## North-star fit
+
+**Reuses, before adding anything new:**
+- `lib/footprint.py` (marvin#1677, merged in PR #1696) end-to-end — `ticket_footprint`, `pr_footprint`, `overlap`, `.unknown` — the exact module PRD #1676 built for this. `pr_footprint(pr)` already turns a cached PR's `files` list (`gh pr list --json ...,files,...` — confirmed in `dashboard/electron/main/mr_repos.js:prListArgs`, which is what populates `prs.value` in the feed) into a `Footprint`; no need to hand-roll that construction (the discarded earlier WIP for this ticket, found backed up on `backup/pipeline/g-eskayo/marvin#1682-20261211`, missed this and rebuilt it by hand — not reusing it this time).
+- `lib/purpose_metrics.py:FEED_PATH` and `FEED_MAX_AGE_H` (marvin#1678, merged in PR #1695) — the same github-feed cache and the same staleness threshold the purpose metric already uses, read directly rather than through `conflicting_prs()` (that function's `producer` gate exists only to avoid double-counting the *metric* across Macs; a pickup hold must apply on every machine that reads the cache, producer or not, so this check reads the feed file itself, same shape, same threshold).
+- `lib/generated_paths.py:rules_for(repo)` for the shared generated-files exclusion, passed into `footprint.overlap(a, b, rules)` exactly as `footprint.py`'s own CLI does (`lib/footprint.py:230-234`).
+- `lib/ticket_pipeline.py:_unclaimed_ready_tickets`'s existing skip-with-reason pattern (`print(f"{LOG_PREFIX} skip {repo}#{i['number']}: ...")`, lines 215/224-225/252/255) — the new check is one more filter in that pass, right before `ready.sort(key=_order_key)` (line 281), not a parallel mechanism.
+- `lib/main_red.LABEL` ("main-red") and `lib/owner_decisions.FOLLOWUP_LABEL` ("owner-decisions") — the exact labels `_order_key` (`lib/ticket_pipeline.py:904-919`) already treats as "goes first, no matter what." Reused verbatim inside the new check for "never held," so the two concepts can't drift apart.
+- `sandbox_orchestration._branch_for`, already imported into `ticket_pipeline.py` as `_branch_for` (line 62) and called as `_branch_for(f"{repo}#{n}")` (lines 207/233) — reused with that exact call shape to exclude a ticket's own open PR/draft from its own overlap set, instead of the discarded WIP's separate, differently-signatured local copy.
+- `lib/ticket_evidence.py`'s shape (`report(numbers, facts) -> {"<n>": {...}}`, a thin `if __name__ == "__main__":` CLI printing JSON, `python3 X.py report <owner/repo>`) and `dashboard/electron/main/boards.js:getEvidence`'s cache/TTL/failure-to-`{}` contract (lines 153-165, `EVIDENCE_TTL_MS = 5 * 60 * 1000`, `EVIDENCE_CLI = ~/.agents/lib/ticket_evidence.py`) — the new pickup-hold report is given the identical shape and the identical wiring pattern instead of a new IPC convention.
+- `dashboard/electron/main/board.js:deriveColumnCore`'s existing `blocked`-column branches (the `labels.includes('blocked')` and `openDependencies` branches, lines 130-132) as the template for a new branch, and `buildBoard`'s existing `evidenceByNumber` plumbing (lines 158, 174-177) as the template for a new `pickupHoldsByNumber` plumbed the same way.
+- `dashboard/electron/main/relations_service.js`'s existing `blockedBy` passthrough (line 179, `blockedBy: card?.blockedBy || []`) as the template for a `waitsFor` passthrough.
+- `dashboard/src/lib/next_step.js:ticketStep`'s `column === 'blocked'` cascade (lines 109-125, e.g. the `/^Sent back/` branch at 118) as the template for a new reason-matching branch, and `openBlockers`/`waitingOn` (lines 70-71) as the template for formatting a reference to another ticket/PR number.
+- `dashboard/src/components/WorkshopTab.jsx:metaFor`'s `section === 'waiting'` branch (line 143, `if (item.ticket?.reason) parts.push(item.ticket.reason)`) already surfaces whatever reason string `board.js` puts on the card — **no change needed there** for the reason text to show up, only for the Workshop link (below).
+- `dashboard/src/lib/workshop_item.js:itemTarget({item: {repo, pr|ticket}})` / `WorkshopTab`'s existing `onOpenItem`/`itemTarget` navigation (used by `useOpenItem`, lines 334-345) as the mechanism for the PR/ticket link, rather than new navigation plumbing.
+
+**Why this is the simplest sufficient approach:** the hold is computed fresh from live state every time it's asked (ticket body + the cached PR list + whichever issues currently carry a `claimed:*` label) — nothing is written to GitHub and nothing is persisted. That alone satisfies "clears on merge, close or new commits, never on a timer" (AC3) and the "force-pushed to different files" break-it case, for free, with zero new state to go stale.
+
+**Where it spends/saves:** zero new GitHub calls (reads the feed file already on disk, same one the `conflicting-prs` metric reads); one more linear pass over `ready` tickets × (open PRs + claimed issues) per hourly scan — the same order of magnitude as the evidence-check pass it sits beside in the same function. A held ticket costs nothing (north star 1); the alternative (dispatching it, then conflict-repairing or rebuilding it) burns a full model run.
+
+**Capability:** pure prevention infrastructure — stops wasted machine work, and names the reason instead of leaving a ticket looking "stuck" (north star 3). Takes no judgment from the owner; a held ticket is never the owner's move.
+
+**Where it runs:** inside the existing `ticket_pipeline.py` hourly scan, wherever it already runs (Mini + MacBook) — no new machine, no new service.
+
+**Scope boundary (correcting a scope risk):** PRD #1676's own Implementation Decisions describe *stacking* a held ticket on a ready-for-review PR as the long-run pickup policy, with a bare hold as the fallback only for drafts. Ticket #1682's own "What to build" section, by contrast, only ever says "held" — draft or not — with no mention of stacking. Stacking, auto-restack and merge groups are separate PRD line items with no ticket number yet. This plan builds **only the hold**, matching #1682's text exactly; stacking is out of scope here and must not be improvised in.
+
+**One correction to the ticket's own framing**, carried over from the discarded earlier attempt's design doc because it still holds: its "How we'll try to break it" item 1 ("two Macs scanning at once pick two tickets that overlap each other") is **not** solved by the footprint check itself — two never-yet-claimed ready tickets racing on two machines look identical to this check on both sides (neither is yet an open PR or a `claimed:` issue). It is resolved the way it already is today: whichever machine's dispatch claims (labels) first wins, and the *other* machine's *next* scan sees that `claimed:` label and then holds its sibling as a "running build." The plan tests this as claim-then-reread, not as something the pure function closes within one scan.
+
+## Tests to write first
+
+**`lib/tests/test_pickup_check.py` (new) — unit level:**
+1. A ticket whose `## Files` overlaps an open PR's cached `files` is held, `waitsFor={repo, pr}`, reason `"waits for #<n> (same files)"` (AC1, ticket's own wording).
+2. Same, but the PR is a draft — still held (ticket: "draft or not").
+3. A ticket whose `## Files` overlaps a `claimed:*` issue's own `## Files` is held, `waitsFor={repo, ticket}` (AC1, "running build").
+4. A `main-red` ticket, and separately an `owner-decisions` ticket, each with files that fully overlap every open PR and every claimed issue: never held (AC2).
+5. A ticket never held against **its own** open PR/draft (`headRefName == _branch_for(f"{repo}#{n}")`) — without this a resumed review-findings ticket would deadlock-hold itself.
+6. Empty/missing `## Files` section, and a section containing only prose or a `**` glob (`footprint.unknown`): never held (never "overlaps everything" silently) — but flagged separately (see `report()` tests).
+7. Path traversal / absolute paths in `## Files` (`../../etc/passwd`, `/etc/passwd`): already refused by `footprint.ticket_footprint`; confirm a refused path is never promoted into a match.
+8. Malformed `github-feed.json`: not JSON, not an object, `repos` missing, `prs.value` not a list, junk non-dict rows, a 500-entry PR list — no crash, no false hold, bad rows ignored, held-nothing on a real parse failure.
+9. The feed cache missing, or stale (older than `purpose_metrics.FEED_MAX_AGE_H`): held-nothing, and the caller can tell why (an explicit, caught exception/reason, never a silent empty hold mistaken for "nothing overlaps").
+10. Cross-repo isolation: an overlapping PR or claimed ticket in a *different* repo's feed entry never holds this repo's ticket.
+11. Multiple simultaneous blockers (two different claimed issues and an open PR, all overlapping): the function reports one hold; `report()` still surfaces it for every held ticket, not just the first in iteration order.
+12. Repeats/idempotence: calling `held_for`/`report` twice with identical inputs gives identical results and makes no subprocess/`gh` call (pure read of ticket body + the cache + already-fetched issues).
+13. A huge `## Files` section (hundreds of globs) and a PR with hundreds of files: completes, deterministic result (bound the big-input break-it case explicitly, since PRD mentions 500-file PRs and this repo's PRs already run large).
+14. `report(repo, issues)` on a ticket with `footprints.unknown` footprint and no hold: returns `{"<n>": {"filesUnknown": true}}`, never empty and never a false hold.
+
+**`lib/tests/test_ticket_pipeline.py` — integration level, reusing the existing `_issue(number, created, labels, title, body)` helper and `issues=` injection (`lib/tests/test_ticket_pipeline.py:57-66`):**
+15. A ticket already claimed (`claimed:mac-mini`) whose files overlap a still-queued sibling causes the sibling to be held on the *next* read of `_unclaimed_ready_tickets` — documents the two-Macs-race correction above (claim-then-reread, not the check alone).
+16. A PR that merged/closed between one scan and the next simply drops out of the feed's open-PR list → recompute shows no overlap → hold clears, no special-case code (AC3).
+17. A held ticket's blocking PR gets a new head with a different file list (a second feed snapshot) → the hold clears on the next read, never a timer (AC3).
+18. A `main-red` (and separately `owner-decisions`) ticket is still returned as ready by `_unclaimed_ready_tickets`, even with files overlapping every open PR and claimed issue (AC2, at the integration level too).
+19. A held ticket is dropped from `_unclaimed_ready_tickets`'s return value and logged via the existing `LOG_PREFIX skip ... : waits for #<n> (same files)` stderr line (matching the pattern at lines 215/224).
+20. A `pickup_check` failure (e.g. the feed file is garbage) degrades to "hold nothing" and never raises out of `_unclaimed_ready_tickets` — the scan still returns the otherwise-ready tickets.
+
+**`dashboard/test/board.test.js` — reusing `describe('deriveColumn', ...)`'s existing style:**
+21. `deriveColumnCore`/`buildBoard` turn a `pickupHoldsByNumber[n]` entry into `column: 'blocked'`, `reason: 'waits for #<n> (same files)'`, and a `waitsFor` field on the card (mirrors the existing `openDependencies` blocked-branch test at board.test.js:63-68).
+22. A `filesUnknown` entry on an otherwise `ready`/`backlog` ticket appends a "(files unknown — can't check for conflicts)" note to its existing reason, same note-append style as the `heldNumbers`/`notPlannedNumbers` notes in `deriveColumn` (board.js:103-106).
+23. A ticket with both a pickup hold and an existing `blocked` reason (e.g. `labels.includes('blocked')`) keeps first-match-wins order — pickup hold must slot into the existing cascade at a documented position, not fight an existing branch for a ticket that's already correctly blocked for another reason.
+
+**`dashboard/test/boards.test.js`:**
+24. `getPickupHolds(repo)` — cached CLI call to `pickup_check.py report`, mirroring `getEvidence`'s TTL-cache/failure-to-`{}` contract (boards.js:159-165); a `run` failure resolves to `{}`, never throws into `loadBoard`.
+
+**`dashboard/test/relations_service.test.js`:**
+25. `openTickets()` passes through `waitsFor` from the card the same way it already passes through `blockedBy` (relations_service.js:179).
+
+**Tests for `dashboard/src/lib/next_step.js`:**
+26. A `t.column === 'blocked'` ticket whose `reason` starts with `"waits for #"` gets its own step branch (distinct from the generic `openBlockers`/`waitingOn` fallback at line 124), carrying `waitsFor` through — step shape test, same pattern as the existing `/^Sent back/` test.
+
+**Tests for `WorkshopTab.jsx` (`dashboard/test/workshop_now.test.jsx` / `workshop_item.test.jsx`):**
+27. A waiting-section row for a held ticket renders the reason text (already covered by existing `metaFor` wiring — confirm, don't reinvent) **and** a clickable reference to `item.ticket.waitsFor` that calls `onOpen` with a target `itemTarget` resolves to the right `{repo, pr}` or `{repo, ticket}`.
+
+## Decisions
+
+None needed. Every open point in "What to build" and "How we'll try to break it" resolves to an existing pattern or label already in the codebase (`main-red`, `owner-decisions`, the feed cache and its freshness threshold, `ticket_evidence`'s report/cache shape, `board.js`'s note-append and blocked cascade). The one judgment call made here — reusing `purpose_metrics.FEED_MAX_AGE_H` (26h) rather than inventing a separate, tighter threshold for this hourly-scan consumer — is a reuse choice, not a fork needing the owner's input: the cache is refreshed continuously (webhook ETag watch, ~20s) in normal operation, so the threshold only ever matters when the writer itself has been down for over a day, and at that point "stale" is unambiguous regardless of which exact number is picked.
+
+## Task List
+
+1. **`lib/pickup_check.py` (new):** `_cached_open_prs(repo, feed_path=None, now=None) -> list[dict]` reading `purpose_metrics.FEED_PATH`/`FEED_MAX_AGE_H` directly (no `conflicting_prs()` producer gate), raising a clear `OSError` on missing/malformed/stale; `held_for(ticket, issues=None, repo=None, feed_path=None, now=None, rules=None) -> HoldReason | None` — skips entirely when the ticket carries `main_red.LABEL` or `owner_decisions.FOLLOWUP_LABEL`; computes `footprint.ticket_footprint(ticket["body"])`, returns `None` if `.unknown`; excludes the ticket's own branch via `sandbox_orchestration._branch_for(f"{repo}#{n}")`; checks overlap against every cached open PR via `footprint.pr_footprint(pr)` and every `claimed:*` issue in `issues` via `footprint.ticket_footprint`, both through `footprint.overlap(..., generated_paths.rules_for(repo))`; returns the first match as `HoldReason(waitsFor={"repo":..., "pr"|"ticket":...}, reason=f"waits for #{n} (same files)")`. `report(repo, issues=None, feed_path=None, now=None) -> dict` for ready, unclaimed, not-already-held tickets: `{"<n>": {"waitsFor":..., "reason":...}}` or `{"<n>": {"filesUnknown": True}}`; thin `__main__` (`pickup_check.py report <owner/repo>`) mirroring `ticket_evidence.py`'s.
+2. **`lib/tests/test_pickup_check.py` (new):** tests 1–14.
+3. **`lib/ticket_pipeline.py`:** import `pickup_check`; in `_unclaimed_ready_tickets`, right before `ready.sort(key=_order_key)` (line 281), call `pickup_check.held_for(i, issues, repo, purpose_metrics.FEED_PATH)` for each candidate in `ready`, drop held tickets, log via the existing `LOG_PREFIX skip {repo}#{n}: {hold.reason}` pattern; wrap the whole pass in `try/except Exception` so any `pickup_check` failure degrades to "hold nothing" and never breaks the scan.
+4. **`lib/tests/test_ticket_pipeline.py`:** tests 15–20.
+5. **`dashboard/electron/main/boards.js`:** `getPickupHolds(repo)` + `clearPickupHoldsCache()`, same cached-CLI shape as `getEvidence`/`clearEvidenceCache` (own `PICKUP_HOLDS_TTL_MS`, reusing the existing `EVIDENCE_TTL_MS` constant unchanged — do **not** redeclare it); `PICKUP_CHECK_CLI = ~/.agents/lib/pickup_check.py`; wire into `loadBoard`'s `pickupHolds` param, passed through as `pickupHoldsByNumber` to `buildBoard`.
+6. **`dashboard/electron/main/board.js`:** new branch in `deriveColumnCore`, placed after the `openDependencies` blocked-branch and before the `last.status === 'failed'` branch (so an already-genuinely-blocked ticket's reason isn't overwritten), turning a `pickupHold` entry into `{ column: 'blocked', reason: pickupHold.reason, waitsFor: pickupHold.waitsFor }`; `buildBoard` gains `pickupHoldsByNumber = {}`, passes `pickupHold: pickupHoldsByNumber[issue.number]` into `deriveColumn`'s ctx, and appends the "(files unknown — can't check for conflicts)" note when `pickupHoldsByNumber[issue.number]?.filesUnknown` is set and the ticket is otherwise idle (`ready`/`backlog`), via the same note-append style already used for held/not-planned dependencies.
+7. **`dashboard/electron/main/index.js`:** import `getPickupHolds`/`clearPickupHoldsCache` from `boards.js`; add `pickupHolds` to `boardInputs`'s `Promise.all` alongside `evidence`, passed into `loadBoard`.
+8. **`dashboard/test/board.test.js`:** tests 21–23.
+9. **`dashboard/test/boards.test.js`:** test 24.
+10. **`dashboard/electron/main/relations_service.js`:** `openTickets()` passes through `waitsFor: card?.waitsFor || null`, same line as the existing `blockedBy` passthrough.
+11. **`dashboard/test/relations_service.test.js`:** test 25.
+12. **`dashboard/src/lib/next_step.js`:** in `ticketStep`'s `column === 'blocked'` cascade, add a branch before the generic `openBlockers`/`waitingOn` fallback: `if (/^waits for #/.test(reason)) return step('nobody', reason, 'waiting', { waitsFor: t.waitsFor })`.
+13. **test for `next_step.js`:** test 26.
+14. **`dashboard/src/components/WorkshopTab.jsx`:** in the `waiting` section's `Row`, render a small clickable chip next to the existing `metaFor` reason text when `item.ticket?.waitsFor` is set, calling the same `onOpen`-driven navigation already used elsewhere (`itemTarget({ item: item.ticket.waitsFor })`), so it opens the PR/ticket it names.
+15. **`dashboard/test/workshop_now.test.jsx` / `workshop_item.test.jsx`:** test 27.
+16. **CONTEXT.md:** add a bullet to the merge-queue/conflict-handling section (right after the "A conflict gets the cheap fix before any rebuild" bullet, CONTEXT.md:1287-1299) documenting the pickup-hold policy — what holds (overlapping open PR or claimed issue), what never holds (`main-red`, `owner-decisions`), how it clears (recomputed fresh every scan, never a timer), and that stacking is deliberately out of scope here (PRD #1676, a later ticket).

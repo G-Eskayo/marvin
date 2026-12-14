@@ -2673,3 +2673,135 @@ def test_the_low_priority_wrapper_command_really_runs_with_its_run_id(tmp_path, 
                        env={"PATH": "/usr/bin:/bin:/usr/sbin", "HOME": str(home)})
     assert r.returncode == 0, r.stderr
     assert (home / "dispatch_issue20.log").read_text().strip() == "RUN:abc123:20"
+
+
+# ── pickup holds tests ──────────────────────────────────────────────────
+
+def test_unclaimed_ready_tickets_skips_held_tickets(monkeypatch, tmp_path):
+    """_unclaimed_ready_tickets drops tickets held due to overlapping open PRs (or degrades gracefully if feed is unavailable)."""
+    import pickup_check
+
+    # Mock pickup_check.held_for to simulate a held ticket
+    def mock_held_for(issue, *args, **kwargs):
+        return pickup_check.HoldReason(waitsFor={"repo": "o/r", "pr": 5}, reason="waits for PR #5") if issue["number"] == 1 else None
+
+    monkeypatch.setattr(tp, "REPO", "G-Eskayo/marvin")
+    monkeypatch.setattr(tp.ticket_evidence, "verdict", lambda ev: "clear")
+
+    issues = [
+        {
+            "number": 1,
+            "body": "## Task\nx\n\n## Files\n- lib/a.py",
+            "labels": [{"name": "ready-for-agent"}],
+            "createdAt": "2026-10-01T00:00:00Z",
+            "updatedAt": "2026-10-01T00:00:00Z",
+        },
+        {
+            "number": 2,
+            "body": "## Task\nx\n\n## Files\n- lib/b.py",
+            "labels": [{"name": "ready-for-agent"}],
+            "createdAt": "2026-10-02T00:00:00Z",
+            "updatedAt": "2026-10-02T00:00:00Z",
+        },
+    ]
+
+    monkeypatch.setattr(tp, "_evidence_facts", lambda repo: {})
+    monkeypatch.setattr(tp, "_open_issues", lambda repo="G-Eskayo/marvin": issues)
+    monkeypatch.setattr(tp.pickup_check, "held_for", mock_held_for)
+
+    ready = tp._unclaimed_ready_tickets()
+
+    # Ticket 1 is held, so it should be dropped
+    # Ticket 2 is not held, so it should remain
+    assert len(ready) == 1
+    assert ready[0]["number"] == 2
+
+
+def test_unclaimed_ready_tickets_continues_on_pickup_check_failure(monkeypatch, tmp_path):
+    """_unclaimed_ready_tickets degrades gracefully if pickup_check raises an exception."""
+    monkeypatch.setattr(tp, "REPO", "G-Eskayo/marvin")
+    monkeypatch.setattr(tp.ticket_evidence, "verdict", lambda ev: "clear")
+
+    issues = [
+        {
+            "number": 1,
+            "body": "## Task\nx\n\n## Files\n- lib/a.py",
+            "labels": [{"name": "ready-for-agent"}],
+            "createdAt": "2026-10-01T00:00:00Z",
+            "updatedAt": "2026-10-01T00:00:00Z",
+        },
+    ]
+
+    def mock_held_for(*args, **kwargs):
+        raise RuntimeError("Feed read failed")
+
+    monkeypatch.setattr(tp, "_evidence_facts", lambda repo: {})
+    monkeypatch.setattr(tp, "_open_issues", lambda repo="G-Eskayo/marvin": issues)
+    monkeypatch.setattr(tp.pickup_check, "held_for", mock_held_for)
+
+    # Should not raise, should include the ticket
+    ready = tp._unclaimed_ready_tickets()
+    assert len(ready) >= 1
+    numbers = [i["number"] for i in ready]
+    assert 1 in numbers
+
+
+def test_unclaimed_ready_tickets_logs_held_tickets(monkeypatch, tmp_path, capsys):
+    """_unclaimed_ready_tickets logs held tickets with their reasons."""
+    import pickup_check
+
+    # Mock pickup_check.held_for to return a held ticket
+    def mock_held_for(issue, *args, **kwargs):
+        return pickup_check.HoldReason(waitsFor={"repo": "G-Eskayo/marvin", "pr": 5}, reason="waits for PR #5 (lib/a.py)") if issue["number"] == 1 else None
+
+    monkeypatch.setattr(tp, "REPO", "G-Eskayo/marvin")
+    monkeypatch.setattr(tp.ticket_evidence, "verdict", lambda ev: "clear")
+
+    issues = [
+        {
+            "number": 1,
+            "body": "## Task\nx\n\n## Files\n- lib/a.py",
+            "labels": [{"name": "ready-for-agent"}],
+            "createdAt": "2026-10-01T00:00:00Z",
+            "updatedAt": "2026-10-01T00:00:00Z",
+        },
+    ]
+
+    monkeypatch.setattr(tp, "_evidence_facts", lambda repo: {})
+    monkeypatch.setattr(tp, "_open_issues", lambda repo="G-Eskayo/marvin": issues)
+    monkeypatch.setattr(tp.pickup_check, "held_for", mock_held_for)
+
+    ready = tp._unclaimed_ready_tickets()
+
+    captured = capsys.readouterr()
+    assert "skip" in captured.err and "1" in captured.err
+
+
+def test_unclaimed_ready_tickets_includes_unheld_ready_tickets(monkeypatch, tmp_path):
+    """_unclaimed_ready_tickets includes ready-for-agent tickets that are not held."""
+    # Mock pickup_check.held_for to return None (no holds)
+    def mock_held_for(issue, *args, **kwargs):
+        return None
+
+    monkeypatch.setattr(tp, "REPO", "G-Eskayo/marvin")
+    monkeypatch.setattr(tp.ticket_evidence, "verdict", lambda ev: "clear")
+
+    issues = [
+        {
+            "number": 1,
+            "body": "## Task\nx\n\n## Files\n- lib/a.py",
+            "labels": [{"name": "ready-for-agent"}],
+            "createdAt": "2026-10-01T00:00:00Z",
+            "updatedAt": "2026-10-01T00:00:00Z",
+        },
+    ]
+
+    monkeypatch.setattr(tp, "_evidence_facts", lambda repo: {})
+    monkeypatch.setattr(tp, "_open_issues", lambda repo="G-Eskayo/marvin": issues)
+    monkeypatch.setattr(tp.pickup_check, "held_for", mock_held_for)
+
+    ready = tp._unclaimed_ready_tickets()
+
+    # Ticket should be included since it's not held
+    numbers = [i["number"] for i in ready]
+    assert 1 in numbers

@@ -1297,6 +1297,15 @@ untouched (it is the "legacy profile"); only repos with a profile file use the p
   PR once per commit and never sent for an agent rebuild; on a pipeline PR it is sent back as before, naming the files.
   Two repairs per scan; a commit that failed a repair isn't retried. The Approve gate's resolver gained the same
   both-added rule.
+- **Pickup holds (PRD #1676)**: a ready-for-agent ticket that overlaps files with an open PR or claimed issue on the
+  same files is held on the board until the other work ships, with a reason naming the PR or ticket it waits for.
+  `lib/pickup_check.py` reads the cached open PR feed (same ~hourly source as purpose metrics, so it is usually fresh;
+  if stale the scan skips the check and holds nothing) and each ticket's footprint (from its `## Files` section and
+  design doc), computing overlap using the same `footprint.py` rules as planning (shared ignore list, project-specific
+  generated paths). Tickets carrying `main-red` or `owner-decisions` labels are never held (they already have priority);
+  unknown footprints return a "files unknown" status so the board can mark them. The hold is re-checked every scan
+  (no timer; holds clear naturally when their target PR merges). Stacking is out of scope here (PRD #1677, a later
+  ticket that bundles interdependent tickets for sequential dispatch).
 - **Approving and denying from MR Review (2026-10-05)**: the merge gate now reads the profile too. A project's
   PRs get Approve/Deny only if its profile says `"merge_from_dashboard": true`; the webhook enforces that
   itself (not just the screen) and refuses others with `NO_MERGE_PROFILE`. **Deny** needs no profile: the repo

@@ -120,6 +120,7 @@ export function ticketStep(t, ctx = {}) {
       const ask = askOrNull(t, step)
       if (ask) return ask
     }
+    if (/^waits for #/.test(reason)) return step('nobody', reason, 'waiting', { waitsFor: t.waitsFor })
     const blockers = openBlockers(t)
     return step('nobody', blockers.length ? waitingOn(blockers) : 'Blocked', 'waiting')
   }

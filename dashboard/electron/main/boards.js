@@ -172,6 +172,27 @@ function defaultEvidenceRun(repo) {
 
 export function clearEvidenceCache() { evidenceCache.clear() }
 
+// Pickup holds: which ready-for-agent tickets conflict with open PRs or claimed issues (PRD #1676)?
+// Asked of lib/pickup_check.py, cached for the same TTL as evidence.
+const pickupHoldsCache = new Map()
+const PICKUP_CHECK_CLI = path.join(homedir(), '.agents', 'lib', 'pickup_check.py')
+
+export function getPickupHolds(repo, { run = defaultPickupHoldsRun, now = Date.now() } = {}) {
+  const hit = pickupHoldsCache.get(repo)
+  if (hit && now - hit.at < EVIDENCE_TTL_MS) return hit.promise
+  const promise = run(repo).then((out) => JSON.parse(out)).catch(() => ({}))
+  pickupHoldsCache.set(repo, { at: now, promise })
+  return promise
+}
+
+function defaultPickupHoldsRun(repo) {
+  return new Promise((resolve, reject) =>
+    execFile(PY, [PICKUP_CHECK_CLI, 'report', repo], { timeout: 90000 }, (err, stdout) => (err ? reject(err) : resolve(stdout)))
+  )
+}
+
+export function clearPickupHoldsCache() { pickupHoldsCache.clear() }
+
 // Every other project's open PRs, each tagged with its repo: one read per project (from the same cached board data),
 // so a PR in one repo that closes or is part of a ticket in another moves that ticket's card (marvin#1004).
 // A project that fails to load only loses its own PRs.
@@ -187,7 +208,7 @@ export async function prsOfProjects(repos, getData, except = null) {
   return lists.flat()
 }
 
-export async function loadBoard(repo, { gh, registryRepos = [], stagesFor = defaultStagesFor, liveNumbers, data, evidence = {}, otherPrs = [] } = {}) {
+export async function loadBoard(repo, { gh, registryRepos = [], stagesFor = defaultStagesFor, liveNumbers, data, evidence = {}, pickupHolds = {}, otherPrs = [] } = {}) {
   try {
     const { issues: ownIssues, prs: ownPrs } = data || (await fetchBoardData(repo, gh))
     // This repo's PRs plus every other project's (otherPrs): a ticket's PR can live in any project's repo.
@@ -219,6 +240,7 @@ export async function loadBoard(repo, { gh, registryRepos = [], stagesFor = defa
       eventsByNumber: stagesFor(repo),
       liveNumbers: liveNumbers || defaultLiveNumbers(repo),
       evidenceByNumber: evidence,
+      pickupHoldsByNumber: pickupHolds,
       holdComments
     })
 

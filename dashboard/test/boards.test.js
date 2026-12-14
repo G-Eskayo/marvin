@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach } from 'vitest'
 import { mkdtempSync, rmSync, writeFileSync } from 'fs'
 import { tmpdir } from 'os'
 import path from 'path'
-import { readRegistry, loadBoard, clearCrossProjectCache, prsOfProjects } from '../electron/main/boards.js'
+import { readRegistry, loadBoard, clearCrossProjectCache, prsOfProjects, getPickupHolds } from '../electron/main/boards.js'
 
 const tmp = () => mkdtempSync(path.join(tmpdir(), 'boards-'))
 
@@ -433,5 +433,24 @@ describe('prsOfProjects', () => {
     const prs = await prsOfProjects(['o/r', 'o/a', 'o/bad', 'o/a'], getData, 'o/r')
     expect(seen.sort()).toEqual(['o/a', 'o/bad'])
     expect(prs).toEqual([{ number: 1, body: 'Closes o/r#2', repo: 'o/a' }])
+  })
+})
+
+describe('getPickupHolds', () => {
+  it('calls the CLI and parses the JSON output, caching for the TTL', async () => {
+    const calls = []
+    const mockRun = async (repo) => {
+      calls.push(repo)
+      return JSON.stringify({ '1': { waitsFor: { repo: 'o/r', pr: 5 }, reason: 'waits for PR #5 (lib/a.py)' } })
+    }
+    const holds = await getPickupHolds('o/r', { run: mockRun, now: Date.now() })
+    expect(calls).toEqual(['o/r'])
+    expect(holds).toEqual({ '1': { waitsFor: { repo: 'o/r', pr: 5 }, reason: 'waits for PR #5 (lib/a.py)' } })
+  })
+
+  it('degrades to empty dict if the CLI fails', async () => {
+    const mockRun = async () => { throw new Error('CLI failed') }
+    const holds = await getPickupHolds('o/r', { run: mockRun, now: Date.now() })
+    expect(holds).toEqual({})
   })
 })
