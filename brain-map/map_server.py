@@ -42,30 +42,11 @@ class Handler(http.server.SimpleHTTPRequestHandler):
     server_version = "map-server"
     sys_version = ""
 
-    def _get_host_port(self) -> tuple[str, int] | None:
-        """Parse Host header into (hostname, port) or None if invalid."""
-        host_header = self.headers.get("Host", "")
-        if not host_header:
-            return None
-        if ":" in host_header:
-            try:
-                hostname, port_str = host_header.rsplit(":", 1)
-                port = int(port_str)
-                return (hostname, port)
-            except (ValueError, IndexError):
-                return None
-        return (host_header, 80)
-
     def _is_host_allowed(self) -> bool:
-        """Check if the Host header matches a safe value."""
-        host_info = self._get_host_port()
-        if not host_info:
-            return False
-        hostname, _ = host_info
+        """Only Host: 127.0.0.1:<port> or localhost:<port>, exactly; anything else (none, no port, another name) is a
+        DNS-rebinding attempt or a mistake, and gets a 403."""
         server_port = self.server.server_address[1]
-        # Accept 127.0.0.1:<port> or localhost:<port> only.
-        host_header = self.headers.get("Host", "")
-        return host_header in (f"127.0.0.1:{server_port}", f"localhost:{server_port}")
+        return self.headers.get("Host", "") in (f"127.0.0.1:{server_port}", f"localhost:{server_port}")
 
     def _is_path_allowed(self, path: str) -> bool:
         """Is the file this request would really serve on the allowlist? Judged on what translate_path makes of it

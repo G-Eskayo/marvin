@@ -13,13 +13,13 @@ Implemented a local HTTP server infrastructure for the MARVIN brain-map wallpape
   - CLI: `map_server.py serve [--port N]`
   - Port: 8488 (verified as free in existing codebase)
 
-- **`brain-map/tests/test_map_server.py`** — Unit tests (34 as pytest counts them, all passing as of 2026-12-14)
+- **`brain-map/tests/test_map_server.py`** — Unit tests (42 as pytest counts them, all passing as of 2026-12-14)
   - Tests handler doesn't list directories (404)
   - Tests serving HTML, JSON, nested files
   - Tests no-cache and X-Content-Type-Options headers
   - Tests 404 for missing files
   - Tests loopback binding
-  - Tests the Host check (403), the allowlist, the page with DesktopLive's `?wallpaper=1` query, and traversal spellings (`..`, `%2e%2e`, `..%2f`)
+  - Tests the Host check (403, incl. missing or malformed), symlinks out of the folder, the allowlist, the page with DesktopLive's `?wallpaper=1` query, and traversal spellings (`..`, `%2e%2e`, `..%2f`)
   - Run: `python -m pytest brain-map/tests/test_map_server.py -v`
 
 ### Launchd Agent
@@ -97,7 +97,7 @@ Implemented a local HTTP server infrastructure for the MARVIN brain-map wallpape
 ## Testing Status
 
 ### Unit Tests
-- **Python:** 34 passing (2026-12-14). The earlier "9/9" missed that the page request returned 404
+- **Python:** 42 passing (2026-12-14). The earlier "9/9" missed that the page request returned 404
   - Handler behavior (no listings, correct headers)
   - File serving (HTML, JSON, nested, missing)
   - Binding validation

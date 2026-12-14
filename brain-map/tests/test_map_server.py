@@ -397,3 +397,57 @@ def test_main_serve_uses_the_port_and_returns_what_serve_returns(monkeypatch):
     monkeypatch.setattr(ms, "serve", lambda port: seen.append(port) or 0)
     assert ms.main(["serve", "--port", "9999"]) == 0 and seen == [9999]
     assert ms.main(["serve"]) == 0 and seen[-1] == ms.DEFAULT_PORT
+
+
+def test_a_symlink_out_of_the_folder_is_not_served_even_under_vendor(tmp_path):
+    """translate_path keeps '..' in, but a link inside vendor/ can still point anywhere: judge the resolved file."""
+    (tmp_path / "vendor").mkdir()
+    secret = tmp_path.parent / f"{tmp_path.name}-secret.txt"
+    secret.write_text("SECRET LINKED")
+    (tmp_path / "vendor" / "link.js").symlink_to(secret)
+    srv = ms.make_server(tmp_path, 0)
+    port = srv.server_address[1]
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        c = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        c.request("GET", "/vendor/link.js")
+        r = c.getresponse()
+        assert r.status == 404 and b"SECRET" not in r.read()
+    finally:
+        srv.shutdown()
+        srv.server_close()
+        secret.unlink()
+
+
+@pytest.mark.parametrize("host_line", [None, b"Host: 127.0.0.1", b"Host: localhost", b"Host: 127.0.0.1:notaport",
+                                       b"Host: 127.0.0.1:1:2", b"Host: evil.example"])
+def test_a_missing_or_wrong_host_is_refused(tmp_path, host_line):
+    import socket
+    (tmp_path / "index.html").write_text("<html>map</html>")
+    srv = ms.make_server(tmp_path, 0)
+    port = srv.server_address[1]
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=5) as sock:
+            lines = [b"GET /index.html HTTP/1.0"] + ([host_line] if host_line else [])
+            sock.sendall(b"\r\n".join(lines) + b"\r\n\r\n")
+            reply = b""
+            while chunk := sock.recv(4096):
+                reply += chunk
+        assert reply.split(b" ", 2)[1] == b"403" and b"<html>map</html>" not in reply
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_serve_closes_the_server_and_returns_0(monkeypatch, tmp_path):
+    closed = []
+
+    class Fake:
+        def serve_forever(self):
+            return None
+
+        def server_close(self):
+            closed.append(True)
+    monkeypatch.setattr(ms, "make_server", lambda d, p: Fake())
+    assert ms.serve(1234) == 0 and closed == [True]
