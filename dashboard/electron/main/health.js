@@ -1,4 +1,6 @@
-import { readStamped } from './stamped.js'
+import { readStamped, producerOf } from './stamped.js'
+import { machineNames } from './machine_names.js'
+import { readNetworkRegistry } from './github_feed.js'
 import { homedir } from 'os'
 import path from 'path'
 
@@ -40,19 +42,42 @@ export const HEALTH_STATUS_PATH = path.join(homedir(), '.claude', 'logs', 'healt
 
 const EMPTY_STATUS = { generated_at: null, overall: 'grey', coverage: null, anomaly: null, checks: [] }
 
+function copyMeta(c, machineNamesMap = {}, registry = {}) {
+  const deviceId = producerOf(c, registry)
+  const hostLabel = deviceId ? machineNamesMap[deviceId] || null : null
+  const meta = {
+    host: c.host || null,
+    hostLabel,
+    ageS: c.ageS,
+    stale: !!c.stale,
+    legacy: !!c.legacy,
+    toleranceS: c.toleranceS ?? null
+  }
+  if (c.producerUnreachable !== undefined) {
+    meta.producerUnreachable = !!c.producerUnreachable
+  }
+  return meta
+}
+
 // Through stamped.js (marvin#1223): `copy` says which Mac made this snapshot and how old it is.
-export function readHealthStatus(statusPath = HEALTH_STATUS_PATH) {
+export function readHealthStatus(statusPath = HEALTH_STATUS_PATH, machineNamesMapFn = null, registryFn = null) {
   const c = readStamped(statusPath, { defaultToleranceS: 20 * 60 })
-  if (c.missing) return EMPTY_STATUS
-  return { ...c.value, copy: copyMeta(c) }
+  const machineNamesMap = machineNamesMapFn ? machineNamesMapFn() : machineNames()
+  const registry = (registryFn ? registryFn() : readNetworkRegistry()) || {}
+  if (c.missing || c.legacy) return { ...EMPTY_STATUS, copy: copyMeta(c, machineNamesMap, registry) }
+  return { ...c.value, copy: copyMeta(c, machineNamesMap, registry) }
 }
 // The standby's read (marvin#1223): past its tolerance on a Mac that isn't the producer, the producer's live copy
 // (peer_copy.js); `copy.from` says which one this is.
-export async function readHealthStatusFresh(peers, statusPath = HEALTH_STATUS_PATH) {
+export async function readHealthStatusFresh(peers, statusPath = HEALTH_STATUS_PATH, primaryDeviceIdFn = null, machineNamesMapFn = null, registryFn = null) {
   const c = await peers.read('health-status', statusPath, { defaultToleranceS: 20 * 60 })
-  if (c.missing) return EMPTY_STATUS
-  return { ...c.value, copy: { ...copyMeta(c), from: c.from, producerUnreachable: !!c.producerUnreachable } }
+  const machineNamesMap = machineNamesMapFn ? machineNamesMapFn() : machineNames()
+  const registry = (registryFn ? registryFn() : readNetworkRegistry()) || {}
+  const baseMeta = copyMeta(c, machineNamesMap, registry)
+  if (c.missing || c.legacy) {
+    return { ...EMPTY_STATUS, copy: { ...baseMeta, from: c.from } }
+  }
+  const producerLabel = primaryDeviceIdFn ? machineNamesMap[primaryDeviceIdFn()] || null : null
+  return { ...c.value, copy: { ...baseMeta, from: c.from, producerLabel } }
 }
-
-const copyMeta = (c) => ({ host: c.host || null, ageS: c.ageS, stale: !!c.stale, legacy: !!c.legacy, toleranceS: c.toleranceS ?? null })
 
