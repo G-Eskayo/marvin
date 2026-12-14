@@ -177,6 +177,21 @@ export function conflictStuckComment(days) {
   return `${days} day${days === 1 ? '' : 's'} in the merge queue on a conflict: the hourly automatic resolution couldn't fix it. The conflict needs main merged in by hand, or the PR rebased.`
 }
 
+// The queue's onStuck: tell the owner once (desktop notification + a PR comment) with the same message. The two
+// tellers are injected (index.js passes notify.py and `gh pr comment`); neither failing stops the other or the queue.
+export function createConflictTeller({ notify, comment, clock = Date.now, log = console.error }) {
+  return (repo, pr, { since }) => {
+    const days = Math.max(1, Math.round((clock() - since) / 86_400_000))
+    const message = conflictStuckComment(days)
+    try { notify(`#${pr.number} is stuck on a conflict`, message, pr.url) } catch { /* the comment still goes */ }
+    let posted
+    try { posted = Promise.resolve(comment(pr.url, message)) } catch (err) { posted = Promise.reject(err) }
+    posted.catch((err) => {
+      log(`[merge-queue] #${pr.number}: failed to post conflict notification: ${String(err?.message || err).slice(0, 200)}`)
+    })
+  }
+}
+
 export function createMergeQueue({ store, load, run, afterRun = async () => {}, onWaiting = () => {}, onStuck = () => {}, log = () => {}, clock = Date.now,
   wake = (ms, fn) => { const t = setTimeout(fn, ms); t.unref?.(); return t } }) {
   const busy = new Set()

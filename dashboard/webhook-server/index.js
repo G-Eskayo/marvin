@@ -3,7 +3,7 @@ import os from 'os'
 import path from 'path'
 import { createServer } from 'http'
 import { mergePr, baselineFailsOnMain, mergesAhead, execWithGroupTimeout, runDiskFirstAid, memoryGuardCheck, withMergeMark, forgetQueuedMerge, readMergeReady, sweepGateClones, repoJobsDone, repoJobsBusy, triggerTicketPipeline } from './merge.js'
-import { createMergeQueue, createQueueStore, conflictStuckComment } from './merge_queue.js'
+import { createMergeQueue, createQueueStore, createConflictTeller } from './merge_queue.js'
 import { runQueued } from './auto_merge_recheck.js'
 import { createUnbuiltCache, createFixTicketsCache, createQueueLoader, createBaseLookup, createFollowUpRequester, readMainHealth, readRepairFailures } from './merge_facts.js'
 import { pendingCheckHeads } from '../electron/main/mr_repos.js'
@@ -534,19 +534,15 @@ const mergeQueue = createMergeQueue({
     }
   },
   // marvin#1183: held on one conflicting commit for a day, so the resolver couldn't fix it: tell the owner, once.
-  onStuck: (repo, pr, { since }) => {
-    const days = Math.max(1, Math.round((Date.now() - since) / 86_400_000))
-    const message = conflictStuckComment(days)
-    const notify = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..', '..', 'lib', 'notify.py')
-    const venv = path.resolve(path.dirname(notify), '..', 'venv', 'bin', 'python')
-    const code = 'import sys; sys.path.insert(0, sys.argv[1]); import notify; notify.notify(sys.argv[2], sys.argv[3], sys.argv[4])'
-    execFile(venv, ['-c', code, path.dirname(notify), `#${pr.number} is stuck on a conflict`,
-      message,
-      pr.url], { timeout: 30_000 }, () => {})
-    execAsync('gh', ['pr', 'comment', pr.url, '--body', message]).catch((err) => {
-      console.error(`[merge-queue] #${pr.number}: failed to post conflict notification: ${String(err?.message || err).slice(0, 200)}`)
-    })
-  },
+  onStuck: createConflictTeller({
+    notify: (title, message, url) => {
+      const notify = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..', '..', 'lib', 'notify.py')
+      const venv = path.resolve(path.dirname(notify), '..', 'venv', 'bin', 'python')
+      const code = 'import sys; sys.path.insert(0, sys.argv[1]); import notify; notify.notify(sys.argv[2], sys.argv[3], sys.argv[4])'
+      execFile(venv, ['-c', code, path.dirname(notify), title, message, url], { timeout: 30_000 }, () => {})
+    },
+    comment: (url, message) => execAsync('gh', ['pr', 'comment', url, '--body', message])
+  }),
   log: (m) => console.log(m)
 })
 // The check watch (marvin#555) for queued PRs only: their checks finishing is a trigger. Nothing queued: no requests.
