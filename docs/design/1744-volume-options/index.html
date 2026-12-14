@@ -1,0 +1,93 @@
+<!doctype html>
+<!-- marvin PR 1744 (ticket 30): what each `volume` option would put in the owner's brain-map-gaps pile.
+     Visual examples for a decision; the pass's code is unchanged. Numbers and titles come from running the PR's pure
+     find_gaps on tree-data.json as of 2026-12-14, read-only. Styles follow the dashboard (Tailwind neutral, dark). -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>1744: what each option puts in your pile</title>
+<style>
+  :root { color-scheme: dark; font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", sans-serif; }
+  body { margin: 0; background: #0a0a0a; color: #e5e5e5; }
+  .page { padding: 24px; max-width: 1480px; }
+  h1 { margin: 0 0 6px; font-size: 20px; color: #fff; font-weight: 600; }
+  .lede { margin: 0 0 6px; color: #a3a3a3; font-size: 14px; line-height: 1.5; max-width: 820px; }
+  .note { border: 1px dashed #525252; color: #a3a3a3; font-size: 11px; padding: 4px 8px; border-radius: 4px; display: inline-block; margin: 8px 0 18px; }
+  code { font-family: ui-monospace, Menlo, monospace; font-size: 12px; background: #262626; padding: 1px 5px; border-radius: 4px; color: #d4d4d4; }
+  .grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; align-items: start; }
+  @media (max-width: 1279px) { .grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+  @media (max-width: 639px) { .grid { grid-template-columns: 1fr; } }
+  .opt { border: 1px solid #262626; background: #171717; border-radius: 8px; padding: 16px; min-width: 0; }
+  .opt-head { display: flex; gap: 10px; align-items: center; margin-bottom: 10px; }
+  .badge { width: 22px; height: 22px; border-radius: 99px; background: #262626; border: 1px solid #404040; color: #e5e5e5; font-size: 12px; font-weight: 600; display: grid; place-items: center; flex-shrink: 0; }
+  h2 { margin: 0; font-size: 15px; font-weight: 600; color: #fff; }
+  .count { display: flex; align-items: baseline; gap: 8px; }
+  .count b { font-size: 30px; color: #fff; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .count span { font-size: 12px; color: #a3a3a3; }
+  .bar { height: 6px; background: #262626; border-radius: 99px; margin: 6px 0 14px; overflow: hidden; }
+  .fill { height: 100%; background: #38bdf8; border-radius: 99px; }
+  h3 { margin: 14px 0 8px; font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: #737373; font-weight: 500; }
+  .mock { text-transform: none; letter-spacing: 0; color: #fcd34d; border: 1px dashed #78350f; border-radius: 4px; padding: 0 5px; margin-left: 4px; white-space: nowrap; }
+  ol.pile { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+  ol.pile li { border: 1px solid #262626; background: #0a0a0a; border-radius: 6px; padding: 7px 9px; display: grid; gap: 2px; }
+  ol.pile .t { font-size: 13px; color: #e5e5e5; overflow-wrap: anywhere; }
+  ol.pile .s { font-size: 11px; color: #737373; overflow-wrap: anywhere; }
+  .more { font-size: 12px; color: #a3a3a3; line-height: 1.5; margin: 10px 0 0; }
+  .next p { font-size: 13px; line-height: 1.5; margin: 0 0 6px; color: #d4d4d4; }
+  .next b { color: #fff; }
+  .next p.warn { color: #fcd34d; font-size: 12px; border-left: 2px solid #f59e0b; padding-left: 8px; }
+  .foot { margin-top: 18px; font-size: 12px; color: #737373; line-height: 1.5; max-width: 820px; }
+</style>
+</head>
+<body>
+<div class="page">
+  <h1>What each <code>volume</code> option puts in your pile</h1>
+  <p class="lede">The new pass finds pairs of brain-map parts that share a category but have no line between them. On today's map that's <b>906 pairs</b>. These are the four ways it could report them to your <code>brain-map-gaps</code> pile, using the real titles and wording from today's run.</p>
+  <span class="note">Examples to help you decide. Nothing here is picked, and the PR's code is unchanged. Map as of 2026-12-14.</span>
+  <div class="grid">
+<section class="opt">
+  <div class="opt-head"><span class="badge">1</span><h2>One item per category</h2></div>
+  <div class="count"><b>11</b> <span>items in your pile today</span></div>
+  <div class="bar" role="img" aria-label="11 of 906"><div class="fill" style="width:1.2%"></div></div>
+  <h3>The first 8 items (largest category first) <span class="mock">wording is a guess, not built yet</span></h3>
+  <ol class="pile"><li><span class="t">projects: 406 unconnected pairs</span><span class="s">Finance OS ↔ MARVIN Mobile, Finance OS ↔ MARVIN Voice, +404 more</span></li><li><span class="t">agents: 270 unconnected pairs</span><span class="s">architecture-review ↔ auto-fix, architecture-review ↔ cleanup-sweep, +268 more</span></li><li><span class="t">infra: 105 unconnected pairs</span><span class="s">auto_route_hook.py ↔ background_review.py, auto_route_hook.py ↔ chat_helpers.py, +103 more</span></li><li><span class="t">memory: 40 unconnected pairs</span><span class="s">fetch_neighbors_from_s2 ↔ lexicon.md, fetch_neighbors_from_s2 ↔ manifest.json, +38 more</span></li><li><span class="t">continuity: 25 unconnected pairs</span><span class="s">caveman ↔ handoff, caveman ↔ index, +23 more</span></li><li><span class="t">quality: 19 unconnected pairs</span><span class="s">audit ↔ diagnose, audit ↔ grill-me, +17 more</span></li><li><span class="t">cross-machine: 10 unconnected pairs</span><span class="s">exo ↔ mac-mini-1, exo ↔ mac-mini-2012, +8 more</span></li><li><span class="t">research: 10 unconnected pairs</span><span class="s">paper-dive ↔ project-ai-development-theory, paper-dive ↔ reference-mcp, +8 more</span></li></ol>
+  <p class="more">…and 3 more: other (10), project (8), creation (3). Each item holds all of its category's pairs, so all 906 pairs are still in there, just folded up.</p>
+  <h3>Next week: one node is added</h3>
+  <div class="next"><p>A new project: the <b>projects</b> item grows by up to 30 pairs (406 → up to 436). <b>No new item</b> in your pile.</p><p class="warn">Catch: today the inbox keeps the first copy of an item and ignores repeats with the same key, so “update that category's item” needs a small change to how this pass writes. Without it, the item would keep showing the old count.</p></div>
+</section>
+<section class="opt">
+  <div class="opt-head"><span class="badge">2</span><h2>Skip agents, one per pair</h2></div>
+  <div class="count"><b>636</b> <span>items today (270 agent pairs left out)</span></div>
+  <div class="bar" role="img" aria-label="636 of 906"><div class="fill" style="width:70.2%"></div></div>
+  <h3>The first 8 items</h3>
+  <ol class="pile"><li><span class="t">Finance OS ↔ MARVIN Mobile (projects)</span><span class="s">both in projects category but lack direct synapse</span></li><li><span class="t">Finance OS ↔ MARVIN Voice (projects)</span><span class="s">both in projects category but lack direct synapse</span></li><li><span class="t">Finance OS ↔ MARVIN instance (projects)</span><span class="s">both in projects category but lack direct synapse</span></li><li><span class="t">Finance OS ↔ ML-Powered-Resume-Selector-using-Naive-Bayes (projects)</span><span class="s">both in projects category but lack direct synapse</span></li><li><span class="t">Finance OS ↔ ML_unsupervised_learning-anomaly-detection-project (projects)</span><span class="s">both in projects category but lack direct synapse</span></li><li><span class="t">Finance OS ↔ MechanicGPT (projects)</span><span class="s">both in projects category but lack direct synapse</span></li><li><span class="t">Finance OS ↔ Personal-Website (projects)</span><span class="s">both in projects category but lack direct synapse</span></li><li><span class="t">Finance OS ↔ Portfolio (projects)</span><span class="s">both in projects category but lack direct synapse</span></li></ol>
+  <p class="more">Never shown: pairs like <i>architecture-review ↔ auto-fix (agents)</i>, <i>architecture-review ↔ cleanup-sweep (agents)</i>. Every agent gets the same category on purpose, so these pairs only say “both are agents”.</p>
+  <h3>Next week: one node is added</h3>
+  <div class="next"><p>A new <b>agent</b>: <b>0</b> new items.</p><p>A new <b>project</b>: up to <b>30</b> new items (one for each of the 30 projects already there).</p></div>
+</section>
+<section class="opt">
+  <div class="opt-head"><span class="badge">3</span><h2>One per pair, capped at 25 per run</h2></div>
+  <div class="count"><b>25</b> <span>items on the first run (881 wait their turn)</span></div>
+  <div class="bar" role="img" aria-label="25 of 906"><div class="fill" style="width:2.8%"></div></div>
+  <h3>The first 8 items</h3>
+  <ol class="pile"><li><span class="t">Finance OS ↔ MARVIN Mobile (projects)</span><span class="s">both in projects category but lack direct synapse</span></li><li><span class="t">Finance OS ↔ MARVIN Voice (projects)</span><span class="s">both in projects category but lack direct synapse</span></li><li><span class="t">Finance OS ↔ MARVIN instance (projects)</span><span class="s">both in projects category but lack direct synapse</span></li><li><span class="t">Finance OS ↔ ML-Powered-Resume-Selector-using-Naive-Bayes (projects)</span><span class="s">both in projects category but lack direct synapse</span></li><li><span class="t">Finance OS ↔ ML_unsupervised_learning-anomaly-detection-project (projects)</span><span class="s">both in projects category but lack direct synapse</span></li><li><span class="t">Finance OS ↔ MechanicGPT (projects)</span><span class="s">both in projects category but lack direct synapse</span></li><li><span class="t">Finance OS ↔ Personal-Website (projects)</span><span class="s">both in projects category but lack direct synapse</span></li><li><span class="t">Finance OS ↔ Portfolio (projects)</span><span class="s">both in projects category but lack direct synapse</span></li></ol>
+  <p class="more">The PR names no cap, so this uses 25. If the run takes pairs in the order the pass sorts them (by name), the first 25 are <b>all “Finance OS ↔ …” projects pairs</b>. Clearing all 906 takes <b>37 runs</b>. The pass only runs when someone starts it.</p>
+  <h3>Next week: one node is added</h3>
+  <div class="next"><p>A new project: up to 30 more pairs join the queue in name order, so they may come up soon or after dozens of runs. Your pile still gets <b>25</b> per run.</p></div>
+</section>
+<section class="opt">
+  <div class="opt-head"><span class="badge">4</span><h2>One per pair, uncapped</h2></div>
+  <div class="count"><b>906</b> <span>items in your pile today</span></div>
+  <div class="bar" role="img" aria-label="906 of 906"><div class="fill" style="width:100.0%"></div></div>
+  <h3>The first 8 items</h3>
+  <ol class="pile"><li><span class="t">Finance OS ↔ MARVIN Mobile (projects)</span><span class="s">both in projects category but lack direct synapse</span></li><li><span class="t">Finance OS ↔ MARVIN Voice (projects)</span><span class="s">both in projects category but lack direct synapse</span></li><li><span class="t">Finance OS ↔ MARVIN instance (projects)</span><span class="s">both in projects category but lack direct synapse</span></li><li><span class="t">Finance OS ↔ ML-Powered-Resume-Selector-using-Naive-Bayes (projects)</span><span class="s">both in projects category but lack direct synapse</span></li><li><span class="t">Finance OS ↔ ML_unsupervised_learning-anomaly-detection-project (projects)</span><span class="s">both in projects category but lack direct synapse</span></li><li><span class="t">Finance OS ↔ MechanicGPT (projects)</span><span class="s">both in projects category but lack direct synapse</span></li><li><span class="t">Finance OS ↔ Personal-Website (projects)</span><span class="s">both in projects category but lack direct synapse</span></li><li><span class="t">Finance OS ↔ Portfolio (projects)</span><span class="s">both in projects category but lack direct synapse</span></li></ol>
+  <p class="more">Same first items as option 3; the list just doesn't stop. Behind them: projects 406, agents 270, infra 105, memory 40, continuity 25, quality 19, cross-machine 10, research 10, other 10, project 8, creation 3.</p>
+  <h3>Next week: one node is added</h3>
+  <div class="next"><p>A new <b>project</b>: up to <b>30</b> new items. A new <b>agent</b>: up to <b>25</b>. In general: one new item for each node already in its category, fewer if some are already linked to it.</p></div>
+</section>
+  </div>
+  <p class="foot">How these were made: the PR's own <code>find_gaps</code> run read-only on today's <code>brain-map/tree-data.json</code> (130 parts with a category, 14 categories, 11 of them with at least one pair). Options 2–4 list items in the order the pass sorts them, so their first 8 match. They differ in how many there are and what's left out. "Up to" counts are for a node with no links yet; each link it already has removes one item.</p>
+</div>
+</body>
+</html>
