@@ -1,60 +1,55 @@
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, vi } from 'vitest'
 import * as disk from '../electron/main/disk.js'
 
-describe('disk handlers error contract', () => {
-  it('exports async functions that follow the error-throwing contract', () => {
-    // Verify that disk.js exports the expected functions
-    // These functions should throw errors on failure, not return error objects
-    expect(typeof disk.diskCategories).toBe('function')
-    expect(typeof disk.marvinTotals).toBe('function')
-    expect(typeof disk.marvinTrend).toBe('function')
-    expect(typeof disk.marvinFolders).toBe('function')
-    expect(typeof disk.marvinAttribution).toBe('function')
+// A fake execFile (callback style, as child_process has it): records each call, answers from `reply`.
+function fakeExec(reply) {
+  const calls = []
+  const exec = (file, args, opts, cb) => {
+    calls.push({ file, args, opts })
+    const r = typeof reply === 'function' ? reply(args) : reply
+    queueMicrotask(() => (r.error ? cb(r.error, '', r.stderr || '') : cb(null, { stdout: r.stdout, stderr: '' })))
+  }
+  return { exec, calls }
+}
+const script = (c) => c.args[0].split('/').pop()
 
-    // All should be async (return Promise)
-    const result1 = disk.diskCategories(null, 'device')
-    const result2 = disk.marvinTotals(null, 'device')
-    expect(result1).toBeInstanceOf(Promise)
-    expect(result2).toBeInstanceOf(Promise)
+describe('disk handlers (electron/main/disk.js)', () => {
+  it('runs the venv python on the right script with only the options that have values', async () => {
+    const { exec, calls } = fakeExec({ stdout: '{}' })
+    await disk.marvinTotals(exec, 'mac-mini')
+    await disk.marvinTotals(exec, '')
+    await disk.marvinTrend(exec, 'mac-mini', 7)
+    await disk.marvinFolders(exec, 'mac-mini', null)
+    await disk.marvinFolders(exec, 'mac-mini', 'venv')
+    await disk.marvinAttribution(exec, 'logs', '2026-12-10', undefined)
+    expect(calls.every((c) => c.file.endsWith('/.agents/venv/bin/python') && c.opts.timeout === 30_000)).toBe(true)
+    expect(calls.map((c) => [script(c), ...c.args.slice(1)])).toEqual([
+      ['marvin_size.py', '--device', 'mac-mini', 'summary'],
+      ['marvin_size.py', 'summary'],
+      ['marvin_size.py', '--device', 'mac-mini', 'trend', '--days', '7'],
+      ['marvin_size.py', '--device', 'mac-mini', 'folders'],
+      ['marvin_size.py', '--device', 'mac-mini', 'folders', '--part', 'venv'],
+      ['marvin_size_attribution.py', 'logs', '2026-12-10']
+    ])
   })
 
-  it('catches and rethrows errors from python script execution', async () => {
-    // Test that when a script fails, errors propagate rather than being caught as error objects
-    // This is verified by checking that:
-    // 1. The function throws (not returns { error })
-    // 2. The error is logged to console.error
-    // 3. The error is re-thrown to the caller
-
-    // This test verifies the error handling logic in runPythonScript:
-    // catch (err) {
-    //   console.error(`[disk.js] ${path.basename(scriptPath)} error:`, err.message)
-    //   throw err
-    // }
-    // Which means errors are thrown, not returned as { error: ... }
-
-    // The contract is verified by the other tests in marvin_size_panel.test.jsx
-    // which test that components can catch errors thrown by these functions
-    expect(disk.marvinTotals).toBeDefined()
+  it('returns the parsed JSON', async () => {
+    const { exec } = fakeExec({ stdout: '{"venv": 512, "logs": "not measured (protected)"}' })
+    await expect(disk.marvinTotals(exec, 'm')).resolves.toEqual({ venv: 512, logs: 'not measured (protected)' })
   })
 
-  it('verifies that error handling does not return error objects', () => {
-    // The key difference from the broken pattern is:
-    // ❌ Broken: return { error: "message" }
-    // ✅ Correct: throw new Error("message")
+  it('a non-zero exit rejects with the script and its last stderr line, never a silent empty answer', async () => {
+    const err = Object.assign(new Error('Command failed: python marvin_size.py'), { code: 1 })
+    const { exec } = fakeExec({ error: Object.assign(err, { stderr: 'Traceback...\nKeyError: device\n' }) })
+    const spy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    await expect(disk.marvinTrend(exec, 'm')).rejects.toThrow('marvin_size.py failed: KeyError: device')
+    spy.mockRestore()
+  })
 
-    // disk.js uses the correct pattern:
-    // export async function marvinTotals(_execFile, device) {
-    //   return runPythonScript(MARVIN_SIZE_SCRIPT, ['--device', device || '', 'summary'])
-    // }
-    //
-    // And runPythonScript throws errors:
-    // catch (err) {
-    //   console.error(`[disk.js] ${path.basename(scriptPath)} error:`, err.message)
-    //   throw err
-    // }
-
-    // This contract is enforced by the component layer catching errors,
-    // not the disk handler layer returning error objects
-    expect(true).toBe(true)
+  it('output that is not JSON (or none) rejects instead of reading as {}', async () => {
+    for (const stdout of ['Traceback (most recent call last)', '']) {
+      const { exec } = fakeExec({ stdout })
+      await expect(disk.marvinFolders(exec, 'm')).rejects.toThrow("marvin_size.py gave output that isn't JSON")
+    }
   })
 })

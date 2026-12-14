@@ -168,7 +168,7 @@ def test_totals_returns_zero_for_missing_device(ledger_path, sample_ledger_entri
     result = ms.totals("unknown-device", ledger_path)
 
     assert all(v == 0 for v in result.values())
-    assert len(result) == len(ms.PART_INFO)
+    assert len(result) == len(ms.PART_INFO) - 1  # every part but borrowed models (design test 5)
 
 
 def test_read_ledger_skips_non_marvin_entries(ledger_path):
@@ -201,3 +201,62 @@ def test_part_info_covers_all_parts():
         "logs", "sync_repo", "worktrees_clones", "worktrees_pipeline", "models_borrowed"
     }
     assert parts_in_info == expected_parts
+
+
+# ── review round (2026-12-14) ─────────────────────────────────────────────────────────────────────────────────────
+
+def _write(path, entries):
+    path.write_text("".join(json.dumps(e) + "\n" for e in entries))
+
+
+def _entry(day, device="mac-mini", **parts):
+    return {"device": device, "date": day, "marvin": {"parts": parts, "folders": {"venv": {"venv": parts.get("venv", 0)}},
+                                                       "borrowed": {"models": 9}}}
+
+
+def test_trend_shows_a_part_that_was_not_measured_as_a_gap_never_a_number(ledger_path):
+    _write(ledger_path, [_entry("2026-12-10", venv=500, logs=7),
+                         _entry("2026-12-11", venv="not measured (protected)", logs=8)])
+    got = ms.trend("mac-mini", 30, ledger_path)
+    assert got[1]["parts"] == {"venv": None, "logs": 8}
+    assert got[1]["not_measured"] == {"venv": "not measured (protected)"}
+    assert got[0]["parts"] == {"venv": 500, "logs": 7} and got[0]["not_measured"] == {}
+
+
+def test_trend_never_carries_borrowed_models_even_from_older_entries(ledger_path):
+    _write(ledger_path, [_entry("2026-12-10", venv=1, models_borrowed=50000)])
+    assert ms.trend("mac-mini", 30, ledger_path)[0]["parts"] == {"venv": 1}
+
+
+def test_totals_keep_the_reason_and_drop_borrowed_models(ledger_path):
+    _write(ledger_path, [_entry("2026-12-10", venv="not measured (timed out)", logs=3, models_borrowed=50000)])
+    assert ms.totals("mac-mini", ledger_path) == {"venv": "not measured (timed out)", "logs": 3}
+
+
+def test_totals_with_no_data_for_the_device_list_every_part_but_borrowed_models(ledger_path):
+    _write(ledger_path, [_entry("2026-12-10", device="other", venv=1)])
+    got = ms.totals("mac-mini", ledger_path)
+    assert set(got) == set(ms.PART_INFO) - {"models_borrowed"} and set(got.values()) == {0}
+
+
+def _cli(capsys, argv):
+    assert ms.main(argv) == 0
+    return json.loads(capsys.readouterr().out)
+
+
+def test_cli_dispatches_each_command(ledger_path, capsys):
+    _write(ledger_path, [_entry("2026-12-10", venv=5), _entry("2026-12-11", venv=6)])
+    base = ["--ledger", str(ledger_path), "--device", "mac-mini"]
+    assert _cli(capsys, base + ["summary"]) == {"venv": 6}
+    assert [p["parts"]["venv"] for p in _cli(capsys, base + ["trend", "--days", "30"])] == [5, 6]
+    assert _cli(capsys, base + ["folders"]) == {"venv": {"venv": 6}}             # every part's folders
+    assert _cli(capsys, base + ["folders", "--part", "venv"]) == {"venv": 6}      # one part's
+    assert _cli(capsys, base) == {"venv": 6}                                       # no command: the summary
+
+
+def test_cli_defaults_to_this_macs_id_and_the_real_ledger_path(ledger_path, capsys, monkeypatch):
+    _write(ledger_path, [_entry("2026-12-10", device="this-mac", venv=42)])
+    monkeypatch.setattr(ms, "LEDGER_PATH", ledger_path)
+    monkeypatch.setattr(ms.machine_profile, "registry_id", lambda: "this-mac")
+    assert _cli(capsys, ["summary"]) == {"venv": 42}
+    assert ms.totals() == {"venv": 42} and ms.part_folders(part="venv") == {"venv": 42}

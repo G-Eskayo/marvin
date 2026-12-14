@@ -347,11 +347,16 @@ def measure_categories(du: callable = None, not_measured: list | None = None, df
     return result
 
 
-def measure_marvin_breakdown(categories: dict[str, int], du_batch: callable = None) -> tuple[dict[str, int], dict[str, dict[str, int]]]:
+def measure_marvin_breakdown(categories: dict[str, int], du_batch: callable = None, not_measured: list | None = None
+                             ) -> tuple[dict[str, int | str], dict[str, dict[str, int | str]]]:
     """Measure MARVIN-specific disk usage breakdown: venv, node_modules dirs, graphify-out, ~/.claude/* folders.
     Returns (parts: dict[str,int], folders: dict[str, dict[str,int]]) where:
-    - parts: summary KB per part (venv, node_modules, graphify_out, transcripts, chroma, logs, sync_repo, worktrees_clones, models)
-    - folders: detailed folder breakdown per part for drill-down.
+    - parts: KB per part (venv, node_modules, graphify_out, transcripts, chroma, logs, sync_repo, worktrees_clones,
+      worktrees_pipeline), or a "not measured (...)" reason when any of its folders failed: never a 0 that isn't one.
+      An absent folder is an honest 0. Borrowed models are never a part (design test 5): the caller files them under
+      marvin.borrowed.
+    - folders: detailed folder breakdown per part for drill-down, each a KB number or its reason.
+    Each failed path is also appended to `not_measured` ({"path", "reason"}), as measure_categories does.
 
     Reuses categories["worktrees"] and categories["models"] already measured by the caller (not re-measured).
     Uses one batched du_many call for efficiency."""
@@ -400,31 +405,27 @@ def measure_marvin_breakdown(categories: dict[str, int], du_batch: callable = No
     paths = [p for _, _, p in measure_plan]
     sizes = (du_batch or du_many)(paths)
 
-    # Accumulate into parts and folders
-    measured_parts = set()
+    # Accumulate into parts and folders. One failed folder makes its whole part "not measured": a sum missing a folder
+    # would understate the part and draw a drop that never happened.
     for part, label, path in measure_plan:
         kb = sizes.get(str(path), 0)
-        if isinstance(kb, int):
+        folders.setdefault(part, {})[label] = kb
+        if not isinstance(kb, int):
+            reason = str(kb or NOT_MEASURED_FAILED)
+            folders[part][label] = reason
+            parts[part] = reason
+            if not_measured is not None:
+                not_measured.append({"path": str(path), "reason": reason})
+        elif isinstance(parts.get(part, 0), int):
             parts[part] = parts.get(part, 0) + kb
-            measured_parts.add(part)
-            if part not in folders:
-                folders[part] = {}
-            folders[part][label] = kb
-        # If not an int (measurement failed), don't record it at all
 
-    # Reuse caller's already-measured categories (don't re-measure)
-    if "worktrees" in categories:
-        parts["worktrees_pipeline"] = categories["worktrees"]
-        measured_parts.add("worktrees_pipeline")
-    if "models" in categories:
-        parts["models_borrowed"] = categories["models"]
-        measured_parts.add("models_borrowed")
+    # Reused from the caller's categories (not re-measured); absent there means it wasn't measured, not that it's empty.
+    worktrees = categories.get("worktrees")
+    parts["worktrees_pipeline"] = worktrees if isinstance(worktrees, int) else NOT_MEASURED_FAILED
 
-    # Only add parts that were actually measured; failed measurements are omitted
-    for part in ["venv", "node_modules", "graphify_out", "transcripts", "chroma", "logs",
-                 "sync_repo", "worktrees_clones", "worktrees_pipeline", "models_borrowed"]:
-        if part not in measured_parts:
-            parts[part] = 0
+    # A part whose folders don't exist (no chroma yet, no agent worktrees) was looked for and is empty.
+    for part in ("venv", "node_modules", "graphify_out", "transcripts", "chroma", "logs", "sync_repo", "worktrees_clones"):
+        parts.setdefault(part, 0)
 
     return parts, folders
 
@@ -563,7 +564,7 @@ def run_daily_ledger() -> dict:
         categories = with_other(categories, total_kb - free_kb)
 
         # Measure MARVIN-specific breakdown
-        marvin_parts, marvin_folders = measure_marvin_breakdown(categories)
+        marvin_parts, marvin_folders = measure_marvin_breakdown(categories, not_measured=not_measured)
 
         now = datetime.now(timezone.utc)
         cold = cold_drive_or_none()

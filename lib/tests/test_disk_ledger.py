@@ -646,7 +646,7 @@ def test_measure_marvin_breakdown_returns_parts_and_folders(tmp_path, monkeypatc
     assert parts.get("venv") == 1000
     assert parts.get("transcripts") == 2000
     assert parts.get("worktrees_pipeline") == 5000
-    assert parts.get("models_borrowed") == 3000
+    assert "models_borrowed" not in parts  # design test 5: only under marvin.borrowed
 
     # Check folders structure
     assert "venv" in folders
@@ -726,34 +726,72 @@ def test_marvin_breakdown_handles_missing_directories(tmp_path, monkeypatch):
     categories = {"worktrees": 1000, "models": 500}
     parts, folders = dl.measure_marvin_breakdown(categories)
 
-    # Should still return all parts with 0 or reused values
+    # Should still return all parts with 0 or reused values; models only ever under marvin.borrowed (design test 5)
     assert parts.get("venv") == 0
     assert parts.get("worktrees_pipeline") == 1000
-    assert parts.get("models_borrowed") == 500
+    assert "models_borrowed" not in parts
 
 
 def test_measure_marvin_breakdown_failed_measurements_not_recorded_as_zero(tmp_path, monkeypatch):
-    """When du_many returns an error string (measurement failed), it should NOT appear in parts or folders."""
+    """A part whose du failed says why ("not measured (...)", design tests 12/16), never 0: a 0 would draw a fake drop
+    to nothing on the trend. The failed path is listed in not_measured too, as measure_categories does."""
     monkeypatch.setattr(dl, "HOME", tmp_path)
+    (tmp_path / ".agents" / "venv").mkdir(parents=True)
+    sizes = {str(tmp_path / ".agents" / "venv"): 1000,
+             str(tmp_path / ".agents" / "graphify-out"): dl.NOT_MEASURED_PROTECTED}
+    skipped = []
+    parts, folders = dl.measure_marvin_breakdown({"worktrees": 5000, "models": 3000},
+                                                 du_batch=lambda ps: {str(p): sizes.get(str(p), 0) for p in ps},
+                                                 not_measured=skipped)
+    assert parts["venv"] == 1000
+    assert parts["graphify_out"] == dl.NOT_MEASURED_PROTECTED
+    assert folders["graphify_out"] == {"graphify-out": dl.NOT_MEASURED_PROTECTED}
+    assert skipped == [{"path": str(tmp_path / ".agents" / "graphify-out"), "reason": dl.NOT_MEASURED_PROTECTED}]
 
-    (tmp_path / ".agents").mkdir()
-    (tmp_path / ".agents" / "venv").mkdir()
 
-    mock_sizes = {
-        str(tmp_path / ".agents" / "venv"): 1000,
-        # graphify-out returns an error string (protected)
-        str(tmp_path / ".agents" / "graphify-out"): dl.NOT_MEASURED_PROTECTED,
-    }
+def test_one_failed_folder_makes_its_whole_part_not_measured_not_a_smaller_number(tmp_path, monkeypatch):
+    """node_modules is the sum of many folders: with one unmeasured, the sum would understate the part."""
+    monkeypatch.setattr(dl, "HOME", tmp_path)
+    a = tmp_path / ".agents" / "dashboard" / "node_modules"
+    b = tmp_path / ".agents" / "site" / "node_modules"
+    a.mkdir(parents=True)
+    b.mkdir(parents=True)
+    sizes = {str(a): 700, str(b): dl.NOT_MEASURED_TIMED_OUT}
+    parts, folders = dl.measure_marvin_breakdown({}, du_batch=lambda ps: {str(p): sizes.get(str(p), 0) for p in ps})
+    assert parts["node_modules"] == dl.NOT_MEASURED_TIMED_OUT
+    assert folders["node_modules"] == {".agents/dashboard/node_modules": 700,
+                                       ".agents/site/node_modules": dl.NOT_MEASURED_TIMED_OUT}
 
-    def mock_du_batch(paths):
-        return {str(p): mock_sizes.get(str(p), 0) for p in paths}
 
-    categories = {"worktrees": 5000, "models": 3000}
-    parts, folders = dl.measure_marvin_breakdown(categories, du_batch=mock_du_batch)
+def test_absent_folders_are_an_honest_zero_and_unmeasured_categories_are_not(tmp_path, monkeypatch):
+    monkeypatch.setattr(dl, "HOME", tmp_path)
+    parts, _ = dl.measure_marvin_breakdown({}, du_batch=lambda ps: {str(p): 0 for p in ps})
+    for part in ("venv", "node_modules", "graphify_out", "transcripts", "chroma", "logs", "sync_repo",
+                 "worktrees_clones"):
+        assert parts[part] == 0, part
+    # the pipeline worktrees come from the caller's categories: absent there means not measured, not empty
+    assert parts["worktrees_pipeline"] == dl.NOT_MEASURED_FAILED
 
-    # venv should be measured successfully
-    assert parts.get("venv") == 1000
-    # graphify_out failed, so it should still be 0 (not recorded as measured failure)
-    assert parts.get("graphify_out") == 0
-    # graphify_out should NOT have an error string in folders
-    assert "graphify-out" not in folders.get("graphify_out", {})
+
+def test_borrowed_models_never_count_as_a_marvin_part(tmp_path, monkeypatch):
+    """Design test 5: models live only under marvin.borrowed, never in parts (or the total, or the trend)."""
+    monkeypatch.setattr(dl, "HOME", tmp_path)
+    parts, folders = dl.measure_marvin_breakdown({"worktrees": 10, "models": 3000},
+                                                 du_batch=lambda ps: {str(p): 0 for p in ps})
+    assert "models_borrowed" not in parts and "models" not in parts and "models_borrowed" not in folders
+    assert parts["worktrees_pipeline"] == 10
+
+
+def test_existing_claude_folders_are_measured_and_missing_ones_are_not_walked(tmp_path, monkeypatch):
+    monkeypatch.setattr(dl, "HOME", tmp_path)
+    for d in (".claude/projects", ".claude/logs", ".claude-sync.git"):
+        (tmp_path / d).mkdir(parents=True)
+    asked = []
+
+    def du(ps):
+        asked.extend(str(p) for p in ps)
+        return {str(p): 5 for p in ps}
+    parts, _ = dl.measure_marvin_breakdown({"worktrees": 1}, du_batch=du)
+    assert parts["transcripts"] == 5 and parts["logs"] == 5 and parts["sync_repo"] == 5
+    assert parts["chroma"] == 0 and parts["worktrees_clones"] == 0
+    assert str(tmp_path / ".claude" / "chroma") not in asked and str(tmp_path / ".claude" / "worktrees") not in asked
