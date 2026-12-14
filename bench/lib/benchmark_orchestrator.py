@@ -31,6 +31,82 @@ from accuracy_gate import AccuracyGate  # noqa: E402
 from result_writer import ResultWriter, ArmResult  # noqa: E402
 from tasks.fixtures import CLASSIFY_FIXTURE, EMBEDDINGS_FIXTURE  # noqa: E402
 
+import re  # noqa: E402
+
+LABELS = sorted({label for _, label in CLASSIFY_FIXTURE})
+SAMPLE_SIZE = 10
+# Each engine's default port; the host is the machine under test (localhost only for "local").
+# ollama first: "ollama" contains "llama"
+ENGINE_PORTS = {"ollama": 11434, "vllm": 8000, "llama": 8080}
+REMOTE_HOST_ENV = {"mini": ("BENCH_MINI_HOST", "mini.local"), "box": ("BENCH_BOX_HOST", "box.local")}
+
+
+def sample_indices(n: int = SAMPLE_SIZE, total: int | None = None) -> list[int]:
+    """n rows spread evenly over the fixture, so every label is represented: the fixture is grouped by label, and its
+    first 10 rows are all one label (a model answering that label for everything would score 100%)."""
+    total = len(CLASSIFY_FIXTURE) if total is None else total
+    n = max(1, min(n, total))
+    return [i * total // n for i in range(n)]
+
+
+def classify_messages(text: str, labels: list[str] | None = None) -> list[dict]:
+    """Ask for exactly one of the labels: the raw input alone gets a chat reply, never a bare label."""
+    labels = labels or LABELS
+    return [
+        {"role": "system", "content": "Classify the user's message into exactly one of these intents: "
+         + ", ".join(labels) + ". Reply with the intent word only."},
+        {"role": "user", "content": text},
+    ]
+
+
+def extract_label(reply: str | None, labels: list[str] | None = None) -> str:
+    """The one label the reply names, as a whole word, case ignored; "unknown" if it names none or several."""
+    labels = labels or LABELS
+    words = set(re.findall(r"[a-z_]+", (reply or "").lower()))
+    found = [label for label in labels if label in words]
+    return found[0] if len(found) == 1 else "unknown"
+
+
+def summarise_model(arm: str, model: str, runs: list[dict], gate) -> ArmResult:
+    """One model's verdict on one arm, from that model's runs only. Accuracy is judged on the rows that were run
+    (each result carries its own expected label), never on the whole fixture."""
+    all_metrics = [r["metrics"] for run in runs for r in run["results"] if "metrics" in r]
+    classified = [r for run in runs if run["run"]["task_type"] == "classify" for r in run["results"] if "predicted" in r]
+    timed_out = sum(1 for run in runs if run["run"].get("memory_gate_timed_out"))
+
+    tps_values = []
+    for m in all_metrics:
+        tokens, ms = m.get("total_tokens"), m.get("total_duration_ms", 0)
+        if isinstance(tokens, int) and tokens > 0 and ms and ms > 0:
+            tps_values.append(tokens / (ms / 1000))
+    tokens_per_second = round(sum(tps_values) / len(tps_values), 1) if tps_values else "unknown"
+    ttfts = sorted(m["time_to_first_token_ms"] for m in all_metrics if m.get("time_to_first_token_ms"))
+    ttft_p50 = ttfts[len(ttfts) // 2] if ttfts else None
+    ttft_p95 = ttfts[int(len(ttfts) * 0.95)] if len(ttfts) >= 20 else None
+    peak_rss_mb = max((m["rss_mb"] for m in all_metrics if isinstance(m.get("rss_mb"), int)), default=0)
+    max_compressed_mb = max((m["compressed_mb"] for m in all_metrics if isinstance(m.get("compressed_mb"), int)), default=0)
+
+    accuracy, adopted, reason, errors = None, False, "", []
+    if classified:
+        result = gate.evaluate_classification(
+            model_name=f"{arm}:{model}",
+            classify_results=[(r["input"], r["predicted"]) for r in classified],
+            expected_results=[(r["input"], r["expected"]) for r in classified],
+        )
+        accuracy, adopted = result.accuracy, result.passed
+        if not adopted:
+            reason = "; ".join(result.errors[:2])
+    if timed_out:
+        errors.append(f"memory gate timed out before {timed_out} run(s): results may be contaminated")
+        adopted = False
+        reason = "; ".join(x for x in (reason, errors[-1]) if x)
+
+    return ArmResult(
+        arm=arm, model=model, accuracy=accuracy, tokens_per_second=tokens_per_second,
+        ttft_p50_ms=ttft_p50, ttft_p95_ms=ttft_p95, peak_rss_mb=peak_rss_mb, max_compressed_mb=max_compressed_mb,
+        num_runs=len(runs), errors=errors, adopted=adopted, reason=reason,
+    )
+
 
 class BenchmarkOrchestrator:
     """Orchestrates a complete benchmark run."""
@@ -59,32 +135,29 @@ class BenchmarkOrchestrator:
         return checks
 
     def _get_base_url(self, engine: str) -> str:
-        """Get the appropriate base URL for each engine on this machine.
-
-        Uses environment variables for remote machine hostnames:
-        - BENCH_MINI_HOST: hostname/IP for mac-mini-2012 (default: mini.local)
-        - BENCH_BOX_HOST: hostname/IP for Linux box (default: box.local)
-        """
+        """The URL of this engine on the machine under test: every engine on "mini" or "box" is on that host
+        (BENCH_MINI_HOST / BENCH_BOX_HOST, default mini.local / box.local), never this machine's localhost."""
         import os
 
-        if self.machine_type == "mini":
-            # mac-mini-2012: only llama-server, CPU-based
-            if "llama" in engine.lower():
-                host = os.getenv("BENCH_MINI_HOST", "mini.local")
-                return f"http://{host}:8080"
-        elif self.machine_type == "box":
-            # Linux box: Ollama only (CPU-based)
-            if "ollama" in engine.lower():
-                host = os.getenv("BENCH_BOX_HOST", "box.local")
-                return f"http://{host}:11434"
-        # else: local (M-series Mac)
-        # Defaults for local machine
-        if "vllm" in engine.lower():
-            return "http://localhost:8000"
-        elif "llama" in engine.lower():
-            return "http://localhost:8080"
-        # Ollama default
-        return "http://localhost:11434"
+        name = engine.lower()
+        port = next((p for key, p in ENGINE_PORTS.items() if key in name), ENGINE_PORTS["ollama"])
+        if self.machine_type in REMOTE_HOST_ENV:
+            var, default = REMOTE_HOST_ENV[self.machine_type]
+            host = os.getenv(var, default)
+        else:
+            host = "localhost"
+        return f"http://{host}:{port}"
+
+    def memory_gate(self):
+        """(gate function or None, note). Only this machine's memory can be read here: for a remote machine there is no
+        gate, and the note says so, rather than a reading of the wrong machine's memory standing in for it."""
+        if self.machine_type in REMOTE_HOST_ENV:
+            return None, f"not applied: {self.machine_type} is remote and its memory can't be read from here"
+        try:
+            from memory_guard import check
+            return check, "memory_guard.check on this machine"
+        except ImportError:
+            return None, "not applied: memory_guard unavailable"
 
     def _check_ollama(self) -> bool:
         """Check if Ollama is running."""
@@ -135,17 +208,15 @@ class BenchmarkOrchestrator:
         def run_one(inp_text: str, expected: str, idx: int) -> dict:
             metrics, error = wrapper.chat_completions(
                 model=model,
-                messages=[{"role": "user", "content": inp_text}],
+                messages=classify_messages(inp_text),
                 request_id=f"{model}-classify-{idx}",
             )
-            # Extract classification from model response
-            # In a real benchmark, this would use a proper extraction/routing classifier
-            # For now, use the response text as the prediction
-            predicted = metrics.response_text.strip() if metrics.response_text else "unknown"
+            predicted = extract_label(metrics.response_text)
             return {
                 "input": inp_text,
                 "expected": expected,
                 "predicted": predicted,
+                "reply": metrics.response_text,
                 "metrics": metrics.to_dict(),
                 "error": error,
             }
@@ -242,30 +313,7 @@ class BenchmarkOrchestrator:
             print("ERROR: No arms configured")
             return {"error": "no_arms_available"}
 
-        # Set up memory gating based on machine type
-        def get_memory_gate_fn():
-            if self.machine_type == "local":
-                # Use memory_guard for local macOS
-                try:
-                    from memory_guard import check
-                    return check
-                except ImportError:
-                    # Fallback: always allow
-                    return lambda: True
-            else:
-                # Use test_slot.free_memory for remote machines
-                try:
-                    from test_slot import free_memory
-                    # Wrapper to convert free_memory to boolean gate
-                    def gate():
-                        # Allow if at least 500MB free
-                        return free_memory() > 500 * 1024 * 1024
-                    return gate
-                except ImportError:
-                    # Fallback: always allow
-                    return lambda: True
-
-        memory_gate_fn = get_memory_gate_fn()
+        memory_gate_fn, memory_gate_note = self.memory_gate()
         scheduler = ArmScheduler(
             available_arms,
             repeats=1,
@@ -293,14 +341,14 @@ class BenchmarkOrchestrator:
                 results = self.run_classify_task(
                     model=run.model,
                     base_url=arm.base_url,
-                    fixture_indices=list(range(10)),
+                    fixture_indices=sample_indices(),
                     concurrency=run.concurrency,
                 )
             else:
                 results = self.run_embed_task(
                     model=run.model,
                     base_url=arm.base_url,
-                    fixture_indices=list(range(10)),
+                    fixture_indices=list(range(SAMPLE_SIZE)),
                     concurrency=run.concurrency,
                 )
 
@@ -309,104 +357,14 @@ class BenchmarkOrchestrator:
                 "results": results,
             })
 
-        # Evaluate accuracy gates and aggregate results
+        # One verdict per (arm, model): each model is a separate adoption decision
         gate = AccuracyGate()
         arm_results = []
-
         for arm_config in available_arms:
-            arm_name = arm_config.name
-            arm_runs = [r for r in all_results if r["run"]["arm"] == arm_name]
-
-            if not arm_runs:
-                continue
-
-            # Separate classify and embed runs
-            classify_runs = [r for r in arm_runs if r["run"]["task_type"] == "classify"]
-            embed_runs = [r for r in arm_runs if r["run"]["task_type"] == "embed"]
-
-            # Aggregate metrics across all runs for this arm
-            all_metrics = []
-            classify_predictions_dict = {}  # input -> predicted, to handle out-of-order results
-            for run_data in classify_runs:
-                for result in run_data["results"]:
-                    if "metrics" in result:
-                        all_metrics.append(result["metrics"])
-                        # Collect predictions for accuracy gate, keyed by input
-                        if "predicted" in result:
-                            inp = result.get("input", "")
-                            classify_predictions_dict[inp] = result["predicted"]
-
-            # Compute aggregates
-            tokens_per_second = "unknown"
-            ttft_p50 = None
-            ttft_p95 = None
-            peak_rss_mb = 0
-            max_compressed_mb = 0
-            overall_accuracy = 0.0
-            adopted = False
-            reason = ""
-
-            if all_metrics:
-                # Calculate tokens per second from individual metrics
-                tps_values = []
-                for m in all_metrics:
-                    if "total_tokens" in m and isinstance(m["total_tokens"], int):
-                        total_tokens = m["total_tokens"]
-                        total_ms = m.get("total_duration_ms", 0)
-                        if total_tokens > 0 and total_ms > 0:
-                            tps = total_tokens / (total_ms / 1000)
-                            tps_values.append(tps)
-
-                if tps_values:
-                    tokens_per_second = round(sum(tps_values) / len(tps_values), 1)
-
-                # TTFT percentiles
-                ttfts = [m.get("time_to_first_token_ms") for m in all_metrics if m.get("time_to_first_token_ms")]
-                if ttfts:
-                    sorted_ttfts = sorted(ttfts)
-                    ttft_p50 = sorted_ttfts[len(sorted_ttfts)//2]
-                    if len(sorted_ttfts) >= 20:
-                        ttft_p95 = sorted_ttfts[int(len(sorted_ttfts)*0.95)]
-
-                # Memory metrics
-                peak_rss_mb = max((m.get("rss_mb", 0) for m in all_metrics if isinstance(m.get("rss_mb"), int)), default=0)
-                max_compressed_mb = max((m.get("compressed_mb", 0) for m in all_metrics if isinstance(m.get("compressed_mb"), int)), default=0)
-
-            # Run accuracy gate on classify results
-            if classify_predictions_dict:
-                from tasks.fixtures import CLASSIFY_FIXTURE
-                # Reconstruct predictions in fixture order for consistent evaluation
-                classify_predictions = []
-                for inp, label in CLASSIFY_FIXTURE:
-                    predicted = classify_predictions_dict.get(inp, "unknown")
-                    classify_predictions.append((inp, predicted))
-
-                # Use subset of fixture as expected results
-                expected = [(inp, label) for inp, label in CLASSIFY_FIXTURE[:len(classify_predictions)]]
-                gate_result = gate.evaluate_classification(
-                    model_name=arm_name,
-                    classify_results=classify_predictions,
-                    expected_results=expected,
-                )
-                overall_accuracy = gate_result.accuracy or 0.0
-                adopted = gate_result.passed
-                if not adopted:
-                    reason = "; ".join(gate_result.errors[:2])
-
-            arm_results.append(ArmResult(
-                arm=arm_name,
-                model=",".join(set(r["run"]["model"] for r in arm_runs)),
-                accuracy=overall_accuracy if overall_accuracy > 0 else None,
-                tokens_per_second=tokens_per_second,
-                ttft_p50_ms=ttft_p50,
-                ttft_p95_ms=ttft_p95,
-                peak_rss_mb=peak_rss_mb,
-                max_compressed_mb=max_compressed_mb,
-                num_runs=len(arm_runs),
-                errors=[],
-                adopted=adopted,
-                reason=reason,
-            ))
+            arm_runs = [r for r in all_results if r["run"]["arm"] == arm_config.name]
+            for model in dict.fromkeys(r["run"]["model"] for r in arm_runs):
+                model_runs = [r for r in arm_runs if r["run"]["model"] == model]
+                arm_results.append(summarise_model(arm_config.name, model, model_runs, gate))
 
         # Write results
         for arm_config in available_arms:
@@ -419,6 +377,7 @@ class BenchmarkOrchestrator:
         return {
             "timestamp": writer.timestamp,
             "machine": self.machine_type,
+            "memory_gate": memory_gate_note,
             "arms_tested": len(available_arms),
             "results": [r.__dict__ for r in arm_results],
             "pr_description": writer.generate_pr_description(arm_results),

@@ -57,12 +57,11 @@ vLLM provides faster inference with dynamic batching. Runs on port 8000.
 # Install vLLM with MLX backend (requires M1/M2/M3)
 pip install vllm
 
-# Download a model for testing:
-vllm download-model-id qwen2.5:3b
-
-# Start vLLM server:
+# vLLM serves a model under its Hugging Face name (not an Ollama tag), and the benchmark's
+# Arm B asks for exactly these names (bench/lib/arm_scheduler.py VLLM_MODELS):
+#   Qwen/Qwen2.5-3B-Instruct, then Qwen/Qwen2.5-7B-Instruct (one model per server: restart for the second)
 python -m vllm.entrypoints.openai.api_server \
-  --model qwen2.5:3b \
+  --model Qwen/Qwen2.5-3B-Instruct \
   --port 8000 \
   --tensor-parallel-size 1
 ```
@@ -76,7 +75,7 @@ curl http://localhost:8000/api/tags
 # Test /v1/chat/completions endpoint:
 curl -X POST http://localhost:8000/v1/chat/completions \
   -H "Content-Type: application/json" \
-  -d '{"model": "qwen2.5:3b", "messages": [{"role": "user", "content": "hi"}]}'
+  -d '{"model": "Qwen/Qwen2.5-3B-Instruct", "messages": [{"role": "user", "content": "hi"}]}'
 ```
 
 ## Arm C: llama-server (mac-mini-2012, CPU-only)
@@ -100,8 +99,10 @@ make -j4 LLAMA_AVX=1
 wget https://huggingface.co/models/qwen/qwen2.5:3b-gguf/resolve/main/qwen2.5-3b-q4_k_m.gguf
 
 # Start the server:
+# --alias fixes the name the benchmark's Arm C asks for (bench/lib/arm_scheduler.py LLAMA_SERVER_MODELS)
 ./server \
   -m qwen2.5-3b-q4_k_m.gguf \
+  --alias qwen2.5-3b-q4_k_m \
   --port 8080 \
   --threads $(nproc)
 ```

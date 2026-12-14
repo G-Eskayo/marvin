@@ -47,6 +47,10 @@ class BenchmarkRun:
     model: str
     task_type: str  # "classify" or "embed"
     task_id: str  # e.g., "classify-001"
+    memory_gate_timed_out: bool = False  # ran anyway after waiting MEMORY_GATE_TIMEOUT_S for memory
+
+
+MEMORY_GATE_TIMEOUT_S = 60
 
 
 class ArmScheduler:
@@ -106,13 +110,7 @@ class ArmScheduler:
                         if "embed" in model.lower():
                             continue
 
-                        # Wait for memory to be available
-                        timeout = 60  # 60 second timeout
-                        start_time = time.time()
-                        while not self.memory_gate_fn():
-                            if time.time() - start_time > timeout:
-                                break
-                            time.sleep(0.1)  # Sleep 100ms between checks
+                        timed_out = not self._wait_for_memory(arm_name, model)
 
                         task_id = f"classify-{arm_name}-{model}-c{concurrency}-r{repeat_num}"
                         yield BenchmarkRun(
@@ -122,6 +120,7 @@ class ArmScheduler:
                             model=model,
                             task_type="classify",
                             task_id=task_id,
+                            memory_gate_timed_out=timed_out,
                         )
 
                     # Embedding tasks - only for embedding models
@@ -129,13 +128,7 @@ class ArmScheduler:
                         if "embed" not in model.lower():  # Only embedding-capable models
                             continue
 
-                        # Wait for memory to be available
-                        timeout = 60  # 60 second timeout
-                        start_time = time.time()
-                        while not self.memory_gate_fn():
-                            if time.time() - start_time > timeout:
-                                break
-                            time.sleep(0.1)  # Sleep 100ms between checks
+                        timed_out = not self._wait_for_memory(arm_name, model)
 
                         task_id = f"embed-{arm_name}-{model}-c{concurrency}-r{repeat_num}"
                         yield BenchmarkRun(
@@ -145,13 +138,32 @@ class ArmScheduler:
                             model=model,
                             task_type="embed",
                             task_id=task_id,
+                            memory_gate_timed_out=timed_out,
                         )
 
+    def _wait_for_memory(self, arm_name: str, model: str, timeout: float = None, clock=time.monotonic,
+                         sleep=time.sleep) -> bool:
+        """Wait until the memory gate allows a run. False if it never did within the timeout: the run still goes ahead
+        (a benchmark that waits forever is no better), but it is logged here and marked on the run, so its numbers are
+        never trusted silently."""
+        timeout = MEMORY_GATE_TIMEOUT_S if timeout is None else timeout
+        start = clock()
+        while not self.memory_gate_fn():
+            if clock() - start >= timeout:
+                print(f"memory gate: still short after {timeout:g}s before arm {arm_name} {model}; running anyway, "
+                      "marked memory_gate_timed_out", file=sys.stderr)
+                return False
+            sleep(0.1)
+        return True
+
     def estimated_run_count(self, num_arms: int = 4) -> int:
-        """Estimate total number of runs (before fixtures are divided)."""
-        # Usually: 2 concurrency levels * 3 repeats * 4 arms * 2 task types
-        # But depends on how many embedding models are available per arm
-        return 2 * self.repeats * num_arms * 2
+        """Estimate total number of runs: concurrency levels x repeats x arms x 2 task types."""
+        return len(self.concurrency_levels) * self.repeats * num_arms * 2
+
+
+# Each engine's own name for the same models (provisioning guide, docs/guides/provisioning-local-benchmark.md)
+VLLM_MODELS = ["Qwen/Qwen2.5-3B-Instruct", "Qwen/Qwen2.5-7B-Instruct"]
+LLAMA_SERVER_MODELS = ["qwen2.5-3b-q4_k_m"]
 
 
 def build_default_arms() -> list[ArmConfig]:
@@ -171,7 +183,8 @@ def build_default_arms() -> list[ArmConfig]:
         name="B",
         engine="vllm-metal",
         base_url="http://localhost:8000",  # vLLM default
-        models=["qwen2.5:3b", "qwen2.5:7b"],
+        # vLLM serves a model under its Hugging Face name (an Ollama tag would 404)
+        models=VLLM_MODELS,
         concurrent_capable=True,
     ))
 
@@ -180,7 +193,7 @@ def build_default_arms() -> list[ArmConfig]:
         name="C",
         engine="llama-server",
         base_url="http://localhost:8080",  # llama-server default
-        models=["qwen2.5:3b"],
+        models=LLAMA_SERVER_MODELS,
         max_concurrency=1,  # CPU-only, limit concurrency
         concurrent_capable=False,
     ))
