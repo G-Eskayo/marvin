@@ -594,7 +594,7 @@ def test_restart_calls_announce_shutting_down(tmp_path):
                            announce=fake_nightly_announce)
         assert ok
         assert ("peer_care", "shutting-down") in announces
-        assert seen_cfg == [CFG], "the restart's own config goes to the watchers' announce, not a reload"
+        assert len(seen_cfg) == 1 and seen_cfg[0] is CFG, "the restart's own config goes to the announce, not a reload"
     finally:
         if old_peer_announce:
             import peer_care
