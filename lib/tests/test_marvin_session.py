@@ -614,3 +614,36 @@ def test_a_newer_chat_from_another_gui_never_picks_the_window(tmp_path, this_gui
     _open(tmp_path, wez, chats=lambda: chats)
     spawn = wez.spawns[-1]
     assert spawn[spawn.index("--window-id") + 1] == "0"  # this GUI's own chat (pane 1, window 0), not pane 11's
+
+
+# marvin#1066: `marvin-session focus --id` brings back the chat a show came from.
+def _focus(monkeypatch, capsys, argv, chats=(), focus=None):
+    import session_work
+    monkeypatch.setattr(session_work, "list_chats", lambda: list(chats))
+    calls = []
+    monkeypatch.setattr(ms, "focus_chat", focus or calls.append)
+    code = ms.main(argv)
+    return code, json.loads(capsys.readouterr().out.strip().splitlines()[-1]), calls
+
+
+def test_focus_brings_the_matching_chat_forward(monkeypatch, capsys):
+    a, b = {"id": "aaaa", "pane": 1}, {"id": "bbbb", "pane": 2}
+    code, out, calls = _focus(monkeypatch, capsys, ["focus", "--id", "bbbb"], chats=[a, b])
+    assert (code, out, calls) == (0, {"ok": True}, [b])
+
+
+def test_focus_without_an_id_is_refused(monkeypatch, capsys):
+    code, out, calls = _focus(monkeypatch, capsys, ["focus"], chats=[{"id": "aaaa", "pane": 1}])
+    assert code == 1 and out == {"ok": False, "error": "focus requires --id"} and calls == []
+
+
+def test_focus_on_a_closed_chat_says_so(monkeypatch, capsys):
+    code, out, calls = _focus(monkeypatch, capsys, ["focus", "--id", "gone"], chats=[{"id": "aaaa", "pane": 1}])
+    assert code == 1 and out == {"ok": False, "error": "chat not found"} and calls == []
+
+
+def test_focus_reports_a_pane_that_closed_mid_focus(monkeypatch, capsys):
+    def boom(chat):
+        raise wz.WeztermError("pane 1 is gone")
+    code, out, _ = _focus(monkeypatch, capsys, ["focus", "--id", "aaaa"], chats=[{"id": "aaaa", "pane": 1}], focus=boom)
+    assert code == 1 and out["ok"] is False and "pane 1 is gone" in out["error"]
