@@ -1,7 +1,7 @@
 import { readFileSync, writeFileSync, renameSync, mkdirSync, unlinkSync } from 'fs'
 import { dirname } from 'path'
 import { FEED_PATH } from '../electron/main/github_feed.js'
-import { prListArgs, mergedPrListArgs, pendingCheckHeads } from '../electron/main/mr_repos.js'
+import { prListArgs, mergedPrListArgs, slimMergedPr, pendingCheckHeads } from '../electron/main/mr_repos.js'
 import { fetchBoardData } from '../electron/main/boards.js'
 
 // marvin#954: the Mini's half of the box's GitHub view (electron/main/github_feed.js has the shape and the box half).
@@ -53,17 +53,16 @@ export function createGithubFeedWriter({
     const prs = JSON.parse(await gh(prListArgs(repo, { light: false })))
     const at = now()
     const entry = { ...(feed.repos[repo] || {}), prs: { at, value: prs } }
-    // Merged PRs are only needed on full reads; keep the last good value if the fetch fails separately
+    // Merged PRs are only needed on full reads. A failed fetch keeps the last good list but says so (error, error_at),
+    // so the reader falls back to a direct read; the list's own age says nothing, since a quiet repo has no full reads.
     if (!prsOnly) {
       try {
         const mergedPrs = JSON.parse(await gh(mergedPrListArgs(repo)))
-        entry.merged_prs = { at, value: mergedPrs }
+        entry.merged_prs = { at, value: mergedPrs.map(slimMergedPr) }
       } catch (err) {
-        // Merged fetch failed: keep the last known merged list (if any), log it, but continue.
-        // This isolates merged-PR outages from open-PR and board freshness.
-        log(`[github-feed] could not read merged PRs for ${repo}: ${String(err?.message || err).split('\n')[0].slice(0, 160)}`)
-        // Don't set a placeholder; let the reader fall back when no earlier value exists.
-        // If entry.merged_prs doesn't exist, the reader will trigger a direct read instead of serving stale data.
+        const said = String(err?.message || err).split('\n')[0].slice(0, 160)
+        log(`[github-feed] could not read merged PRs for ${repo}: ${said}`)
+        entry.merged_prs = { ...(entry.merged_prs || {}), error: said || 'merged PR read failed', error_at: at }
       }
       // The board's own PR list is the list just read, cut to its fields (it asks for --state open --limit 100).
       const boardGh = async (args) => {

@@ -137,8 +137,8 @@ def test_asymmetric_failure_open_works_merged_fails(clock, monkeypatch, isolated
     assert ("prs", REPO, "merged") in direct_calls
 
 
-def test_stale_merged_prs_per_entry_timestamp_triggers_fallback(clock, monkeypatch, isolated_paths):
-    """When merged_prs.at is older than FALLBACK_TOLERANCE_S, fall back to direct read."""
+def test_failed_merged_fetch_triggers_fallback(clock, monkeypatch, isolated_paths):
+    """When the writer marks the last merged fetch as failed, fall back to a direct read (not judged by age)."""
     tmp_path, direct_calls = isolated_paths
     feed_path = tmp_path / "github-feed.json"
 
@@ -150,7 +150,7 @@ def test_stale_merged_prs_per_entry_timestamp_triggers_fallback(clock, monkeypat
         "repos": {
             REPO: {
                 "prs": {"at": ms_now, "value": [_gh_pr(1)]},
-                "merged_prs": {"at": ms_stale, "value": [_gh_pr(10)]},  # Stale!
+                "merged_prs": {"at": ms_stale, "value": [_gh_pr(10)], "error": "gh: HTTP 502", "error_at": ms_now},
                 "board": {"at": ms_now, "value": {"issues": [], "prs": [], "holdComments": {}}}
             }
         }
@@ -234,3 +234,53 @@ def test_mutation_check_merged_branch_regression(clock, monkeypatch, isolated_pa
     # Verify we got the direct read result
     assert len(result) == 1
     assert result[0]["number"] == 99
+
+
+# --- review round: freshness comes from the feed, failure from the writer's marker ---
+
+def _feed_with_merged(merged_prs_entry, alive_at=NOW):
+    f = feed({REPO: {"merged_prs": [{"number": 1, "body": "Closes #5", "headRefName": "x"}]}}, alive_at=alive_at)
+    f["repos"][REPO]["merged_prs"] = merged_prs_entry
+    return f
+
+
+def test_a_quiet_repos_old_merged_list_is_still_served_while_the_feed_is_fresh(clock):
+    """Review finding: merged_prs.at only moves on a full read (when GitHub changes), so judging it by age sent every
+    quiet repo back to a direct gh call each 10 minutes; the feed's alive_at already says the list is current."""
+    day_old = int(NOW.timestamp() * 1000) - 24 * 3600 * 1000
+    f = _feed_with_merged({"at": day_old, "value": [{"number": 1, "body": "Closes #5", "headRefName": "x"}]})
+    assert sgs._from_feed(f, REPO, "merged PRs") == [{"number": 1, "body": "Closes #5", "headRefName": "x"}]
+
+
+def test_a_merged_list_whose_last_fetch_failed_is_not_served(clock):
+    ms = int(NOW.timestamp() * 1000)
+    f = _feed_with_merged({"at": ms, "value": [{"number": 1}], "error": "gh: HTTP 502", "error_at": ms})
+    assert sgs._from_feed(f, REPO, "merged PRs") is None
+    f = _feed_with_merged({"error": "gh: HTTP 502", "error_at": ms})  # failed on the first read: no list at all
+    assert sgs._from_feed(f, REPO, "merged PRs") is None
+
+
+def test_an_empty_error_marker_does_not_hide_a_good_list(clock):
+    ms = int(NOW.timestamp() * 1000)
+    f = _feed_with_merged({"at": ms, "value": [{"number": 2, "body": "", "headRefName": "y"}], "error": ""})
+    assert sgs._from_feed(f, REPO, "merged PRs") == [{"number": 2, "body": "", "headRefName": "y"}]
+
+
+def test_the_feeds_trimmed_merged_body_claims_exactly_what_the_full_body_claims():
+    """The writer keeps only the work-claim phrases of a merged PR's body (dashboard/electron/main/mr_repos.js
+    WORK_CLAIM). ticket_evidence._claims must answer the same on that as on the full body, for every ticket number."""
+    import re
+    import ticket_evidence
+    js = (Path(__file__).resolve().parents[2] / "dashboard/electron/main/mr_repos.js").read_text()
+    pattern = re.search(r"const WORK_CLAIM = /(.+)/gi", js).group(1).replace("\\\\", "\\")
+    bodies = [
+        "Closes #12 and fixes: #13. Implemented by #9.\nRefs #140, Addresses #7x, resolved #1, references#2",
+        "Follow-on filed: #68. See #70. FIXED #3 fixes#4 closes  :  #5 closesX #6 prefix-fix #8",
+        "", "Part of #1234\n\nCloses #12345 (and #123)",
+    ]
+    for body in bodies:
+        trimmed = "\n".join(m.group(0) for m in re.finditer(pattern, body, re.I))
+        named = {int(x) for x in re.findall(r"\d+", body)}
+        for n in sorted(set(range(20)) | {m + d for m in named for d in (-1, 0, 1)}):
+            if ticket_evidence._claims(body, n) != ticket_evidence._claims(trimmed, n):
+                raise AssertionError(f"#{n} differs for {body!r} -> {trimmed!r}")

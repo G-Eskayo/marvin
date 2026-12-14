@@ -108,8 +108,8 @@ def test_merged_prs_malformed_in_feed_returns_none_from_from_feed(clock, monkeyp
     assert result is None
 
 
-def test_merged_prs_stale_per_entry_timestamp_returns_none(clock, monkeypatch, isolated_paths):
-    """Stale merged_prs.at (older than tolerance) returns None from _from_feed, triggering fallback."""
+def test_failed_merged_fetch_returns_none(clock, monkeypatch, isolated_paths):
+    """A merged list whose last fetch failed (the writer's error marker) returns None, triggering fallback."""
     # Set up a feed where merged_prs.at is older than the tolerance window (10 min)
     ms_now = int(NOW.timestamp() * 1000)
     ms_stale = ms_now - (11 * 60 * 1000)  # 11 minutes old, older than tolerance
@@ -118,7 +118,7 @@ def test_merged_prs_stale_per_entry_timestamp_returns_none(clock, monkeypatch, i
         "repos": {
             REPO: {
                 "prs": {"at": ms_now, "value": [_gh_pr(1)]},
-                "merged_prs": {"at": ms_stale, "value": [_gh_pr(10), _gh_pr(11)]},  # Stale!
+                "merged_prs": {"at": ms_stale, "value": [_gh_pr(10), _gh_pr(11)], "error": "gh: HTTP 502", "error_at": ms_now},
                 "board": {"at": ms_now, "value": {"issues": [], "prs": [], "holdComments": {}}}
             }
         }

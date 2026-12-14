@@ -163,7 +163,27 @@ describe('github feed writer (the Mini side of marvin#954)', () => {
     // Merged list is kept from before (not set to placeholder)
     expect(after.repos[REPO].merged_prs.at).toBe(beforeMergedAt)
     expect(after.repos[REPO].merged_prs.value).toEqual(before.repos[REPO].merged_prs.value)
+    // ...and says the fetch failed, so the reader falls back rather than judging the list by its age (review finding)
+    expect(after.repos[REPO].merged_prs.error).toMatch(/HTTP 502/)
+    expect(after.repos[REPO].merged_prs.error_at).toBe(s.now())
     expect(s.logs.at(-1)).toMatch(/could not read merged PRs/)
+    // the next good read clears the marker
+    s.tick(5000)
+    await s.w.refresh(REPO)
+    const healed = JSON.parse(readFileSync(s.path, 'utf-8')).repos[REPO].merged_prs
+    expect(healed.error).toBeUndefined()
+    expect(healed.error_at).toBeUndefined()
+    expect(healed.at).toBe(s.now())
+  })
+
+  it('a merged PR carries only what ticket evidence reads: number, branch, and the work claims in its body', async () => {
+    const long = 'Long description. '.repeat(2000)
+    const body = `${long}\nCloses #12 and fixes: #13. Implemented by #9 (a mention, not a claim).\nRefs #140, Addresses #7x`
+    const s = setup({ prs: [pr(5, { body, headRefName: 'pipeline/g-eskayo/marvin#12' })] })
+    await s.w.refresh(REPO)
+    const merged = JSON.parse(readFileSync(s.path, 'utf-8')).repos[REPO].merged_prs.value
+    expect(merged).toEqual([{ number: 5, headRefName: 'pipeline/g-eskayo/marvin#12', body: 'Closes #12\nfixes: #13\nRefs #140\nAddresses #7' }])
+    expect(JSON.stringify(merged).length).toBeLessThan(200)
   })
 
   it('merged PR fetch uses minimal fields (number,body,headRefName)', async () => {
@@ -177,7 +197,7 @@ describe('github feed writer (the Mini side of marvin#954)', () => {
     expect(mergedCalls[0]).not.toMatch(/files|statusCheckRollup|mergeable/)
   })
 
-  it('merged PR fetch failure on first read leaves merged_prs unset (no placeholder)', async () => {
+  it('merged PR fetch failure on first read records the failure and no list', async () => {
     // Test the specific case: no prior merged_prs, merge fetch fails -> leave it unset
     const dir = mkdtempSync(join(tmpdir(), 'gh-feed-w-'))
     const path = join(dir, 'github-feed.json')
@@ -196,8 +216,9 @@ describe('github feed writer (the Mini side of marvin#954)', () => {
     })
     await w.refresh(REPO)
     const result = JSON.parse(readFileSync(path, 'utf-8'))
-    // merged_prs should not be set when it fails on first read
-    expect(result.repos[REPO].merged_prs).toBeUndefined()
+    // no list to keep on a first read: only the failure, so the reader falls back to a direct read
+    expect(result.repos[REPO].merged_prs.value).toBeUndefined()
+    expect(result.repos[REPO].merged_prs.error).toMatch(/HTTP 502/)
     // But open prs should be set normally
     expect(result.repos[REPO].prs.value).toHaveLength(1)
   })

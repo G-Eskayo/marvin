@@ -60,6 +60,19 @@ export function prListArgs(repo, { light = false, state = 'open' } = {}) {
   return ['pr', 'list', '--repo', repo, '--state', state, '--limit', '200', '--json', fields]
 }
 
+// What a merged PR's body is read for: ticket_evidence._claims (lib/ticket_evidence.py), a work verb then #N. Keeping
+// only those phrases leaves its answer the same for every ticket and cuts the merged list ~40x (marvin's 200 merged
+// PRs: 634 KB with bodies, 16 KB with claims; 2026-12-14), so the whole feed stays far under the copy cap.
+const WORK_CLAIM = /\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?|refs?|references|implements|addresses)\b\s*:?\s*#\d+/gi
+
+export function workClaims(body) {
+  return (String(body || '').match(WORK_CLAIM) || []).join('\n')
+}
+
+export function slimMergedPr(p) {
+  return { number: p.number, headRefName: p.headRefName || '', body: workClaims(p.body) }
+}
+
 export function mergedPrListArgs(repo) {
   return ['pr', 'list', '--repo', repo, '--state', 'merged', '--limit', '200', '--json', 'number,body,headRefName']
 }

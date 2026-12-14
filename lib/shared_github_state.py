@@ -238,11 +238,10 @@ def _from_feed(data: dict, repo: str, kind: str) -> list[dict] | None:
         value = merged_prs.get("value") if isinstance(merged_prs, dict) else None
         if not isinstance(value, list) or not all(isinstance(p, dict) and _number(p.get("number")) for p in value):
             return None
-        # Check if the per-entry timestamp is stale (merged-PR outage since last fetch)
-        if isinstance(merged_prs, dict) and _number(merged_prs.get("at")):
-            age_ms = (_now().timestamp() * 1000) - merged_prs["at"]
-            if age_ms > FALLBACK_TOLERANCE_S["merged PRs"] * 1000:
-                return None  # Stale merged list; fall back to direct read
+        # Fresh is the feed's alive_at, as for open PRs: merged_prs.at only moves on a full read (when GitHub changes),
+        # so its age says nothing for a quiet repo. A failed merged fetch is marked by the writer instead.
+        if merged_prs.get("error"):
+            return None
         return [{"number": p["number"], "body": p.get("body") or "", "headRefName": p.get("headRefName") or ""} for p in value]
     return None
 
