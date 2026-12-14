@@ -114,64 +114,49 @@ def secret_hits(repo: Path, private: Path = PRIVATE) -> list[str]:
     return hits
 
 
-def timing_hits(repo: Path, added_lines: list[tuple[str, int, str]] | None = None,
-                read_file=None) -> list[str]:
-    """Find timing anti-patterns in added lines (via lib/timing_check.py)."""
-    if read_file is None:
-        read_file = lambda p: (Path(repo) / p).read_text(errors="replace") if (Path(repo) / p).exists() else None
+_HIT_LINE = re.compile(r"^(\d+): ")
 
+
+def _blob_reader(repo: Path, rev: str):
+    """Read a file as `rev` has it: ":" is the index (what a commit will hold), "HEAD" the commit under test. The
+    working tree can differ from both (a partly staged file), and its line numbers wouldn't match the diff's."""
+    def read(path: str) -> str | None:
+        r = subprocess.run(["git", "-C", str(repo), "show", f"{rev}:{path}"], capture_output=True, text=True,
+                           errors="replace")
+        return r.stdout if r.returncode == 0 else None
+    return read
+
+
+def timing_hits(repo: Path, added_lines: list[tuple[str, int, str]], read_file=None) -> list[str]:
+    """Timing anti-patterns (lib/timing_check.py) on the lines being added, never on a file's untouched old lines.
+
+    `read_file(path)` gives the file as it will be: the staged blob in pre-commit, HEAD's in CI. timing_check
+    numbers each hit "<line>: <what>"; a hit not in that form is a checker bug, reported as one rather than kept or
+    dropped silently.
+    """
+    read_file = read_file or _blob_reader(repo, "HEAD")
+    by_file: dict[str, set[int]] = {}
+    for path, lineno, _text in added_lines:
+        by_file.setdefault(path, set()).add(lineno)
     hits = []
-    seen_files = set()
-
-    # added_lines can be provided or computed from added lines
-    if added_lines is None:
-        added_lines = []
-
-    # Group by file to check each file once with all its added lines
-    files_to_check = {}
-    for path, lineno, text in added_lines:
-        if path not in files_to_check:
-            files_to_check[path] = []
-        files_to_check[path].append((lineno, text))
-
-    # Check each file
-    for path in files_to_check:
+    for path, added in by_file.items():
         if path.endswith(".py"):
-            try:
-                code = read_file(path)
-                if code:
-                    file_hits = timing_check.check_python_code(code, path, read_file=read_file)
-                    # Filter to only added lines (line number in added_lines)
-                    added_line_numbers = {lineno for lineno, _ in files_to_check[path]}
-                    for hit in file_hits:
-                        # Extract line number from hit message (format: "123: message")
-                        try:
-                            hit_lineno = int(hit.split(":")[0])
-                            if hit_lineno in added_line_numbers:
-                                hits.append(hit)
-                        except (ValueError, IndexError):
-                            # Can't parse line number, include anyway (safeguard)
-                            hits.append(hit)
-            except (OSError, SyntaxError):
-                pass  # Skip files that can't be read or parsed
-
+            check = lambda code, p: timing_check.check_python_code(code, p, read_file=read_file)
         elif path.endswith((".test.js", ".test.jsx")):
-            try:
-                code = read_file(path)
-                if code:
-                    file_hits = timing_check.check_javascript_code(code, path)
-                    # Filter to only added lines
-                    added_line_numbers = {lineno for lineno, _ in files_to_check[path]}
-                    for hit in file_hits:
-                        try:
-                            hit_lineno = int(hit.split(":")[0])
-                            if hit_lineno in added_line_numbers:
-                                hits.append(hit)
-                        except (ValueError, IndexError):
-                            hits.append(hit)
-            except OSError:
-                pass
-
+            check = timing_check.check_javascript_code
+        else:
+            continue
+        try:
+            code = read_file(path)
+            file_hits = check(code, path) if code else []
+        except (OSError, SyntaxError):
+            continue  # unreadable or unparseable: fails open per file, like decisions_check
+        for hit in file_hits:
+            m = _HIT_LINE.match(hit)
+            if not m:
+                hits.append(f"{path}: timing_check gave an unnumbered hit ({hit!r}); fix lib/timing_check.py")
+            elif int(m.group(1)) in added:
+                hits.append(f"{path}:{hit}")
     return hits
 
 
@@ -211,7 +196,7 @@ def pre_commit(repo: Path, env=os.environ, private: Path = PRIVATE, run_tests=ru
         return True, "nothing staged"
     problems = [f"secret: {h}" for h in secret_hits(repo, private)]
     if env.get("MARVIN_COMMIT_KIND") != "auto-sync":
-        problems += [f"timing: {t}" for t in timing_hits(repo, _added_lines(repo))]
+        problems += [f"timing: {t}" for t in timing_hits(repo, _added_lines(repo), read_file=_blob_reader(repo, ""))]
         problems += [f"decisions: {d}" for d in decisions_problems(repo, staged)]
         if env.get("MARVIN_RULES_SKIP_TESTS") != "1":
             ok, out = run_tests(repo)
@@ -263,8 +248,10 @@ def ci(repo: Path, base: str | None, run_tests=lambda r: run_rule_tests(r, full=
         added = _added_lines(repo, base)
     else:
         paths = _git(repo, "ls-files").splitlines()
-        # Whole-file scan fallback: check all test files for timing issues
-        added = [(p, 0, "") for p in paths if (Path(repo) / p).exists()]
+        # No base (a run by hand, a new branch's first push): no lines are "added", so the timing rule judges nothing,
+        # as style_problems does. A whole-file scan would fail on the old sleeps main still has (354 in 93 test files
+        # on 2026-12-14), which this rule grandfathers: it stops new ones.
+        added = []
 
     problems = list(check_docs(repo, [p for p in paths if p.endswith(".md")]))
     problems += style_problems(repo, base)

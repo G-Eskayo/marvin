@@ -322,109 +322,154 @@ def test_the_real_checker_judges_added_lines_end_to_end(repo):
 
 # ── timing_hits ────────────────────────────────────────────────────────────
 
-def test_a_pr_touching_only_unrelated_lines_passes(repo):
-    """PR that changes unrelated line, old bare sleep untouched → passes."""
-    _stage(repo, "lib/test_x.py", "import time\ntime.sleep(2)\n\ndef test_ok():\n    pass\n")
-    _git(repo, "commit", "-q", "--no-verify", "-m", "old")
-    _stage(repo, "lib/test_x.py", "import time\ntime.sleep(2)\n\ndef test_ok():\n    pass  # comment\n")
-    hits = rc.timing_hits(repo, rc._added_lines(repo))
-    assert len(hits) == 0  # only the comment line changed, not the sleep
-
-
-def test_ci_with_base_flags_only_lines_added_since_base(repo):
-    """ci() with $MARVIN_BASE set flags only new lines."""
-    _stage(repo, "lib/test_new.py", "import time\ndef test():\n    time.sleep(2)\n")
-    _git(repo, "commit", "-q", "-m", "feature")
-    base = _git(repo, "rev-parse", "HEAD~1").stdout.strip()
-    # Trigger the timing_hits via ci()
-    code, out = rc.ci(repo, base, run_tests=lambda r: (True, ""))
-    # Should flag the new sleep
-    assert "sleep" in out.lower() or "timing" in out.lower() or code == 1
-
-
-def test_ci_without_base_whole_file_scan_still_exempts_polling_loops(repo):
-    """ci() with no base scans whole files but doesn't flag polling loops."""
-    # Add a file with a loop-shaped sleep
-    code = """import time
-def wait_for_something():
-    end = time.time() + 5
-    while time.time() < end:
+BARE = "import time\n\ndef test_x():\n    time.sleep(2)\n"          # the bare sleep is line 4
+POLLER = """import time
+def wait_for_something(check):
+    end = time.monotonic() + 5
+    while time.monotonic() < end:
         if check():
             return
         time.sleep(0.05)
 """
-    _stage(repo, "lib/test_poller.py", code)
-    _git(repo, "commit", "-q", "--no-verify", "-m", "add poller")
-    # ci() without base still checks the file
-    code_rc, out = rc.ci(repo, None, run_tests=lambda r: (True, ""))
-    # The sleep in the loop should not be flagged
-    assert "test_poller" not in out or code_rc == 0
+
+
+def _pre(repo, tmp_path, env=None):
+    return rc.pre_commit(repo, env=env or {}, private=tmp_path / "none.txt", run_tests=lambda r: (True, ""))
+
+
+def test_pre_commit_flags_a_bare_sleep_it_adds_with_its_file_and_line(repo, tmp_path):
+    _stage(repo, "lib/tests/test_new.py", BARE)
+    ok, report = _pre(repo, tmp_path)
+    assert not ok and "timing: lib/tests/test_new.py:4: bare time.sleep() statement" in report
+
+
+def test_editing_an_old_sleep_line_makes_it_an_added_line_and_it_is_flagged(repo, tmp_path):
+    """Touching the line is the moment to fix it: an edited bare sleep is new code."""
+    _stage(repo, "lib/tests/test_x.py", BARE)
+    _git(repo, "commit", "-q", "--no-verify", "-m", "old")
+    _stage(repo, "lib/tests/test_x.py", BARE.replace("time.sleep(2)", "time.sleep(3)"))
+    ok, report = _pre(repo, tmp_path)
+    assert not ok and "lib/tests/test_x.py:4: bare time.sleep()" in report
+
+
+def test_untouched_old_sleep_is_grandfathered_and_a_new_one_is_caught(repo, tmp_path):
+    _stage(repo, "lib/tests/test_x.py", BARE)
+    _git(repo, "commit", "-q", "--no-verify", "-m", "old")
+    _stage(repo, "lib/tests/test_x.py", BARE + "\n\ndef test_y():\n    pass\n")
+    assert _pre(repo, tmp_path) == (True, "rules pass")
+    _stage(repo, "lib/tests/test_x.py", BARE + "\n\ndef test_y():\n    time.sleep(1)\n")
+    ok, report = _pre(repo, tmp_path)
+    assert not ok
+    assert "lib/tests/test_x.py:8: bare time.sleep()" in report and "test_x.py:4:" not in report
+
+
+def test_pre_commit_judges_the_staged_file_not_the_working_tree(repo, tmp_path):
+    """A partly staged file: the commit holds the sleep at line 4 even though the working copy moved and removed it."""
+    _stage(repo, "lib/tests/test_p.py", BARE)
+    (repo / "lib/tests/test_p.py").write_text("# a\n# b\n# c\n" + BARE.replace("time.sleep(2)", "pass"))
+    ok, report = _pre(repo, tmp_path)
+    assert not ok and "lib/tests/test_p.py:4: bare time.sleep()" in report
+
+    # and the other way: a clean staged file with an unstaged sleep commits clean
+    _stage(repo, "lib/tests/test_p.py", BARE.replace("time.sleep(2)", "pass"))
+    (repo / "lib/tests/test_p.py").write_text(BARE)
+    assert _pre(repo, tmp_path) == (True, "rules pass")
+
+
+def test_ci_with_base_flags_only_lines_added_since_base(repo):
+    _stage(repo, "lib/tests/test_old.py", BARE)
+    _git(repo, "commit", "-q", "--no-verify", "-m", "history")
+    base = _git(repo, "rev-parse", "HEAD").stdout.strip()
+    _stage(repo, "lib/tests/test_new.py", BARE)
+    _git(repo, "commit", "-q", "--no-verify", "-m", "feature")
+    code, out = rc.ci(repo, base, run_tests=lambda r: (True, ""), check_docs=lambda r, p: [])
+    assert code == 1 and "timing: lib/tests/test_new.py:4: bare time.sleep()" in out
+    assert "test_old.py" not in out
+
+
+def test_ci_with_base_reads_the_commit_not_the_working_tree(repo):
+    base = _git(repo, "rev-parse", "HEAD").stdout.strip()
+    _stage(repo, "lib/tests/test_new.py", BARE)
+    _git(repo, "commit", "-q", "--no-verify", "-m", "feature")
+    (repo / "lib/tests/test_new.py").write_text(BARE.replace("time.sleep(2)", "pass"))
+    code, out = rc.ci(repo, base, run_tests=lambda r: (True, ""), check_docs=lambda r, p: [])
+    assert code == 1 and "test_new.py:4:" in out
+
+
+def test_ci_with_base_exempts_a_polling_loop_while_still_catching_a_bare_sleep(repo):
+    base = _git(repo, "rev-parse", "HEAD").stdout.strip()
+    _stage(repo, "lib/tests/test_poller.py", POLLER)
+    _stage(repo, "lib/tests/test_new.py", BARE)
+    _git(repo, "commit", "-q", "--no-verify", "-m", "feature")
+    code, out = rc.ci(repo, base, run_tests=lambda r: (True, ""), check_docs=lambda r, p: [])
+    assert code == 1 and "test_new.py:4:" in out and "test_poller" not in out
+
+
+def test_ci_without_base_judges_no_timing_so_old_sleeps_never_fail_a_run(repo):
+    """No base: nothing is "added". The rule grandfathers the sleeps main already has (a whole-file scan found 354)."""
+    _stage(repo, "lib/tests/test_old.py", BARE)
+    _git(repo, "commit", "-q", "--no-verify", "-m", "history")
+    assert rc.ci(repo, None, run_tests=lambda r: (True, ""), check_docs=lambda r, p: []) == (0, "rules pass")
 
 
 def test_pre_commit_with_auto_sync_skips_timing_check(repo, tmp_path):
-    """MARVIN_COMMIT_KIND=auto-sync skips timing check (like decisions)."""
-    _stage(repo, "lib/test_bad.py", "import time\ndef test():\n    time.sleep(2)\n")
-    env = {"MARVIN_COMMIT_KIND": "auto-sync"}
-    ok, report = rc.pre_commit(repo, env=env, private=tmp_path / "none.txt", run_tests=lambda r: (True, ""))
-    # auto-sync should skip timing check; should pass (no timing: prefix in report)
-    assert ok and "timing:" not in report
+    _stage(repo, "lib/tests/test_bad.py", BARE)
+    assert "timing:" in _pre(repo, tmp_path)[1]  # the check is live for an ordinary commit
+    assert _pre(repo, tmp_path, env={"MARVIN_COMMIT_KIND": "auto-sync"}) == (True, "rules pass")
 
 
-def test_timing_hits_called_twice_on_same_state_is_idempotent(repo):
-    """Calling timing_hits twice with same added_lines gives same result."""
-    _stage(repo, "lib/test_x.py", "import time\ndef test():\n    time.sleep(1)\n")
-    added = rc._added_lines(repo)
-    hits1 = rc.timing_hits(repo, added)
-    hits2 = rc.timing_hits(repo, added)
-    assert hits1 == hits2
+def test_a_hit_with_no_line_number_is_reported_as_a_checker_bug_not_kept_or_dropped(repo, monkeypatch):
+    monkeypatch.setattr(rc.timing_check, "check_python_code", lambda code, p, read_file=None: ["lib/x.py:4: odd"])
+    hits = rc.timing_hits(repo, [("lib/tests/test_a.py", 4, "")], read_file=lambda p: "x = 1\n")
+    assert hits == ["lib/tests/test_a.py: timing_check gave an unnumbered hit ('lib/x.py:4: odd'); fix lib/timing_check.py"]
+
+
+def test_numbered_hits_off_the_added_lines_are_dropped_and_on_them_kept(repo, monkeypatch):
+    monkeypatch.setattr(rc.timing_check, "check_python_code", lambda code, p, read_file=None: ["3: a", "4: b", "5: c"])
+    hits = rc.timing_hits(repo, [("lib/tests/test_a.py", 4, ""), ("lib/tests/test_a.py", 6, "")], read_file=lambda p: "x")
+    assert hits == ["lib/tests/test_a.py:4: b"]
+
+
+def test_js_test_files_are_checked_and_other_files_are_not(repo):
+    js = "it('x', () => {\n  setTimeout(done, 100)\n})\n"
+    read = {"dashboard/test/a.test.js": js, "dashboard/src/a.js": js, "README.md": "time.sleep(2)\n"}.get
+    hits = rc.timing_hits(repo, [("dashboard/test/a.test.js", 2, ""), ("dashboard/src/a.js", 2, ""), ("README.md", 1, "")],
+                          read_file=read)
+    assert len(hits) == 1 and hits[0].startswith("dashboard/test/a.test.js:2: setTimeout")
+
+
+def test_unreadable_or_unparseable_files_are_skipped_not_crashed_on(repo):
+    def read(p):
+        if p.endswith("gone.py"):
+            raise OSError("permission denied")
+        return "def broken(:\n" if p.endswith("bad.py") else None
+    added = [("lib/tests/test_gone.py", 1, ""), ("lib/tests/test_bad.py", 1, ""), ("lib/tests/test_none.py", 1, "")]
+    assert rc.timing_hits(repo, added, read_file=read) == []
 
 
 def test_concurrent_pre_commit_calls_do_not_cross_contaminate(tmp_path):
-    """Two pre_commit() calls on independent temp repos don't interfere."""
+    """Two pre_commit() runs at once, each with a different bad file staged, report only their own."""
     import threading
     results = {}
 
     def make_repo_and_check(key):
         r = tmp_path / key
         r.mkdir()
-        subprocess.run(["git", "init", "-q"], cwd=r)
-        subprocess.run(["git", "config", "user.email", "t@test"], cwd=r)
-        subprocess.run(["git", "config", "user.name", "t"], cwd=r)
+        for args in (["init", "-q"], ["config", "user.email", "t@example.invalid"], ["config", "user.name", "t"]):
+            _git(r, *args)
         (r / "config" / "push-guard").mkdir(parents=True)
         (r / "config" / "push-guard" / "patterns.txt").write_text("")
-        (r / "README.md").write_text("hi\n")
-        subprocess.run(["git", "add", "-A"], cwd=r)
-        subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=r)
-        ok, report = rc.pre_commit(r, env={})
-        results[key] = (ok, report)
+        _stage(r, f"lib/tests/test_{key}.py", BARE)
+        results[key] = rc.pre_commit(r, env={}, private=tmp_path / "none.txt", run_tests=lambda _r: (True, ""))
 
-    t1 = threading.Thread(target=make_repo_and_check, args=("repo1",))
-    t2 = threading.Thread(target=make_repo_and_check, args=("repo2",))
-    t1.start()
-    t2.start()
-    t1.join()
-    t2.join()
-
-    # Both should pass independently
-    assert results["repo1"][0] and results["repo2"][0]
-
-
-def test_unreadable_file_is_skipped_not_crashed_on(repo):
-    """File with bad permissions is skipped, not crashed on."""
-    import os
-    _stage(repo, "lib/test_unread.py", "import time\ndef test():\n    time.sleep(1)\n")
-    added = rc._added_lines(repo)
-
-    # Make file unreadable after staging
-    path = repo / "lib" / "test_unread.py"
-    path.chmod(0o000)
-
-    try:
-        # timing_hits should skip it gracefully
-        hits = rc.timing_hits(repo, added)
-        assert isinstance(hits, list)  # Didn't crash
-    finally:
-        path.chmod(0o644)  # Restore permissions for cleanup
+    threads = [threading.Thread(target=make_repo_and_check, args=(k,)) for k in ("one", "two")]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    for mine, theirs in (("one", "two"), ("two", "one")):
+        ok, report = results[mine]
+        assert not ok and f"test_{mine}.py:4:" in report and f"test_{theirs}" not in report
 
 
 def test_the_timing_check_test_files_are_in_rule_files():
