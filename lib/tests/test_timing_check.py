@@ -52,8 +52,8 @@ def test_javascript_settimeout_in_test_file_flagged():
 
 
 def test_home_cache_literal_in_test_file_flagged():
-    """Path.home() / ".cache" or ~/.claude literal string in test file → flagged."""
-    code = 'def test_x():\n    p = Path.home() / ".cache" / "chroma"\n    return p\n'
+    """Path.home() / ".cache" or ~/.claude literal string in test file → flagged."""  # timing-ok: a fixture for the home-path rule
+    code = 'def test_x():\n    p = Path.home() / ".cache" / "chroma"\n    return p\n'  # timing-ok: a fixture for the home-path rule
     hits = tc.check_python_code(code, "test_foo.py", read_file=lambda p: code)
     assert len(hits) == 1 and (".cache" in hits[0] or "hard-coded" in hits[0].lower())
 
@@ -117,3 +117,33 @@ def test_deleted_file_skipped():
     ))
     # Should handle gracefully
     assert isinstance(hits, list)
+
+
+# The home-path rule is about the real home: a test that builds its own temp home (the fix the rule recommends) must
+# never be flagged for it (review round 2026-12-14: the first regex flagged any ".claude" string, tmp_path's included).
+
+
+
+@pytest.mark.parametrize("line", [
+    'p = Path.home() / ".claude" / "logs"',  # timing-ok: a fixture for the home-path rule
+    'p = Path.home()/".cache"',  # timing-ok: a fixture for the home-path rule
+    'p = os.path.expanduser("~/.claude/settings.json")',  # timing-ok: a fixture for the home-path rule
+    "p = '~/.cache/chroma'",  # timing-ok: a fixture for the home-path rule
+    'subprocess.run(["ls", "~/.claude"])',  # timing-ok: a fixture for the home-path rule
+])
+def test_the_real_home_is_flagged(line):
+    code = f"def test_x():\n    {line}\n"
+    hits = tc.check_python_code(code, "lib/tests/test_h.py")
+    assert hits == ["2: hard-coded home path (use injected temp home)"]
+
+
+@pytest.mark.parametrize("line", [
+    'log = tmp_path / ".claude" / "logs" / "gh-calls.jsonl"',
+    'home = tmp_path / "home"; (home / ".cache").mkdir()',
+    'env = {"HOME": str(tmp_path)}; p = Path(env["HOME"]) / ".claude"',
+    'assert ".claude" in str(p)',
+    'p = Path.home() / ".claude"  # timing-ok: reads the real settings on purpose',
+])
+def test_a_temp_home_or_a_marked_line_is_not_flagged(line):
+    code = f"def test_x():\n    {line}\n"
+    assert tc.check_python_code(code, "lib/tests/test_h.py") == []

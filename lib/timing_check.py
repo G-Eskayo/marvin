@@ -192,6 +192,11 @@ def _find_wallclock_reads(tree: ast.AST, lines: list) -> list[str]:
     return hits
 
 
+# The real home's caches, not any ".claude" string: `Path.home() / ".claude"` and a "~/.cache..." literal are the real
+# home; `tmp_path / ".claude"` is the injected temp home this rule asks for, and must never be flagged.
+_REAL_HOME = re.compile(r"""Path\.home\(\)\s*/\s*["']\.(?:cache|claude)\b|["']~/\.(?:cache|claude)\b""")
+
+
 def _find_home_literals_regex(lines: list) -> list[str]:
     """Find hard-coded ~/.cache or ~/.claude paths via regex."""
     hits = []
@@ -200,8 +205,7 @@ def _find_home_literals_regex(lines: list) -> list[str]:
         if has_timing_ok_marker(line):
             continue
 
-        # Match patterns like ".cache", ".claude", "~/.cache", "~/.claude"
-        if re.search(r'["\']\.cache["\']|["\']\.claude["\']|["\']~\/\.cache["\']|["\']~\/\.claude["\']', line):
+        if _REAL_HOME.search(line):
             hits.append(f"{i + 1}: hard-coded home path (use injected temp home)")
 
     return hits
