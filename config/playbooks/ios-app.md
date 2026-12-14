@@ -36,6 +36,10 @@ scene (debug-only launch arguments) in light and dark, and commits the screensho
 marvin #374). The executor itself can't run or tap the app: it makes new screens reachable by a launch argument and
 says which behaviour is untested. A UI change with no image can't be approved (`NO_UI_EVIDENCE`).
 
+**Design approval flow (stage 2.5):** a draft PR with mock-ups stays in draft state until approved. When Gil approves the look, the same PR (branch) moves into Build stage without a new merge. The approval applies an `approved-look` label to the ticket, which dispatches the ticket to the pipeline immediately (not waiting for a human action or the hourly scan). The build executor receives the approved design as initial feedback and builds the real implementation behind it. If the build needs design revision and reaches the round cap (3 iterations), it parks the ticket to Gil with a `needs-info` label for manual review and decision.
+
+**Finishing rounds on drafts:** both `review-findings` (code review must-fix issues) and `approved-look` (design iteration after approval) use the same round cap (3 rounds), after which they park to Gil instead of looping. This keeps the pipeline from spending unbounded time on one ticket.
+
 ## Ship checklist (what worked for Seal builds 3 to 6)
 
 1. Bump `CURRENT_PROJECT_VERSION` in `project.yml` **and** rerun the generate script, or the build number goes stale.

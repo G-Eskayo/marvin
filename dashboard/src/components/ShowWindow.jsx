@@ -100,9 +100,14 @@ export default function ShowWindow({ project, api = window.api.show, initialItem
   const [file, setFile] = useState(null)
   const [error, setError] = useState(null)
   const [notice, setNotice] = useState(null)
+  const [jumpBackError, setJumpBackError] = useState(null)
   const select = (id) => {
     setNotice(null)
     api.select(id).then((r) => !r?.ok && setNotice(r?.reason || 'That item can\'t be shown any more')).catch((err) => setNotice(String(err?.message || err)))
+  }
+  const jumpBack = () => {
+    setJumpBackError(null)
+    api.jumpBack().then((r) => !r?.ok && setJumpBackError(r?.reason || 'Jump back failed')).catch((err) => setJumpBackError(String(err?.message || err)))
   }
 
   useEffect(() => {
@@ -135,6 +140,7 @@ export default function ShowWindow({ project, api = window.api.show, initialItem
 
   const isWeb = item?.kind === 'link' && item.web && item.web.state !== 'failed'
   const linkUrl = item?.kind === 'link' ? item.web?.url || item.url : null
+  const originLabel = item?.origin ? `${item.origin.ticket ? `#${item.origin.ticket}` : item.origin.repo || item.origin.title}` : null
   return (
     <div className="show-root flex h-screen flex-col" data-show-window={project}>
       <header className="show-hud flex items-center gap-3 px-3 py-2">
@@ -143,14 +149,21 @@ export default function ShowWindow({ project, api = window.api.show, initialItem
           <p className="show-label truncate" title={item?.path || item?.url || ''}>{item?.label || ' '}</p>
         </div>
         {item && <span className="show-tag" data-show-tag="">{itemTag(item)}</span>}
+        {originLabel && (
+          <button onClick={jumpBack} className="show-btn" title="Jump back to the chat that showed this">Jump: {originLabel}</button>
+        )}
         {linkUrl && (
           <button onClick={() => api.openLink(linkUrl)} className="show-btn" data-show-open-browser="">Open in browser</button>
         )}
         {item && (
           <button onClick={() => api.openInDocs()} className="show-btn">Open in Docs</button>
         )}
+        {item?.pr?.number && (
+          <button onClick={() => api.openInWorkshop()} className="show-btn">Open in Workshop</button>
+        )}
       </header>
       <HistoryStrip history={item?.history || []} currentId={item?.historyId} onSelect={select} />
+      {jumpBackError && <p className="show-notice px-3 py-1" data-show-notice="">{jumpBackError}</p>}
       {notice && <p className="show-notice px-3 py-1" data-show-notice="">{notice}</p>}
       <main className={`min-h-0 flex-1 ${isWeb ? 'overflow-hidden' : 'overflow-auto p-3'}`}>
         <ShowBody item={item} file={file} error={error} api={api} />

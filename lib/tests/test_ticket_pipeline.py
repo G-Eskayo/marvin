@@ -354,8 +354,11 @@ CC_PROFILE = {"repo": CC, "base_branch": "main", "dispatch": "on", "machines": [
               "verify": [{"id": "core", "label": "Core", "command": ["swift", "test"], "required": True, "requires": ["swift"], "parser": "swift-test"}]}
 
 
-def _ticket(n, created="2026-02-01T00:00:00Z", labels=(), title="t"):
-    return {"number": n, "title": title, "createdAt": created, "labels": [{"name": l} for l in labels]}
+def _ticket(n, created="2026-02-01T00:00:00Z", labels=(), title="t", body=None):
+    t = {"number": n, "title": title, "createdAt": created, "labels": [{"name": l} for l in labels]}
+    if body is not None:
+        t["body"] = body
+    return t
 
 
 def _setup_projects(monkeypatch, marvin=(), cc=(), profile=CC_PROFILE, missing_here=()):
@@ -2090,7 +2093,30 @@ def _no_mac_box(monkeypatch, marvin, routes):
 
 
 def _linux(t):
-    return (True, None) if any(l["name"] == "linux-ok" for l in t.get("labels", [])) else (False, f"#{t['number']} isn't labelled linux-ok")
+    # Mock for box_build.routes that checks label first, then auto-decides if needed (AC 2).
+    if any(l["name"] == "linux-ok" for l in t.get("labels", [])):
+        return (True, None)
+    # Auto-decide: check if ticket text looks Mac-only. For test purposes, any ticket with backtick-quoted
+    # files or no Mac keywords is considered linux-safe; otherwise it needs a Mac.
+    import re
+    text = " ".join(str(v or "") for v in [t.get("title"), t.get("body")])
+    text_lower = text.lower()
+    # Check for Mac keywords
+    for keyword in ("macos", "xcode", "swift", "launchd", "electron"):
+        if re.search(r"\b" + keyword + r"\b", text_lower):
+            return (False, f"#{t['number']} looks Mac-only: mentions '{keyword}'")
+    # Check for planned files (backtick-quoted)
+    planned_files = [m.group(1) for m in re.finditer(r"`([^`]+)`", text)]
+    if planned_files:
+        # Has files: check if all are safe (simple heuristic: .py, .sh, .md, .json are safe)
+        safe_exts = (".py", ".sh", ".md", ".json", ".yml", ".yaml", ".txt", ".cfg", ".ini", ".toml")
+        for f in planned_files:
+            if not any(f.lower().endswith(ext) for ext in safe_exts):
+                return (False, f"#{t['number']} looks Mac-only: names file {f}")
+        # All planned files are safe
+        return (True, None)
+    # No files named and no Mac keywords: needs a Mac (conservative)
+    return (False, f"#{t['number']} looks Mac-only: no specific files mentioned")
 
 
 def test_when_no_mac_can_take_the_first_ticket_the_box_builds_a_later_linux_ok_one(monkeypatch):
@@ -2101,10 +2127,20 @@ def test_when_no_mac_can_take_the_first_ticket_the_box_builds_a_later_linux_ok_o
     assert got["dispatches"] == []
 
 
-def test_the_search_only_asks_the_box_about_tickets_labelled_linux_ok(monkeypatch):
-    got, asked, starts = _no_mac_box(monkeypatch, [_ticket(5), _ticket(6, "2026-02-02T00:00:00Z"), _ticket(7, "2026-02-03T00:00:00Z")], _linux)
+def test_box_fallback_now_asks_about_unlabelled_tickets_too(monkeypatch):
+    # AC 2 test 10: _box_fallback now auto-decides linux-safety from text instead of requiring the linux-ok label.
+    # The head ticket (5) is Mac-only (mentions xcode), so _dispatch_one tries it and fails, calling _box_fallback.
+    # _box_fallback auto-decides tickets 6 and 7 as safe (Python files in backticks).
+    # With parallel dispatch, both 6 and 7 are eventually dispatched in separate iterations.
+    got, asked, starts = _no_mac_box(monkeypatch,
+                                      [_ticket(5, title="Fix xcode build", body="xcode issue in `ios/app.swift`"),
+                                       _ticket(6, "2026-02-02T00:00:00Z", body="update `lib/y.py`"),
+                                       _ticket(7, "2026-02-03T00:00:00Z", body="add `lib/z.py`")],
+                                      _linux)
     tp.main()
-    assert asked == [5] and starts == [] and got["claims"] == []
+    # _dispatch_one asks about 5 in each iteration; _box_fallback asks about 6, then 7.
+    # Parallel dispatch allows both 6 and 7 to be dispatched.
+    assert asked == [5, 6, 5, 7, 5] and len(starts) == 2 and all(s in ["G-Eskayo/marvin#6", "G-Eskayo/marvin#7"] for s in starts)
 
 
 def test_a_box_wide_refusal_stops_the_search_instead_of_asking_about_every_ticket(monkeypatch):
