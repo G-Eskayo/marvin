@@ -40,8 +40,8 @@ DEFAULTS = {
     # box for its own trial and test work; timeout_s bounds the whole VM run.
     "box_builds": {"slots": 0, "memory_mb": 6144, "vcpus": 4, "timeout_s": 5400, "reserve_mb": 3072},
 }
-BOX_MAX_SLOTS = 1
-# (low, high) for each box_builds number; slots is checked against BOX_MAX_SLOTS.
+BOX_MAX_SLOTS = 2
+# (low, high) for each box_builds number; slots is checked against BOX_MAX_SLOTS (ADR 0069 amendment 2).
 _BOX_RANGES = {"memory_mb": (1024, 12288), "vcpus": (1, 8), "timeout_s": (600, 4 * 3600), "reserve_mb": (0, 8192)}
 
 
