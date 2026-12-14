@@ -478,3 +478,52 @@ class TestGapHandling:
         last = snapshots[-1]["metrics"]["test"]
         assert last["value"] is None
         assert "gap" in last
+
+
+# ── the measures themselves, on made-up stage files (never the host's) ────────────────────────────────────────────
+
+def _stages(monkeypatch, by_ticket):
+    monkeypatch.setattr(value_metrics.ticket_stages, "list_tracked_tickets", lambda *a, **k: list(by_ticket))
+    monkeypatch.setattr(value_metrics.ticket_stages, "read_stages", lambda t, *a, **k: by_ticket[t])
+
+
+def _ev(stage, status="ok", ts="2026-12-01T00:00:00+00:00"):
+    return {"stage": stage, "status": status, "timestamp": ts}
+
+
+def test_send_back_rate_counts_a_failed_verify_on_a_finished_ticket_only(monkeypatch):
+    _stages(monkeypatch, {
+        1: [_ev("claimed"), _ev("verifying", "failed"), _ev("done")],    # sent back, then finished
+        2: [_ev("claimed"), _ev("verifying", "ok"), _ev("done")],        # clean
+        3: [_ev("claimed"), _ev("building", "failed"), _ev("done")],     # a failure, but not a send-back
+        4: [_ev("claimed"), _ev("verifying", "failed")],                 # not finished: not counted at all
+    })
+    assert value_metrics.MEASURES["send-back-rate"]() == pytest.approx(100 / 3)
+
+
+def test_tests_on_main_is_all_or_nothing(tmp_path, monkeypatch):
+    f = tmp_path / "main-health.json"
+    monkeypatch.setattr(value_metrics, "MAIN_HEALTH_STATE", f)
+    f.write_text('{"ok": true}')
+    assert value_metrics._tests_on_main_pass_rate() == 100.0
+    f.write_text('{"ok": false}')
+    assert value_metrics._tests_on_main_pass_rate() == 0.0
+    f.write_text('{}')
+    with pytest.raises(ValueError):
+        value_metrics._tests_on_main_pass_rate()
+
+
+def test_an_unknown_metric_is_refused_by_name():
+    with pytest.raises(ValueError, match="unknown metric: no-such-metric"):
+        value_metrics.measure_and_record("no-such-metric")
+
+
+def test_after_merge_keeps_the_newest_done_time_as_its_watermark(monkeypatch):
+    _stages(monkeypatch, {
+        1: [_ev("done", ts="2026-12-03T00:00:00+00:00")],
+        2: [_ev("done", ts="2026-12-09T00:00:00+00:00")],
+        3: [_ev("done", ts="2026-12-05T00:00:00+00:00")],
+    })
+    monkeypatch.setattr(value_metrics, "measure_and_record", lambda *a, **k: None)
+    value_metrics.after_merge()
+    assert value_metrics._read_watermark() == "2026-12-09T00:00:00+00:00"
