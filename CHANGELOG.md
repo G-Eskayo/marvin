@@ -1,5 +1,7 @@
 # Changelog
 
+- Auto-merge mode: one source of truth on the Mini, not a stale copy per Mac ([#1728](https://github.com/G-Eskayo/marvin/pull/1728))
+
 - A command catalog, and a check that `--help` never runs the command ([#1560](https://github.com/G-Eskayo/marvin/pull/1560))
 
 - MR Review opens instantly: saved list first, list served from memory ([#1741](https://github.com/G-Eskayo/marvin/pull/1741))
