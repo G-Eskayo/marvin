@@ -2,18 +2,19 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<title>Workshop deny motion: mock-up (marvin#1738)</title>
+<title>Workshop deny and section-move motion: mock-up (marvin#1738)</title>
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<!-- Mock-up only (marvin#1738): how a denied PR goes back for rework in Workshop ▸ Now. Nothing in dashboard/src changes
-     until the owner picks. Every frame is a pure function of time t (render(t)), so live play, the scrubber and the
-     recorder (record.mjs) all show the same thing. The choreography is deny_motion.js, tested in
-     dashboard/test/deny_motion.test.js. Rows are drawn to match today's Workshop Now rows; titles are made up. -->
+<!-- Mock-up only (marvin#1738, round 2): a deny fades the card out from right to left; a card changing section lifts,
+     travels to its new place while the rows make room, and sets down. Every toggle matches an option in the PR's
+     Decisions. Nothing in dashboard/src changes until the owner picks. Every frame is a pure function of time t
+     (render(t)), so live play, the scrubber and the recorder (record.mjs) all show the same thing. The choreography is
+     deny_motion.js, tested in dashboard/test/deny_motion.test.js. Rows match today's Workshop Now rows; titles are made up. -->
 <style>
   :root { color-scheme: dark; }
   * { box-sizing: border-box; }
   body { margin: 0; background: #0b0c10; color: #d4d4d4; font: 14px/1.4 -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; }
 
-  .controls { display: flex; flex-wrap: wrap; gap: 10px 18px; align-items: center; padding: 14px 18px; border-bottom: 1px solid #262626; font-size: 13px; }
+  .controls { display: flex; flex-wrap: wrap; gap: 10px 18px; align-items: center; padding: 14px 18px; border-bottom: 1px solid #262626; font-size: 13px; max-width: 1040px; }
   .controls label { display: flex; gap: 6px; align-items: center; color: #a3a3a3; }
   .controls select, .controls button { background: #171717; color: #e5e5e5; border: 1px solid #404040; border-radius: 6px; padding: 4px 8px; font: inherit; }
   .controls button.primary { background: #198fd9; border-color: #198fd9; color: #fff; }
@@ -29,12 +30,11 @@
   .sec-head { display: flex; justify-content: space-between; margin: 14px 0 8px; font-size: 11px; letter-spacing: 0.18em; color: #a3a3a3; }
   .sec-head span:last-child { letter-spacing: 0; color: #737373; }
   .list { border: 1px solid #262626; border-radius: 8px; background: #16181d; overflow: hidden; }
-
   .slot { position: relative; overflow: hidden; }
   .slot + .slot { border-top: 1px solid #23252b; }
   .row { position: relative; height: 64px; display: grid; grid-template-columns: 200px 1fr auto; align-items: center; gap: 0 14px; padding: 0 18px; background: #16181d; }
   .verb { font-weight: 600; font-size: 15px; }
-  .verb.yours { color: #fbbf24; } .verb.marvin { color: #38bdf8; }
+  .verb.yours { color: #fbbf24; } .verb.marvin { color: #38bdf8; } .verb.gone { color: #a3a3a3; }
   .title { color: #f5f5f5; font-size: 14px; }
   .meta { color: #8a8a8a; font-size: 12px; margin-top: 2px; display: flex; gap: 6px; align-items: center; }
   .chip { border: 1px solid #3f3f46; border-radius: 4px; padding: 0 5px; color: #d4d4d4; font-size: 11px; }
@@ -43,21 +43,9 @@
   .btn.blue { background: #2563eb; border-color: #2563eb; color: #fff; }
   .btn.pressed { border-color: #f59e0b; box-shadow: 0 0 0 1px #f59e0b inset; }
 
-  .bar { display: flex; gap: 4px; margin-top: 6px; }
-  .seg { position: relative; width: 30px; height: 3px; border-radius: 2px; background: #262626; overflow: hidden; }
-  .seg i { position: absolute; inset: 0 auto 0 0; background: #047857; }
-  .seg.amber i { background: #f59e0b; }
-
-  /* The merge motion's band (index.css .mm-band) in the Workshop's amber, with the light bar on its leading edge: the
-     left, since a deny crosses right to left. */
-  .band { position: absolute; top: 0; bottom: 0; left: 0; width: 0; opacity: 0; pointer-events: none; z-index: 2;
-          background: #f59e0b; box-shadow: 0 0 8px 2px rgba(251, 191, 36, 0.55); display: flex; align-items: center; justify-content: center;
-          color: #1c1300; font-weight: 700; font-size: 13px; letter-spacing: 0.02em; white-space: nowrap; overflow: hidden; }
-  .band::before { content: ''; position: absolute; top: -1px; bottom: -1px; left: -1px; width: 3px; border-radius: 2px;
-          background: linear-gradient(180deg, rgba(255, 247, 230, 0), #fff4d6 18%, #ffffff 50%, #fff4d6 82%, rgba(255, 247, 230, 0));
-          box-shadow: 0 0 6px 2px rgba(255, 236, 186, 0.95), 0 0 18px 6px rgba(251, 191, 36, 0.75), 0 0 36px 12px rgba(245, 158, 11, 0.45);
-          mix-blend-mode: screen; }
-  .trace { position: absolute; inset: 6px 10px; border: 1.5px dashed #38bdf8; border-radius: 6px; opacity: 0; pointer-events: none; }
+  /* The card on its way, drawn above the lists. */
+  .card { position: absolute; z-index: 5; border-radius: 8px; overflow: hidden; transform-origin: 50% 50%; border: 1px solid transparent; }
+  .card .row { background: #1a1d23; }
 
   .tag { position: absolute; right: 10px; bottom: 8px; font: 11px ui-monospace, Menlo, monospace; color: #a3a3a3; background: #111318;
          border: 1px dashed #333; border-radius: 5px; padding: 2px 7px; }
@@ -65,8 +53,12 @@
 </head>
 <body>
 <div class="controls">
-  <label>Leaving <select id="option"><option value="returnSweep">Return sweep</option><option value="rewind">Rewind</option></select></label>
-  <label>Arriving <select id="arrival"><option value="slide">Slide</option><option value="liftAndLand">Lift and Land</option><option value="crossfadeTrace">Crossfade with Trace</option></select></label>
+  <label>Scene <select id="scene"><option value="deny">Deny PR #150</option><option value="leaves">A PR leaves the page</option></select></label>
+  <label>Deny sequence <select id="sequence"><option value="travelOnly">Lift and travel only</option><option value="fadeThenLand">Fade out, then land</option></select></label>
+  <label>Fade pace <select id="pace"><option value="merge">Merge pace (0.78 s)</option><option value="slower">Slower (1.2 s)</option></select></label>
+  <label>"↩ Sent back" <select id="label"><option value="show">Show</option><option value="hide">Don't show</option></select></label>
+  <label>Lift <select id="lift"><option value="subtle">Subtle (1.02)</option><option value="pronounced">Pronounced (1.05)</option></select></label>
+  <label>Path <select id="path"><option value="straight">Straight</option><option value="arc">Slight arc</option></select></label>
   <label><input type="checkbox" id="reduced"> Reduce Motion</label>
   <button class="primary" id="play">▶ Play</button>
   <label><input type="range" id="scrub" min="0" max="1000" value="0"> <span id="tlabel">0 ms</span></label>
@@ -79,84 +71,113 @@
 'use strict'
 const D = globalThis.DenyMotion
 const ROW_H = 64
-const SEGMENTS = 9
-const LIT = 9 // the denied PR's checks all passed: every stage lit
-
-const CAPTIONS = {
-  returnSweep: 'Return sweep: the merge motion in reverse. An amber fill crosses the card right to left, saying "↩ Sent back", the closing sweep a third of a card behind; the gap closes.',
-  rewind: 'Rewind: the row\'s stage bar empties right to left back to the start (the verb reads "↩ Sent back"), then the card fades and the gap closes.',
-  slide: 'Arrives under "MARVIN is on it" with Slide: the space opens and the row comes in with it.',
-  liftAndLand: 'Arrives with Lift and Land: the space opens, then the row drops into it from above, fading in.',
-  crossfadeTrace: 'Arrives with Crossfade with Trace: a dashed outline marks the spot, then the row fades in.',
-  reduced: 'Reduce Motion: a fade, then the 0.2 s gap close (as merging does); the row arrives with a 0.2 s space and a fade. The words still say "Sent back".'
-}
+const KEYS = ['scene', 'sequence', 'pace', 'label', 'lift', 'path']
+const DEFAULTS = { scene: 'deny', sequence: 'travelOnly', pace: 'merge', label: 'show', lift: 'subtle', path: 'straight' }
 
 const params = new URLSearchParams(location.search)
-const state = {
-  option: params.get('option') || 'returnSweep',
-  arrival: params.get('arrival') || 'slide',
-  reduced: params.get('reduced') === '1'
-}
+const state = Object.fromEntries(KEYS.map((k) => [k, params.get(k) || DEFAULTS[k]]))
+state.reduced = params.get('reduced') === '1'
 if (params.get('record') === '1') document.body.classList.add('record')
 const $ = (id) => document.getElementById(id)
-$('option').value = state.option
-$('arrival').value = state.arrival
+for (const k of KEYS) $(k).value = state[k]
 $('reduced').checked = state.reduced
 
-const plan = () => D.planDeny(state)
+function plan() {
+  const o = { sequence: state.sequence, pace: state.pace, label: state.label, lift: state.lift, path: state.path, reduced: state.reduced }
+  return state.scene === 'leaves' ? D.planLeave({ ...o, label: 'hide' }) : D.planDeny(o)
+}
+const rows = (p, row) => p.phases.filter((x) => x.row === row)
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]))
 
-function bar(lit, amber) {
-  let h = '<div class="bar">'
-  for (let i = 0; i < SEGMENTS; i++) {
-    const fill = Math.max(0, Math.min(1, lit - i))
-    h += `<span class="seg${amber ? ' amber' : ''}"><i style="width:${(fill * 100).toFixed(1)}%"></i></span>`
-  }
-  return h + '</div>'
-}
-
-function row({ verb, tone, title, meta, side, extra = '' }) {
+function row({ verb, tone, title, meta, side }) {
   return `<div class="row"><div class="verb ${tone}">${esc(verb)}</div>
-    <div><div class="title">${esc(title)}</div><div class="meta"><span class="chip">app</span>${esc(meta)}</div>${extra}</div>
+    <div><div class="title">${esc(title)}</div><div class="meta"><span class="chip">app</span>${esc(meta)}</div></div>
     <div class="side">${side}</div></div>`
 }
+const TASK = row({ verb: 'Your task', tone: 'yours', title: 'Renew the signing certificate', meta: 'p1 · #102 · ticket · ready-for-human', side: '<span>waiting 4 h</span>' })
+const DECIDE = row({ verb: 'Answer 1 decision', tone: 'yours', title: 'Pick the colour for the new status chip', meta: 'p2 · #101 · ticket · needs-info', side: '<span>waiting 4 h</span>' })
+const BUILD = row({ verb: 'Building', tone: 'marvin', title: 'Search the settings page', meta: '#105 · builder-1 · 18 min', side: '<span>build</span>' })
+const CHECKS = row({ verb: 'Checks running', tone: 'marvin', title: 'Thumbnail cache survives a restart', meta: 'PR #153 · GitHub checks 1 of 2', side: '<span>review</span>' })
+const denied = (verb, pressed) => row({ verb, tone: 'yours', title: 'Undo for deleted notes (#111)', meta: 'p2 · PR #150 · closes #111 · checks passed',
+  side: `<span class="btn${pressed ? ' pressed' : ''}">Deny</span><span class="btn blue">Approve</span><span>waiting 1 h</span>` })
+const closed = () => row({ verb: 'Approve', tone: 'yours', title: 'Undo for deleted notes (#111)', meta: 'p2 · PR #150 · closed on GitHub', side: '<span>waiting 1 h</span>' })
+const rework = (verb) => row({ verb, tone: 'marvin', title: 'Undo for deleted notes (#111)', meta: 'PR #150 · sent back: the undo path has no test', side: '<span>rework</span>' })
+
+// The lists, with each slot's height for this moment. `src` and `dst` are the two slots that move.
+function lists(srcH, srcHtml, dstH, counts) {
+  return `
+    <div class="sec-head"><span>YOUR MOVE</span><span>priority, then oldest wait · ${counts[0]}</span></div>
+    <div class="list">
+      <div class="slot" style="height:${ROW_H}px">${TASK}</div>
+      <div class="slot" id="src" style="height:${srcH.toFixed(2)}px">${srcHtml}</div>
+      <div class="slot" style="height:${ROW_H}px">${DECIDE}</div>
+    </div>
+    <div class="sec-head"><span>MARVIN IS ON IT</span><span>all ${counts[1]} · everything in motion</span></div>
+    <div class="list" id="marvin">
+      <div class="slot" id="dst" style="height:${dstH.toFixed(2)}px"></div>
+      <div class="slot" style="height:${ROW_H}px">${BUILD}</div>
+      <div class="slot" style="height:${ROW_H}px">${CHECKS}</div>
+    </div>`
+}
+
+// Where the card starts (its old slot, before anything moves) and ends (its new slot, once everything has moved),
+// measured once from the real layout so the travel lands exactly.
+const geo = (() => {
+  const stage = $('stage'), box = (el) => {
+    const s = stage.getBoundingClientRect(), r = el.getBoundingClientRect()
+    return { x: r.left - s.left, y: r.top - s.top, w: r.width }
+  }
+  stage.innerHTML = lists(ROW_H, '', 0, [3, 2])
+  const from = box($('src'))
+  stage.innerHTML = lists(0, '', ROW_H, [2, 3])
+  const to = box($('dst'))
+  return { from, to }
+})()
 
 function render(t) {
   const p = plan()
-  const leave = p.phases.filter((x) => x.row === 'leave'), arrive = p.phases.filter((x) => x.row === 'arrive')
-  const L = D.frame(leave, t, { lit: LIT }), A = D.frame(arrive, t)
-  const rewinding = state.option === 'rewind' || state.reduced
-  const words = rewinding && L.label > 0
-  const pressed = t > 0 && t < p.gone
+  const leave = rows(p, 'leave'), source = rows(p, 'source'), dest = rows(p, 'dest'), card = rows(p, 'card')
+  const L = D.frame(leave, t), S = D.frame(source, t), T = D.frame(dest, t), C = D.frame(card, t)
+  const doneAt = p.total
+  const deny = state.scene === 'deny'
 
-  const denied = row({
-    verb: words ? D.LABEL : 'Approve', tone: 'yours', title: 'Undo for deleted notes (#111)',
-    meta: 'p2 · PR #150 · closes #111 · checks passed',
-    side: `<span class="btn${pressed ? ' pressed' : ''}">Deny</span><span class="btn blue">Approve</span><span>waiting 1 h</span>`,
-    extra: bar(L.lit, state.option === 'rewind' && !state.reduced && t > 0)
-  })
-  const clip = L.lo <= 0 && L.hi >= 100 ? '' : `clip-path: inset(0 ${(100 - L.hi).toFixed(2)}% 0 ${L.lo.toFixed(2)}%);`
-  const band = L.band ? `left:${L.band.lo.toFixed(2)}%;width:${(L.band.hi - L.band.lo).toFixed(2)}%;opacity:1` : ''
-  const label = L.band ? `<span style="opacity:${L.label}">${esc(D.LABEL)}</span>` : ''
+  // Its old place: the fading card (deny fade or a PR leaving), the slot closing under the travelling card, or untouched.
+  let srcH = ROW_H, srcHtml = deny ? denied('Approve', false) : closed()
+  if (leave.length) {
+    srcH = L.height * ROW_H
+    const mask = L.mask ? `linear-gradient(to right, #000 ${(L.mask.edge - L.mask.feather).toFixed(2)}%, transparent ${L.mask.edge.toFixed(2)}%)` : ''
+    const verb = L.label > 0 ? D.LABEL : 'Approve'
+    srcHtml = `<div style="opacity:${L.opacity};${mask ? `-webkit-mask-image:${mask};mask-image:${mask};` : ''}">${deny ? denied(verb, t > 0) : closed()}</div>`
+  } else if (source.length) {
+    srcH = S.height * ROW_H
+    srcHtml = ''
+  }
+  const dstH = dest.length ? T.height * ROW_H : 0
+  const gone = t > 0 && (leave.length || card.length)
+  const stage = $('stage')
+  stage.innerHTML = lists(srcH, srcHtml, dstH, [gone && t >= doneAt - 1 ? 2 : 3, deny && t >= doneAt - 1 ? 3 : 2])
 
-  const arriving = row({ verb: 'Reworking', tone: 'marvin', title: 'Undo for deleted notes (#111)', meta: 'PR #150 · sent back: the undo path has no test', side: '<span>rework</span>' })
-
-  $('stage').innerHTML = `
-    <div class="sec-head"><span>YOUR MOVE</span><span>priority, then oldest wait · ${t < p.gone ? 3 : 2}</span></div>
-    <div class="list">
-      <div class="slot" style="height:${ROW_H}px">${row({ verb: 'Your task', tone: 'yours', title: 'Renew the signing certificate', meta: 'p1 · #102 · ticket · ready-for-human', side: '<span>waiting 4 h</span>' })}</div>
-      <div class="slot" style="height:${(L.height * ROW_H).toFixed(2)}px"><div style="opacity:${L.opacity};${clip}">${denied}</div><div class="band" style="${band}">${label}</div></div>
-      <div class="slot" style="height:${ROW_H}px">${row({ verb: 'Answer 1 decision', tone: 'yours', title: 'Pick the colour for the new status chip', meta: 'p2 · #101 · ticket · needs-info', side: '<span>waiting 4 h</span>' })}</div>
-    </div>
-    <div class="sec-head"><span>MARVIN IS ON IT</span><span>all ${t < p.gone ? 2 : 3} · everything in motion</span></div>
-    <div class="list">
-      <div class="slot" style="height:${(A.height * ROW_H).toFixed(2)}px"><div style="opacity:${A.opacity};transform:translateY(${A.y.toFixed(2)}px)">${arriving}</div><div class="trace" style="opacity:${A.trace ? 1 : 0}"></div></div>
-      <div class="slot" style="height:${ROW_H}px">${row({ verb: 'Building', tone: 'marvin', title: 'Search the settings page', meta: '#105 · builder-1 · 18 min', side: '<span>build</span>' })}</div>
-      <div class="slot" style="height:${ROW_H}px">${row({ verb: 'Checks running', tone: 'marvin', title: 'Thumbnail cache survives a restart', meta: 'PR #153 · GitHub checks 1 of 2', side: '<span>review</span>' })}</div>
-    </div>
-    <div class="tag">${state.option} · ${state.arrival}${state.reduced ? ' · reduced' : ''} · ${Math.round(t)} ms</div>`
+  // The card itself, above the lists: from its old place to its new one, raised while it goes.
+  if (card.length && (C.opacity > 0)) {
+    const y = geo.from.y + (geo.to.y - geo.from.y) * C.travel - C.rise
+    const settled = C.travel >= 1 && C.lift === 0
+    const verb = C.label > 0 ? D.LABEL : settled || C.travel >= 1 ? 'Reworking' : 'Approve'
+    const html = C.travel >= 1 || settled ? rework(verb) : denied(verb, true)
+    const sh = C.shadow
+    const shadow = sh > 0 ? `box-shadow: 0 ${(6 + 14 * sh).toFixed(1)}px ${(14 + 34 * sh).toFixed(1)}px rgba(0,0,0,${(0.25 + 0.5 * sh).toFixed(2)}), 0 0 0 1px rgba(255,255,255,${(0.06 * sh / 0.7).toFixed(3)});` : ''
+    stage.insertAdjacentHTML('beforeend', `<div class="card" style="left:${geo.from.x}px;top:${y.toFixed(2)}px;width:${geo.from.w}px;opacity:${C.opacity};transform:translateX(${C.x.toFixed(2)}px) scale(${C.scale.toFixed(4)});${shadow}">${html}</div>`)
+  }
+  const opts = deny ? `${state.sequence} · ${state.pace} · label ${state.label} · ${state.lift} · ${state.path}` : `leaves the page · ${state.pace}`
+  stage.insertAdjacentHTML('beforeend', `<div class="tag">${opts}${state.reduced ? ' · reduced' : ''} · ${Math.round(t)} ms</div>`)
   $('tlabel').textContent = `${Math.round(t)} ms`
-  $('caption').textContent = state.reduced ? CAPTIONS.reduced : `${CAPTIONS[state.option]} ${CAPTIONS[state.arrival]}`
+  $('caption').textContent = caption()
+}
+
+function caption() {
+  if (state.reduced) return 'Reduce Motion: a plain fade where it was, a 0.2 s close, a 0.2 s space at its new place and a fade in. Nothing wipes, lifts or travels.'
+  if (state.scene === 'leaves') return 'A PR leaving the page (closed or merged elsewhere): the card fades out from its right edge to its left, then the gap closes.'
+  if (state.sequence === 'travelOnly') return 'Lift and travel only: the denied card lifts off the list, travels down to "MARVIN is on it" while the rows there make room, and sets down. The right-to-left fade is kept for a PR that leaves the page.'
+  return 'Fade out, then land: the denied card fades out from its right edge to its left, then appears lifted in "MARVIN is on it" and sets down there (no travel across the list).'
 }
 
 let playing = false, t0 = 0
@@ -173,7 +194,7 @@ $('play').addEventListener('click', () => {
   if (playing) { t0 = performance.now(); requestAnimationFrame(tick) }
 })
 $('scrub').addEventListener('input', (e) => { playing = false; $('play').textContent = '▶ Play'; render((e.target.value / 1000) * plan().total) })
-for (const id of ['option', 'arrival']) $(id).addEventListener('change', (e) => { state[id] = e.target.value; render(0) })
+for (const k of KEYS) $(k).addEventListener('change', (e) => { state[k] = e.target.value; render(0) })
 $('reduced').addEventListener('change', (e) => { state.reduced = e.target.checked; render(0) })
 render(0)
 

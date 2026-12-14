@@ -1,47 +1,48 @@
-# Workshop deny motion: mock-up (marvin#1738)
+# Workshop deny and section-move motion: mock-up (marvin#1738)
 
-**Status: mock-up for the owner's pick.** Nothing in `dashboard/src` changes until one way of leaving and one way of
-arriving are chosen.
+**Status: mock-up, round 2, for the owner's pick.** Nothing in `dashboard/src` changes until the PR's Decisions are
+answered. Round 1 (an amber band sweeping like the merge, a "Rewind" stage bar, three #1655 arrival moves) was denied
+with this direction: *the card for moving would lift up and move down to its new position, and the fade out from right
+to left is for the deny.* Round 2 builds exactly that.
 
-A denied PR goes back for rework: it leaves its row in **Your move** and arrives under **MARVIN is on it**. The motion
-should say "back", not "gone", and sit in the same family as the merge motion (#757, built in #838).
+## The two motions
 
-## Leaving (pick one)
+- **Deny fade:** the card's opacity wipes away from its right edge to its left, with a soft edge and no solid band. Then
+  the gap closes, as merging does.
+- **Section move:** the card lifts off the list (a little scale and a shadow), travels to its new place while the rows
+  there make room (its old place closes and its new place opens over the same span), then sets down. It really
+  crosses the list: it is not a fade at the destination. This replaces Slide, Lift and Land, and Crossfade with Trace
+  for every section change in the Workshop.
 
-- **Return sweep**: the merge motion in reverse. An amber fill crosses the card **right to left** with the words
-  "↩ Sent back" on it, the closing sweep a third of a card behind, then the gap closes. Same pace as merging (about
-  0.78 s across).
-- **Rewind**: the row's stage bar empties right to left back to the start, in amber, while the verb reads "↩ Sent back";
-  then the card fades and the gap closes. It ties the deny to the pipeline, but only works on rows that show the bar.
+## What the owner picks (each one is a toggle on the page)
 
-Amber is the Workshop's own (`amber-500` for the bar's "stalled", `amber-400` for Your move's verbs). Red would read as
-"error" or "deleted"; a deny is neither. The words are always there too, so colour is never the only signal.
-
-## Arriving (pick one: the three #1655 section moves)
-
-Starts the moment the card has gone from Your move, so the trip reads as one path with no pause.
-
-- **Slide**: the space opens and the row comes in with it.
-- **Lift and Land**: the space opens, then the row drops into it from above, fading in.
-- **Crossfade with Trace**: a dashed outline marks the spot, then the row fades in.
-
-One pick here also answers #1655 for every section move in the Workshop.
+- **Deny sequence.** A denied PR doesn't leave the page; it moves to "MARVIN is on it". Fading it out *and* moving it
+  would be two motions for one event, so the page offers both readings:
+  - *Lift and travel only:* the denied card travels to "MARVIN is on it". The right-to-left fade is kept for a PR that
+    leaves the page (closed, or merged elsewhere): the "A PR leaves the page" scene.
+  - *Fade out, then land:* the card fades out right to left in Your move, then appears lifted in "MARVIN is on it" and
+    sets down there, with no travel across the list.
+- **Fade pace:** the merge's pace (its fill plus the trailing third, about 0.78 s), or slower (1.2 s).
+- **"↩ Sent back":** shown on the card while it fades or travels, or not shown.
+- **Lift:** subtle (1.02 scale, a soft shadow, 2 px up), or pronounced (1.05, a deep shadow, 5 px up).
+- **Path:** straight down, or a slight arc that bows 36 px out to the right and comes back.
 
 ## Reduce Motion
 
-All options collapse to what merging does: a fade, then the 0.2 s gap close; the arriving row gets a 0.2 s space and a
-fade. The "↩ Sent back" words still show.
+Whatever is picked: a plain fade where the card was, the 0.2 s close, a 0.2 s space at its new place and a fade in
+there. Nothing wipes, lifts or travels. The "↩ Sent back" words still show if they are picked.
 
 ## Run it
 
-Open `index.html` in Chrome (straight from Finder; no server, no build). Pick a way of leaving and arriving, press
-**Play**, or drag the scrubber.
+Open `index.html` in Chrome (straight from Finder; no server, no build). Set the toggles, press **Play**, or drag the
+scrubber.
 
 ## How it's made
 
 - `deny_motion.js` holds the choreography with no DOM: each motion is a list of named phases with start and end times,
-  and `frame(t)` says what a row looks like at any time. Its timings match `dashboard/src/lib/merge_motion.js`, and a
-  test holds them together. Tests: `dashboard/test/deny_motion.test.js`.
+  and `frame(t)` says what each row looks like at any time. The close, gap and Reduce Motion timings match
+  `dashboard/src/lib/merge_motion.js`, and a test holds them together. Tests: `dashboard/test/deny_motion.test.js`.
 - `index.html` renders each frame as a pure function of time, so live play, the scrubber and the recording all match.
-- `record.mjs` seeks frame by frame in headless Chrome at 25 fps; ffmpeg writes an MP4, a GIF and a mid-motion PNG per
-  variant: `node docs/design/1738-workshop-deny-motion/record.mjs <outDir>`.
+  The travel's start and end are measured from the page's own layout, so the card lands exactly in its slot.
+- `record.mjs` seeks frame by frame in headless Chrome at 25 fps; ffmpeg writes an MP4, a GIF and a mid-motion PNG for
+  each option: `node docs/design/1738-workshop-deny-motion/record.mjs <outDir>`.

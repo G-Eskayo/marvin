@@ -1,4 +1,4 @@
-// Records the #1738 deny-motion mock-up: each way of leaving with each section move, and Reduce Motion. The page renders
+// Records the #1738 deny and section-move mock-up: one variant per option in the PR's Decisions, and Reduce Motion. The page renders
 // each frame as a pure function of t, so this seeks t frame by frame and ffmpeg assembles an MP4 and a GIF per variant,
 // plus a PNG still at `still` (ms) to show mid-motion where a GIF won't play.
 //
@@ -26,12 +26,17 @@ if (!out) {
   console.error('usage: node docs/design/1738-workshop-deny-motion/record.mjs <outDir>')
   process.exit(1)
 }
+// One per option in the PR's Decisions, each changing one thing from the first (lift and travel only, merge pace, words
+// shown, subtle lift, straight path), so each shows the difference it makes.
 const VARIANTS = [
-  { name: 'return-sweep-slide', option: 'returnSweep', arrival: 'slide', still: 330 },
-  { name: 'return-sweep-lift-and-land', option: 'returnSweep', arrival: 'liftAndLand', still: 1200 },
-  { name: 'return-sweep-crossfade-trace', option: 'returnSweep', arrival: 'crossfadeTrace', still: 880 },
-  { name: 'rewind-slide', option: 'rewind', arrival: 'slide', still: 330 },
-  { name: 'reduced-motion', option: 'returnSweep', arrival: 'slide', reduced: '1', still: 120 }
+  { name: 'deny-lift-and-travel', q: { sequence: 'travelOnly' }, still: 440 },
+  { name: 'deny-fade-then-land', q: { sequence: 'fadeThenLand' }, still: 390 },
+  { name: 'fade-slower', q: { sequence: 'fadeThenLand', pace: 'slower' }, still: 600 },
+  { name: 'fade-no-words', q: { sequence: 'fadeThenLand', label: 'hide' }, still: 390 },
+  { name: 'lift-pronounced', q: { sequence: 'travelOnly', lift: 'pronounced' }, still: 440 },
+  { name: 'path-arc', q: { sequence: 'travelOnly', path: 'arc' }, still: 440 },
+  { name: 'pr-leaves-the-page', q: { scene: 'leaves' }, still: 390 },
+  { name: 'reduced-motion', q: { sequence: 'travelOnly', reduced: '1' }, still: 120 }
 ]
 
 mkdirSync(out, { recursive: true })
@@ -42,7 +47,7 @@ const browser = await chromium.launch({ executablePath: CHROME, headless: true }
 try {
   const page = await browser.newPage({ viewport: { width: W, height: H }, deviceScaleFactor: 1 })
   for (const v of VARIANTS) {
-    const q = new URLSearchParams({ record: '1', option: v.option, arrival: v.arrival, reduced: v.reduced || '0' })
+    const q = new URLSearchParams({ record: '1', ...v.q })
     await page.goto(pathToFileURL(path.join(here, 'index.html')).href + '?' + q)
     await page.waitForFunction(() => window.__proto?.ready, { timeout: 5000 })
     const total = await page.evaluate(() => window.__proto.total())
