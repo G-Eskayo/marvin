@@ -24,7 +24,7 @@ function formatTime(isoString) {
   }
 }
 
-export default function ActivityBanner() {
+export default function ActivityBanner({ ids = null }) {
   const [redChecks, setRedChecks] = useState([])
 
   useEffect(() => {
@@ -35,7 +35,9 @@ export default function ActivityBanner() {
           const red = (result.checks || []).filter(
             (check) => check.severity === 'red' && isRedCheck(check.id)
           )
-          setRedChecks(red)
+          // Filter to specific ids if provided
+          const filtered = ids == null ? red : red.filter((c) => ids.some((id) => c.id.startsWith(id)))
+          setRedChecks(filtered)
         })
         .catch(() => setRedChecks([]))
     }
@@ -43,7 +45,7 @@ export default function ActivityBanner() {
     loadStatus()
     const interval = setInterval(loadStatus, 60_000)
     return () => clearInterval(interval)
-  }, [])
+  }, [ids])
 
   if (!redChecks.length) return null
 

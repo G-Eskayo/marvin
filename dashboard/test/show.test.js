@@ -109,6 +109,19 @@ describe('parseShowRequest', () => {
     expect(cleanRepoPath('docs/a.png')).toBe('docs/a.png')
     for (const p of ['/etc/passwd', '../a', 'a/../../b', 'a/%2e%2e/b', 'a\\b', 'https://x', '']) expect(cleanRepoPath(p), p).toBeNull()
   })
+  it('marvin#1066: accepts a valid 16-char hex fromChat and silently drops invalid ones', () => {
+    // Valid 16-char hex: included
+    const r = parseShowRequest({ kind: 'url', url: 'https://x', fromChat: '0123456789abcdef' })
+    expect(r.ok).toBe(true)
+    expect(r.req.fromChat).toBe('0123456789abcdef')
+
+    // Invalid formats: dropped silently (the request is still ok, just without fromChat)
+    for (const bad of ['not-hex', '0123456789abcde', '0123456789abcdef0', '', '0123456789ABCDEF', null, undefined, 123, {}]) {
+      const r = parseShowRequest({ kind: 'url', url: 'https://x', fromChat: bad })
+      expect(r.ok, `fromChat=${JSON.stringify(bad)}`).toBe(true)
+      expect(r.req.fromChat, `fromChat=${JSON.stringify(bad)}`).toBeUndefined()
+    }
+  })
 })
 
 describe('projectFor: one window per project', () => {

@@ -146,3 +146,21 @@ export function createChatSender({ isMainWindow, readChats, run = execFile } = {
     })
   }
 }
+
+// marvin#1066: look up a chat by its id; returns { id, ticket, repo, title } | null when not found or not on this Mac.
+export function createOriginOf({ listLocal = () => listLocalChats() } = {}) {
+  return async function originOf(id) {
+    if (typeof id !== 'string' || !/^[0-9a-f]{16}$/.test(id)) return null
+    try {
+      const got = await listLocal()
+      const raw = got.chats.find((c) => c.id === id)
+      if (!raw) return null
+      // Only return a live, non-stale chat (matches sanitize's liveness check)
+      const chat = sanitize(raw, true)
+      if (!chat) return null
+      return { id: chat.id, ticket: chat.ticket, repo: chat.repo, title: chat.title || '' }
+    } catch {
+      return null
+    }
+  }
+}

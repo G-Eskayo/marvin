@@ -308,9 +308,9 @@ def ui_evidence_refusal(argv: list[str], ask, read_file=None, current_branch=Non
 # ── marvin#954: a pull-only node holds no GitHub credential (ADR 0069) ─────────────────────────────────────────────
 
 def pull_only_node(env, platform: str, hostname: str, registry: dict) -> bool:
-    """lib/machine_profile.py pull_only(), stdlib-only: a registered device that doesn't accept untagged ("general") work
-    is pull-only; an unregistered machine is pull-only unless it is a Mac. Matched by Tailscale hostname here (the gate
-    can't read the root-only DMI UUID). MARVIN_PULL_ONLY=1/0 overrides."""
+    """lib/machine_profile.py pull_only(), stdlib-only: check for an explicit pull_only bool on the registry entry
+    (matched by Tailscale hostname), fall back to its os field, then to the unregistered-platform rule (pull-only unless
+    a Mac). The gate can't read the root-only DMI UUID, so hostname matching is used. MARVIN_PULL_ONLY=1/0 overrides."""
     own = env.get("MARVIN_PULL_ONLY")
     if own in ("0", "1"):
         return own == "1"
@@ -321,8 +321,10 @@ def pull_only_node(env, platform: str, hostname: str, registry: dict) -> bool:
         if isinstance(devices, dict) else None
     if me is None:
         return True
-    accepts = me.get("accepts", ["general"])
-    return not isinstance(accepts, list) or "general" not in accepts
+    if isinstance(me.get("pull_only"), bool):
+        return me["pull_only"]
+    os_field = me.get("os", "macos")
+    return os_field != "macos"
 
 
 def pull_only_refusal(argv, env, pull_only: bool, at_terminal: bool):

@@ -84,3 +84,28 @@ Fix 1 and Fix 2 together should sharply reduce future quarantine volume for thes
 the safety-monitor itself is now more trustworthy specifically because Fix 3 exists — a
 consistently-over-flagging rubric with no calibration path is worse than one that occasionally
 over-flags but genuinely learns from correction.
+
+## Addendum (2026-12-10, G-Eskayo/marvin#1714): approvals raise tau and deliver the content
+
+Gil reviewed about 90 held items on 2026-12-10; the calibration then held 91 Fine and 0 Block (one accidental Block
+was relabelled), and every loop's tau went straight back to 0.30. Two halves of the loop above were still missing.
+
+1. **Fine labels move tau.** `calibrate._risk_controlled` returned `DEFAULT_TAU` whenever no Block existed. Now, with
+   at least `MIN_LABELS` labels and no Block, tau rises just past the highest Fine score (+0.01), capped at
+   `MAX_TAU = 0.65`. The cap exists because Fine labels say nothing about where bad output starts: with no Block there
+   is no upper evidence, and one approved outlier must not wave everything through. 0.65 sits inside the band held-
+   but-fine items scored (0.40-0.70 above; 0.30-0.65 for most of 12-10's approvals) and well under the rubrics'
+   "near 1.00" for fabrication. Once a loop has a Block, the existing TARGET_RISK rule decides as before, so a single
+   Block at 0.35 keeps that loop (and the global tau it feeds) at or below 0.35. Never below `DEFAULT_TAU`.
+2. **Approving delivers.** Approve or modify now writes the entry's text (one level of `> ` quote removed) to the
+   loop's normal output through `process_quarantine_reviews.DELIVERIES`, one function per loop: research_colony and
+   daily_digest to `~/.claude/{research-digest,daily-digest}/<entry date>.md` (replacing the placeholder line the loop
+   wrote for a held run, else appended under a `---` divider, never overwritten); improvement_sweep to the inbox pile
+   `improvement-queue` once it exists, else `~/.claude/improvement-queue.md`; self_improve to the retrospective log
+   it was reverted from. A modify note is kept beside digest text.
+3. **Delivery runs on the primary Mac only.** The digest folders are not in the `~/.claude` sync allow-list; they
+   exist where the loops run, on the primary (`shared_labels.is_primary`). Like box memory (ADR 0082), the primary
+   acts on the tick in `quarantine.md`, which only the Macs can write, never on a calibration label (the label
+   webhook takes posts from any Tailscale host). Another Mac records the label as before (queued once in its outbox)
+   and leaves the ticked entry; the primary delivers and removes it after the next sync. A delivery failure is logged
+   (stderr and the hook error log) and the ticked entry kept for the next run; the label is never held back by it.

@@ -1,0 +1,10 @@
+1. `lib/morning_brief.py`: add `_is_mini()` (wraps `scanner_role.is_primary(machine_profile.registry_id())`, catches any exception, returns `False`).
+2. `lib/morning_brief.py`: add `_read_text(path) -> str | None` helper (missing/`OSError`/`UnicodeDecodeError` → `None`, else file content).
+3. `lib/morning_brief.py`: add `_digest_texts(dirpath, day) -> list[str]` — appends `{day}-merged.md` (local), then `brief_fallback.read_remote(brief_fallback._infer_remote_path(dirpath / f"{day}.md"))` unless `_is_mini()` is true, then `{day}.md` (local) — each only if non-`None`/non-empty.
+4. `lib/morning_brief.py`: add `_ITEM_PREFIX_RE`, `_BOLD_ITEM_RE`, `_LOOKS_LIKE_ITEM_RE`, and `_first_item(paragraph) -> str | None` (bullet/number-prefix tolerant, bold-title tolerant, rejects non-item lead-in paragraphs).
+5. `lib/morning_brief.py`: add `_RESEARCH_SECTIONS = ("Directly Relevant", "Lateral Finds", "Tools & Repos")` and `_research_item(text) -> str | None` (per-heading, per-paragraph scan using `_first_item`).
+6. `lib/morning_brief.py`: rewrite `_research_idea(now)` to iterate `_digest_texts(CLAUDE / "research-digest", day)` and return the first `_research_item()` hit, else `None`. Leave `_digest_idea`/`_first_paragraph` untouched (out of this ticket's scope).
+7. Write and pass tests 1–20 against the above.
+8. `lib/session_start_report.py`: add a `_QUARANTINE_MARKER` constant (or reuse `brief_fallback`'s literal) and update `_check_digest()` to read with the same `OSError`/`UnicodeDecodeError` guard, check the marker before the "ready" branch, and return a "held back (quarantined) — see ~/.claude/quarantine.md" line instead.
+9. Write and pass tests 21–25.
+10. Run the full `lib/tests/` suite (not just the new/changed files) before considering this done, per the full-suites-before-merge rule.

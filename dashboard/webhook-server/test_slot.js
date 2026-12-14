@@ -1,4 +1,5 @@
-import { spawn } from 'child_process'
+import { spawn, execFile } from 'child_process'
+import { promisify } from 'util'
 import { existsSync } from 'fs'
 import path from 'path'
 import { fileURLToPath } from 'url'
@@ -58,4 +59,19 @@ export async function takeSlotForVitest(argv = process.argv, { hold = holdTestSl
     process.env.MARVIN_TEST_SLOT = 'vitest (small run, not queued)'
   }
   isolate()
+}
+
+// marvin#1628: how many workers this vitest run may start, always set by vitest.config.js. On 2026-12-07 a build's
+// unsized run (vitest's default, one worker per core) put ~49 GB of workers on the 16 GB Mini and it kernel-panicked.
+// test_slot.py sizes it to free memory at a vitest worker's real footprint; an explicit MARVIN_TEST_WORKERS (the gate's,
+// sized for pytest) can only lower it. Unreadable: the small safe number, never the per-core default.
+export const UNKNOWN_VITEST_WORKERS = 2
+const positive = (v) => (/^[1-9]\d*$/.test(String(v ?? '').trim()) ? Number(String(v).trim()) : null)
+
+export async function vitestWorkers({ env = process.env, run = promisify(execFile), python = PYTHON, script = TEST_SLOT_SCRIPT } = {}) {
+  const explicit = positive(env.MARVIN_TEST_WORKERS)
+  let sized = null
+  try { sized = positive((await run(python, [script, 'workers', '--runner', 'vitest'], { timeout: 20_000 }))?.stdout) } catch { /* unreadable */ }
+  if (sized === null) return explicit ?? UNKNOWN_VITEST_WORKERS
+  return explicit === null ? sized : Math.min(explicit, sized)
 }

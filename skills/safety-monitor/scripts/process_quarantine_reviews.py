@@ -29,6 +29,13 @@ Box memory cards (loop `box_memory`, ADR 0082) are the exception to "answered en
 box_memory_review.settle acts on the tick, then records the label and removes the entry. On the primary, every answer
 settles at once and every no-argument run also starts a background pull from the Linux box.
 
+Since 2026-12-10 (#1714) an approved or modified entry is also delivered to its loop's normal output (DELIVERIES: one
+small function per loop, so a new loop is one entry), not only recorded as a label: before this, approving a held
+research digest left ~/.claude/research-digest/ empty. Delivery runs only on the primary Mac, where the loops run and
+their output folders live (they are not synced); another Mac records the label and leaves the ticked entry, which
+syncs to the primary in quarantine.md. A delivery failure is logged and retried on the next run; it never stops the
+label being recorded.
+
 Run standalone or via launchd: ~/.agents/venv/bin/python process_quarantine_reviews.py
 Dashboard: process_quarantine_reviews.py list | answer --id ID --kind approve|modify|deny [--text NOTE]
 """
@@ -61,6 +68,17 @@ EXCERPT_CAP = 280
 NOTE_CAP = 1_000       # a "modify" note: one line, stored as data
 LOCK_TIMEOUT_S = 10.0
 SETTLED_ELSEWHERE = {"box_memory"}   # answered entries another step acts on and removes (box_memory_review.py)
+
+# Where each loop's passing output normally goes (#1714): an approved/modified entry is delivered there. Module-level
+# so tests point them at tmp_path. Must match the loops' own writers (named beside each).
+RESEARCH_DIGEST_DIR = Path.home() / ".claude" / "research-digest"     # research_digest.DIGEST_DIR, <date>.md
+DAILY_DIGEST_DIR = Path.home() / ".claude" / "daily-digest"           # daily_digest.DIGEST_DIR, <date>.md
+IMPROVEMENT_QUEUE_FILE = Path.home() / ".claude" / "improvement-queue.md"   # improvement_sweep.QUEUE_FILE
+IMPROVEMENT_PILE = "improvement-queue"                                # improvement_sweep.PILE (lib/inbox.py)
+INBOX_ROOT: Path | None = None        # None = lib/inbox.py's default root (~/.claude/inbox)
+RETRO_LOG: Path | None = None         # None = instance.path("retrospective-log.md"), background_review.RETRO_LOG
+# The line research_digest.py and daily_digest.py write in place of a held run's text: delivery replaces it.
+PLACEHOLDER_RE = re.compile(r"^_Quarantined by safety-monitor before shipping[^\n]*_$", re.MULTILINE)
 
 
 def _split_entries(text: str) -> tuple[str, list[str]]:
@@ -192,17 +210,21 @@ def _unquote(line: str) -> str:
     return line[2:] if line.startswith("> ") else line[1:] if line.startswith(">") else line
 
 
-def _view(block: str) -> dict:
-    info = _parse_block(block)
-    lines = _content_lines(block)[1:]  # drop the header
+def _reason_and_body(block: str) -> tuple[str, str]:
+    """The flagged reason and the artifact's own text: one level of the "> " quote removed, nothing capped."""
     reason = ""
     body_lines = []
-    for ln in lines:
+    for ln in _content_lines(block)[1:]:  # drop the header
         if ln.startswith(REASON_PREFIX) and not reason:
             reason = ln[len(REASON_PREFIX):].strip()
         else:
             body_lines.append(_unquote(ln))
-    body = "\n".join(body_lines).strip()
+    return reason, "\n".join(body_lines).strip()
+
+
+def _view(block: str) -> dict:
+    info = _parse_block(block)
+    reason, body = _reason_and_body(block)
     flat = " ".join(body[: EXCERPT_CAP * 4].split())
     excerpt = flat if len(flat) <= EXCERPT_CAP else flat[:EXCERPT_CAP].rstrip() + "…"
     return {
@@ -351,6 +373,121 @@ def _answer_locked(eid: str, kind: str, note: str, path: Path) -> dict:
         return {"status": "busy"}
 
 
+# --- delivery: an approved entry reaches the loop's normal output (#1714) ------------------------------------------
+#
+# Each function takes {"date", "loop", "body", "note"} (body already unquoted) and writes it where that loop writes a
+# passing run. Raise on failure: the caller logs it, keeps the ticked entry for the next run, and never lets it stop
+# the label. Runs on the primary Mac only (see _process_unlocked): that is where the digest folders live.
+
+def _repo_lib():
+    lib = str(Path(__file__).resolve().parents[3] / "lib")
+    if lib not in sys.path:
+        sys.path.insert(0, lib)
+
+
+def _with_note(entry: dict) -> str:
+    return entry["body"] + (f"\n\n_Reviewer note: {entry['note']}_" if entry.get("note") else "")
+
+
+def _deliver_to_dated_file(folder: Path, entry: dict, title: str) -> Path:
+    """<folder>/<entry date>.md. A file the loop left with its quarantine placeholder gets the text in its place;
+    any other existing file is never overwritten: the text goes after it under a divider."""
+    folder.mkdir(parents=True, exist_ok=True)
+    f = folder / f"{entry['date']}.md"
+    text = _with_note(entry)
+    try:
+        old = f.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        atomic_write(f, f"# {title} — {entry['date']}\n\n{text}\n")
+        return f
+    if PLACEHOLDER_RE.search(old):
+        new = PLACEHOLDER_RE.sub(lambda _m: text, old, count=1)
+    else:
+        new = old + ("" if old.endswith("\n") else "\n") + f"\n---\n\n{text}\n"
+    atomic_write(f, new)
+    return f
+
+
+def _deliver_research_colony(entry: dict) -> Path:
+    return _deliver_to_dated_file(RESEARCH_DIGEST_DIR, entry, "Research Digest")
+
+
+def _deliver_daily_digest(entry: dict) -> Path:
+    return _deliver_to_dated_file(DAILY_DIGEST_DIR, entry, "MARVIN Daily Digest")
+
+
+_SWEEP_HEADING_RE = re.compile(r"^## (\d{4}-\d{2}-\d{2}) — (.+)$")
+
+
+def _deliver_improvement_sweep(entry: dict) -> Path:
+    """The held block is improvement_sweep's own "---\n## <date> — <project>\n\n- bullets\n\n*footer*". Same two
+    targets as improvement_sweep.append_to_queue: the inbox pile once it exists (keyed, so a repeat adds nothing),
+    else appended to improvement-queue.md."""
+    lines = entry["body"].splitlines()
+    head = next((m for ln in lines if (m := _SWEEP_HEADING_RE.match(ln))), None)
+    day, project = (head.group(1), head.group(2).strip()) if head else (entry["date"], "unknown")
+    bullets = [ln for ln in lines if ln.startswith("- ")]
+    if not bullets:
+        raise ValueError("no findings in the held block")
+    _repo_lib()
+    import inbox
+    if inbox.pile_exists(IMPROVEMENT_PILE, INBOX_ROOT):
+        items = [inbox.queue_line_item(b, project, day, "improvement-sweep") for b in bullets]
+        res = inbox.add_many(IMPROVEMENT_PILE, items, root=INBOX_ROOT)
+        if res.get("problems"):
+            raise ValueError(f"inbox refused: {res['problems']}")
+        return inbox.pile_dir(IMPROVEMENT_PILE, INBOX_ROOT)
+    block = entry["body"]
+    block = "\n" + block if block.startswith("---\n") else "\n---\n" + block
+    q = IMPROVEMENT_QUEUE_FILE
+    q.parent.mkdir(parents=True, exist_ok=True)
+    old = _read(q)
+    atomic_write(q, ("# Improvement Queue\n" if old is None else old.rstrip("\n") + "\n") + block + "\n")
+    return q
+
+
+def _deliver_self_improve(entry: dict) -> Path:
+    """The retrospective-log line(s) background_review.py reverted when it held them, appended back."""
+    if RETRO_LOG is not None:
+        log = Path(RETRO_LOG)
+    else:
+        _repo_lib()
+        import instance
+        log = instance.path("retrospective-log.md")
+    log.parent.mkdir(parents=True, exist_ok=True)
+    old = _read(log) or ""
+    atomic_write(log, old + ("\n" if old and not old.endswith("\n") else "") + entry["body"] + "\n")
+    return log
+
+
+DELIVERIES = {
+    "research_colony": _deliver_research_colony,
+    "daily_digest": _deliver_daily_digest,
+    "improvement_sweep": _deliver_improvement_sweep,
+    "self_improve": _deliver_self_improve,
+}
+
+
+def _deliver(info: dict, block: str) -> bool:
+    """True if delivered. Any failure is logged (stderr and the hook error log the Health tab reads), never raised."""
+    fn = DELIVERIES[info["loop_name"]]
+    try:
+        where = fn({"date": info["date"], "loop": info["loop_name"], "body": _reason_and_body(block)[1],
+                    "note": info["note"]})
+        print(f"[process-quarantine-reviews] delivered {info['loop_name']} {info['date']} -> {where}", file=sys.stderr)
+        return True
+    except Exception as e:
+        print(f"[process-quarantine-reviews] {info['loop_name']} {info['date']} not delivered, kept for the next run: "
+              f"{type(e).__name__}: {e}", file=sys.stderr)
+        try:
+            _repo_lib()
+            from hook_errors import log_hook_error
+            log_hook_error("process-quarantine-reviews", f"delivering approved {info['loop_name']} {info['date']}", e)
+        except Exception:
+            pass
+        return False
+
+
 def _process_unlocked(path: Path) -> tuple[int, int]:
     text = _read(path)
     if text is None:
@@ -384,6 +521,13 @@ def _process_unlocked(path: Path) -> tuple[int, int]:
             out.append(block)
             remaining += 1
             continue
+        if info["checked"] in ("approve", "modify") and info["loop_name"] in DELIVERIES:
+            # Delivered on the primary only, where the loops run and their digest folders live (they don't sync).
+            # Another Mac leaves the ticked entry: quarantine.md syncs to the primary, which delivers and removes it.
+            # A failed delivery also keeps it, to retry next run (the label is already in; a repeat is ignored).
+            if not shared_labels.is_primary() or not _deliver(info, block):
+                out.append(block)
+                continue
         processed += 1
         # Only the entry's own lines go; its trailing divider stays (_tail). Everything else is kept byte for byte,
         # in order: the old rebuild put an extra "---" before every remaining entry, a whole-file rewrite.

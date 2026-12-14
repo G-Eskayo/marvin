@@ -1,0 +1,7 @@
+1. Add a small shared helper in `lib/tests/test_cold_store.py` that builds the shell fragment: read the byte at a given offset in a target file (`dd ... | od -An -tu1`), compute its bitwise complement (`255 - byte`, same effect as the existing `^= 0xFF` idiom at line 275), and write it back with `dd conv=notrunc` — guaranteeing the byte always changes regardless of its original value.
+2. Write the new regression-guard test (test #1 above) exercising that helper across all 256 byte values, anchored on byte `0x58`.
+3. Replace the fixed `printf 'X' | dd ...` corruption in `test_a_file_corrupted_in_transit_is_caught_and_repaired_before_anything_is_deleted` (line 126-136) and in `test_corruption_that_keeps_happening_fails_the_park_and_keeps_the_local_copy` (line 139-151) with calls to the new shared helper.
+4. Run `lib/tests/test_cold_store.py` alone (serial and `-n auto`), repeated several times, to confirm both tests now pass deterministically.
+5. Run the full Python suite locally, then from a clean checkout of the PR branch, confirming `7572 passed` (the one previously-failing test now passing for real, nothing newly skipped).
+6. Add the two design docs per repo convention: `docs/design/pipeline-g-eskayo-marvin-1623.md` (plan) and `docs/design/pipeline-g-eskayo-marvin-1623-tasks.md` (task list), matching the format used in #1495/#1347/#1455.
+7. Open the PR naming `Closes #1623`, noting in the description that no revert was needed and no production code changed — root cause was test nondeterminism, not the exam-mode merge CI flagged.
