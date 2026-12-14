@@ -262,3 +262,177 @@ def test_no_embeddings_fail_the_embedding_gate():
     r = accuracy_gate.AccuracyGate().evaluate_embeddings("m", [])
     assert not r.passed and r.errors == ["No embeddings provided"]
     assert accuracy_gate.AccuracyGate().evaluate_embeddings("m", [[1.0, 0.0]]).passed
+
+
+# ── parsing, aggregation and reporting, on fakes (mutation coverage) ─────────────────────────────────────────────────
+
+import io  # noqa: E402
+import json  # noqa: E402
+
+import metrics_wrapper  # noqa: E402
+import result_writer  # noqa: E402
+import v1_client  # noqa: E402
+
+
+class _Resp(io.BytesIO):
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+
+def test_a_streamed_reply_is_read_chunk_by_chunk(monkeypatch):
+    chunks = [{"choices": [{"delta": {"content": "rec"}}]}, {"choices": [{"delta": {"content": "all"}}]},
+              {"choices": []}, {"choices": [{"delta": {"thinking": "hmm"}}]},
+              {"usage": {"prompt_tokens": 7, "completion_tokens": 2, "total_tokens": 9}}]
+    body = "".join(f"data: {json.dumps(c)}\n\n" for c in chunks) + "not json\n" + "data: [DONE]\n"
+    sent = {}
+
+    def urlopen(req, timeout):
+        sent["payload"] = json.loads(req.data)
+        return _Resp(body.encode())
+    monkeypatch.setattr(v1_client.urllib.request, "urlopen", urlopen)
+    m = v1_client.V1Client("http://h/").chat_completions("qwen2.5:3b", [{"role": "user", "content": "x"}], request_id="r")
+    assert m.response_text == "recall" and m.thinking_detected_in_response and not m.thinking_flag_set
+    assert (m.input_tokens, m.output_tokens, m.total_tokens) == (7, 2, 9) and m.error is None
+    assert m.time_to_first_token_ms is not None and sent["payload"]["stream"] is True
+    assert sent["payload"]["stream_options"] == {"include_usage": True} and "thinking" not in sent["payload"]
+    m3 = v1_client.V1Client("http://h").chat_completions("qwen3:8b", [])
+    assert m3.thinking_flag_set and sent["payload"]["thinking"] == {"type": "disabled"}
+
+
+def test_zero_token_counts_read_as_unknown_and_a_failed_stream_says_why(monkeypatch):
+    monkeypatch.setattr(v1_client.urllib.request, "urlopen",
+                        lambda req, timeout: _Resp(b'data: {"usage": {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}}\n'))
+    m = v1_client.V1Client("http://h").chat_completions("m", [])
+    assert (m.input_tokens, m.output_tokens, m.total_tokens) == ("unknown",) * 3 and m.response_text == ""
+
+    def boom(req, timeout):
+        raise OSError("connection refused")
+    monkeypatch.setattr(v1_client.urllib.request, "urlopen", boom)
+    assert v1_client.V1Client("http://h").chat_completions("m", []).error == "connection refused"
+
+
+def test_embeddings_are_unwrapped_from_the_openai_shape(monkeypatch):
+    c = v1_client.V1Client("http://h")
+    monkeypatch.setattr(c, "_post_json", lambda *a, **k: {"data": [{"embedding": [1.0, 2.0]}, {"embedding": [3.0]}],
+                                                           "usage": {"prompt_tokens": 4, "total_tokens": 4}})
+    vecs, m = c.embeddings("e", "one text")
+    assert vecs == [[1.0, 2.0], [3.0]] and m.input_tokens == 4 and m.total_tokens == 4 and m.error is None
+    monkeypatch.setattr(c, "_post_json", lambda *a, **k: {"data": [[0.5]], "usage": {"prompt_tokens": 0, "total_tokens": 0}})
+    vecs, m = c.embeddings("e", ["a"])
+    assert vecs == [[0.5]] and m.input_tokens == "unknown" and m.total_tokens == "unknown"
+    monkeypatch.setattr(c, "_post_json", lambda *a, **k: None)
+    vecs, m = c.embeddings("e", ["a"])
+    assert vecs == [] and m.error == "Embedding request failed"
+
+
+class _FakeClient:
+    def __init__(self, metrics):
+        self.metrics = list(metrics)
+
+    def chat_completions(self, model, messages, request_id, is_warm, **kw):
+        m = self.metrics.pop(0)
+        m.is_warm = is_warm
+        return m
+
+    def embeddings(self, model, input_texts, request_id, is_warm):
+        m = self.metrics.pop(0)
+        m.is_warm = is_warm
+        return [[0.0]], m
+
+
+def _m(rid, ttft=None, tokens=10, ms=1000.0, error=None):
+    return v1_client.RequestMetrics(request_id=rid, model="m", total_duration_ms=ms, input_tokens=tokens,
+                                    output_tokens=tokens, total_tokens=tokens, time_to_first_token_ms=ttft, error=error)
+
+
+def test_batch_metrics_aggregate_one_models_requests(monkeypatch):
+    w = metrics_wrapper.MetricsWrapper(_FakeClient([_m("1", 10), _m("2", 30, error="boom"), _m("3", 20)]))
+    monkeypatch.setattr(w, "_sample_memory", lambda: None)
+    assert w.get_batch_metrics("m") is None
+    _, err1 = w.chat_completions("m", [], request_id="1")
+    _, err2 = w.chat_completions("m", [], request_id="2")
+    w.embeddings("m", ["x"], request_id="3")
+    assert err1 == "" and err2 == "boom"
+    b = w.get_batch_metrics("m")
+    assert b.num_requests == 3 and b.cache_state == "mixed"  # first cold, then warm
+    assert b.total_input_tokens == 30 and b.total_output_tokens == 30 and b.errors == ["boom"]
+    assert (b.ttft_ms_min, b.ttft_ms_p50, b.ttft_ms_p95) == (10, 20, 30) and b.total_duration_ms == 3000.0
+    assert set(w.requests_per_model) == {"m"} and len(w.requests_per_model["m"]) == 3
+
+
+def test_one_ttft_gives_no_percentiles_and_all_warm_reads_warm(monkeypatch):
+    w = metrics_wrapper.MetricsWrapper(_FakeClient([_m("1", 10)]))
+    monkeypatch.setattr(w, "_sample_memory", lambda: None)
+    w.model_cache_state["m"] = True
+    w.chat_completions("m", [], request_id="1")
+    b = w.get_batch_metrics("m")
+    assert b.cache_state == "warm" and b.ttft_ms_min == 10 and b.ttft_ms_p50 is None and b.ttft_ms_p95 is None
+
+
+def _result(arm, model, adopted, accuracy=0.97, reason="", errors=()):
+    return result_writer.ArmResult(arm=arm, model=model, accuracy=accuracy, tokens_per_second=12.5, ttft_p50_ms=40.0,
+                                   ttft_p95_ms=None, peak_rss_mb=900, max_compressed_mb=0, num_runs=1,
+                                   errors=list(errors), adopted=adopted, reason=reason)
+
+
+def test_the_summary_table_is_appended_with_one_row_per_model(tmp_path, monkeypatch):
+    monkeypatch.setattr(result_writer, "ROOT", tmp_path)
+    w = result_writer.ResultWriter(tmp_path / "results")
+    w.write_summary_table([_result("A", "qwen2.5:14b", True), _result("A", "qwen2.5:3b", False, None, "too low")])
+    text = (tmp_path / "RESULTS.md").read_text()
+    assert text.startswith("# MARVIN Benchmark Results")
+    assert "| A | qwen2.5:14b | 97% | 12.5 | 40ms | N/A | 900MB | ✅ Adopted |" in text
+    assert "| A | qwen2.5:3b | N/A | 12.5 | 40ms | N/A | 900MB | ❌ Skipped: too low |" in text
+    w.write_summary_table([_result("B", "x", True)])
+    again = (tmp_path / "RESULTS.md").read_text()
+    assert again.startswith(text) and again.count("# MARVIN Benchmark Results") == 1 and "| B | x |" in again
+
+
+def test_raw_runs_land_in_the_results_folder(tmp_path):
+    w = result_writer.ResultWriter(tmp_path / "results")
+    path = w.write_raw_runs("A", [{"x": 1}])
+    assert path.parent == tmp_path / "results" and json.loads(path.read_text())["runs"] == [{"x": 1}]
+
+
+def test_the_pr_description_names_adopted_and_rejected_models():
+    w = result_writer.ResultWriter.__new__(result_writer.ResultWriter)
+    w.timestamp = "T"
+    one = w.generate_pr_description([_result("A", "14b", True), _result("B", "3b", False, reason="low", errors=["e1"])])
+    assert "#### ✅ Adopted Engines" in one and "- **Arm A** (14b)" in one and "Accuracy: 97%" in one
+    assert "#### ❌ Rejected Engines" in one and "- **Arm B** (3b): low" in one and "  - e1" in one
+    assert "Use **Arm A** as default." in one
+    two = w.generate_pr_description([_result("A", "14b", True), _result("C", "q", True)])
+    assert "Multiple arms passed" in two and "Rejected" not in two
+    none = w.generate_pr_description([_result("B", "3b", False, reason="low")])
+    assert "Adopted Engines" not in none and "All arms failed accuracy gate" in none
+
+
+def test_no_engine_up_ends_the_run_with_the_checks():
+    o = bo.BenchmarkOrchestrator.__new__(bo.BenchmarkOrchestrator)
+    o.machine_type = "local"
+    o.verify_provisioning = lambda: {"ollama": False, "vllm-metal": False}
+    assert o.run_full_benchmark() == {"error": "no_engines_available", "checks": {"ollama": False, "vllm-metal": False}}
+
+
+def test_throughput_needs_a_duration_and_p95_needs_twenty_ttfts():
+    rows = [{"run": {"arm": "A", "model": "m", "task_type": "embed"},
+             "results": [{"input": "x", "metrics": {"total_tokens": 10}}]}]
+    assert bo.summarise_model("A", "m", rows, accuracy_gate.AccuracyGate()).tokens_per_second == "unknown"
+    many = [{"run": {"arm": "A", "model": "m", "task_type": "embed"},
+             "results": [{"input": str(i), "metrics": {"time_to_first_token_ms": i + 1}} for i in range(20)]}]
+    r = bo.summarise_model("A", "m", many, accuracy_gate.AccuracyGate())
+    assert r.ttft_p50_ms == 11 and r.ttft_p95_ms == 20
+    r19 = bo.summarise_model("A", "m", [{"run": many[0]["run"], "results": many[0]["results"][:19]}], accuracy_gate.AccuracyGate())
+    assert r19.ttft_p95_ms is None
+
+
+def test_embedding_consistency_below_the_bar_fails():
+    gate = accuracy_gate.AccuracyGate()
+    same = gate.evaluate_embeddings("m", [[1.0, 0.0]], [[1.0, 0.0]])
+    assert same.passed and same.embedding_consistency == pytest.approx(1.0)
+    off = gate.evaluate_embeddings("m", [[1.0, 0.0]], [[0.0, 1.0]])
+    assert not off.passed and off.embedding_consistency == pytest.approx(0.0, abs=1e-6)
+    assert "Mean consistency" in off.errors[0]
