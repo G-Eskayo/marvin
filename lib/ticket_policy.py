@@ -414,12 +414,15 @@ def is_revisit_due(revisit: dict | None, now: datetime, ref_issue_state: dict | 
     return False
 
 
-if __name__ == "__main__":
+def main(argv=None, run=None) -> int:
+    """`ticket_policy.py verdict --repo o/r --issue N [--recheck] [--json]`: one ticket's triage verdict, read through
+    the gh gate (bin/gh) as a background caller."""
     import argparse
     import json
+    import subprocess
     import sys
-    import os
     from pathlib import Path
+    import gh_env
 
     parser = argparse.ArgumentParser(description="Triage verdict: get the triage state for an issue")
     parser.add_argument("command", choices=["verdict"], help="Command to run")
@@ -427,35 +430,27 @@ if __name__ == "__main__":
     parser.add_argument("--issue", type=int, required=True, help="Issue number")
     parser.add_argument("--recheck", action="store_true", help="Recheck a needs-info ticket")
     parser.add_argument("--json", action="store_true", help="Output as JSON")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
-    if args.command == "verdict":
-        # Mark this call as background for the gh gate's priority system
-        import gh_env
-        gh_env.mark_background()
+    env = gh_env.env()
+    gh_env.mark_background(env)  # the gate's priority system: this is a background read
+    result = (run or subprocess.run)(
+        [str(Path(__file__).resolve().parents[1] / "bin" / "gh"), "issue", "view", str(args.issue),
+         "--repo", args.repo, "--json", "number,title,labels,body,createdAt,updatedAt"],
+        capture_output=True, text=True, check=False, env=env)
+    if result.returncode != 0:
+        print(f"Error fetching issue: {(result.stderr or '').strip()}", file=sys.stderr)
+        return 1
+    try:
+        issue = json.loads(result.stdout)
+    except json.JSONDecodeError as e:
+        print(f"Error parsing issue JSON: {e}", file=sys.stderr)
+        return 1
+    verdict = triage_verdict(issue, recheck=args.recheck)
+    print(json.dumps(verdict, default=str) if args.json else json.dumps(verdict, default=str, indent=2))
+    return 0
 
-        # Use the gate wrapper instead of bare gh
-        sys.path.insert(0, str(Path(__file__).resolve().parents[0]))
-        try:
-            import subprocess
-            result = subprocess.run(
-                [str(Path(__file__).resolve().parents[1] / "bin" / "gh"), "issue", "view", str(args.issue),
-                 "--repo", args.repo, "--json", "number,title,labels,body,createdAt,updatedAt"],
-                capture_output=True, text=True, check=False, env=gh_env.env()
-            )
-            if result.returncode != 0:
-                print(f"Error fetching issue: {result.stderr.strip()}", file=sys.stderr)
-                sys.exit(1)
-            try:
-                issue = json.loads(result.stdout)
-            except json.JSONDecodeError as e:
-                print(f"Error parsing issue JSON: {e}", file=sys.stderr)
-                sys.exit(1)
-            verdict = triage_verdict(issue, recheck=args.recheck)
-            if args.json:
-                print(json.dumps(verdict, default=str))
-            else:
-                print(json.dumps(verdict, default=str, indent=2))
-        except Exception as e:
-            print(f"Error: {e}", file=sys.stderr)
-            sys.exit(1)
+
+if __name__ == "__main__":
+    import sys
+    sys.exit(main())
