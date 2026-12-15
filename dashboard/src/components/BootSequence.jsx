@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import '@fontsource/saira-condensed/600.css'
 import '@fontsource/saira-condensed/800.css'
-import '@fontsource/share-tech-mono/400.css'
 import './boot.css'
 import { shouldPlay, bannerTone, subtitleText } from '../lib/boot_view.js'
 import { runBoot } from '../lib/boot_animation.js'
