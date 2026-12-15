@@ -17,6 +17,7 @@
     "lib/session_work.py",
     ".claude/**",
     ".githooks/**",
+    ".github/workflows/**",
     "config/allowlist*",
     "lib/allowlist*",
     "bin/gh",

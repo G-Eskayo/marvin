@@ -60,6 +60,7 @@ import project_onboard  # noqa: E402
 import dispatch_concurrency  # noqa: E402
 from mr_raiser import REVIEW_FINDINGS_LABEL  # noqa: E402
 from sandbox_orchestration import _branch_for  # noqa: E402
+import ticket_handoff  # noqa: E402
 
 VENV_PYTHON = str(Path.home() / ".agents" / "venv" / "bin" / "python")
 RUN_TICKET_SCRIPT = str(Path.home() / ".agents" / "lib" / "run_ticket.py")
@@ -548,6 +549,12 @@ def _requeue_conflicted_prs(repo: str) -> list[int]:
                 gh("pr", "comment", str(pr["number"]), "--repo", repo, "--body",
                    f"Conflict with main resolved automatically: {fix.get('detail', '')} Rebased onto main and pushed.")
                 print(f"{LOG_PREFIX} {repo}#{n}: review-findings PR #{pr['number']} conflict repaired", file=sys.stderr)
+            elif fix["outcome"] == "needs_workflow_scope":
+                ticket_handoff.hand_off_to_needs_you(
+                    n, "**This PR touches `.github/workflows/` files, but the GitHub token lacks workflow scope.**",
+                    reason=fix.get("reason", "token scope required for workflow files"), repo=repo
+                )
+                print(f"{LOG_PREFIX} {repo}#{n}: review-findings PR #{pr['number']} needs workflow scope, handed off", file=sys.stderr)
             elif fix["outcome"] != "later":   # "later": out of repair budget this scan, so try again next scan
                 files = fix.get("files") or []
                 gh("pr", "comment", str(pr["number"]), "--repo", repo, "--body",
@@ -571,6 +578,12 @@ def _requeue_conflicted_prs(repo: str) -> list[int]:
                        f"PR #{pr['number']}'s {ticket_policy.REPAIRED_MARKER} and pushed, so no rebuild is needed: "
                        f"the sent-back flag is cleared and the PR is ready for review.")
                     print(f"{LOG_PREFIX} {repo}#{n}: sent-back PR #{pr['number']} repaired instead of rebuilt", file=sys.stderr)
+                elif fix["outcome"] == "needs_workflow_scope":
+                    ticket_handoff.hand_off_to_needs_you(
+                        n, "**This PR touches `.github/workflows/` files, but the GitHub token lacks workflow scope.**",
+                        reason=fix.get("reason", "token scope required for workflow files"), repo=repo
+                    )
+                    print(f"{LOG_PREFIX} {repo}#{n}: sent-back PR #{pr['number']} needs workflow scope, handed off", file=sys.stderr)
             continue
         files: list[str] = []
         if not red:
@@ -586,6 +599,13 @@ def _requeue_conflicted_prs(repo: str) -> list[int]:
                 continue
             if fix["outcome"] == "later":
                 continue  # out of repair budget this scan: try again next scan rather than rebuild
+            if fix["outcome"] == "needs_workflow_scope":
+                ticket_handoff.hand_off_to_needs_you(
+                    n, "**This PR touches `.github/workflows/` files, but the GitHub token lacks workflow scope.**",
+                    reason=fix.get("reason", "token scope required for workflow files"), repo=repo
+                )
+                print(f"{LOG_PREFIX} {repo}#{n}: PR #{pr['number']} needs workflow scope, handed off", file=sys.stderr)
+                continue
             files = fix.get("files") or []
             if not str(pr.get("headRefName", "")).startswith("pipeline/"):
                 # Made by hand, not by the pipeline: an agent rebuild would replace someone's work. Flag it, once per commit.

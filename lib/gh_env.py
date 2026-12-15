@@ -26,6 +26,7 @@ from __future__ import annotations
 import os
 import subprocess
 from pathlib import Path
+from typing import Callable
 
 DEFAULT_TOKEN_FILE = Path.home() / ".claude" / ".gh-token"
 TOKEN_FILE = DEFAULT_TOKEN_FILE   # the seam tests point at a temp file (lib/tests/conftest.py)
@@ -104,3 +105,17 @@ def run(args: list[str], *, check: bool = True, timeout: float = DEFAULT_TIMEOUT
     if r.returncode != 0:
         r.stderr = _redact(r.stderr or "", e)
     return r
+
+
+def has_workflow_scope(token_file: Path | None = None, run: Callable | None = None) -> bool | None:
+    """Check whether the GitHub token has workflow scope. Returns True/False if readable, None on any failure.
+    Uses `gh api -i user` to fetch headers and parses x-oauth-scopes, matching accounts.py:234's pattern."""
+    _run = run if run is not None else globals()["run"]
+    try:
+        r = _run(["gh", "api", "-i", "user"], check=False, token_file=token_file)
+        if r.returncode != 0:
+            return None
+        scopes = {s.strip() for s in (r.stdout.split("x-oauth-scopes:")[1].split("\n")[0] if "x-oauth-scopes:" in r.stdout else "").split(",") if s.strip()}
+        return "workflow" in scopes
+    except Exception:
+        return None

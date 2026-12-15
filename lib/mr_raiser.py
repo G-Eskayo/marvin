@@ -29,6 +29,7 @@ from typing import Callable
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from mr_notification import notify_mr_ready as _default_notify_mr_ready  # noqa: E402
 import machine_profile  # noqa: E402
+import gh_env  # noqa: E402
 
 # Gil authors every pipeline commit and MARVIN co-authors it: the ideas and direction are his, so the history
 # should read as Gil guiding MARVIN, even where MARVIN wrote the code (2026-10-14). Pinned here rather than read
@@ -40,6 +41,10 @@ CO_AUTHOR = "Co-Authored-By: MARVIN <marvin@marvin.dev>"
 # so this verdict means everything before it passed.
 REVIEW_BLOCKED = "code review found must-fix issues"
 REVIEW_FINDINGS_LABEL = "review-findings"
+
+
+class WorkflowScopeNeeded(RuntimeError):
+    """The token lacks workflow scope, so .github/workflows/** files cannot be pushed."""
 
 
 def _current_branch(worktree_path: Path) -> str:
@@ -124,6 +129,15 @@ def _commit_and_push(worktree_path: Path, ticket_ref: str) -> str:
             ["git", "commit", *_author_args(), "-m", _subject(ticket_ref), "-m", CO_AUTHOR],
             cwd=worktree_path, check=True, capture_output=True,
         )
+    # Check for workflow file changes and workflow scope before pushing.
+    base = os.environ.get("MARVIN_BASE", "origin/main")
+    changed = subprocess.run(
+        ["git", "diff", "--name-only", f"{base}...HEAD"],
+        cwd=worktree_path, capture_output=True, text=True, check=True
+    ).stdout.splitlines()
+    workflow_files = [f for f in changed if f.startswith(".github/workflows/")]
+    if workflow_files and gh_env.has_workflow_scope() is False:
+        raise WorkflowScopeNeeded(f"Cannot push: token lacks workflow scope but changes touch {', '.join(workflow_files)}")
     # A ticket sent back and re-dispatched is rebuilt from the current main under the SAME branch name, while
     # origin still holds the first attempt behind its open PR. That attempt is already preserved under
     # refs/rescue/ (sandbox_orchestration._preserve_prior_attempt), so replacing it is safe, and the lease
@@ -131,6 +145,8 @@ def _commit_and_push(worktree_path: Path, ticket_ref: str) -> str:
     force = ["--force-with-lease"] if branch.startswith("pipeline/") else []
     pushed = subprocess.run(["git", "push", "-u", *force, "origin", branch], cwd=worktree_path, capture_output=True, text=True)
     if pushed.returncode != 0:  # keep git's own reason: a bare "exit status 128" hid a locked keychain through three attempts
+        if "insufficient permission" in pushed.stderr or "workflow scope" in pushed.stderr or "protected branch" in pushed.stderr:
+            raise WorkflowScopeNeeded(f"git push failed: {pushed.stderr.strip()[-400:]}")
         raise RuntimeError(f"git push of {branch} failed: {(pushed.stderr or pushed.stdout).strip()[-400:]}")
     return branch
 

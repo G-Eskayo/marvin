@@ -22,11 +22,12 @@ import machine_profile  # noqa: E402
 import project_profile as pp  # noqa: E402
 from build_type_measure import PairedMeasure, _suite_label, suite_timeout, test_command_for  # noqa: E402
 from evidence_capture import capture_dev_evidence, capture_test_results, ticket_touches_ui, TestTimedOut  # noqa: E402
-from mr_raiser import raise_mr, review_blocked_findings, parse_open_findings, review_rounds, REVIEW_FINDINGS_LABEL  # noqa: E402
+from mr_raiser import raise_mr, review_blocked_findings, parse_open_findings, review_rounds, REVIEW_FINDINGS_LABEL, WorkflowScopeNeeded  # noqa: E402
 from sandbox_orchestration import execute_review_findings_ticket  # noqa: E402
 from sandbox_orchestration import execute_ticket, _default_executor, TaskListTooVague, ModelRunFailed  # noqa: E402
 from cleanup_sweep import drop_build_output  # noqa: E402
 from ticket_pipeline import _label_for_device, _release  # noqa: E402
+from ticket_handoff import hand_off_to_needs_you  # noqa: E402
 import failure_breaker  # noqa: E402
 import failure_detail  # noqa: E402
 import ticket_stages as ts  # noqa: E402
@@ -144,7 +145,6 @@ def _trailing_streaks(issue_number: int, repo: str = REPO) -> tuple[int, int]:
 
 
 PARKED_MARKER = "Parked after repeated failed builds"
-MAX_PARK_FINDINGS = 15
 
 
 def _park_stuck_ticket(issue_number: int, streak: int, repo: str = REPO, reason: str = "",
@@ -155,41 +155,14 @@ def _park_stuck_ticket(issue_number: int, streak: int, repo: str = REPO, reason:
     a ticket with no state label as new, and would put a well-written one straight back to ready-for-agent (another
     round of builds; this comment, a hand-off, ends the failure streak) or bury the cause under a template complaint (#133,
     2026-10-09). Triage only re-checks needs-info it set itself, so this one stays until a person acts."""
-    label = label or _label_for_device(machine_profile.registry_id())
-    subprocess.run(
-        ["gh", "issue", "edit", str(issue_number), "--repo", repo, "--add-label", "needs-info"],
-        capture_output=True, text=True, timeout=15, check=False,
+    hand_off_to_needs_you(
+        issue_number,
+        headline or f"**{PARKED_MARKER}** ({streak} in a row), so it stops being re-dispatched.",
+        reason=reason,
+        findings=findings,
+        repo=repo,
+        label=label,
     )
-    subprocess.run(
-        ["gh", "issue", "edit", str(issue_number), "--repo", repo,
-         "--remove-label", "ready-for-agent",
-         "--remove-label", f"claimed:{label}"],
-        capture_output=True, text=True, timeout=15, check=False,
-    )
-    # The claim is dropped too, not only ready-for-agent: ticket_pipeline only
-    # dispatches ready-for-agent tickets with no claimed:* label, so a parked
-    # ticket that kept its claim could never be revived by re-adding the label.
-    shown = list(findings)[:MAX_PARK_FINDINGS]
-    more = len(findings) - len(shown)
-    lines = [headline or f"**{PARKED_MARKER}** ({streak} in a row), so it stops being re-dispatched.", "",
-             f"**Why it's stuck:** {(reason or 'no reason was recorded')[:500]}"]
-    if shown:
-        lines += ["", "**Must-fix findings the builder could not clear:**", *[f"- {f}" for f in shown]]
-        if more:
-            lines.append(f"- ... and {more} more")
-    lines += ["", "**What it needs:** re-scope or split it, answer what's unclear, or build it by hand. "
-              "To send it back to the pipeline, remove `needs-info` and add `ready-for-agent`.", ticket_policy.HANDOFF_MARKER]
-    subprocess.run(
-        ["gh", "issue", "comment", str(issue_number), "--repo", repo, "--body", "\n".join(lines)],
-        capture_output=True, text=True, timeout=15, check=False,
-    )
-    # It is in the dashboard's Needs you now (needs-info); say so where Gil will see it, not only on the ticket.
-    try:
-        import mr_notification
-        mr_notification.notify_needs_you(f"{repo.split('/')[-1]}#{issue_number}", reason or "parked",
-                                         f"https://github.com/{repo}/issues/{issue_number}")
-    except Exception as exc:  # noqa: BLE001 -- a notification must never break the run's cleanup
-        print(f"[run_ticket] needs-you notification failed: {exc}", file=sys.stderr)
 
 
 def _release_claim(issue_number: int, repo: str = REPO, run_id: str | None = None, label: str | None = None) -> None:
@@ -463,6 +436,9 @@ def build(issue_number: int, repo: str = REPO) -> tuple[dict, list[str]]:
         # keep its claim "so it isn't re-dispatched", which hid it from everyone: ten tickets sat 5-11 days (P6).
         # A plan that merely lacks its Task List is a bad run, handled like any failure below.
         outcome = {"raised": False, "pr_url": None, "reason": str(exc), "too_vague": exc.needs_person}
+    except WorkflowScopeNeeded as exc:
+        # The token lacks workflow scope but the PR touches .github/workflows files. Park for person to refresh token.
+        outcome = {"raised": False, "pr_url": None, "reason": str(exc), "needs_workflow_scope": True}
     except Exception as exc:
         # A crash anywhere in execute_ticket/raise_mr (a planner timeout, a
         # worktree-creation failure, anything) must never skip the cleanup
@@ -546,6 +522,12 @@ def settle(issue_number: int, outcome: dict, findings: list[str] | tuple = (), r
             _park_stuck_ticket(issue_number, 1, **kw, **lab, reason=outcome["reason"],
                                headline="**The planner says this ticket is too vague to build**, so it is handed to a person "
                                         "instead of being retried.")
+            ts.record_stage(issue_number, "done", "failed", outcome["reason"][:300], **kw)
+            _trigger_redispatch()
+            return outcome
+        if outcome.get("needs_workflow_scope"):
+            _park_stuck_ticket(issue_number, 1, **kw, **lab, reason=outcome["reason"],
+                               headline="**This PR touches `.github/workflows/` files, but the GitHub token lacks workflow scope.**")
             ts.record_stage(issue_number, "done", "failed", outcome["reason"][:300], **kw)
             _trigger_redispatch()
             return outcome

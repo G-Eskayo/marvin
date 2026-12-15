@@ -30,6 +30,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import generated_paths as gp  # noqa: E402
 import marvin_launcher  # noqa: E402
+import gh_env  # noqa: E402
 
 HOME = Path.home()
 MARVIN = "G-Eskayo/marvin"
@@ -286,11 +287,16 @@ def repair(repo: str, head: str, clone: str, base: str, run_tests=default_tests,
                 else:
                     return {"outcome": "rebuild", "files": real_files, "reason": resolved.get("reason", ""), "cost_usd": 0.0}
         changed = [l for l in _git(wt, "diff", "--name-only", f"origin/{base}", "HEAD").stdout.splitlines() if l]
+        workflow_files = [f for f in changed if f.startswith(".github/workflows/")]
+        if workflow_files and gh_env.has_workflow_scope() is False:
+            return {"outcome": "needs_workflow_scope", "files": workflow_files, "reason": f"Token lacks workflow scope but changes touch {', '.join(workflow_files)}", "cost_usd": model_cost}
         ok, out = run_tests(repo, wt, changed)
         if not ok:
             return {"outcome": "rebuild", "files": files, "reason": f"tests fail after resolving the conflict:\n{out[-800:]}", "cost_usd": model_cost}
         push = _git(wt, "push", "-q", f"--force-with-lease={head}:{old}", "origin", f"HEAD:{head}", check=False)
         if push.returncode != 0:
+            if "insufficient permission" in push.stderr or "workflow scope" in push.stderr or "protected branch" in push.stderr:
+                return {"outcome": "needs_workflow_scope", "files": workflow_files if workflow_files else files, "reason": push.stderr.strip()[-300:], "cost_usd": model_cost}
             return {"outcome": "later", "reason": f"push refused (the branch moved?): {push.stderr[-300:]}", "cost_usd": model_cost}
         kinds = [f"both sides only added lines in {', '.join(resolved.get('both_inserted') or [])}" if resolved.get("both_inserted") else "",
                  f"{', '.join(resolved.get('already_on_base') or [])} already had this change on {base}" if resolved.get("already_on_base") else ""]
