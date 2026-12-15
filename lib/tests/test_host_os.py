@@ -1,3 +1,5 @@
+import subprocess
+
 import pytest
 
 import host_os
@@ -108,6 +110,53 @@ def test_memory_dir_falls_back_to_claude_codes_own_default_when_the_setting_is_m
     assert host_os.memory_dir() == claude / "projects" / home.replace("/", "-") / "memory"
 
 
+def test_graphical_session_env_returns_empty_on_macos(monkeypatch):
+    monkeypatch.setattr(host_os.sys, "platform", "darwin")
+    assert host_os.graphical_session_env() == {}
+
+
+def test_graphical_session_env_returns_empty_when_no_process_matches(monkeypatch):
+    monkeypatch.setattr(host_os.sys, "platform", "linux")
+    monkeypatch.setattr(host_os.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(["pgrep"], 1, "", ""))
+    assert host_os.graphical_session_env() == {}
+
+
+def test_graphical_session_env_reads_environ_from_first_matching_process(monkeypatch, tmp_path):
+    monkeypatch.setattr(host_os.sys, "platform", "linux")
+    proc_path = tmp_path / "proc" / "1234" / "environ"
+    proc_path.parent.mkdir(parents=True)
+    env_bytes = b"DISPLAY=:0\x00HOME=/home/u\x00XAUTHORITY=/home/u/.Xauthority\x00PATH=/usr/bin\x00LANG=en_US\x00USER=u\x00XDG_SESSION_TYPE=x11\x00XDG_CURRENT_DESKTOP=XFCE\x00DBUS_SESSION_BUS_ADDRESS=unix:path=/run/dbus\x00XDG_RUNTIME_DIR=/run/user/1000\x00"
+    proc_path.write_bytes(env_bytes)
+    monkeypatch.setattr(host_os.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(["pgrep"], 0, "1234\n", ""))
+    original_read_bytes = host_os.Path.read_bytes
+    def patched_read_bytes(self):
+        if "/proc/" in str(self):
+            return env_bytes
+        return original_read_bytes(self)
+    monkeypatch.setattr(host_os.Path, "read_bytes", patched_read_bytes)
+    result = host_os.graphical_session_env()
+    assert result.get("DISPLAY") == ":0"
+    assert result.get("HOME") == "/home/u"
+    assert "XAUTHORITY" in result
+    assert "XDG_SESSION_TYPE" in result
+
+
+def test_graphical_session_env_ignores_processes_without_display(monkeypatch, tmp_path):
+    monkeypatch.setattr(host_os.sys, "platform", "linux")
+    proc_path = tmp_path / "proc" / "9999" / "environ"
+    proc_path.parent.mkdir(parents=True)
+    env_bytes = b"HOME=/home/u\x00PATH=/usr/bin\x00"
+    proc_path.write_bytes(env_bytes)
+    monkeypatch.setattr(host_os.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(["pgrep"], 0, "9999\n", ""))
+    original_read_bytes = host_os.Path.read_bytes
+    def patched_read_bytes(self):
+        if "/proc/" in str(self):
+            return env_bytes
+        return original_read_bytes(self)
+    monkeypatch.setattr(host_os.Path, "read_bytes", patched_read_bytes)
+    assert host_os.graphical_session_env() == {}
+
+
 # ── low-priority task wrapping (#1479) ────────────────────────────────────────────────────────────────────────────
 
 def _tools(monkeypatch, osname, present):
@@ -185,3 +234,12 @@ def test_the_real_taskpolicy_path_exists_on_this_mac():
     if _sys.platform != "darwin":
         pytest.skip("macOS only")
     assert __import__("os").access(host_os.TASKPOLICY_BIN, __import__("os").X_OK)
+
+
+def test_graphical_session_lookup_captures_pgrep_and_gives_up_within_5_seconds(monkeypatch):
+    seen = {}
+    monkeypatch.setattr(host_os.sys, "platform", "linux")
+    monkeypatch.setattr(host_os.subprocess, "run",
+                        lambda cmd, **k: seen.update(k) or subprocess.CompletedProcess(cmd, 1, "", ""))
+    assert host_os.graphical_session_env() == {}
+    assert seen.get("capture_output") is True and seen.get("text") is True and 0 < seen.get("timeout", 0) <= 5
