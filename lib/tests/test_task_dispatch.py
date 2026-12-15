@@ -422,3 +422,75 @@ def test_run_remote_retries_writing_the_script_but_never_running_it(monkeypatch)
     td._run_remote("h", "echo hi", "sync", 30, "mac-mini-1")
     assert seen[0] == ("cat", True)
     assert all(not r for c, r in seen[1:])
+
+
+# ── mini_device_id: Mac Mini with the macOS filter to exclude the Linux box ──
+
+def test_mini_device_id_returns_first_desktop_macos_device_online():
+	"""mini_device_id returns the first macOS desktop device that's online, or None."""
+	import task_dispatch as td
+	import unittest.mock as mock
+	devices = {
+		"macbook-pro-1": {"kind": "laptop", "is_self": False, "tailscale_hostname": "mbp", "os": "macos"},
+		"mac-mini-1": {"kind": "desktop", "is_self": False, "tailscale_hostname": "mini1", "os": "macos"},
+		"mac-mini-2012": {"kind": "desktop", "is_self": False, "tailscale_hostname": "box", "os": "linux"},
+		"mac-mini-2": {"kind": "desktop", "is_self": True, "tailscale_hostname": None, "os": "macos"},
+	}
+	with mock.patch.object(td, '_tailscale_online_hosts', return_value={"mini1", "box"}):
+		result = td.mini_device_id(devices)
+	assert result == "mac-mini-1", "should return macOS desktop, not the Linux box"
+
+
+def test_mini_device_id_excludes_self():
+	"""mini_device_id returns None if only self is a macOS desktop."""
+	import task_dispatch as td
+	import unittest.mock as mock
+	devices = {
+		"macbook-pro-1": {"kind": "laptop", "is_self": False, "tailscale_hostname": "mbp", "os": "macos"},
+		"mac-mini-2": {"kind": "desktop", "is_self": True, "tailscale_hostname": None, "os": "macos"},
+	}
+	with mock.patch.object(td, '_tailscale_online_hosts', return_value={"mbp"}):
+		result = td.mini_device_id(devices)
+	assert result is None, "should not return self"
+
+
+def test_mini_device_id_excludes_linux_box():
+	"""mini_device_id excludes mac-mini-2012 (os: linux) even when it's the only desktop online."""
+	import task_dispatch as td
+	import unittest.mock as mock
+	devices = {
+		"macbook-pro-1": {"kind": "laptop", "is_self": False, "tailscale_hostname": "mbp", "os": "macos"},
+		"mac-mini-2012": {"kind": "desktop", "is_self": False, "tailscale_hostname": "box", "os": "linux"},
+	}
+	with mock.patch.object(td, '_tailscale_online_hosts', return_value={"box"}):
+		result = td.mini_device_id(devices)
+	assert result is None, "should not return Linux box even as the only desktop"
+
+
+def test_mini_device_id_queries_candidates_when_given_none(monkeypatch):
+	"""mini_device_id calls _candidates() when devices is None."""
+	import task_dispatch as td
+	seen = {}
+	def fake_candidates():
+		seen["called"] = True
+		return {"mini": {"kind": "desktop", "is_self": False, "tailscale_hostname": "mini", "os": "macos"},
+				"mbp": {"kind": "laptop", "is_self": False, "tailscale_hostname": "mbp", "os": "macos"}}
+	monkeypatch.setattr(td, "_candidates", fake_candidates)
+	import unittest.mock as mock
+	with mock.patch.object(td, '_tailscale_online_hosts', return_value={"mini", "mbp"}):
+		result = td.mini_device_id(None)
+	assert seen.get("called") is True
+	assert result == "mini"
+
+
+def test_mini_device_id_tie_break_prefers_macos_over_linux_when_both_online(monkeypatch):
+	"""When both a macOS and Linux desktop are online, mini_device_id prefers the macOS one."""
+	import task_dispatch as td
+	import unittest.mock as mock
+	devices = {
+		"mac-mini-2012": {"kind": "desktop", "is_self": False, "tailscale_hostname": "box", "os": "linux"},
+		"mac-mini-real": {"kind": "desktop", "is_self": False, "tailscale_hostname": "real-mini", "os": "macos"},
+	}
+	with mock.patch.object(td, '_tailscale_online_hosts', return_value={"box", "real-mini"}):
+		result = td.mini_device_id(devices)
+	assert result == "mac-mini-real", "should prefer macOS desktop over Linux"

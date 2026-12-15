@@ -186,6 +186,7 @@ function M.apply(config)
     size_keys = 'B',      -- new dedicated keys (CMD+SHIFT+= and CMD+SHIFT+-)
     toggle_key = 'A',     -- CMD+SHIFT+G (Glass)
   }) end)  -- glass/solid + crisp sizes (#1073)
+  pcall(function() require('command_palette_marvin') end)  -- command palette actions (marvin#1076)
   return config
 end
 

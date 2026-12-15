@@ -262,6 +262,20 @@ def load_score(reading: tuple[float, int, int] | None) -> float | None:
     return load1 / cores + runs
 
 
+def mini_device_id(devices: dict | None = None) -> str | None:
+	"""Device id of the Mac Mini (a remote, macOS desktop), or None if unreachable or not found.
+	Excludes the box (mac-mini-2012, Linux) with the os filter, matching machine_profile.remote_macs()."""
+	if devices is None:
+		devices = _candidates()
+	online = _tailscale_online_hosts()
+	minis = [d for d, info in devices.items()
+			 if not info.get("is_self")
+			 and info.get("kind") == "desktop"
+			 and info.get("os", "macos") == "macos"
+			 and info.get("tailscale_hostname") in online]
+	return minis[0] if minis else None
+
+
 def pick_fallback_mac() -> tuple[str, dict, float | None] | None:
     """The less busy online Mac (general work), for a fallback rerun. A busy dispatch-state does not rule a Mac out:
     the fallback must not be dropped because both Macs have builds going; it goes where there's most room. A tie or
