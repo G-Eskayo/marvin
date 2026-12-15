@@ -61,6 +61,19 @@ def test_add_then_list_round_trip(root):
     assert got["north_star_name"] == "Minimise resources"
 
 
+def test_a_proposal_can_name_north_star_6(root):
+    got = p.add(root, idea(north_star=6), today=TODAY)
+    assert p.load_all(root, today=TODAY)["proposals"][0]["north_star_name"] == "Research compounds"
+
+
+def test_a_bad_north_star_error_lists_every_valid_number(root):
+    # The message said "1, 2, 3 or 4" long after star 5 was added: it must follow the list.
+    with pytest.raises(p.ProposalError) as err:
+        p.add(root, idea(north_star=99), today=TODAY)
+    for n in p.NORTH_STARS:
+        assert str(n) in str(err.value)
+
+
 def test_a_proposal_can_name_north_star_5(root):
     got = p.add(root, idea(north_star=5), today=TODAY)
     assert p.load_all(root, today=TODAY)["proposals"][0]["north_star_name"] == "Every machine works, none overloaded"
@@ -77,7 +90,7 @@ def test_add_rejects_a_proposal_missing_a_required_field(root, field):
 
 
 @pytest.mark.parametrize("over", [
-    {"north_star": 0}, {"north_star": 6}, {"north_star": "1"}, {"north_star": True},
+    {"north_star": 0}, {"north_star": 7}, {"north_star": "1"}, {"north_star": True},
     {"size": "Huge"}, {"title": "   "}, {"problem": "x" * 601}, {"title": "t" * 141},
     {"technical": "x" * 5001}, {"area": 7},
 ])

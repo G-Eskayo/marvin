@@ -127,6 +127,39 @@ def test_online_hosts_reads_peers_when_tailscale_answers(monkeypatch):
     assert td.tailscale_online_hosts_or_none() == {"gils-mac-mini", "mbp"}
 
 
+def test_mini_device_id_returns_first_desktop_device():
+    """mini_device_id returns the first device with kind=='desktop', or None."""
+    devices = {
+        "macbook-pro-1": {"kind": "laptop", "is_self": False},
+        "mac-mini-1": {"kind": "desktop", "is_self": False},
+        "mac-mini-2": {"kind": "desktop", "is_self": True},
+    }
+    result = td.mini_device_id(devices)
+    assert result == "mac-mini-1"
+
+
+def test_mini_device_id_returns_none_when_no_desktop():
+    """mini_device_id returns None when no device has kind=='desktop'."""
+    devices = {
+        "macbook-pro-1": {"kind": "laptop", "is_self": True},
+        "mbp-2": {"kind": "laptop", "is_self": False},
+    }
+    result = td.mini_device_id(devices)
+    assert result is None
+
+
+def test_mini_device_id_queries_candidates_when_given_none(monkeypatch):
+    """mini_device_id calls _candidates() when devices is None."""
+    seen = {}
+    def fake_candidates():
+        seen["called"] = True
+        return {"mini": {"kind": "desktop"}, "mbp": {"kind": "laptop"}}
+    monkeypatch.setattr(td, "_candidates", fake_candidates)
+    result = td.mini_device_id(None)
+    assert seen.get("called") is True
+    assert result == "mini"
+
+
 # ── error logging for hook failures ──────────────────────────────────────────────────────────────────────
 
 from unittest.mock import Mock, patch
@@ -499,3 +532,51 @@ def test_an_unreachable_explicit_target_is_refused(monkeypatch):
 	td = _two_peers(monkeypatch, {"mini.ts": {"busy": True, "unreachable": True}, "box.ts": {"busy": False}})
 	assert td.select_machine(explicit_target="mini") is None
 	assert td.select_machine(explicit_target="box")[0] == "box"
+
+
+# ── pick_fallback_mac: where a fallback rerun goes (#1076 moved the Mini lookup into mini_device_id) ──────
+
+def _fallback_world(monkeypatch, devices, scores):
+    """Every device online; each device's load score is given directly (None = unreadable)."""
+    monkeypatch.setattr(td, "_tailscale_online_hosts", lambda: set())
+    monkeypatch.setattr(td, "_candidates", lambda: {d: {"is_self": True, **i} for d, i in devices.items()})
+    monkeypatch.setattr(td, "machine_load", lambda d, info: d)
+    monkeypatch.setattr(td, "load_score", lambda d: scores[d])
+
+
+def test_fallback_tie_goes_to_the_mini_even_when_the_laptop_is_slightly_less_busy(monkeypatch):
+    _fallback_world(monkeypatch, {"mbp": {"kind": "laptop"}, "mini": {"kind": "desktop"}},
+                    {"mbp": 0.50, "mini": 0.55})
+    assert td.pick_fallback_mac()[0] == "mini"
+
+
+def test_fallback_clear_winner_beats_the_mini(monkeypatch):
+    _fallback_world(monkeypatch, {"mbp": {"kind": "laptop"}, "mini": {"kind": "desktop"}},
+                    {"mbp": 0.2, "mini": 3.0})
+    assert td.pick_fallback_mac()[0] == "mbp"
+
+
+def test_fallback_with_no_mini_picks_the_least_busy(monkeypatch):
+    _fallback_world(monkeypatch, {"a": {"kind": "laptop"}, "b": {"kind": "laptop"}}, {"a": 2.0, "b": 0.5})
+    assert td.pick_fallback_mac()[0] == "b"
+
+
+def test_fallback_unreadable_load_goes_to_the_mini(monkeypatch):
+    _fallback_world(monkeypatch, {"mbp": {"kind": "laptop"}, "mini": {"kind": "desktop"}},
+                    {"mbp": 0.1, "mini": None})
+    assert td.pick_fallback_mac() == ("mini", {"is_self": True, "kind": "desktop"}, None)
+
+
+def test_fallback_unreadable_load_with_no_mini_picks_the_readable_mac(monkeypatch):
+    _fallback_world(monkeypatch, {"a": {"kind": "laptop"}, "b": {"kind": "laptop"}}, {"a": None, "b": 0.7})
+    assert td.pick_fallback_mac()[:1] + td.pick_fallback_mac()[2:] == ("b", 0.7)
+
+
+def test_fallback_all_unreadable_with_no_mini_picks_the_first_mac(monkeypatch):
+    _fallback_world(monkeypatch, {"a": {"kind": "laptop"}, "b": {"kind": "laptop"}}, {"a": None, "b": None})
+    assert td.pick_fallback_mac()[0] == "a"
+
+
+def test_fallback_with_no_online_mac_returns_none(monkeypatch):
+    _fallback_world(monkeypatch, {"a": {"kind": "laptop", "accepts": ["voice"]}}, {"a": 0.1})
+    assert td.pick_fallback_mac() is None
