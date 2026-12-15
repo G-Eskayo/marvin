@@ -54,10 +54,27 @@ export function repoFromPrUrl(url) {
 // What `gh pr list` is asked for. GraphQL cost grows with every nested field, and `files` is the expensive
 // one, so the status dot (polled every minute; it only counts PRs) gets the light form -- the full form
 // (bodies for the evidence schema, files and branch names for merge order, labels and draft for grouping by project,
-// marvin#848) is for the list itself.
-export function prListArgs(repo, { light = false } = {}) {
+// marvin#848) is for the list itself. Merged PRs for the shared state need only number,body,headRefName (ticket_evidence).
+export function prListArgs(repo, { light = false, state = 'open' } = {}) {
   const fields = light ? 'number,title,url' : 'number,title,url,isDraft,body,files,baseRefName,headRefName,headRefOid,mergeable,statusCheckRollup,labels,createdAt'
-  return ['pr', 'list', '--repo', repo, '--state', 'open', '--limit', '200', '--json', fields]
+  return ['pr', 'list', '--repo', repo, '--state', state, '--limit', '200', '--json', fields]
+}
+
+// What a merged PR's body is read for: ticket_evidence._claims (lib/ticket_evidence.py), a work verb then #N. Keeping
+// only those phrases leaves its answer the same for every ticket and cuts the merged list ~40x (marvin's 200 merged
+// PRs: 634 KB with bodies, 16 KB with claims; 2026-12-14), so the whole feed stays far under the copy cap.
+const WORK_CLAIM = /\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?|refs?|references|implements|addresses)\b\s*:?\s*#\d+/gi
+
+export function workClaims(body) {
+  return (String(body || '').match(WORK_CLAIM) || []).join('\n')
+}
+
+export function slimMergedPr(p) {
+  return { number: p.number, headRefName: p.headRefName || '', body: workClaims(p.body) }
+}
+
+export function mergedPrListArgs(repo) {
+  return ['pr', 'list', '--repo', repo, '--state', 'merged', '--limit', '200', '--json', 'number,body,headRefName']
 }
 
 // The commits whose checks are still running, from a repo's cached PR list: what the check watch (gh_watch.js,
