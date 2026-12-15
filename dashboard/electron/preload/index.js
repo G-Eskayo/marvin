@@ -130,6 +130,11 @@ contextBridge.exposeInMainWorld('api', {
     setMergeFromDashboard: (repo, value) => ipcRenderer.invoke('health:setMergeFromDashboard', repo, value),
     setDispatch: (repo, value) => ipcRenderer.invoke('health:setDispatch', repo, value)
   },
+  storage: {
+    status: () => ipcRenderer.invoke('storage:status'),
+    restore: (itemId) => ipcRenderer.invoke('storage:restore', itemId),
+    pin: (itemId, pinned) => ipcRenderer.invoke('storage:pin', itemId, pinned)
+  },
   loops: {
     status: () => ipcRenderer.invoke('loops:status'),
     fix: (id) => ipcRenderer.invoke('loops:fix', id)
