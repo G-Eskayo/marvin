@@ -43,6 +43,20 @@ group('stamped.js edges', () => {
     expect(describeCopy(old, {}, { thisMac: 'macbook-pro-1' })).toBe('this Mac (unstamped), as of 11 days ago · stale')
   })
 
+  it('falls back to display_name, display, or name if label is not set', () => {
+    const registry = {
+      'mac-mini-1': { display_name: 'Mini via display_name', hardware_uuid: 'U-MINI' },
+      'mac-mini-2': { display: 'Mini via display', hardware_uuid: 'U-MINI2' },
+      'mac-mini-3': { name: 'Mini via name', hardware_uuid: 'U-MINI3' }
+    }
+    const c1 = fromData({ host: 'old1', hardware_uuid: 'u-mini', generated_at: '2026-11-10T11:58:00Z', tolerance_s: 600 }, { now: NOW })
+    expect(describeCopy(c1, registry)).toBe('Mini via display_name, as of 2 min ago')
+    const c2 = fromData({ host: 'old2', hardware_uuid: 'u-mini2', generated_at: '2026-11-10T11:58:00Z', tolerance_s: 600 }, { now: NOW })
+    expect(describeCopy(c2, registry)).toBe('Mini via display, as of 2 min ago')
+    const c3 = fromData({ host: 'old3', hardware_uuid: 'u-mini3', generated_at: '2026-11-10T11:58:00Z', tolerance_s: 600 }, { now: NOW })
+    expect(describeCopy(c3, registry)).toBe('Mini via name, as of 2 min ago')
+  })
+
   it('newer picks the fresher copy either way round', () => {
     const local = fromData({ host: 'a', generated_at: '2026-10-30T12:00:00Z', tolerance_s: 1200 }, { now: NOW })
     const peer = fromData({ host: 'b', generated_at: '2026-11-10T11:58:00Z', tolerance_s: 1200 }, { now: NOW })
