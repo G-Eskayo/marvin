@@ -5,6 +5,7 @@ import { MOCKUP_SCHEME, MOCKUP_CSP, mimeFor, resolveMockupPath, mockupRequestAll
 import { parseShowRequest, checkShowPath, projectFor, viewKind } from './show.js'
 import { pickShowBounds } from './show_bounds.js'
 import { createWebPane, installWebSession, isLocalHost, isWebAddress, SHOW_WEB_PARTITION } from './show_web.js'
+import { getThemeBackground } from './theme.js'
 
 // The `marvin show` windows (G-Eskayo/marvin#715): one small MARVIN window per project, reused. A later show for the
 // same project replaces what that window shows and brings it to the front; another project gets its own window.
@@ -84,7 +85,7 @@ export function createShowWindows({
   newId = () => randomBytes(12).toString('hex'),
   partition = SHOW_PARTITION,
   devOrigin = null,
-  backgroundColor = '#05040A', // --bg of the celestial-navigation tokens (#428), as ShowWindow.jsx
+  backgroundColor = getThemeBackground(), // --bg of the celestial-navigation tokens (#428), as ShowWindow.jsx
   checkPath = checkShowPath,
   history = null, // { load() -> { [project]: [entry] }, save(obj) }: each project's earlier items (the history strip)
   now = () => Date.now(),

@@ -56,6 +56,12 @@
     },
     "files": [
       "out/**/*"
+    ],
+    "extraResources": [
+      {
+        "from": "../config",
+        "to": "config"
+      }
     ]
   },
   "allowScripts": {

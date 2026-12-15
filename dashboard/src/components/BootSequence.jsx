@@ -5,6 +5,7 @@ import '@fontsource/share-tech-mono/400.css'
 import './boot.css'
 import { shouldPlay, bannerTone, subtitleText } from '../lib/boot_view.js'
 import { runBoot } from '../lib/boot_animation.js'
+import { applyTheme, loadTheme } from '../lib/apply_theme.js'
 
 // Celestial-navigation boot sequence (#431, design on #428). Plays over the dashboard on the first load of each
 // app launch; the dashboard renders underneath from saved state the whole time, so the boot never delays it.
@@ -43,6 +44,18 @@ export default function BootSequence({ onNavigate }) {
     window.__marvinBoot = { total: boot.total, seek: boot.seek } // lets recordings seek the real boot frame by frame
     return () => { boot.cancel(); delete window.__marvinBoot }
   }, [phase, data])
+
+  useEffect(() => {
+    if (!root.current) return
+    let live = true
+    // Load marvin.json theme colours into CSS custom properties (scope Decision C: dashboard-wide).
+    loadTheme(window.api?.palette?.marvin).then((colours) => {
+      if (live && colours) {
+        applyTheme(colours, root.current)
+      }
+    }).catch(() => {})
+    return () => { live = false }
+  }, [])
 
   if (phase === 'done') return null
   if (phase === 'pending') return <div className="boot-root" aria-hidden="true" />

@@ -40,6 +40,7 @@ import { sendBackForOptions } from './decisions_submit.js'
 import { createLocalFirst, coalesce, createIssueReader, createRepoHeadCheck } from './local_first.js'
 import { createMrActions, denyNeedsConfirm } from './mr_actions.js'
 import { createInstanceHandlers } from './instance.js'
+import { getThemeBackground, getThemePalette, paletteFilePath } from './theme.js'
 
 const mergeOps = createMergeOps()
 // marvin#568: every change to a merge op is pushed to the renderer (the card subscribes; it reads once on mount).
@@ -404,7 +405,7 @@ function createWindow() {
     minHeight: 600,
     titleBarStyle: 'hiddenInset',
     trafficLightPosition: { x: 18, y: 18 },
-    backgroundColor: '#0f1117',
+    backgroundColor: getThemeBackground(),
     vibrancy: 'under-window',
     show: false,
     ...(hidden && { paintWhenInitiallyHidden: true }),
@@ -491,6 +492,13 @@ function registerInstanceHandlers() {
   const handlers = createInstanceHandlers()
   ipcMain.handle('instance:features', handlers.features)
   ipcMain.handle('instance:setFeature', handlers.setFeature)
+}
+
+function registerPaletteHandlers() {
+  ipcMain.handle('palette:marvin', () => {
+    const palette = getThemePalette()
+    return palette ? palette : null
+  })
 }
 
 // Boot sequence (#431): plays on the first window load of each app launch; reloads skip it.
@@ -1463,6 +1471,7 @@ app.whenReady().then(() => {
   registerHealthHandlers()
   registerSessionHandlers()
   registerInstanceHandlers()
+  registerPaletteHandlers()
   registerDocsHandlers()
   registerActivityHandlers()
   const showWindows = registerShowHandlers()
