@@ -3,6 +3,7 @@ Run via: ~/.agents/venv/bin/python -m pytest lib/tests/test_ticket_policy.py -v
 """
 from __future__ import annotations
 import sys
+import pytest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -492,3 +493,73 @@ def test_automated_comment_kinds():
     assert pol.automated_comment(f"anything\n{pol.HANDOFF_MARKER}") == "handoff"
     for person in ("try again", "", None, 7, f"I disagree with: {pol.SENT_BACK_MARKER}", "PR #3 looks fine to me"):
         assert pol.automated_comment(person) is None, person
+
+
+# ── bare-ticket early exit (ADR 0082, marvin#1236) ───────────────────────────
+
+def test_triage_verdict_handles_bare_ticket_with_needs_triage():
+    # A bare ticket marked with needs-triage can be triaged: needs-triage is not a state label,
+    # so it doesn't block triage_verdict. This test verifies the pure function can process it.
+    t_bare = issue(body="## What to build\n\nAn idea", labels=["needs-triage"])
+    v = tp.triage_verdict(t_bare)
+    # Sparse content: should be triaged as needs-info (missing acceptance criteria)
+    assert v is not None
+    assert v["state"] == "needs-info"
+
+
+def test_parent_prd_check_for_filing():
+    # Parent PRDs are exempt from triage (they're never triaged by the agent).
+    prd1 = issue(body="## Problem Statement\n\nThe issue", labels=())
+    prd2 = issue(body="## User Stories\n\n- As a user", labels=())
+    # Neither should be triaged
+    assert tp.triage_verdict(prd1) is None
+    assert tp.triage_verdict(prd2) is None
+
+
+# ── the `verdict` command (#1236): one ticket's triage verdict through the gh gate ────────────────────────────────
+
+class _Run:
+    def __init__(self, rc=0, out="", err=""):
+        self.rc, self.out, self.err, self.calls = rc, out, err, []
+
+    def __call__(self, cmd, **kw):
+        self.calls.append((cmd, kw))
+        import subprocess
+        return subprocess.CompletedProcess(cmd, self.rc, self.out, self.err)
+
+
+def _issue_json(**k):
+    import json
+    return json.dumps({"number": 5, "title": "Add widget", "labels": [], "createdAt": "2026-12-01T00:00:00Z",
+                       "updatedAt": "2026-12-01T00:00:00Z",
+                       "body": "## What to build\nA thing.\n## How we'll try to break it\nEmpty input.\n## Acceptance criteria\n- [ ] works\n", **k})
+
+
+def test_verdict_reads_the_ticket_through_the_gate_and_prints_its_verdict(capsys):
+    import json
+    run = _Run(out=_issue_json())
+    assert tp.main(["verdict", "--repo", "o/r", "--issue", "5", "--json"], run=run) == 0
+    [(cmd, kw)] = run.calls
+    assert cmd[0].endswith("/bin/gh") and Path(cmd[0]).parent.parent == LIB.parent
+    assert cmd[1:] == ["issue", "view", "5", "--repo", "o/r", "--json", "number,title,labels,body,createdAt,updatedAt"]
+    assert kw["capture_output"] is True and kw["text"] is True and kw["check"] is False and kw["env"]
+    out = capsys.readouterr().out
+    assert "\n" not in out.strip() and json.loads(out)["state"] == "ready-for-agent"
+
+
+def test_verdict_without_json_prints_it_indented(capsys):
+    assert tp.main(["verdict", "--repo", "o/r", "--issue", "5"], run=_Run(out=_issue_json())) == 0
+    assert '\n  "state"' in capsys.readouterr().out
+
+
+def test_verdict_fails_cleanly_when_gh_fails_or_answers_nonsense(capsys):
+    assert tp.main(["verdict", "--repo", "o/r", "--issue", "5"], run=_Run(rc=1, err="HTTP 404")) == 1
+    assert "HTTP 404" in capsys.readouterr().err
+    assert tp.main(["verdict", "--repo", "o/r", "--issue", "5"], run=_Run(out="not json")) == 1
+    assert "parsing" in capsys.readouterr().err
+
+
+def test_verdict_needs_a_repo_and_an_issue():
+    for argv in (["verdict", "--repo", "o/r"], ["verdict", "--issue", "5"], ["other", "--repo", "o/r", "--issue", "5"]):
+        with pytest.raises(SystemExit):
+            tp.main(argv, run=_Run())

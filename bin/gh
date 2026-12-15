@@ -362,9 +362,18 @@ def main(argv: list[str]) -> int:
         _say(refusal)
         _log({"t": time.time(), "caller": _caller(), "cmd": " ".join(a for a in argv[:2] if not a.startswith("-")), "rc": 1, "pull_only": True})
         return 1
+    # Ticket filing (ADR 0082, marvin#1236): issue create -> add needs-triage if no state label (bare-ticket early exit).
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
+    at_terminal = sys.stdin.isatty() and sys.stderr.isatty()
+    try:
+        import ticket_filing
+        modified = ticket_filing.apply(argv, os.environ, at_terminal)
+        if modified:
+            argv = modified
+    except Exception:  # noqa: BLE001
+        pass  # fails open: missing lib, errors reading files, any other issue doesn't block issue creation
     # Rule I2 (marvin#742): a question to the owner must be in the Decisions format. The rule is lib/decisions_check.py
     # (fails open, like the images rule; a copy of this file with no lib/ beside it skips the rule).
-    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
     try:
         import decisions_check
         if decisions_check.gate(argv, _say, lambda e: _log({"t": time.time(), "caller": _caller(), **e})):

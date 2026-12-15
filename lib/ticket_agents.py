@@ -122,6 +122,18 @@ def plan_triage(repo, issues, owned_needs_info=frozenset(), commented=frozenset(
                 out.append(_act("triage", repo, t, "add_label", v["state"], v["why"]))
                 out.append(_act("triage", repo, t, "remove_label", "needs-info", "now " + v["why"]))
             continue
+        # Bare-ticket early exit (ADR 0082, marvin#1236): a bare ticket (no state label) marked needs-triage
+        # has already been deferred once and should now go through full triage_verdict. Only bare tickets
+        # WITHOUT needs-triage are deferred (marked and skipped). Parent PRDs are never triaged.
+        names = set(pol.label_names(t))
+        has_state = bool(names & pol.STATE_LABELS)
+        if not has_state:
+            if pol.is_parent_prd(t):
+                continue  # PRD without state label: never triaged
+            if "needs-triage" not in names:
+                # Bare ticket without needs-triage: mark it and defer to next pass
+                out.append(_act("triage", repo, t, "add_label", "needs-triage", "new bare ticket"))
+                continue  # skip full triage_verdict this pass
         v = pol.triage_verdict(t)
         if not v:
             continue
