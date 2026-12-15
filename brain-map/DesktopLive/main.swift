@@ -301,8 +301,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate {
                     self.scheduleReconcile(label)
                 default: break
                 }
+                // Peer care (#898): only real system sleep and wake are told to the watchers. Screens sleeping or the
+                // session going inactive leave the Mac running, and calling that "sleeping" would excuse a hang.
+                if label == "sleep" { self.announcePeerState("sleeping") }
+                if label == "wake" { self.announcePeerState("awake") }
             }
         }
+        // No "shutting-down" from here: willPowerOffNotification also fires on logout, which leaves the Mac up.
+        // Planned restarts say it from nightly_reset.restart instead.
         NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification,
                                                object: nil, queue: .main) { [weak self] _ in
             guard let self = self else { return }
@@ -332,6 +338,36 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate {
             let f = w.frame
             return "\(w.screen?.localizedName ?? "offscreen")@\(Int(f.width))x\(Int(f.height))"
         }.joined(separator: ";")
+    }
+
+    // Tell this machine's watchers a word (sleeping, awake) through `peer_care.py announce`: best-effort, off the main
+    // thread, one at a time, and a repeat of the word just sent is skipped. Not delayed: after willSleep the Mac has
+    // only seconds before it sleeps.
+    let announceQueue = DispatchQueue(label: "desktoplive.peer-care")
+    var lastAnnounced: String?
+
+    func announcePeerState(_ word: String) {
+        if lastAnnounced == word { return }
+        lastAnnounced = word
+        let home = NSHomeDirectory()
+        let python = "\(home)/.agents/venv/bin/python"
+        let lib = "\(home)/.agents/lib/peer_care.py"
+        announceQueue.async {
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: python)
+            process.arguments = [lib, "announce", word]
+            do {
+                try process.run()
+                process.waitUntilExit()
+                if process.terminationStatus != 0 {
+                    let code = process.terminationStatus
+                    DispatchQueue.main.async { eventLog.write("peer-care-announce", "word", word, "exit", "\(code)") }
+                }
+            } catch {
+                let why = "\(error)"
+                DispatchQueue.main.async { eventLog.write("peer-care-announce", "word", word, "error", why) }
+            }
+        }
     }
 
     func applicationWillTerminate(_ notification: Notification) {

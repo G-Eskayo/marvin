@@ -47,6 +47,19 @@ the ticket assumed.
   watcher (the 2012) matters, and it is down today.
 - Remote unlock and WoL may depend on Ethernet; Apple doesn't document either over Wi-Fi.
 - The reset does not prevent a mid-day memory hang like today's. That is the memory guard's job (separate ticket).
+- **Word state tracking**: each Mac announces its state (sleeping, awake, shutting-down) to its watchers before transitions,
+  and watchers record these words to distinguish between "gone quiet after announcing sleep" (asleep) and 
+  "went quiet without announcement" (possibly crashed). Grace periods on always-on devices distinguish transient 
+  network blips (yellow, within grace) from sustained outages (red, past grace). Decisions on grace periods and 
+  sender location (DesktopLive extension vs. standalone agent) confirmed in marvin#847 and reflected in 
+  `config/peer_care.json` (`gone_quiet_grace_minutes: 10`, `word_grace_seconds: 30`) and DesktopLive's 
+  `observeSystemEvents()` extension (Option A, sender-location decision).
+  Review round 2 (2026-12-14) narrowed this. Only real system sleep and wake are announced; screens sleeping or
+  an inactive session leave the Mac running. "shutting-down" comes only from `nightly_reset`'s planned restart,
+  because `willPowerOffNotification` also fires on logout. A word only excuses being offline (being up is read
+  from the edges), and it expires after `word_max_minutes` (shutting-down 15, sleeping 120; laptops exempt from
+  the sleep limit), so a word can never hide a hang indefinitely. A laptop going offline records the edge but
+  opens no incident.
 
 ## Alternatives considered
 
