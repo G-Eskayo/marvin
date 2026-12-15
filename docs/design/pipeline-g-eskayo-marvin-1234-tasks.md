@@ -1,0 +1,8 @@
+1. `dashboard/webhook-server/decisions_cli.js`: add `pending: pendingDecisions(parseDecisions(body))` to its JSON output (reuses the existing exported `pendingDecisions`).
+2. `lib/ticket_policy.py`: add `ask_quality(body, comment='') -> list[str]` (forms 1–3 from section 4 step 3), reusing `decisions_check.parse`, `human_task_gaps`, and a new small "What we still need from you" list extractor + generic-filler denylist.
+3. `lib/ask_check.py` (new): `gate(argv, say, log, env=os.environ, ask=None)`, mirroring `decisions_check.gate`/`pr_ticket_check.gate`; detects `issue edit ... --add-label needs-info`, prefers a same-call `--body`/`--body-file` (via `decisions_check.body_call`), else fetches via `ask()`; `MARVIN_ASK_OK` override.
+4. `bin/gh`: wire `ask_check.gate` into `main()` alongside the `decisions_check`/`pr_ticket_check` gates.
+5. `lib/run_ticket.py`: `_park_stuck_ticket` gains `ask_body: str | None = None`; no-ask path passes `MARVIN_ASK_OK` via `env=` on the needs-info edit call and skips `notify_needs_you`; valid-`ask_body` path folds it into the same call's `--body-file` and keeps `notify_needs_you`.
+6. `lib/ticket_agents.py`: `plan_triage` computes the needs-info comment first, calls `ask_quality`, and skips the `add_label`/`comment`/category actions for that ticket when it fails.
+7. `dashboard/test/workshop_now.test.jsx`: add the three `ticketStep` cases above (no production `next_step.js` change expected, but verify before assuming).
+8. Run the full Python + dashboard suites (per the full-suites-before-hand-merge rule) and confirm no regression in `test_run_ticket.py`'s existing park ordering/comment tests.

@@ -1059,28 +1059,125 @@ def test_timeouts_alone_end_in_needs_you_at_the_retry_cap(monkeypatch):
     assert parked == [(563, rt.MAX_CONSECUTIVE_RETRIES)] and released == []
 
 
-def test_a_park_tells_gil_and_names_the_ticket(monkeypatch):
-    import mr_notification
-    sent = []
-    monkeypatch.setattr(mr_notification, "notify_needs_you", lambda ref, why, url=None: sent.append((ref, why, url)))
-    monkeypatch.setattr(rt.machine_profile, "registry_id", lambda: "mac-mini-1")
-    thread = _Thread()
-    monkeypatch.setattr(rt.subprocess, "run", thread)
-    rt._park_stuck_ticket(28, 3, repo="G-Eskayo/clarity-captions", reason="unchanged")
-    assert sent == [("clarity-captions#28", "unchanged", "https://github.com/G-Eskayo/clarity-captions/issues/28")]
-    assert any("needs-info" in e for e in thread.edits)
-
-
 def test_a_broken_notifier_never_stops_the_park(monkeypatch):
     import mr_notification
+    tried = []
     def broken(*a, **k):
+        tried.append(a)
         raise RuntimeError("notifier gone")
     monkeypatch.setattr(mr_notification, "notify_needs_you", broken)
     monkeypatch.setattr(rt.machine_profile, "registry_id", lambda: "mac-mini-1")
-    thread = _Thread()
-    monkeypatch.setattr(rt.subprocess, "run", thread)
-    rt._park_stuck_ticket(28, 3, reason="unchanged")
-    assert len(thread.posted) == 1 and len(thread.edits) == 2
+    gh = _Gh()
+    monkeypatch.setattr(rt.subprocess, "run", gh)
+    rt._park_stuck_ticket(28, 3, reason="unchanged", ask_body=VALID_ASK)
+    assert tried, "the notifier was reached"
+    assert len(gh.edits()) == 2 and sum(c[:3] == ["gh", "issue", "comment"] for c, _ in gh.calls) == 1
+
+
+_REAL_RUN = rt.subprocess.run
+
+
+class _Gh:
+    """A fake gh for the park (never the real one): answers `issue view --json body`, records every call with its env,
+    and can fail chosen edits."""
+    def __init__(self, body="## What to build\n\nA thing.\n", view_fails=False, fail_edit_with_body=False):
+        self.body, self.view_fails, self.fail_edit_with_body = body, view_fails, fail_edit_with_body
+        self.calls, self.files, self.kws = [], [], []
+
+    def __call__(self, cmd, **kw):
+        if len(cmd) > 1 and str(cmd[1]).endswith("decisions_cli.js"):
+            return _REAL_RUN(cmd, **kw)  # the local Decisions parser (node, reads stdin, touches nothing): run it for real
+        self.calls.append((cmd, kw.get("env")))
+        self.kws.append(kw)
+        if cmd[:3] == ["gh", "issue", "view"]:
+            if self.view_fails:
+                return rt.subprocess.CompletedProcess(cmd, 1, "", "HTTP 502")
+            return rt.subprocess.CompletedProcess(cmd, 0, _json.dumps({"body": self.body}), "")
+        if cmd[:3] == ["gh", "issue", "edit"] and "--body-file" in cmd:
+            self.files.append(Path(cmd[cmd.index("--body-file") + 1]).read_text())
+            if self.fail_edit_with_body:
+                return rt.subprocess.CompletedProcess(cmd, 1, "", "ASK_MISSING")
+        return rt.subprocess.CompletedProcess(cmd, 0, "", "")
+
+    def edits(self):
+        return [(c, e) for c, e in self.calls if c[:3] == ["gh", "issue", "edit"]]
+
+
+VALID_ASK = "## Decisions\n<!-- marvin:decisions -->\n### cert: Which signing certificate?\n- [ ] Apple Distribution\n- [ ] Developer ID\n"
+
+
+@pytest.fixture
+def park(monkeypatch):
+    import mr_notification
+    told = []
+    monkeypatch.setattr(mr_notification, "notify_needs_you", lambda ref, why, url=None: told.append((ref, why, url)))
+    monkeypatch.setattr(rt.machine_profile, "registry_id", lambda: "mac-mini-1")
+
+    def go(gh, **kw):
+        monkeypatch.setattr(rt.subprocess, "run", gh)
+        rt._park_stuck_ticket(28, 3, repo="G-Eskayo/clarity-captions", reason="unchanged", **kw)
+        return told
+    return go
+
+
+def test_a_plain_park_keeps_needs_info_through_a_logged_override_and_does_not_tell_gil(park):
+    """A build failure is MARVIN's gap: needs-info stays (so triage can't re-ready it, #133) but it isn't Gil's move."""
+    gh = _Gh()
+    told = park(gh)
+    (first, env), (second, _) = gh.edits()
+    assert first[-2:] == ["--add-label", "needs-info"] and "--body-file" not in first
+    assert env and env.get("MARVIN_ASK_OK", "").startswith("park")
+    assert "--remove-label" in second and "ready-for-agent" in second  # needs-info first, then ready-for-agent off
+    assert told == []
+    assert not any(c[:3] == ["gh", "issue", "view"] for c, _ in gh.calls)
+
+
+def test_a_valid_ask_is_spliced_into_the_existing_body_in_the_same_call_and_tells_gil(park):
+    """Review finding: --body-file used to replace the whole description with only the Decisions section."""
+    gh = _Gh(body="## What to build\n\nSign the release.\n")
+    told = park(gh, ask_body=VALID_ASK)
+    (first, env), _ = gh.edits()
+    assert "needs-info" in first and "--body-file" in first and not (env or {}).get("MARVIN_ASK_OK")
+    assert gh.files == ["## What to build\n\nSign the release.\n\n" + VALID_ASK]
+    assert ["gh", "issue", "view", "28", "--repo", "G-Eskayo/clarity-captions", "--json", "body"] in [c for c, _ in gh.calls]
+    assert told == [("clarity-captions#28", "unchanged", "https://github.com/G-Eskayo/clarity-captions/issues/28")]
+
+
+def test_the_temp_body_file_is_removed_afterwards(park, tmp_path, monkeypatch):
+    monkeypatch.setattr(rt.tempfile, "tempdir", str(tmp_path))
+    park(_Gh(), ask_body=VALID_ASK)
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_an_ask_that_is_not_a_real_question_takes_the_override_path_and_tells_nobody(park):
+    for bad in ("question", "## Decisions\n<!-- marvin:decisions -->\n### cert: Which?\n- [ ] Only one option\n", ""):
+        gh = _Gh()
+        told = park(gh, ask_body=bad)
+        (first, env), _ = gh.edits()
+        assert "--body-file" not in first and env.get("MARVIN_ASK_OK"), bad
+        assert told == [] and gh.files == []
+
+
+def test_when_the_body_cant_be_read_the_description_is_never_overwritten(park):
+    gh = _Gh(view_fails=True)
+    told = park(gh, ask_body=VALID_ASK)
+    (first, env), _ = gh.edits()
+    assert "--body-file" not in first and env.get("MARVIN_ASK_OK") and gh.files == [] and told == []
+
+
+def test_a_refused_ask_edit_still_parks_with_the_override_and_tells_nobody(park):
+    gh = _Gh(fail_edit_with_body=True)
+    told = park(gh, ask_body=VALID_ASK)
+    edits = gh.edits()
+    assert "--body-file" in edits[0][0]
+    assert edits[1][0][-2:] == ["--add-label", "needs-info"] and edits[1][1].get("MARVIN_ASK_OK")
+    assert "--remove-label" in edits[2][0] and told == []
+
+
+def test_the_too_vague_park_is_a_plain_park(park):
+    gh = _Gh()
+    told = park(gh, headline="**Too vague to build**")
+    assert gh.edits()[0][1].get("MARVIN_ASK_OK") and told == []
 
 
 # ── only a person (or a hand-off to one) resets the failure streak (#605) ──
@@ -1508,3 +1605,19 @@ def test_a_crash_at_pr_create_releases_the_claim_and_records_gh_s_stderr_not_the
     assert "rate limit already exceeded" in outcome["reason"] and "BBBB" not in outcome["reason"]
     detail = "".join(f.read_text() for f in ts.STAGES_DIR.rglob("*161*.json"))
     assert "rate limit already exceeded" in detail and "BBBB" not in detail
+
+
+def test_every_park_call_is_bounded_and_never_raises_on_a_gh_error(park):
+    gh = _Gh()
+    park(gh, ask_body=VALID_ASK)
+    for kw in gh.kws:
+        assert kw.get("timeout") == 15 and kw.get("capture_output") is True and kw.get("check") is False, kw
+
+
+def test_the_override_says_why_the_park_isnt_an_ask(park):
+    gh = _Gh()
+    park(gh)
+    assert "no question for the owner" in gh.edits()[0][1]["MARVIN_ASK_OK"]
+    gh = _Gh()
+    park(gh, ask_body="question")
+    assert "not a real question" in gh.edits()[0][1]["MARVIN_ASK_OK"]

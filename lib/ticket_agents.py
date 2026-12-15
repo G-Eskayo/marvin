@@ -125,15 +125,21 @@ def plan_triage(repo, issues, owned_needs_info=frozenset(), commented=frozenset(
         v = pol.triage_verdict(t)
         if not v:
             continue
+        comment = None
+        if v["state"] == "needs-info":
+            ask = "\n".join(f"- {m}" for m in v["missing"])
+            comment = f"{TRIAGE_DISCLAIMER}\n\nThis ticket is missing:\n\n{ask}\n\nAdd those and it can be picked up."
+            # needs-info puts the ticket in Gil's Your move, so only with a real ask (#1234). A bare list of missing
+            # sections isn't one: the ticket is left needs-triage, untouched, until a real ask can be drafted.
+            if pol.ask_quality(t.get("body") or "", comment):
+                continue
         out.append(_act("triage", repo, t, "add_label", v["state"], v["why"]))
         if "needs-triage" in pol.label_names(t):
             out.append(_act("triage", repo, t, "remove_label", "needs-triage", v["why"]))
         if v["category"]:
             out.append(_act("triage", repo, t, "add_label", v["category"], "inferred from the title"))
-        if v["state"] == "needs-info" and t["number"] not in commented:
-            ask = "\n".join(f"- {m}" for m in v["missing"])
-            out.append(_act("triage", repo, t, "comment",
-                            f"{TRIAGE_DISCLAIMER}\n\nThis ticket is missing:\n\n{ask}\n\nAdd those and it can be picked up.", v["why"]))
+        if comment and t["number"] not in commented:
+            out.append(_act("triage", repo, t, "comment", comment, v["why"]))
     return out
 
 
