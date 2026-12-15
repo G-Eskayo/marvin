@@ -1,5 +1,7 @@
 # Changelog
 
+- Failure containment: no network or DNS is a machine state that builds and helpers wait out, not a ticket failure ([#1637](https://github.com/G-Eskayo/marvin/pull/1637))
+
 - Clickable tickets, PRs and file paths, and quick select that knows MARVIN's ids ([#1586](https://github.com/G-Eskayo/marvin/pull/1586))
 
 - Ticket queue finishes before it starts: a finishing tier, oldest first within a tier, and a cap on unfinished work ([#1549](https://github.com/G-Eskayo/marvin/pull/1549))
