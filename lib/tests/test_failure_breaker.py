@@ -44,6 +44,9 @@ VITEST = "Unhandled exception: vitest produced no test summary (crashed or never
     ("Unhandled exception: Command '['npm', 'run', 'build']' returned non-zero exit status 1.", "npm-build-failed"),
     ("Unhandled exception: [Errno 2] No such file or directory: 'claude'", "claude-not-found"),
     ("Unhandled exception: Command '['git', 'worktree', 'add', '-b', 'x']' returned non-zero exit status 128.", "git-worktree-add-failed"),
+    ("error connecting to api.github.com: Network is unreachable", "network-down"),
+    ("Unhandled exception: connection timed out when reaching api.anthropic.com", "network-down"),
+    ("ECONNREFUSED: cannot connect to GitHub", "network-down"),
     ("OSError: [Errno 28] No space left on device", "disk-full"),
     ("ENOSPC: out of space writing to /tmp/file", "disk-full"),
 ])

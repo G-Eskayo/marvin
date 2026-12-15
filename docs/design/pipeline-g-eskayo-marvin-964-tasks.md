@@ -1,0 +1,11 @@
+1. `lib/network_reachability.py`: add `READY_HOSTS = ("github.com", "api.anthropic.com")`, `READY_TIMEOUT_S = 60.0`, `READY_POLL_S = 2.0`, `ready(timeout_s=READY_TIMEOUT_S, hosts=READY_HOSTS, poll_s=READY_POLL_S) -> bool` (bounded poll around `check_domain`, defensive against exceptions), and `unreachable_message(timeout_s, hosts=READY_HOSTS) -> str`.
+2. `lib/error_log.py`: extract the existing network regex into `NETWORK_ERROR_PATTERN`, keep `CAUSES` referencing it (no behavior change).
+3. `lib/failure_breaker.py`: in `signature()`, add a `"network-down"` branch (reusing `error_log.NETWORK_ERROR_PATTERN`) before the final `other:` fallback.
+4. `lib/run_ticket.py`: add `NETWORK_MARKER`; in `build()` add the preflight **as the very first check**, before `_ticket_now`/`_review_work` (so an offline machine doesn't waste two `gh` round-trips first); classify matching mid-build exceptions via `failure_breaker.signature()`; add `_trailing_network_failures()`; skip `NETWORK_MARKER` in `_trailing_streaks()`; add the `settle()` branch (mirrors `model_unavailable`); add `network_down` to `build_only_line()`'s keep-list.
+5. `lib/helper_tab.py`: add `NETWORK_REFUSED_RC = 4` and `network_ok(group, title)` (mirrors `disk_ok`, honors `HELPER_TAB_SKIP_NETWORK_CHECK=1`); wire into `launch()` after `memory_ok` (cheapest/fastest guards first).
+6. `lib/tests/test_run_ticket.py`: add the autouse network-ready fixture + extend `_quiet_run`; add tests 14, 16–22.
+7. `lib/tests/test_review_findings_fixes.py`: extend `_hermetic` with the same mock.
+8. `lib/tests/test_helper_tab.py`: add the autouse fixture; add tests 25–28.
+9. `lib/tests/test_network_reachability.py` and `lib/tests/test_failure_breaker.py`: add tests 1–12.
+10. `CONTEXT.md`: add a short "Network-down detection" entry near the existing `TestTimedOut`/`EnvMissing` entry (`CONTEXT.md:1716-1718`), following that convention.
+11. Run the full Python test suite (not just touched files) before considering this done — confirm no test takes anywhere near its old multi-minute blow-up, which is the actual proof the fix landed.
