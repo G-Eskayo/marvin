@@ -20,9 +20,13 @@ marvin-show <url>                           any web address, drawn in the window
   it names (scripts, styles, images). Over 50 MB is refused (the outbox syncs through git).
 - One window per project, reused: the next `marvin show` for the same project replaces what it shows. A new window
   opens with the size and place of the last show window Gil moved (back to 920×760, centred, if that screen is gone).
-- A web page loads in the window, in its own in-memory session with no access to the app, this Mac's files or the
-  local network (a local address you show, like a dev server, is the one exception). "Open in browser" is always in
-  the header; if the page can't be drawn, the window shows the link card with the reason.
+- A web page loads in the window, in its own isolated session. GitHub pages (github.com and its subdomains) use a
+  persistent session that survives app restarts, so you stay signed in across sessions; all other pages use an
+  ephemeral in-memory session with no saved cookies. Neither session has access to the app, this Mac's files or the
+  local network (a local address you show, like a dev server, is the one exception). A link on a GitHub page to a
+  non-GitHub site is routed to the system browser, so external content never carries your GitHub session. "Open in
+  browser" is always in the header; if the page can't be drawn, the window shows the link card with the reason. When
+  signed into GitHub, a "Sign out of GitHub" button appears in the header.
 - A strip under the title lists that project's earlier items; a click shows one again.
 - It opens on the Mac Gil is using (the most recent keyboard or mouse input). An asleep or unreachable Mac is skipped,
   and if the other Mac can't take it, it opens here. `--here` keeps it on this Mac.

@@ -100,6 +100,7 @@ export default function ShowWindow({ project, api = window.api.show, initialItem
   const [file, setFile] = useState(null)
   const [error, setError] = useState(null)
   const [notice, setNotice] = useState(null)
+  const [githubStatus, setGithubStatus] = useState({ signedIn: false })
   const [jumpBackError, setJumpBackError] = useState(null)
   const select = (id) => {
     setNotice(null)
@@ -127,10 +128,14 @@ export default function ShowWindow({ project, api = window.api.show, initialItem
     const off = api.onItem(take)
     // The web page's state (loading, loaded, failed) and the address it is on now.
     const offWeb = api.onWeb?.((web) => live && setItem((it) => (it && it.kind === 'link' ? { ...it, web } : it)))
+    // GitHub sign-in status
+    const offGithub = api.onGithub?.((status) => live && setGithubStatus(status))
+    api.githubStatus?.().then((s) => live && setGithubStatus(s)).catch(() => {})
     return () => {
       live = false
       off?.()
       offWeb?.()
+      offGithub?.()
     }
   }, [])
 
@@ -149,6 +154,9 @@ export default function ShowWindow({ project, api = window.api.show, initialItem
           <p className="show-label truncate" title={item?.path || item?.url || ''}>{item?.label || ' '}</p>
         </div>
         {item && <span className="show-tag" data-show-tag="">{itemTag(item)}</span>}
+        {githubStatus.signedIn && (
+          <button onClick={() => api.githubSignOut?.()} className="show-btn" data-show-github-signout="" title="Sign out of GitHub">Sign out of GitHub</button>
+        )}
         {originLabel && (
           <button onClick={jumpBack} className="show-btn" title="Jump back to the chat that showed this">Jump: {originLabel}</button>
         )}

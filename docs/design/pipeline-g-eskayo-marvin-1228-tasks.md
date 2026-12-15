@@ -1,0 +1,11 @@
+1. `show_web.js`: add `GITHUB_PARTITION = 'persist:marvin-github'`, `isGithubHost(hostname)`, `githubRequestOk(url)`, `installGithubSession(ses)`, `partitionFor(url)`.
+2. `show_web.js` `createWebPane`: accept an `onExternal(url)` callback; when `partition.startsWith('persist:')`, restrict `will-navigate`/`will-redirect`/`setWindowOpenHandler` to github hosts, routing refused targets through `onExternal` (implementing whichever Decision option is chosen).
+3. `show_window.js`: add `ensureGithubSession()` (lazy, mirrors `ensureWebSession`); `openWeb` picks `partitionFor(item.url)` and the matching ensure-function; wire a cookie-changed listener on the github session that recomputes status and `webContents.send('show:github', …)` to every live `byProject` window.
+4. `show_window.js`: add `githubStatus()` and `githubSignOut()` to the object `createShowWindows` returns.
+5. `index.js`: pass a `githubOpenExternal` implementation (`shell.openExternal`, or the ephemeral-pane swap per the Decision) into `createShowWindows`; add `ipcMain.handle('show:githubStatus', …)` and `ipcMain.handle('show:githubSignOut', …)`.
+6. `preload/index.js`: add `show.githubStatus()`, `show.githubSignOut()`, `show.onGithub(callback)`.
+7. `ShowWindow.jsx`: header badge + "Sign out of GitHub" button wired to the new API, updating from `onGithub`.
+8. Tests 1-20 above, split across `show_web.test.js`, `show_window.test.js`, and `show_window_view.test.jsx`.
+9. Update `docs/agents/showing-things.md`'s web-page paragraph to describe the GitHub persistent session and its isolation rules (doc-first, keeps the canonical doc accurate).
+10. Grep sync/sweep scripts (Mac-mini/laptop sync, cleanup sweep) to confirm none touch Electron's `userData` session storage; note the result in the PR body rather than asserting it in a test (item 20).
+11. PR body: carry the Decisions section above, link #1228 and note #1462 as the duplicate whose design is folded in, and flag the WebAuthn/Touch ID manual-verification gap for Gil.

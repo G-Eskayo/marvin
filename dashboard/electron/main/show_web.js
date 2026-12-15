@@ -12,6 +12,7 @@
 // Electron is injected so the rules are tested without launching the app.
 
 export const SHOW_WEB_PARTITION = 'marvin-show-web' // no "persist:" prefix: kept in memory only
+export const GITHUB_PARTITION = 'persist:marvin-github' // persists across app restarts
 
 // Chromium's "aborted" (a navigation replaced by another one): not a failure to show.
 const ERR_ABORTED = -3
@@ -68,8 +69,48 @@ export function webRequestOk(url, localHosts = new Set()) {
   return true
 }
 
+export function isGithubHost(hostname) {
+  let h = String(hostname || '').toLowerCase()
+  if (!h) return false
+  return h === 'github.com' || h === 'api.github.com' || h === 'avatars.githubusercontent.com' || h === 'github.githubassets.com' || h === 'private-user-images.githubusercontent.com' || h === 'user-images.githubusercontent.com' || h === 'camo.githubusercontent.com' || h === 'raw.githubusercontent.com' || h === 'objects.githubusercontent.com' || h.endsWith('.github.com')
+}
+
+export function githubRequestOk(url) {
+  let u
+  try {
+    u = new URL(String(url))
+  } catch {
+    return false
+  }
+  if (u.protocol === 'data:' || u.protocol === 'blob:') return true
+  if (!['http:', 'https:', 'ws:', 'wss:'].includes(u.protocol)) return false
+  if (isLocalHost(u.hostname)) return false
+  return isGithubHost(u.hostname)
+}
+
+export function partitionFor(url) {
+  if (!isWebAddress(url)) return SHOW_WEB_PARTITION
+  try {
+    const u = new URL(String(url))
+    if (isGithubHost(u.hostname)) return GITHUB_PARTITION
+  } catch {
+    return SHOW_WEB_PARTITION
+  }
+  return SHOW_WEB_PARTITION
+}
+
 export function installWebSession(ses, localHosts) {
   ses.webRequest.onBeforeRequest((details, callback) => callback({ cancel: !webRequestOk(details.url, localHosts) }))
+  ses.setPermissionRequestHandler?.((_wc, _permission, callback) => callback(false))
+  ses.setPermissionCheckHandler?.(() => false)
+  ses.on?.('will-download', (event, item) => {
+    event.preventDefault?.()
+    item?.cancel?.()
+  })
+}
+
+export function installGithubSession(ses) {
+  ses.webRequest.onBeforeRequest((details, callback) => callback({ cancel: !githubRequestOk(details.url) }))
   ses.setPermissionRequestHandler?.((_wc, _permission, callback) => callback(false))
   ses.setPermissionCheckHandler?.(() => false)
   ses.on?.('will-download', (event, item) => {
@@ -93,7 +134,7 @@ export function clampViewBounds(rect, content) {
 // One web page in one show window. onState({ state: 'loading' | 'loaded' | 'failed', url, reason? }) tells the
 // window's page what to draw. The view is attached once the page has something to draw (dom-ready), so until then,
 // and after a failure, the window's own page shows through: "Loading…", or the link card with the reason.
-export function createWebPane({ WebContentsView, win, url, onState, partition = SHOW_WEB_PARTITION, getSession }) {
+export function createWebPane({ WebContentsView, win, url, onState, partition = SHOW_WEB_PARTITION, getSession, onExternal = () => {} }) {
   getSession?.()
   const view = new WebContentsView({
     webPreferences: {
@@ -136,14 +177,29 @@ export function createWebPane({ WebContentsView, win, url, onState, partition = 
     tell({ state: 'failed', reason })
   }
 
+  const isPersistent = partition.startsWith('persist:')
+  const isAllowedHost = isPersistent ? isGithubHost : () => true
+
   wc.setWindowOpenHandler?.(({ url: next }) => {
-    // A link that would open a new window opens here instead (never a pop-up, never another app).
-    if (isWebAddress(next)) wc.loadURL(next).catch?.(() => {})
+    if (!isWebAddress(next)) return { action: 'deny' }
+    if (isPersistent && !isAllowedHost(new URL(next).hostname)) {
+      onExternal(next)
+      return { action: 'deny' }
+    }
+    wc.loadURL(next).catch?.(() => {})
     return { action: 'deny' }
   })
+
   const guard = (event, next) => {
     const to = typeof next === 'string' ? next : event?.url
-    if (!isWebAddress(to)) event.preventDefault?.()
+    if (!isWebAddress(to)) {
+      event.preventDefault?.()
+      return
+    }
+    if (isPersistent && !isAllowedHost(new URL(to).hostname)) {
+      event.preventDefault?.()
+      onExternal(to)
+    }
   }
   wc.on('will-navigate', guard)
   wc.on('will-redirect', guard)

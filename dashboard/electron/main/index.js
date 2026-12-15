@@ -1382,6 +1382,7 @@ function registerShowHandlers() {
     WebContentsView,
     bounds: createBoundsStore(join(app.getPath('userData'), 'show-window-bounds.json')),
     screenAreas: () => screen.getAllDisplays().map((d) => d.workArea),
+    githubOpenExternal: shell.openExternal,
     originOf,
     focusChat
   })
@@ -1392,6 +1393,8 @@ function registerShowHandlers() {
   ipcMain.handle('show:webBounds', (event, rect) => showWindows.setWebBounds(event.sender, rect))
   ipcMain.handle('show:jumpBack', (event) => showWindows.jumpBack(event.sender))
   ipcMain.handle('show:openLink', (_event, url) => openLink(String(url || ''), { openExternal: shell.openExternal }))
+  ipcMain.handle('show:githubStatus', (_event) => showWindows.githubStatus())
+  ipcMain.handle('show:githubSignOut', (_event) => showWindows.githubSignOut())
   // "Open in Docs": the main window comes forward on the Docs tab at this item (an outbox file as its deliverable, a
   // clone file as its doc, anything else at its project).
   ipcMain.handle('show:openInDocs', (event) => {
