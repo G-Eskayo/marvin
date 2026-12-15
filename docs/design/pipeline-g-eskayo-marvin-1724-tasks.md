@@ -1,0 +1,7 @@
+1. Add `_is_mini()` to `lib/auto_merge_shadow.py`, reusing `scanner_role.is_primary(machine_profile.registry_id())` (same pattern as `lib/morning_brief.py:130`).
+2. Rewrite `mode()` in `lib/auto_merge_shadow.py`: keep literal local reads when `path` is explicitly overridden or `_is_mini()` is true; otherwise ssh (`ConnectTimeout=3`, 5 s total) to the Mini's `report-json` and return its `mode`, defaulting to `"shadow"` on any failure (unreachable, timeout, malformed JSON).
+3. Rewrite `report_line_anywhere()` to branch on `_is_mini()` instead of `STATE_PATH.exists()`, keeping the existing ssh call and exception handling for the remote branch.
+4. In `lib/ticket_pipeline.py`'s `_auto_merge_shadow(step)`, check `auto_merge_shadow._is_mini()` first; when false, call `step("Auto-merge shadow", "skipped: not the Mini, which holds the state")` and return without calling `run()`/`report()`/`auto_merge_regression.run()`.
+5. Write and land tests 1-10 above (red first against the current code, confirming each fails for the reason described, then green after steps 1-4).
+6. Run the full `lib/tests/test_auto_merge_shadow.py` and `lib/tests/test_ticket_pipeline.py` suites (and anything importing either module) to confirm no regressions, per the full-suite-before-merge rule.
+7. Note in the PR body (not code) that the laptop's existing stale `~/.claude/logs/auto-merge-shadow.json` is left in place but now ignored (ticket's "remove or ignore" — ignore chosen, no automatic file deletion), and point to the Decision above for owner sign-off before merge.

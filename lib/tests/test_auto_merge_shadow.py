@@ -287,3 +287,113 @@ def test_the_facts_for_a_pr_carry_its_authors_ramp(tmp_path):
     assert sh.author_facts(base, {"author": "marvin-bot-GIL"}, RULES_BOT, ramp_path=ramp)["author_ramp_open"] is True
     assert sh.author_facts(base, {"author": "G-Eskayo"}, RULES_BOT, ramp_path=ramp)["author_ramp_open"] is False
     assert base == FACTS                                                      # the shared facts are not changed
+
+
+# ── machine detection and ssh remoting (ADR 0064 amendment, Mini state handling) ───────────────────────────────
+
+def test_is_mini_returns_bool():
+    """_is_mini() must return a bool (True on Mini, False elsewhere, never raises)."""
+    result = sh._is_mini()
+    assert isinstance(result, bool)
+
+
+def test_mode_reads_local_path_when_explicitly_overridden(state):
+    """When path is explicitly passed (not default STATE_PATH), read it locally even on laptop."""
+    sh.observe([pr(1)], FACTS, path=state, now=T0)
+    sh.switch_on("Gil", path=state, now=T0 + 4 * DAY)
+    assert sh.mode(path=state) == "on"
+
+
+def test_mode_returns_local_when_is_mini_true(state, monkeypatch):
+    """When _is_mini() returns True, read state locally (no ssh)."""
+    sh.observe([pr(1)], FACTS, path=state, now=T0)
+    sh.switch_on("Gil", path=state, now=T0 + 4 * DAY)
+    monkeypatch.setattr(sh, "_is_mini", lambda: True)
+    assert sh.mode(path=state) == "on"
+
+
+def test_mode_defaults_to_shadow_on_missing_path(state):
+    """When path does not exist, return 'shadow' as default."""
+    nonexistent = state.parent / "nonexistent.json"
+    assert sh.mode(path=nonexistent) == "shadow"
+
+
+def test_mode_uses_ssh_when_not_mini_and_path_not_overridden(state, monkeypatch):
+    """When _is_mini() is False and using default STATE_PATH, ssh to Mini (mocked here)."""
+    sh.observe([pr(1)], FACTS, path=state, now=T0)
+    sh.switch_on("Gil", path=state, now=T0 + 4 * DAY)
+
+    ssh_calls = []
+    def mock_ssh(args, **kwargs):
+        ssh_calls.append(args)
+        # Simulate Mini returning the state as JSON
+        return type('obj', (), {'stdout': json.dumps({"mode": "on", "started_at": T0, "prs": {}})})()
+
+    monkeypatch.setattr(sh, "_is_mini", lambda: False)
+    monkeypatch.setattr("subprocess.run", mock_ssh)
+
+    result = sh.mode(path=sh.STATE_PATH)
+    assert result == "on"
+    assert ssh_calls  # ssh was called
+
+
+def test_mode_defaults_to_shadow_on_ssh_timeout(monkeypatch):
+    """When ssh times out or fails, default to 'shadow' without raising."""
+    def mock_ssh_fail(*args, **kwargs):
+        raise TimeoutError("ssh timeout")
+
+    monkeypatch.setattr(sh, "_is_mini", lambda: False)
+    monkeypatch.setattr("subprocess.run", mock_ssh_fail)
+
+    result = sh.mode(path=sh.STATE_PATH)
+    assert result == "shadow"
+
+
+def test_report_line_anywhere_reads_locally_when_is_mini_true(state, monkeypatch):
+    """When _is_mini() is True, read report from local state (not ssh)."""
+    sh.observe([pr(1)], FACTS, path=state, now=T0)
+    sh.record_outcome(pr(1)["url"], "merged", path=state)
+
+    ssh_calls = []
+    def mock_ssh_should_not_be_called(*args, **kwargs):
+        ssh_calls.append(args)
+        raise AssertionError("ssh should not be called when _is_mini() is True")
+
+    monkeypatch.setattr(sh, "_is_mini", lambda: True)
+    monkeypatch.setattr(sh, "STATE_PATH", state)
+    monkeypatch.setattr("subprocess.run", mock_ssh_should_not_be_called)
+
+    # Since report is not ready, should return None, but should not have called ssh
+    line = sh.report_line_anywhere(host="fake-mini")
+    assert line is None  # Report not ready until 3 days pass
+    assert not ssh_calls  # SSH should not have been called
+
+
+def test_report_line_anywhere_uses_ssh_when_not_mini(monkeypatch):
+    """When _is_mini() is False, ssh to Mini and read report from there."""
+    ssh_calls = []
+    def mock_ssh(args, **kwargs):
+        ssh_calls.append(args)
+        report_json = {"ready": True, "mode": "shadow", "line": "Auto-merge shadow report ready: would have merged 1"}
+        return type('obj', (), {'stdout': json.dumps(report_json), 'returncode': 0})()
+
+    monkeypatch.setattr(sh, "_is_mini", lambda: False)
+    monkeypatch.setattr("subprocess.run", mock_ssh)
+
+    line = sh.report_line_anywhere()
+    assert line is not None
+    assert "shadow report" in line
+    assert ssh_calls  # ssh was called
+
+
+def test_report_line_anywhere_returns_none_on_ssh_failure(monkeypatch):
+    """When ssh fails and no local state, return None gracefully."""
+    def mock_ssh_fail(*args, **kwargs):
+        raise Exception("ssh unreachable")
+
+    monkeypatch.setattr(sh, "_is_mini", lambda: False)
+    monkeypatch.setattr("subprocess.run", mock_ssh_fail)
+    monkeypatch.setattr(sh, "STATE_PATH", Path("/nonexistent/path"))
+
+    line = sh.report_line_anywhere()
+    assert line is None

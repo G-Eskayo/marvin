@@ -22,6 +22,7 @@ from __future__ import annotations
 import fcntl
 import json
 import re
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -34,6 +35,17 @@ SHADOW_DAYS = 3
 MIN_SCORE = 80
 OWNER = "G-Eskayo"          # whose merge or Approve counts as a clean approval for an author ramp
 _SCORE = re.compile(r"mutation\s+score[^0-9\n]{0,20}(\d{1,3})\s*%|\*\*score:\*\*\s*(\d{1,3})\s*%", re.I)
+
+
+def _is_mini() -> bool:
+    """Check if running on the primary machine (Mini). Wraps scanner_role.is_primary(),
+    catches any exception, returns False."""
+    try:
+        import scanner_role
+        import machine_profile
+        return scanner_role.is_primary(machine_profile.registry_id())
+    except Exception:
+        return False
 
 
 class SwitchOnRefused(Exception):
@@ -107,8 +119,20 @@ def _read(path: Path) -> dict | None:
 
 
 def mode(path: Path = STATE_PATH) -> str:
-    data = _read(path)
-    return data["mode"] if data else "shadow"
+    """Read the current mode ('shadow' or 'on'). On laptop, ssh to Mini; on Mini, read locally.
+    When path is explicitly overridden from STATE_PATH, read locally (for testing)."""
+    if path != STATE_PATH or _is_mini():
+        data = _read(path)
+        return data["mode"] if data else "shadow"
+
+    try:
+        out = subprocess.run(["ssh", "-o", "ConnectTimeout=3", "-o", "BatchMode=yes", "gils-mac-mini",
+                              "~/.agents/venv/bin/python ~/.agents/lib/auto_merge_shadow.py report-json"],
+                             capture_output=True, text=True, timeout=5).stdout
+        r = json.loads(out)
+        return r.get("mode", "shadow")
+    except Exception:
+        return "shadow"
 
 
 def observe(prs: list[dict], facts_for, path: Path = STATE_PATH, now: float | None = None) -> list[dict]:
@@ -328,10 +352,9 @@ def run(repo: str = "G-Eskayo/marvin", path: Path = STATE_PATH) -> list[dict]:
 
 
 def report_line_anywhere(host: str = "gils-mac-mini") -> str | None:
-    """The ready report's line for the session-start report on either Mac: this Mac's state if it has one, else the
+    """The ready report's line for the session-start report on either Mac: this Mac's state if on Mini, else the
     mini's over ssh (5 s). None until the report is ready, or when nothing can be read."""
-    import subprocess
-    if STATE_PATH.exists():
+    if _is_mini():
         r = report()
         return r["line"] if r.get("ready") and mode() != "on" else None
     try:

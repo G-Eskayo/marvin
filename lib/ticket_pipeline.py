@@ -750,9 +750,13 @@ def _live_runs() -> set[tuple[str, int]] | None:
 
 
 def _auto_merge_shadow(step) -> None:
-    """ADR 0064 (#341): what auto-merge would do with each open PR, recorded until Gil switches it on."""
+    """ADR 0064 (#341): what auto-merge would do with each open PR, recorded until Gil switches it on.
+    Runs only on Mini; on laptop, skipped because Mini holds the state."""
     try:
         import auto_merge_shadow
+        if not auto_merge_shadow._is_mini():
+            step("Auto-merge shadow", "skipped: not the Mini, which holds the state")
+            return
         seen = auto_merge_shadow.run()
         would = sum(1 for s in seen if s["current"]["verdict"] == "auto")
         step("Auto-merge shadow", f"{len(seen)} open PR(s), {would} it would merge; {auto_merge_shadow.report()['line']}")
