@@ -119,8 +119,9 @@ def test_all_duplicate_tickets_across_multiple_identical_repos():
 
 # --- _fetch_open integration with gh_etag_cache ---
 
-def test_fetch_open_uses_cache(monkeypatch, tmp_path):
-    """_fetch_open calls gh_etag_cache.cached_issue_list with correct parameters."""
+def test_fetch_open_with_no_shared_state_falls_back_to_the_etag_list(monkeypatch, tmp_path):
+    """No shared GitHub state on this Mac (marvin#1499): _fetch_open's one direct read is part 2's ETag list, the same
+    full list (1000) the queue's open-issue read uses, so the running list and the queue share it."""
     import gh_etag_cache
 
     monkeypatch.setattr(gh_etag_cache, "CACHE_DIR", tmp_path / "cache")
@@ -136,7 +137,7 @@ def test_fetch_open_uses_cache(monkeypatch, tmp_path):
     result = tq._fetch_open("o/test")
 
     assert len(called) == 1
-    assert called[0] == ("o/test", "open", 200)
+    assert called[0] == ("o/test", "open", 1000)
     assert result == [{"number": 42, "title": "cached issue", "createdAt": "2026-10-01T00:00:00Z"}]
 
 
@@ -149,3 +150,20 @@ def test_fetch_open_raises_when_github_cant_be_read_never_returns_empty():
         tq._fetch_open("o/test")
     out = tq.running_tickets([{"repo": "o/test", "number": 5, "machine": "m"}], tq._fetch_open)
     assert out[0]["title"] == "#5"
+
+
+def test_the_queue_covers_marvin_first_then_each_dispatchable_repo_once(monkeypatch):
+    import project_profile as pp
+    import ticket_pipeline as tp
+    monkeypatch.setattr(pp, "dispatchable_repos", lambda: ["G-Eskayo/seal", tp.REPO, "G-Eskayo/voice", "G-Eskayo/seal"])
+    assert tq._repos() == [tp.REPO, "G-Eskayo/seal", "G-Eskayo/voice"]
+
+
+def test_machines_are_marvins_own_for_marvin_and_the_profiles_for_another_repo(monkeypatch):
+    import project_profile as pp
+    import ticket_pipeline as tp
+    profiles = {"G-Eskayo/seal": {"machines": ["laptop"]}}
+    monkeypatch.setattr(pp, "load_profile", lambda repo: profiles.get(repo))
+    assert tq._machines(tp.REPO) == list(tp.MARVIN_MACHINES)
+    assert tq._machines("G-Eskayo/seal") == ["laptop"]
+    assert tq._machines("G-Eskayo/no-profile") == []

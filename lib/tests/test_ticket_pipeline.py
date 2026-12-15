@@ -2709,3 +2709,22 @@ def test_the_low_priority_wrapper_command_really_runs_with_its_run_id(tmp_path, 
                        env={"PATH": "/usr/bin:/bin:/usr/sbin", "HOME": str(home)})
     assert r.returncode == 0, r.stderr
     assert (home / "dispatch_issue20.log").read_text().strip() == "RUN:abc123:20"
+
+
+_REAL_EVIDENCE_FACTS = tp._evidence_facts   # conftest's autouse _isolate_ticket_evidence stubs it per test
+
+
+def test_evidence_facts_pass_the_shared_state_reader_through_and_return_gathers_facts(monkeypatch):
+    """marvin#1499: the queue's evidence check reads PR lists through list_prs, never gh; the facts come back as-is."""
+    import ticket_evidence
+    seen = {}
+    facts = {"repo": "G-Eskayo/x", "prs": [], "merged": []}
+
+    def gather(repo, clone, list_prs=None):
+        seen.update(repo=repo, clone=clone, list_prs=list_prs)
+        return facts
+    monkeypatch.setattr(ticket_evidence, "gather", gather)
+    monkeypatch.setattr(tp.pp, "load_profile", lambda repo: None)
+    reader = lambda repo, state: []  # noqa: E731
+    assert _REAL_EVIDENCE_FACTS("G-Eskayo/x", reader) is facts
+    assert seen == {"repo": "G-Eskayo/x", "clone": None, "list_prs": reader}

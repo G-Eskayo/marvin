@@ -174,11 +174,12 @@ def queue_summary(pools: dict, unreadable: dict) -> str:
     return "no unclaimed ready-for-agent tickets"
 
 
-def _unclaimed_ready_tickets(repo: str = REPO, issues: list[dict] | None = None) -> list[dict]:
+def _unclaimed_ready_tickets(repo: str = REPO, issues: list[dict] | None = None, list_prs=None) -> list[dict]:
     """What this machine may dispatch next, in order: ready-for-agent, unclaimed, not held, not with a person, not
     a parent PRD, and with no open blocker, highest priority first and oldest first among equals. One call fetches
     every open ticket because whether a blocker is still open depends on the others; a caller that already has that
-    list passes it in (#324)."""
+    list passes it in (#324). `list_prs(repo, state)` answers the evidence check's PR lists instead of gh: the queue and
+    the rework checker pass the shared GitHub state's (marvin#1499); the scan itself reads GitHub."""
     if issues is None:
         issues = _open_issues(repo)
         if issues is None:
@@ -193,7 +194,7 @@ def _unclaimed_ready_tickets(repo: str = REPO, issues: list[dict] | None = None)
 
     ready = [i for i in issues if eligible(i)]
     _score_ready(ready, issues, open_numbers, repo)
-    facts = _evidence_facts(repo) if ready else None
+    facts = (_evidence_facts(repo, list_prs) if list_prs is not None else _evidence_facts(repo)) if ready else None
     _LAST_FACTS[repo] = (facts, issues)    # the scan's _close_shipped reuses these: no second read (marvin#1702)
     if facts is not None:  # unreadable evidence must not stall dispatch: fall back to the old behaviour
         kept = []
@@ -629,7 +630,7 @@ def _attempts(repo: str, number: int) -> int:
                and str(e.get("detail", "")).startswith("PR raised"))
 
 
-def _evidence_facts(repo: str):
+def _evidence_facts(repo: str, list_prs=None):
     """Git/PR facts for the pre-dispatch guard (ticket_evidence), or None if unreadable."""
     try:
         if repo == REPO:
@@ -638,7 +639,7 @@ def _evidence_facts(repo: str):
             prof = pp.load_profile(repo)
             c = pp.resolve_clone(prof) if prof else None
             clone = str(c) if c else None
-        return ticket_evidence.gather(repo, clone)
+        return ticket_evidence.gather(repo, clone, list_prs=list_prs)
     except Exception as e:  # noqa: BLE001
         print(f"{LOG_PREFIX} evidence check failed for {repo}: {e}", file=sys.stderr)
         return None

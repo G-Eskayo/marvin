@@ -100,3 +100,17 @@ def test_a_commit_counts_only_when_it_says_it_did_the_ticket():
     for s in no:
         n = int(__import__("re").findall(r"#(\d+)", s)[0])
         assert not te._commit_claims(s, n), s
+
+
+def test_facts_read_through_the_shared_state_still_close_shipped_tickets_and_keep_reopened_ones():
+    """marvin#1499 x #1702: the queue reads PR lists through shared_github_state.prs, not gh. Those facts must carry
+    the repo and mergedAt like the gh path's, or shipped_tickets can't find the ticket's own branch."""
+    import ticket_evidence as te
+    repo = "G-Eskayo/marvin"
+    merged = [{"number": 9, "body": "Part of #5", "headRefName": "pipeline/g-eskayo/marvin#5", "mergedAt": "2026-12-10T00:00:00Z"},
+              {"number": 8, "body": "Part of #6", "headRefName": "pipeline/g-eskayo/marvin#6", "mergedAt": "2026-12-10T00:00:00Z"}]
+    facts = te.gather(repo, None, list_prs=lambda r, state: merged if state == "merged" else [])
+    assert facts["repo"] == repo
+    issues = [{"number": 5, "labels": []},
+              {"number": 6, "labels": [], "closedAt": "2026-12-11T00:00:00Z"}]   # a person reopened 6 after its merge
+    assert te.shipped_tickets(issues, facts) == [(5, 9)]

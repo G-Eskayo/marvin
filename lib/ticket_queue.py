@@ -2,6 +2,11 @@
 
 Built from ticket_pipeline's own `_unclaimed_ready_tickets` and `_order_key`, so what the strip shows is what the
 scanner will dispatch, in that order. Each ticket appears once (deduplicated by (repo, number)). `python ticket_queue.py` prints the rows as JSON.
+
+The lists come from the shared GitHub state (shared_github_state, marvin#1499), not from GitHub: the dashboard asks for
+this every minute on both Macs, and the primary has already read them. A project that can't be read is named under
+"unreadable" (the queue is unknown there, not empty); when none can be read the command fails, so the dashboard says it
+couldn't read the queue instead of showing nothing next.
 """
 from __future__ import annotations
 
@@ -19,10 +24,11 @@ def _priority(issue: dict):
     return None if rank is None else f"p{rank}"
 
 
-def build_queue(repos, ready, machines) -> list[dict]:
+def build_queue(repos, ready, machines, unreadable: dict | None = None) -> list[dict]:
     """Every project's ready tickets merged into one list in dispatch order. `ready(repo)` and `machines(repo)` are
-    injected so the order logic is testable without GitHub; a project that cannot be read is skipped, not fatal.
-    Each (repo, ticket_number) pair appears at most once, keeping the first occurrence."""
+    injected so the order logic is testable without GitHub; a project that cannot be read is skipped, not fatal, and
+    recorded in `unreadable` (repo -> why) when the caller passes one. Each (repo, ticket_number) pair appears at most
+    once, keeping the first occurrence."""
     import ticket_pipeline as tp
     pairs = []
     for repo in repos:
@@ -30,6 +36,8 @@ def build_queue(repos, ready, machines) -> list[dict]:
             tickets = ready(repo)
         except Exception as exc:  # noqa: BLE001
             print(f"[ticket-queue] {repo} unreadable: {exc}", file=sys.stderr)
+            if unreadable is not None:
+                unreadable[repo] = str(exc)[:300]
             continue
         pairs.extend((repo, t) for t in tickets)
     pairs.sort(key=lambda p: tp._order_key(p[1]))
@@ -65,26 +73,51 @@ def running_tickets(processes, fetch) -> list[dict]:
 
 
 def _fetch_open(repo: str) -> list[dict]:
-    import gh_etag_cache
-    return gh_etag_cache.cached_issue_list(repo, state="open", limit=200)
+    """Open tickets for the running list's titles. Raises (SharedStateError) when unreadable, never returns []."""
+    import shared_github_state
+    return shared_github_state.open_issues(repo)
 
 
-def current_queue() -> list[dict]:
+def _ready(repo: str) -> list[dict]:
+    """The scanner's own selection and order (ticket_pipeline), fed from the shared state. Raises when unreadable."""
+    import shared_github_state
+    import ticket_pipeline as tp
+    return tp._unclaimed_ready_tickets(repo, issues=shared_github_state.open_issues(repo), list_prs=shared_github_state.prs)
+
+
+def _repos() -> list[str]:
     import project_profile as pp
     import ticket_pipeline as tp
-    repos = list(dict.fromkeys([tp.REPO, *pp.dispatchable_repos()]))
-    return build_queue(
-        repos,
-        ready=lambda r: tp._unclaimed_ready_tickets(r),
-        machines=lambda r: list(tp.MARVIN_MACHINES) if r == tp.REPO else pp.load_profile(r).get("machines", []))
+    return list(dict.fromkeys([tp.REPO, *pp.dispatchable_repos()]))
 
 
-def current() -> dict:
-    """What the dashboard shows: the tickets running now and the queue behind them."""
+def _machines(repo: str) -> list:
+    import project_profile as pp
+    import ticket_pipeline as tp
+    return list(tp.MARVIN_MACHINES) if repo == tp.REPO else (pp.load_profile(repo) or {}).get("machines", [])
+
+
+def current_queue(repos: list[str] | None = None, unreadable: dict | None = None) -> list[dict]:
+    return build_queue(repos if repos is not None else _repos(), ready=_ready, machines=_machines, unreadable=unreadable)
+
+
+def current(repos: list[str] | None = None) -> dict:
+    """What the dashboard shows: the tickets running now, the queue behind them, and the projects that couldn't be read."""
     import running_tickets as rt
-    return {"running": running_tickets(rt.current(), _fetch_open), "queue": current_queue()}
+    unreadable: dict[str, str] = {}
+    queue = current_queue(repos, unreadable)
+    return {"running": running_tickets(rt.current(), _fetch_open), "queue": queue, "unreadable": unreadable}
+
+
+def main() -> None:
+    repos = _repos()
+    out = current(repos)
+    if repos and set(out["unreadable"]) >= set(repos):
+        why = next(iter(out["unreadable"].values()), "")
+        sys.exit(f"[ticket-queue] couldn't read any project's tickets, so the queue is unknown: {why[:200]}")
+    print(json.dumps(out))
 
 
 if __name__ == "__main__":
     gh_env.mark_background()  # this run's gh calls are background for the gate unless the caller chose (marvin#1463)
-    print(json.dumps(current()))
+    main()
