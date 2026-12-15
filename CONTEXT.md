@@ -882,6 +882,12 @@ its ticketing system creates shows up there with drill-down status. Boards live 
   `dashboard/test/fixtures/pr_ticket_refs_cases.json`. `bin/gh` refuses a PR body that names no ticket
   (`PR_NAMES_NO_TICKET`; override `MARVIN_NO_TICKET="<reason>"`). The rule: `docs/agents/issue-tracker.md`.
 
+- **Planning-time chaining** (marvin#1681, 2026-12-xx): when the `to-issues` skill drafts slices with `## Files` sections,
+  it runs `footprint.py plan` to auto-detect sibling slices that share files and need a build order, adding them to each
+  slice's "Blocked by" display before quizzing the user. This catches conflicts at the source (planning time) rather than
+  in the merge queue. The one-off backfill pass (`footprint.py chain --prd <n>`) applies these edges to already-published
+  siblings of an older PRD. Not a recurring job: it runs only once per PRD, by hand, to unblock a stalled tree.
+
 ### Triggers over polling (decided 2026-10-03)
 
 Principle: **trigger at the place state is stored, not at the places it's written** (writers are

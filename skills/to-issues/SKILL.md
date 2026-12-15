@@ -20,7 +20,7 @@ Work from whatever is already in the conversation context. If the user passes an
 
 If you have not already explored the codebase, do so to understand the current state of the code. Issue titles and descriptions should use the project's domain glossary vocabulary, and respect ADRs in the area you're touching.
 
-### 3. Draft vertical slices
+### 3. Draft vertical slices and compute file-overlap chains
 
 Break the plan into **tracer bullet** issues. Each issue is a thin vertical slice that cuts through ALL integration layers end-to-end, NOT a horizontal slice of one layer.
 
@@ -38,6 +38,8 @@ Slices may be 'HITL' or 'AFK'. HITL slices require human interaction, such as an
 - The slice mixes a HITL decision (something needing the maintainer's judgment) with AFK implementation work
 
 Split any slice matching one of these before presenting the list in step 4 — don't rely on the user's own "too coarse?" answer to catch what a fixed criterion already would have.
+
+**After drafting, compute file-overlap chains:** For each drafted slice (with `## Files` filled), pipe them to `~/.agents/venv/bin/python ~/.agents/lib/footprint.py plan --repo <repo>` and merge the returned edges into each slice's "Blocked by" display line before moving to step 4. This catches siblings that share files and need a build order, keeping conflicts out of the merge queue.
 
 **AFK slices must land in the repo the ticket is filed in.** The ticket pipeline judges a run by measuring *that* repo's tests. If the work actually lives in a different repo (a website, a companion app, a new repo that doesn't exist yet), every run measures "unchanged" and the ticket fails or gets parked even when the agent did the work. clarity-captions #44 (its website) was parked for exactly this reason. Either file the slice in the repo where the code will live, or mark it HITL.
 

@@ -197,9 +197,167 @@ def test_the_cli_refuses_a_bad_ref(capsys):
         fp.main(["overlap", "ticket:x", "pr:9"])
 
 
+def test_the_cli_plan_reads_json_and_computes_chains(capsys, monkeypatch):
+    """Test plan subcommand: reads JSON slices, computes edges via chain_edges."""
+    import io
+    plan_input = [
+        {"files": "- lib/a.py", "repo": "o/r"},
+        {"files": "- lib/a.py", "repo": "o/r"},
+        {"files": "- lib/b.py", "repo": "o/r"},
+    ]
+    monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps(plan_input)))
+    fp.main(["plan", "--repo", "o/r"])
+    out = json.loads(capsys.readouterr().out)
+    # Slices 0 and 1 overlap, so 1 is blocked by 0
+    assert {"blocked": 1, "blocker": 0, "shared": ["lib/a.py"]} in out["edges"]
+    # Slice 2 doesn't overlap with anything
+    assert len(out["edges"]) == 1
+    # All slices have footprints
+    assert len(out["slices"]) == 3
+
+
 # ── the ticket template ─────────────────────────────────────────────────────
 
 def test_the_to_issues_template_has_a_files_section():
     text = (AGENTS / "skills" / "to-issues" / "SKILL.md").read_text()
     template = text.split("<issue-template>", 1)[1].split("</issue-template>", 1)[0]
     assert "## Files" in template
+
+
+def test_the_to_issues_skill_mentions_footprint_plan_check():
+    text = (AGENTS / "skills" / "to-issues" / "SKILL.md").read_text()
+    # Step 4 (or around step 3-4 area) should mention running the footprint plan check
+    assert "footprint.py plan" in text or "footprint plan" in text.lower()
+
+
+# ── chain_edges (connected components for planning) ──────────────────────────
+
+def test_chain_edges_returns_blocked_by_blocker_pairs_in_plan_order():
+    """A overlaps B → (B, A)."""
+    a = fp.Footprint({"lib/a.py"})
+    b = fp.Footprint({"lib/a.py"})
+    edges = fp.chain_edges([a, b])
+    assert edges == [(1, 0)]
+
+
+def test_chain_edges_no_overlap_no_edges():
+    """A and B don't overlap → no edges."""
+    a = fp.Footprint({"lib/a.py"})
+    b = fp.Footprint({"lib/b.py"})
+    edges = fp.chain_edges([a, b])
+    assert edges == []
+
+
+def test_chain_edges_respects_the_ignore_list():
+    """A and B both touch package-lock.json but nothing else → no edges."""
+    a = fp.Footprint({"package-lock.json"})
+    b = fp.Footprint({"package-lock.json"})
+    edges = fp.chain_edges([a, b])
+    assert edges == []
+
+
+def test_chain_edges_15_slices_all_on_one_file_make_14_edges_linear():
+    """15 slices, all touching a single file → one linear chain (14 edges), not 105."""
+    slices = [fp.Footprint({f"lib/x.py"}) for _ in range(15)]
+    edges = fp.chain_edges(slices)
+    assert len(edges) == 14
+    # Each slice is blocked by exactly one predecessor
+    blocked_set = {b for b, _ in edges}
+    assert len(blocked_set) == 14  # All but the first are blocked
+    # It's a linear chain: each blocker is also someone's blocked
+    blocker_set = {k for _, k in edges}
+    assert blocked_set == set(range(1, 15))  # slices 1-14 are blocked
+    assert blocker_set == set(range(0, 14))  # slices 0-13 are blockers
+
+
+def test_chain_edges_ignores_unknown_footprints_as_blockers():
+    """An unknown-footprint slice is never a blocker, only blocked."""
+    a = fp.Footprint({"lib/a.py"})
+    unknown = fp.Footprint(unknown=True)
+    b = fp.Footprint({"lib/a.py"})
+    edges = fp.chain_edges([a, unknown, b])
+    # a and b overlap, forming component [0, 2] with tail 2
+    # b is blocked by a (overlapping with a)
+    # unknown is blocked by the component tail (b, index 2)
+    assert (2, 0) in edges  # b blocked by a
+    assert (1, 2) in edges  # unknown blocked by component tail (b is tail of [a, b])
+    # unknown is never a blocker
+    assert not any(k == 1 for _, k in edges)
+
+
+def test_chain_edges_multiple_components_independent():
+    """Two separate overlapping pairs produce two independent chains."""
+    # Component 1: a, b (both touch lib/a.py)
+    a = fp.Footprint({"lib/a.py"})
+    b = fp.Footprint({"lib/a.py"})
+    # Independent stuff
+    c = fp.Footprint({"lib/c.py"})
+    # Component 2: d, e (both touch lib/d.py)
+    d = fp.Footprint({"lib/d.py"})
+    e = fp.Footprint({"lib/d.py"})
+    edges = fp.chain_edges([a, b, c, d, e])
+    # Expected: b blocked by a, e blocked by d, c alone (independent)
+    assert (1, 0) in edges  # b blocked by a
+    assert (4, 3) in edges  # e blocked by d
+    assert len(edges) == 2
+
+
+def test_chain_edges_respects_existing_edges_and_guards_cycles():
+    """An existing edge is not duplicated; a cycle is not created."""
+    a = fp.Footprint({"lib/a.py"})
+    b = fp.Footprint({"lib/a.py"})
+    # b is already blocked by a (existing edge)
+    existing = {1: {0}}
+    edges = fp.chain_edges([a, b], existing=existing)
+    # No new edges (b already blocked by a)
+    assert edges == []
+
+
+def test_chain_edges_every_component_tail_blocks_unknown():
+    """Each unknown is blocked by the tail of every component with >= 1 member."""
+    a = fp.Footprint({"lib/a.py"})
+    b = fp.Footprint({"lib/a.py"})
+    u1 = fp.Footprint(unknown=True)
+    c = fp.Footprint({"lib/c.py"})
+    d = fp.Footprint({"lib/c.py"})
+    u2 = fp.Footprint(unknown=True)
+    edges = fp.chain_edges([a, b, u1, c, d, u2])
+    # Component 1: a, b → tail is b (index 1)
+    # Component 2: c, d → tail is d (index 4)
+    # u1 (index 2) blocked by both tails: b (index 1) and d (index 4)
+    # u2 (index 5) blocked by both tails: b (index 1) and d (index 4)
+    assert (2, 1) in edges  # u1 blocked by b
+    assert (2, 4) in edges  # u1 blocked by d
+    assert (5, 1) in edges  # u2 blocked by b
+    assert (5, 4) in edges  # u2 blocked by d
+    assert (1, 0) in edges  # b blocked by a
+    assert (4, 3) in edges  # d blocked by c
+
+
+def test_chain_edges_glob_matches_literal_path():
+    """A glob `lib/*.py` overlaps with literal `lib/a.py` → edge created."""
+    glob = fp.Footprint({"lib/*.py"})
+    literal = fp.Footprint({"lib/a.py"})
+    edges = fp.chain_edges([glob, literal])
+    assert (1, 0) in edges
+
+
+def test_chain_edges_plan_all_unknown_no_edges():
+    """A plan where every Files section is placeholder prose (all unknown) → zero edges."""
+    u1 = fp.Footprint(unknown=True)
+    u2 = fp.Footprint(unknown=True)
+    u3 = fp.Footprint(unknown=True)
+    edges = fp.chain_edges([u1, u2, u3])
+    # No components (no known footprints), so unknowns aren't chained
+    assert edges == []
+
+
+def test_chain_edges_glob_matching_everything_is_unknown_still_no_overlap():
+    """A slice with `**` resolves unknown; it's not used for overlap but may be blocked."""
+    # This tests the guarantee from #1677 carries through chain_edges
+    everything = fp.Footprint(unknown=True, paths={"*"})  # has paths but unknown=True
+    specific = fp.Footprint({"lib/a.py"})
+    edges = fp.chain_edges([everything, specific])
+    # 'everything' is unknown, so it's not used to find overlaps. But specific forms a component,
+    # so 'everything' gets blocked by the component tail (specific, index 1)
+    assert edges == [(0, 1)]  # everything blocked by specific

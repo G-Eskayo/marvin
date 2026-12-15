@@ -37,6 +37,30 @@ def test_open_blockers_only_counts_blockers_that_are_still_open():
     assert tp.open_blockers(t, {1}) == []
 
 
+# ── parent PRD ───────────────────────────────────────────────────────────────
+
+def test_parent_number_reads_inline_and_section_form():
+    assert tp.parent_number("PRD #1676") == 1676
+    assert tp.parent_number("Related to PRD #1234 see that issue.") == 1234
+    assert tp.parent_number("## Parent\n\n#1676") == 1676
+    assert tp.parent_number("## Parent\n\nThis is a child of #1234") == 1234
+
+
+def test_parent_number_prefers_inline_over_section():
+    assert tp.parent_number("PRD #100\n## Parent\n\n#200") == 100
+
+
+def test_parent_number_returns_none_for_no_parent():
+    assert tp.parent_number("Just a regular ticket") is None
+    assert tp.parent_number("## Parent\n\nNo reference here") is None
+    assert tp.parent_number("") is None
+
+
+def test_parent_number_handles_repo_qualified_references():
+    assert tp.parent_number("PRD owner/repo#1676") == 1676
+    assert tp.parent_number("## Parent\n\nG-Eskayo/marvin#1676") == 1676
+
+
 # ── stale claims ────────────────────────────────────────────────────────────
 
 def test_a_claim_idle_for_two_days_is_stale_and_names_the_machine():

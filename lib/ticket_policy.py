@@ -73,6 +73,27 @@ def _parse(ts):
         return None
 
 
+# ── parent PRD ──────────────────────────────────────────────────────────────
+
+def parent_number(body: str) -> int | None:
+    """Parse the parent PRD number from body. Looks for ## Parent section or inline 'PRD #N'.
+    Returns the integer or None. Parallel in style to parse_blocked_by."""
+    body = body or ""
+    # Check inline form: "PRD #1676" or "owner/repo#1676"
+    m = re.search(r"\bPRD\s+(?:[\w.-]+/[\w.-]+)?#(\d+)", body, re.I)
+    if m:
+        return int(m.group(1))
+    # Check section form: ## Parent heading
+    sec = re.search(r"##\s*Parent\s*\n(.*?)(?=\n##\s|\Z)", body, re.I | re.S)
+    if sec:
+        section_text = sec.group(1)
+        # Find first reference in the section
+        m = re.search(r"(?:[\w.-]+/[\w.-]+)?#(\d+)", section_text)
+        if m:
+            return int(m.group(1))
+    return None
+
+
 # ── blockers ────────────────────────────────────────────────────────────────
 
 def parse_blocked_by(body: str) -> set[int]:
