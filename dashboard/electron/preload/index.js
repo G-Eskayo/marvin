@@ -8,7 +8,8 @@ contextBridge.exposeInMainWorld('api', {
     index: () => ipcRenderer.invoke('metrics:index'),
     subsystems: () => ipcRenderer.invoke('metrics:subsystems'),
     history: (subsystem) => ipcRenderer.invoke('metrics:history', subsystem),
-    usage: () => ipcRenderer.invoke('metrics:usage')
+    usage: () => ipcRenderer.invoke('metrics:usage'),
+    githubTraffic: () => ipcRenderer.invoke('metrics:githubTraffic')
   },
   decisions: {
     submit: (payload) => ipcRenderer.invoke('decisions:submit', payload),
@@ -129,6 +130,11 @@ contextBridge.exposeInMainWorld('api', {
     readiness: () => ipcRenderer.invoke('health:readiness'),
     setMergeFromDashboard: (repo, value) => ipcRenderer.invoke('health:setMergeFromDashboard', repo, value),
     setDispatch: (repo, value) => ipcRenderer.invoke('health:setDispatch', repo, value)
+  },
+  storage: {
+    status: () => ipcRenderer.invoke('storage:status'),
+    restore: (itemId) => ipcRenderer.invoke('storage:restore', itemId),
+    pin: (itemId, pinned) => ipcRenderer.invoke('storage:pin', itemId, pinned)
   },
   loops: {
     status: () => ipcRenderer.invoke('loops:status'),

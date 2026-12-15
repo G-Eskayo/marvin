@@ -1,0 +1,9 @@
+1. `dashboard/test/ci_status.test.js`: split out the `CANCELLED` case from the shared failure-list test; add tests 1–8 above.
+2. `dashboard/test/check_runs.test.js`: split out the `CANCELLED` case from the shared "every finished conclusion" test; add tests 9–15 above.
+3. `dashboard/test/check_progress_view.test.jsx`: add tests 16–18 above.
+4. `dashboard/webhook-server/ci_status.js` — `ciState()`: in the `CheckRun` branch, add `else if (c.conclusion === 'CANCELLED' && !c.startedAt) pending.push(name)` before the `FAILED.has(c.conclusion)` check.
+5. `ci_status.js` — `checkRow()`: when `done && concl === 'CANCELLED' && !c.startedAt`, return `{ status: 'not-started', done: false, ... }` instead of falling into the `FAILED.has` → `'failed'` path; every other branch (StatusContext, other conclusions, started-then-cancelled) stays untouched.
+6. `dashboard/src/components/CheckProgress.jsx`: add `'not-started'` to `ICON`/`ICON_TONE` (a neutral glyph/tone, not red); when rendering a row with `status === 'not-started'`, set the name cell's `title` to `` `${r.name} — GitHub didn't start this check (no runner)` `` instead of just `r.name`.
+7. `CONTEXT.md` (~line 1684, the merge-gate paragraph): add one clause noting a check cancelled before any runner picked it up waits (`CI_PENDING`), citing #1021, instead of failing.
+8. Run the full dashboard test suite and `lib/tests/test_required_checks.py`-style CI-shape checks to confirm nothing else reads `CANCELLED` as an unconditional failure.
+9. Open the PR: "Closes #1021"; cite #1117 by name as the already-landed cause-and-fix half of acceptance criterion 2 for marvin's own CI, and describe this PR as the remaining general classification/display fix (criterion 1) for any repo's checks.

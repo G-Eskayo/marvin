@@ -66,5 +66,33 @@ check(live.stalled(at: t0.addingTimeInterval(621)).map(\.key) == ["w1"], "and is
 live.forget("w1")
 check(live.stalled(at: t0.addingTimeInterval(10_000)).isEmpty, "forgotten window not reported")
 
+// ── parseFrameResult: JS bridge result parsing ───────────────────────────
+
+// Nil result (page not loaded) gives -1 and "missing" state.
+let (nilFrames, nilState) = parseFrameResult(nil, error: nil)
+check(nilFrames == -1 && nilState == "missing", "nil result: frames=\(nilFrames) state=\(nilState)")
+
+// Non-numeric result (unexpected type) gives -1 and "missing" state.
+let (badFrames, badState) = parseFrameResult("not a number", error: nil)
+check(badFrames == -1 && badState == "missing", "non-numeric result: frames=\(badFrames) state=\(badState)")
+
+// JS evaluation error produces "error: ..." state without crashing.
+let testError = NSError(domain: "TestDomain", code: 42, userInfo: [NSLocalizedDescriptionKey: "Test error message"])
+let (errFrames, errState) = parseFrameResult(nil, error: testError)
+check(errFrames == -1 && errState == "error: Test error message", "JS error: frames=\(errFrames) state=\(errState)")
+
+// Negative frame count is preserved as-is and treated as "missing" state.
+let (negFrames, negState) = parseFrameResult(NSNumber(value: -5), error: nil)
+check(negFrames == -5 && negState == "missing", "negative frames: frames=\(negFrames) state=\(negState)")
+
+// Error takes precedence over result: when both are present, error state wins.
+let errorWins = NSError(domain: "Test", code: 1, userInfo: [NSLocalizedDescriptionKey: "precedence test"])
+let (bothFrames, bothState) = parseFrameResult(NSNumber(value: 42), error: errorWins)
+check(bothFrames == -1 && bothState == "error: precedence test", "error over result: frames=\(bothFrames) state=\(bothState)")
+
+// Valid positive frame count gives ok state.
+let (okFrames, okState) = parseFrameResult(NSNumber(value: 42), error: nil)
+check(okFrames == 42 && okState == "ok", "valid frames: frames=\(okFrames) state=\(okState)")
+
 if failures > 0 { print("\(failures) failure(s)"); exit(1) }
 print("RecoveryTests: all passed")

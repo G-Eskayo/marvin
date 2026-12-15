@@ -43,6 +43,25 @@ one job, starting with the history store.
   the loader moves its lines into the database, and trims them only once they're stored, backed up and no longer
   read from the file (ADR 0066).
 
+## GitHub traffic ledger (GitHub repository views, clones, referrers)
+
+**Traffic ledger** (`~/.claude/logs/github-traffic.jsonl`): daily repository traffic data from GitHub's API
+(views, clones, referrers, popular paths, stargazer count) for configured repositories. Each line is one
+(device, repo, date) entry; the daily fetch overwrites by-day entries idempotently. Fetched once daily by
+the `github-traffic` job on the Mini, exposed in the Metrics tab's Repository Traffic section.
+
+Configuration lives at `~/.agents/instance/config/traffic.json`:
+- `repos`: list of "owner/repo" repositories to track (required)
+- `launch_moments`: optional array of `{date, event, description}` markers (e.g., major release dates)
+  to annotate the traffic charts with significant moments
+
+GitHub keeps 14 daily buckets; each run records every complete UTC day it still holds (so a missed run is
+backfilled) and never today's partial bucket. A later run merges into a day and never replaces a recorded number
+with a failure. A day GitHub returned no bucket for has no views/clones field: a gap, never a zero. The 14-day
+snapshot (referrers, popular paths, stars) is stored on the last complete day. Fetch outcomes are classified per repo: success (200), deferred (202, rate-limited), not-found (404),
+forbidden (403), non-JSON response, or error. The Mini's Accounts check (`check_github_traffic_access`) reads
+the last run timestamp from `~/.claude/logs/github-traffic-state.json`, written by the fetch.
+
 ## Code sync (built 2026-07-09/12 — distinct from cross_machine_merge.py's data sync)
 
 - **Code sync**: keeping a git repo identical across MARVIN's known machines via git
@@ -1626,6 +1645,15 @@ through a 10 s cache with a 30 s backstop, since that Mac has no push channel. G
   queue with its reason; one that conflicts stays queued while MARVIN resolves the conflict.
 - **Merge order**: the queue's order, worked out by MARVIN, never listed by the owner. A stacked PR goes after the PR it
   is built on; then the order approved. While main is red, only a PR that fixes main goes.
+- **Auto-restack** (marvin#1680, `dashboard/webhook-server/restack.js`): a stacked PR (its base is another open PR's
+  branch) follows that PR. On the GitHub change ping, each stacked PR whose base PR's head is not in its history is
+  rebased onto that head and retested with the gate's tests, base first (a three-deep stack restacks the middle, then
+  the top onto the middle's new head). A base whose history was rewritten is restacked `--onto` the head last seen in
+  step, so its old commits are dropped, not replayed. A push to the base mid-restack starts it over, and nothing is
+  pushed unless it contains the base's live head. A conflict goes to conflict repair (`conflict_repair.py restack`,
+  code-only); one it cannot fix goes on the ticket's timeline. Low disk: it waits for the next ping. A base closed
+  without merging closes the PRs stacked on it, with the reason, and sends their tickets back (claim off,
+  `needs-reengagement`). A merged base is still the post-merge step's (it moves the stacked PRs onto main).
 - **Main-red fix**: a PR that closes the ticket saying main is red (or an incident ticket). It jumps the queue; every
   other PR waits for it.
 - **Queue line**: the one line under a PR's title in MR Review saying where it stands: its place ("queued · 2nd · starts
@@ -1710,7 +1738,7 @@ Added `config/onboarding/node-pnpm-turbo/` stack template for monorepos using pn
 
 ## GitHub CI is now part of the merge decision (2026-10-06)
 
-- **Merge gate:** before the local rebase/retest, `assertChecksGreen` (`webhook-server/ci_status.js`) reads the PR's `statusCheckRollup`. Failing checks (`CI_FAILED`) send the PR back with the check names; checks still running (`CI_PENDING`) refuse without sending it back; a repo with no CI (`none`) is unaffected; a metadata hiccup does not block.
+- **Merge gate:** before the local rebase/retest, `assertChecksGreen` (`webhook-server/ci_status.js`) reads the PR's `statusCheckRollup`. Failing checks (`CI_FAILED`) send the PR back with the check names; checks still running (`CI_PENDING`) refuse without sending it back; a check marked cancelled before any runner picked it up does not block (marvin#1117 fixed auto-rebuild, #1021 fixed classification so it passes through); a repo with no CI (`none`) is unaffected; a metadata hiccup does not block.
 - **MR Review:** each PR shows "GitHub checks passed / failed / still running"; Approve is disabled for failing and pending.
 - **Auto send-back:** the pipeline scan (`_requeue_conflicted_prs`) also sends back a PR whose checks genuinely FAILED, naming them. Cancelled / timed-out / still-running checks never trigger a rebuild (the runner's fault, not the code's). The 3-attempt cap still applies.
 
