@@ -92,15 +92,17 @@ describe('checkShowPath: where a shown file may live', () => {
 })
 
 describe('parseShowRequest', () => {
-  it('takes a file, a PR file and a web address', () => {
+  it('takes a file, a PR file, a ticket and a web address', () => {
     expect(parseShowRequest({ kind: 'file', path: '/Users/t/a.png', project: 'marvin' }).req).toEqual({ kind: 'file', path: '/Users/t/a.png', project: 'marvin' })
     expect(parseShowRequest({ kind: 'pr', repo: 'G-Eskayo/marvin', number: 934, path: 'docs/design/m/index.html' }).req).toMatchObject({ kind: 'pr', number: 934, ref: null })
+    expect(parseShowRequest({ kind: 'ticket', repo: 'G-Eskayo/marvin', number: 1072 }).req).toEqual({ kind: 'ticket', repo: 'G-Eskayo/marvin', number: 1072 })
     expect(parseShowRequest({ kind: 'url', url: 'https://example.com/a' }).req.url).toBe('https://example.com/a')
   })
   it('refuses junk', () => {
     for (const b of [null, 'x', {}, { kind: 'file', path: 'rel.png' }, { kind: 'pr', repo: 'bad', number: 1, path: 'a' },
       { kind: 'pr', repo: 'o/r', number: 1, path: '../etc/passwd' }, { kind: 'pr', repo: 'o/r', number: -1, path: 'a' },
       { kind: 'pr', repo: 'o/r', path: 'a' }, { kind: 'pr', repo: 'o/r', ref: 'a b', path: 'a' },
+      { kind: 'ticket', repo: 'bad', number: 1072 }, { kind: 'ticket', repo: 'o/r', number: -1 }, { kind: 'ticket', repo: 'o/r', number: 0 },
       { kind: 'url', url: 'javascript:alert(1)' }, { kind: 'url', url: 'file:///etc/passwd' }, { kind: 'file', path: '/a', project: '../x' }]) {
       expect(parseShowRequest(b).ok, JSON.stringify(b)).toBe(false)
     }

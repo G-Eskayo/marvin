@@ -1,5 +1,21 @@
 # Changelog
 
+- Clickable tickets, PRs and file paths, and quick select that knows MARVIN's ids ([#1586](https://github.com/G-Eskayo/marvin/pull/1586))
+
+- Ticket queue finishes before it starts: a finishing tier, oldest first within a tier, and a cap on unfinished work ([#1549](https://github.com/G-Eskayo/marvin/pull/1549))
+
+- CI: the macOS Python job is cancelled after 15 min without ever getting a runner ([#1638](https://github.com/G-Eskayo/marvin/pull/1638))
+
+- Stamped copies part 3: Health shows each copy's source and age (layout B) ([#1605](https://github.com/G-Eskayo/marvin/pull/1605))
+
+- Dashboard Storage view: what's on MARVIN-Cold, where it came from, restore and pin ([#1611](https://github.com/G-Eskayo/marvin/pull/1611))
+
+- Local suite red on main: portfolio parity test fails whenever the dev site was restyled after the capture (7 cases, Mini only) ([#1701](https://github.com/G-Eskayo/marvin/pull/1701))
+
+- Auto-restack: when a base PR gets new commits, its stacked PRs rebase onto it ([#1699](https://github.com/G-Eskayo/marvin/pull/1699))
+
+- MARVIN commands in the WezTerm command palette ([#1589](https://github.com/G-Eskayo/marvin/pull/1589))
+
 - Auto-merge mode: one source of truth on the Mini, not a stale copy per Mac ([#1728](https://github.com/G-Eskayo/marvin/pull/1728))
 
 - A command catalog, and a check that `--help` never runs the command ([#1560](https://github.com/G-Eskayo/marvin/pull/1560))
