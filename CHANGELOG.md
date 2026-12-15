@@ -1,5 +1,7 @@
 # Changelog
 
+- CI: the macOS Python job is cancelled after 15 min without ever getting a runner ([#1638](https://github.com/G-Eskayo/marvin/pull/1638))
+
 - Stamped copies part 3: Health shows each copy's source and age (layout B) ([#1605](https://github.com/G-Eskayo/marvin/pull/1605))
 
 - Dashboard Storage view: what's on MARVIN-Cold, where it came from, restore and pin ([#1611](https://github.com/G-Eskayo/marvin/pull/1611))
