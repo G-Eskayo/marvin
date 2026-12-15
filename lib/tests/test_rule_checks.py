@@ -318,3 +318,34 @@ def test_the_real_checker_judges_added_lines_end_to_end(repo):
     _dash(repo, "dashboard/src/bad.js", 'export const a = "x";\n')
     out = rc.style_problems(repo, base, env={})
     assert out and "dashboard/src/bad.js:1 quotes" in out[0] and "dashboard/src/bad.js:1 semi" in out[0]
+
+
+# ── _patterns() helper ──────────────────────────────────────────────────────
+
+def test_patterns_reads_and_compiles_regex_lines(tmp_path):
+    pf = tmp_path / "patterns.txt"
+    pf.write_text("# comment\nfoo.*bar\n# another\nspaces-ok\n\nsk-ant-[A-Za-z0-9_-]{30,}\n")
+    patterns = rc._patterns(pf)
+    assert len(patterns) == 3
+    assert patterns[0].search("foo-bar")
+    assert patterns[1].search("spaces-ok")
+    assert patterns[2].search("sk-ant-" + "a1B2" * 10)
+
+
+def test_patterns_handles_nonexistent_file(tmp_path):
+    patterns = rc._patterns(tmp_path / "gone.txt")
+    assert patterns == []
+
+
+def test_patterns_skips_invalid_regex(tmp_path):
+    pf = tmp_path / "patterns.txt"
+    pf.write_text("valid.*regex\ninvalid[unclosed\nalso-valid-[a-z]+\n")
+    patterns = rc._patterns(pf)
+    assert len(patterns) == 2
+    assert patterns[0].search("valid.regex")
+    assert patterns[1].search("also-valid-abc")
+
+
+def test_missing_pattern_file_returns_empty_list(tmp_path):
+    patterns = rc._patterns(tmp_path / "nonexistent.txt")
+    assert patterns == []
