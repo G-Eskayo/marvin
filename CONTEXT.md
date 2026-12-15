@@ -43,6 +43,25 @@ one job, starting with the history store.
   the loader moves its lines into the database, and trims them only once they're stored, backed up and no longer
   read from the file (ADR 0066).
 
+## GitHub traffic ledger (GitHub repository views, clones, referrers)
+
+**Traffic ledger** (`~/.claude/logs/github-traffic.jsonl`): daily repository traffic data from GitHub's API
+(views, clones, referrers, popular paths, stargazer count) for configured repositories. Each line is one
+(device, repo, date) entry; the daily fetch overwrites by-day entries idempotently. Fetched once daily by
+the `github-traffic` job on the Mini, exposed in the Metrics tab's Repository Traffic section.
+
+Configuration lives at `~/.agents/instance/config/traffic.json`:
+- `repos`: list of "owner/repo" repositories to track (required)
+- `launch_moments`: optional array of `{date, event, description}` markers (e.g., major release dates)
+  to annotate the traffic charts with significant moments
+
+GitHub keeps 14 daily buckets; each run records every complete UTC day it still holds (so a missed run is
+backfilled) and never today's partial bucket. A later run merges into a day and never replaces a recorded number
+with a failure. A day GitHub returned no bucket for has no views/clones field: a gap, never a zero. The 14-day
+snapshot (referrers, popular paths, stars) is stored on the last complete day. Fetch outcomes are classified per repo: success (200), deferred (202, rate-limited), not-found (404),
+forbidden (403), non-JSON response, or error. The Mini's Accounts check (`check_github_traffic_access`) reads
+the last run timestamp from `~/.claude/logs/github-traffic-state.json`, written by the fetch.
+
 ## Code sync (built 2026-07-09/12 — distinct from cross_machine_merge.py's data sync)
 
 - **Code sync**: keeping a git repo identical across MARVIN's known machines via git
