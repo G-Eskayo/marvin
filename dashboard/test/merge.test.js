@@ -386,6 +386,10 @@ describe('triggerAfterMerge (the default redispatch)', () => {
     const scripts = spawnFn.mock.calls.map(([, args]) => args[0])
     expect(scripts.some((s) => /ticket_pipeline\.py$/.test(s))).toBe(true)
     expect(scripts.some((s) => /disk_triggers\.py$/.test(s))).toBe(true)
+    // value metrics (#1241) start too, with 'after-merge', even after an earlier one failed to spawn
+    const value = spawnFn.mock.calls.find(([, args]) => /lib\/value_metrics\.py$/.test(args[0]))
+    expect(value && value[1].slice(1)).toEqual(['after-merge'])
+    expect(value[2]).toMatchObject({ detached: true, stdio: 'ignore' })
   })
 })
 
