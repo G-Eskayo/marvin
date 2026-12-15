@@ -1,5 +1,7 @@
 # Changelog
 
+- Ticket queue finishes before it starts: a finishing tier, oldest first within a tier, and a cap on unfinished work ([#1549](https://github.com/G-Eskayo/marvin/pull/1549))
+
 - CI: the macOS Python job is cancelled after 15 min without ever getting a runner ([#1638](https://github.com/G-Eskayo/marvin/pull/1638))
 
 - Stamped copies part 3: Health shows each copy's source and age (layout B) ([#1605](https://github.com/G-Eskayo/marvin/pull/1605))
