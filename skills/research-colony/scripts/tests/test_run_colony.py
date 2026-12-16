@@ -540,3 +540,119 @@ class TestCorrelatedParameter:
         assert result is not None
         # Verify load_correlated_from_chroma was NOT called (empty list is falsy but provided)
         assert len(chroma_called) == 0
+
+
+class TestModelWatchOrchestration:
+    """Test model_watch integration with run_colony."""
+
+    def test_model_watch_called_next_to_source_monitor(self, tmp_path, monkeypatch):
+        """run_colony calls model_watch.main() after source_monitor, uncontingent on result."""
+        import run_colony
+        import source_monitor
+        import model_watch
+        import correlate
+
+        # Mock should_run to allow the run
+        def mock_should_run(*args, **kwargs):
+            return brief_fallback.Decision(True, "proceed")
+        monkeypatch.setattr("run_colony.brief_fallback.should_run", mock_should_run)
+
+        # Track calls
+        calls = []
+
+        def mock_source_monitor_main():
+            calls.append("source_monitor")
+
+        def mock_model_watch_main(argv=None):
+            calls.append("model_watch")
+
+        def mock_correlate():
+            calls.append("correlate")
+            return []
+
+        def mock_research_digest_generate(**kwargs):
+            calls.append("research_digest")
+            return tmp_path / "digest.md"
+
+        monkeypatch.setattr("source_monitor.main", mock_source_monitor_main)
+        monkeypatch.setattr("model_watch.main", mock_model_watch_main)
+        monkeypatch.setattr("correlate.correlate", mock_correlate)
+        monkeypatch.setattr("run_colony.research_digest.generate", mock_research_digest_generate)
+
+        # Run main
+        result = run_colony.main()
+
+        # Verify order: source_monitor → model_watch → correlate → research_digest
+        assert calls == ["source_monitor", "model_watch", "correlate", "research_digest"]
+        assert result == 0
+
+    def test_model_watch_failure_doesnt_prevent_correlate_digest(self, tmp_path, monkeypatch, capsys):
+        """Model watch exception doesn't prevent later steps (caught and logged in run_colony)."""
+        import run_colony
+        import source_monitor
+        import model_watch
+        import correlate
+
+        # Mock should_run to allow the run
+        def mock_should_run(*args, **kwargs):
+            return brief_fallback.Decision(True, "proceed")
+        monkeypatch.setattr("run_colony.brief_fallback.should_run", mock_should_run)
+
+        # Track calls
+        calls = []
+
+        def mock_source_monitor_main():
+            calls.append("source_monitor")
+
+        def mock_model_watch_main(argv=None):
+            calls.append("model_watch")
+            raise Exception("model_watch error")
+
+        def mock_correlate():
+            calls.append("correlate")
+            return []
+
+        def mock_research_digest_generate(**kwargs):
+            calls.append("research_digest")
+            return tmp_path / "digest.md"
+
+        monkeypatch.setattr("source_monitor.main", mock_source_monitor_main)
+        monkeypatch.setattr("model_watch.main", mock_model_watch_main)
+        monkeypatch.setattr("correlate.correlate", mock_correlate)
+        monkeypatch.setattr("run_colony.research_digest.generate", mock_research_digest_generate)
+
+        # Run main — should not crash despite model_watch raising
+        result = run_colony.main()
+
+        # All steps should have run
+        assert calls == ["source_monitor", "model_watch", "correlate", "research_digest"]
+        # Should return 0 because digest was written
+        assert result == 0
+
+        # Verify error was logged
+        captured = capsys.readouterr()
+        assert "model_watch error" in captured.err
+
+
+@pytest.mark.parametrize("failure", [SystemExit(2), RuntimeError("boom"), None])
+def test_model_watch_gets_run_and_its_failure_never_stops_the_digest(monkeypatch, tmp_path, failure):
+    """Review finding: model_watch.main() parsed run_colony's own argv, and a SystemExit from argparse got past
+    `except Exception`, so correlate and research_digest never ran. Now it's called as main(["run"]) and nothing
+    it raises stops the rest."""
+    import run_colony
+    calls = []
+
+    def watch(argv=None):
+        calls.append(("watch", argv))
+        if failure:
+            raise failure
+        return 0
+    monkeypatch.setattr(run_colony.brief_fallback, "should_run", lambda **k: brief_fallback.Decision(True, "test"))
+    monkeypatch.setattr(run_colony.brief_fallback, "usual_time", lambda name: (6, 0))
+    monkeypatch.setattr(run_colony.source_monitor, "main", lambda: calls.append(("source",)))
+    monkeypatch.setattr(run_colony.model_watch, "main", watch)
+    monkeypatch.setattr(run_colony.correlate, "correlate", lambda: calls.append(("correlate",)) or [])
+    monkeypatch.setattr(run_colony.research_digest, "generate", lambda correlated: calls.append(("digest",)) or tmp_path / "d.md")
+    monkeypatch.setattr(sys, "argv", ["run_colony.py", "--colony-only-flag"])
+    assert run_colony.main() == 0
+    assert calls == [("source",), ("watch", ["run"]), ("correlate",), ("digest",)]

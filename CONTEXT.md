@@ -43,6 +43,25 @@ one job, starting with the history store.
   the loader moves its lines into the database, and trims them only once they're stored, backed up and no longer
   read from the file (ADR 0066).
 
+## GitHub traffic ledger (GitHub repository views, clones, referrers)
+
+**Traffic ledger** (`~/.claude/logs/github-traffic.jsonl`): daily repository traffic data from GitHub's API
+(views, clones, referrers, popular paths, stargazer count) for configured repositories. Each line is one
+(device, repo, date) entry; the daily fetch overwrites by-day entries idempotently. Fetched once daily by
+the `github-traffic` job on the Mini, exposed in the Metrics tab's Repository Traffic section.
+
+Configuration lives at `~/.agents/instance/config/traffic.json`:
+- `repos`: list of "owner/repo" repositories to track (required)
+- `launch_moments`: optional array of `{date, event, description}` markers (e.g., major release dates)
+  to annotate the traffic charts with significant moments
+
+GitHub keeps 14 daily buckets; each run records every complete UTC day it still holds (so a missed run is
+backfilled) and never today's partial bucket. A later run merges into a day and never replaces a recorded number
+with a failure. A day GitHub returned no bucket for has no views/clones field: a gap, never a zero. The 14-day
+snapshot (referrers, popular paths, stars) is stored on the last complete day. Fetch outcomes are classified per repo: success (200), deferred (202, rate-limited), not-found (404),
+forbidden (403), non-JSON response, or error. The Mini's Accounts check (`check_github_traffic_access`) reads
+the last run timestamp from `~/.claude/logs/github-traffic-state.json`, written by the fetch.
+
 ## Code sync (built 2026-07-09/12 — distinct from cross_machine_merge.py's data sync)
 
 - **Code sync**: keeping a git repo identical across MARVIN's known machines via git
@@ -739,6 +758,23 @@ ever been closed unmerged. Gil approves almost everything; the wait is the cost.
   redacted in every output. **Health check `profile:parity`**: amber naming the surface and field on drift, unknown
   when nothing could be read, nothing at all when the instance keeps no facts file. Surfaces are re-read at most every
   6 hours, or as soon as the facts file changes.
+
+## Features coverage (built 2026-12-06, marvin#1243)
+
+- **Features catalogue**: the owner's product features (each feature: id, name, status, public/private flag, number counts),
+  each with its current status (shipped / in testing / planned / retired), when it changed, and evidence. They live in one
+  file in the private instance, `config/features-catalog.json`, like the profile facts, never in the engine.
+- **Surface**: one place those feature descriptions show up: live web pages, a PDF, a local file, a GitHub profile, or a git
+  branch of a site's source — the same kinds as profile parity (reuses `profile_parity.py`'s readers). A surface that can't be read is **couldn't check**, never a pass.
+- **Coverage rule**: a test of a surface's text against the catalogue: does the feature appear, with the right status and counts, and never on a public surface if private?
+  Reuses profile parity's rule kinds (`forbid`, `count`, `title_near`, `require`), one per feature-surface pair. Status words
+  match against a vocabulary (default: shipped→["shipped","live","in production"], in_testing→["in testing","beta"], etc).
+- `lib/feature_parity.py` compiles each feature into rules, runs them on every surface via the aggregated `"(all)"` field
+  (joined text across all fields), and reports per surface and feature. Private feature mentions are redacted. **Health check
+  `features:coverage`**: amber when features drift from catalogued status/count/presence, unknown when nothing could be read,
+  nothing at all when the instance keeps no catalogue. By design (ADR...): ticket filing follows the existing ticket pipeline
+  like `parked.py` does; `source` tags in entries let #726 (add-on loader) and #1241 (value metrics) start feeding the
+  catalogue's raw data later. Surfaces are re-read at most every 6 hours, or as soon as the catalogue file changes.
 
 ## Memory graph (built 2026-10-26, marvin#696)
 
@@ -1626,6 +1662,15 @@ through a 10 s cache with a 30 s backstop, since that Mac has no push channel. G
   queue with its reason; one that conflicts stays queued while MARVIN resolves the conflict.
 - **Merge order**: the queue's order, worked out by MARVIN, never listed by the owner. A stacked PR goes after the PR it
   is built on; then the order approved. While main is red, only a PR that fixes main goes.
+- **Auto-restack** (marvin#1680, `dashboard/webhook-server/restack.js`): a stacked PR (its base is another open PR's
+  branch) follows that PR. On the GitHub change ping, each stacked PR whose base PR's head is not in its history is
+  rebased onto that head and retested with the gate's tests, base first (a three-deep stack restacks the middle, then
+  the top onto the middle's new head). A base whose history was rewritten is restacked `--onto` the head last seen in
+  step, so its old commits are dropped, not replayed. A push to the base mid-restack starts it over, and nothing is
+  pushed unless it contains the base's live head. A conflict goes to conflict repair (`conflict_repair.py restack`,
+  code-only); one it cannot fix goes on the ticket's timeline. Low disk: it waits for the next ping. A base closed
+  without merging closes the PRs stacked on it, with the reason, and sends their tickets back (claim off,
+  `needs-reengagement`). A merged base is still the post-merge step's (it moves the stacked PRs onto main).
 - **Main-red fix**: a PR that closes the ticket saying main is red (or an incident ticket). It jumps the queue; every
   other PR waits for it.
 - **Queue line**: the one line under a PR's title in MR Review saying where it stands: its place ("queued · 2nd · starts
@@ -1710,7 +1755,7 @@ Added `config/onboarding/node-pnpm-turbo/` stack template for monorepos using pn
 
 ## GitHub CI is now part of the merge decision (2026-10-06)
 
-- **Merge gate:** before the local rebase/retest, `assertChecksGreen` (`webhook-server/ci_status.js`) reads the PR's `statusCheckRollup`. Failing checks (`CI_FAILED`) send the PR back with the check names; checks still running (`CI_PENDING`) refuse without sending it back; a repo with no CI (`none`) is unaffected; a metadata hiccup does not block.
+- **Merge gate:** before the local rebase/retest, `assertChecksGreen` (`webhook-server/ci_status.js`) reads the PR's `statusCheckRollup`. Failing checks (`CI_FAILED`) send the PR back with the check names; checks still running (`CI_PENDING`) refuse without sending it back; a check marked cancelled before any runner picked it up does not block (marvin#1117 fixed auto-rebuild, #1021 fixed classification so it passes through); a repo with no CI (`none`) is unaffected; a metadata hiccup does not block.
 - **MR Review:** each PR shows "GitHub checks passed / failed / still running"; Approve is disabled for failing and pending.
 - **Auto send-back:** the pipeline scan (`_requeue_conflicted_prs`) also sends back a PR whose checks genuinely FAILED, naming them. Cancelled / timed-out / still-running checks never trigger a rebuild (the runner's fault, not the code's). The 3-attempt cap still applies.
 
@@ -1745,6 +1790,10 @@ Reviewing the ticket agents' first-pass proposals before they start acting on 20
 Every test command, setup step, and profile-driven verification tier now has an individual timeout (1200s default for verification, 1800s for setup; each tier can override via its profile), and timeouts actually kill the process group so children cannot survive. Previously: no per-command timeout in the pipeline at all (a test run could hang forever, found live as 5 hours on #148), and the merge gate's 40-minute outer timeout only abandoned the promise, leaving the subprocess running. Also adds a distinct timeout marker (not counted as a failure strike, like machine-env failures) so a timeout comment appears in the ticket thread for visibility.
 - **Pipeline side:** `evidence_capture.capture_test_results()` uses `Popen + timeout + killpg` to spawn tests with a new process group; raises `TestTimedOut` on exceed, which both marvin's own `measure()` and project profiles' `Measurer` catch and propagate. `run_ticket.py` catches `TestTimedOut` and records it as a machine problem (release claim, post comment, no strike, no breaker entry), same way as `EnvMissing`.
 - **Gate side (JS):** new `execWithGroupTimeout` helper wraps commands with `spawn(..., detached)` and `process.kill(-pid)`, rejecting with a message that says "did not finish within N min" (matching the existing `GATE_INFRA` regex in `failure.js` so no regex change needed). Wired into both the pytest/vitest runners (marvin's own gate) and passed through to `project_profile.py verify` (other projects' gates).
+
+## Network-down detection (2026-12-07)
+
+Network failures (offline machine, unreachable GitHub, Anthropic API down) used to look identical to test timeouts or model failures but with slow, cryptic "connection refused" stack traces. Now they're detected early and separately: `lib/network_reachability.py` has a bounded poll (`ready()`) that checks TLS-layer reachability to github.com and api.anthropic.com before any ticket work starts. If the network isn't ready within 60s, a preflight check returns `network_down: True` (like `env_missing`, `timed_out`, `model_unavailable`). Mid-build network failures are also caught and classified. `run_ticket.py` releases the claim with a backoff (retrying is pointless if the network is down), posts a `NETWORK_MARKER` comment for visibility, and the cross-ticket breaker counts it (so a network outage pauses dispatch only once, like `model_unavailable`). Helper tabs also check the network before starting (`helper_tab.network_ok()`), gated by `HELPER_TAB_SKIP_NETWORK_CHECK=1`.
 
 ## Hardening after the red-main incident (2026-10-07)
 
@@ -2161,6 +2210,14 @@ runs no merge or test of its own and its memory is normal).
   The primary host's own Electron dashboard also reads `github-feed.json` locally (the same file its webhook-server
   writes, marvin#1463) before falling back to a direct `gh` read (5 min stale threshold). The pull-only box still reads
   its local copy (10 min stale threshold).
+- **Shared GitHub state, Python readers** (marvin#1499): `ticket_queue.py` and `rework_status.py` read open issues,
+  open PRs, and merged PRs from the same `github-feed.json` (`lib/shared_github_state.py`), not GitHub. The feed carries
+  three feed kinds: `"open issues"`, `"open PRs"`, and `"merged PRs"`. A standby whose copy is stale fetches the
+  producer's file over ssh once (`brief_fallback.read_remote`; the HTTP copy route caps at 2 MiB) and keeps it as a
+  mirror. When nothing fresh answers (producer offline, repo not in the feed), one direct read per (repo, list) under a
+  flock, logged to `~/.claude/logs/shared-state-reads.jsonl` and written back for 3 min (merged PRs 10 min); a failure
+  is written back for 60 s so the callers behind it don't retry. Unreadable raises `SharedStateError` (a `GhListError`):
+  the queue lists it under `unreadable`, never as empty. The hourly scan's own dispatch still reads GitHub directly.
 
 ## Loops (ADR 0083, marvin#1123, 2026-11-04)
 
@@ -2244,6 +2301,19 @@ runs no merge or test of its own and its memory is normal).
   while the bench shows that model meets edge cases and acceptance criteria measurably better. If it doesn't,
   the choice is reconsidered.
 
+## Model-release watch (#1656/#1657, built 2026-12-10)
+
+- **Purpose**: Daily monitor of trusted HuggingFace model authors for new releases and updates.
+  Deterministic (no model calls), one HTTP search per author, one tree fetch per candidate model.
+  Alerts Gil once per new model, once if an existing model is updated.
+- **Config location**: `instance/config/model-watch/watchlist.json` (trusted authors, include/exclude filters,
+  parameter counts for bits-per-weight fallback, format preferences) and `instance/config/model-watch/machines.json`
+  (memory facts for each registered machine, used to report fit).
+- **State location**: `~/.agents/var/model-watch/models.json` per machine (what has been told, tracks new vs updated).
+- **Scripts**: `skills/research-colony/scripts/model_watch.py` (run daily as part of `run_colony.py`; can be run
+  standalone with `model_watch.py run` or `model_watch.py show`).
+- **Alert path**: The standard notification path (`lib/notify.py`), one tell per run (not per model).
+
 ## Peer care: machine watchdog (designed #768/#769, built 2026-10-21 marvin#847, closes #763)
 
 The two always-home machines watch each other over Tailscale. No polling: four **no-polling triggers**
@@ -2291,3 +2361,14 @@ machine), power cycle once a smart plug is listed in `config/peer_care.json` und
    ~/.agents/bin/marvin-peer-unlock-setup <peer> <user>@<lan-ip>`). It installs the unlock script, adds
    a sudoers rule, and stores the peer's FileVault password in the System keychain. The locked fix then has what it
    needs to send the unlock command.
+
+## Ticket dispatch: finishing tier and WIP cap (ADR 0086, 2026-12-03)
+
+The ticket pipeline prioritizes completing in-progress work over starting new work, with a cap on how much work can be finishing at once.
+
+- **Finishing tier**: Tickets already invested in (open to review, sent back for rework, or pending findings review) are ordered ahead of new work at the same priority. Three states:
+  - **Review-findings**: work complete, findings on ticket, branch open for review
+  - **Needs-reengagement**: sent back for a rebuild on current main
+  - **Findings-pending**: findings submitted, PR draft stage
+- **WIP cap**: An upper limit (default 5) on how many finishing tickets can be in progress at once. When exceeded, only critical work is dispatched: main-red (merge-blocking), owner-decisions (merge-queue waits on them), bugs (ADR 0054 tier), and finishing tickets themselves (exempt by definition). New work waits until some finishing tickets complete.
+- **Stale spec check**: before dispatching a ticket whose spec hasn't been updated in 30+ days, a Judge (Haiku, no tools) checks whether a newer ticket has superseded its goal. A superseded verdict hands the ticket to a person; a stale spec that isn't superseded proceeds to dispatch.

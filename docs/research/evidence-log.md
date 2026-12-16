@@ -253,3 +253,17 @@ sources (general web + two vendor forensics blogs + three GitHub repos); no acad
 - **Drives:** mechanical risk dominates; software failures are reversible. USB-audio is a no-root
   fallback for the speaker if root stalls.
 - **Public use:** Careful.
+
+---
+
+## MCP semantic caching for MARVIN, 2026-12-10
+
+Full report: [`mcp-caching-2026-12-10.md`](mcp-caching-2026-12-10.md).
+
+### E18. FastMCP caching has no integration point in MARVIN today; semantic caching is blocked by the session model
+
+- **Source:** Run 31 token-spend breakdown (bench/RESULTS.md, lines 1217–1386, 2026-11-02); MARVIN architecture review (best-practices/mcp-glossary.md, codebase inspection); ACKNOWLEDGEMENTS.md FastMCP entry (reference aspiration).
+- **What we took:** FastMCP builds MCP servers, and MARVIN has none: Claude Code is the host, and the calls that repeat (grep, file reads) are Claude Code built-ins, not MCP tools. MARVIN's session-start context changes every session, so 13.4k of its 39.1k tokens (34%) are rewritten to Anthropic's prompt cache each session (clean Claude Code: 0). That is the prompt cache, a different mechanism from FastMCP's tool-result caching. Semantic caching of answers across sessions is blocked because the context differs each session.
+- **Confidence:** Ours on the 13.4k / 39.1k measurement (Run 31, N=3); Moderate on architecture (codebase inspection + MCP glossary); tool-call reuse unmeasured.
+- **Drives:** No integration today. `token-optimization.md` says so in place of "(once integrated)". Revisit only if MARVIN grows its own MCP server, and measure identical-input reuse of its tools first.
+- **Public use:** Yes (caveat: FastMCP implementation details unavailable during this research; conclusion rests on architectural analysis and Run 31 data).

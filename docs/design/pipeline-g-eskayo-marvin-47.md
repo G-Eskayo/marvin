@@ -1,0 +1,43 @@
+## North-star fit
+
+**Reuses:** the structure and rigor pattern of `docs/research/local-models-review-2026-11-11.md` (numbered sources `[S1]…`, confidence tiers from `skills/research/epistemic-framework.md`, a "Bottom line" lead section) and `docs/research/evidence-log.md`'s entry format (source, what we took, confidence, drives, public-use). The two "leads" the ticket flags — **Hermes** and **Vertus AI** — are already identified in `ACKNOWLEDGEMENTS.md`: Hermes = NousResearch's Hermes Agent (architectural inspiration, unrelated to FastMCP's caching), FastMCP = `github.com/jlowin/fastmcp` ("the reference for storage-level and semantic caching at the MCP layer... MARVIN's roadmap includes integrating FastMCP-style semantic caching"), Vertus AI = cited there as the public research behind `best-practices/token-optimization.md`'s caching section, which itself already states the aspiration ("semantic cache hits via FastMCP (once integrated)") — so this ticket is literally fact-checking that one line. No new benchmark harness, no code: `bench/RESULTS.md` Run 31 already measured where MARVIN's tokens go, so point 2 of "What to build" is a desk lookup against existing data, not a new measurement.
+
+**Simplest sufficient approach:** one sourced markdown doc plus one evidence-log line, per the ticket's explicit "no code changes" constraint. No spike is built even if the recommendation is "try" — the acceptance criteria only ask for a *scoped* spike description with a measurable target, not an implementation.
+
+**Resource cost:** cheap — a handful of doc fetches (FastMCP's own docs/source, Vertus AI's public research) plus reading already-written local files (`bench/RESULTS.md`, `ACKNOWLEDGEMENTS.md`, `best-practices/token-optimization.md`). No model calls beyond the writing itself, no benchmark runs.
+
+**Phone-OS direction:** not applicable — this is a backend cost question, not a capability.
+
+**User capability:** raises it — it turns an unverified roadmap aspiration (token-optimization.md's "once integrated" line) into a sourced yes/no/try so Gil isn't carrying an untested assumption about caching savings; it doesn't take any action away from him (recommendation only, not auto-adoption).
+
+**Correction to the ticket's stated fit:** none needed — the 2026-12-03 triage comment's "What to build" is accurate and matches what's in the repo (bench/RESULTS.md:1217 citation checks out, `rg fastmcp|semantic cach|vertus` hits only `token-optimization.md` and `ACKNOWLEDGEMENTS.md`, confirming the triage's "no hits in memory" and extending it to "no other hits in-repo either").
+
+**Operational constraint to flag, not a Decision:** this planning session has no `WebSearch`/`WebFetch` access (sandboxed, denied). The implementation step that reads FastMCP's and Vertus AI's actual sources needs a session/agent with that access (or the `web-fetch` agent). This is a tooling prerequisite, not an ambiguity for the owner — no Decisions section is needed for this ticket; the deliverable is the research note's own recommendation, not a question back to Gil.
+
+## Tests first (verification checks, since this ticket is explicitly "no code changes")
+
+Grounded directly in **marvin#51**'s documented failure — the same research-doc shape, parked 2026-12-02 for exactly these defects — plus the ticket's own "How we'll try to break it":
+
+1. **No unsourced claim survives.** Every factual sentence in the new doc carries a `[S#]` citation or is explicitly marked "opinion" / removed. Check: grep the draft for sentences with concrete numbers or capability claims lacking a nearby `[S#]`.
+2. **Spot-check 3 citations against the primary source directly** (not a summary of it) — this is where #51 failed: a wrong arXiv ID (claimed 1802.02413 for HNSW when the real paper is 1603.09320), a wrong license (claimed Qdrant AGPL-3.0, actually Apache-2.0; claimed Weaviate "BSL", actually BSD-3-Clause), and an unverifiable Medium URL used as a source.
+3. **No placeholder presented as a result.** #51 shipped a doc with `[RUN-LOCAL]` placeholders while asserting "✓ Benchmark embedded stores locally" and a firm "Stay on ChromaDB" recommendation. Check: the new doc may say "not run" / "unmeasured" explicitly, but must never state a recommendation or checkmark that implies a measurement happened when it didn't.
+4. **Confidence tiers are earned, not asserted.** No claim gets "Established" without ≥2 independent sources agreeing (per `skills/research/SKILL.md` §3 triangulation and `epistemic-framework.md`'s tiers); single-source claims are flagged **Weak**/**Speculative** explicitly.
+5. **"Not applicable to MARVIN" is accepted only with reasons tied to real code paths** — e.g. if FastMCP's caching doesn't map onto anything MARVIN runs (MARVIN doesn't currently run an MCP server layer that FastMCP wraps — check this before assuming it does), say so and name the code path checked, not just assert it.
+6. **Hermes/Vertus AI misuse case:** don't silently reuse MEMORY.md's unrelated "Hermes recon map" / "Hermes fork-to-review" notes (an internal MARVIN self-improve topic) as if they were about FastMCP caching — confirm via `ACKNOWLEDGEMENTS.md` which "Hermes" the ticket means (NousResearch's agent, not an internal project) before citing anything.
+7. **Scope creep guard:** the PR's diff touches only the new doc file and one line in `docs/research/evidence-log.md` — no code, no benchmark script, consistent with the ticket's explicit "no code changes" rule.
+8. **Dependency-failure case:** if FastMCP's GitHub docs/source can't be fetched (site down, rate-limited, or this session's web access is genuinely absent), the doc states that gap explicitly rather than guessing at FastMCP's feature set from the name alone (the #51 failure mode applied to documentation access, not benchmarking).
+9. **Stale-state case:** check `best-practices/token-optimization.md`'s existing caching claim against what FastMCP's docs *currently* say (not an old blog post) — the "(once integrated)" phrasing is from an earlier, possibly outdated, assumption and the note should confirm or correct it as of today, 2026-12-10.
+10. **Reader-misuse case:** the recommendation (adopt/try/no) must stand on its own evidence section — a future reader skimming only the "Bottom line" shouldn't be able to walk away believing a stronger claim ("MARVIN will adopt FastMCP") than the evidence supports.
+
+## Task List
+
+1. Resolve source identities from existing repo evidence (no web needed): confirm Hermes = NousResearch agent (unrelated lead, note and drop), FastMCP = `jlowin/fastmcp`, Vertus AI = cited in `ACKNOWLEDGEMENTS.md` as the source behind `token-optimization.md`'s caching section.
+2. Fetch and read FastMCP's own docs/source (GitHub repo + its documentation site) for: storage-level caching (cached tool/resource results) and semantic caching (reusing answers to similar requests) — how each works, documented limits. Requires web access; flag if unavailable rather than guessing.
+3. Search for Vertus AI's public research referenced in `ACKNOWLEDGEMENTS.md` and either find and cite the actual source(s), or state plainly that it couldn't be traced to a citeable primary source (treat as a lead, per the ticket, not a fact either way).
+4. Re-derive, from `bench/RESULTS.md` Run 31 ("Where MARVIN's extra cost comes from" + "Levers" tables), which categories of MARVIN's token spend (standing context, per-session cache rewrites, session-start output, TDD-driven extra turns) either caching mechanism from FastMCP could plausibly address, and which it structurally can't (e.g. standing context that changes every session defeats storage-level caching by definition).
+5. Write the risks section: stale answers served as fresh, cache poisoning, and a semantic match on a materially different question — grounded in FastMCP's documented limits (not generic caching folklore) plus what Run 31 shows about MARVIN's non-deterministic per-session context.
+6. Write the recommendation (adopt / try with a measurable token-saving spike / no), following the evidence, not asserting one the data doesn't support.
+7. Draft `docs/research/mcp-caching-2026-12-10.md` following the `local-models-review-2026-11-11.md` structure (Bottom line → evidence sections → Sources list with `[S#]`, dates, URLs).
+8. Add the one-line entry to `docs/research/evidence-log.md`.
+9. Run the verification checks (tests-first list above, items 1–10) against the draft before opening the PR; fix anything that fails rather than shipping it.
+10. Open the PR naming `Closes #47`, diff limited to the new doc + the evidence-log line.

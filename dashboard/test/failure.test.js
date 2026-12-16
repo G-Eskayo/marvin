@@ -4,7 +4,8 @@ import {
   summarizeGateFailure,
   infraCause,
   withRetry,
-  MergeFailure
+  MergeFailure,
+  failingTestsIn
 } from '../webhook-server/failure.js'
 
 // Approve failures used to reach the dashboard as "Webhook call failed: 500" and the
@@ -107,6 +108,41 @@ describe('summarizeGateFailure', () => {
   it('returns a machine-readable header line the pipeline can parse', () => {
     const s = summarizeGateFailure(`Tests failed after rebasing onto main:\n\n${pytestOut}`)
     expect(s.comment.split('\n')[0]).toMatch(/^\*\*Merge gate: GATE_TESTS_FAILED\*\*/)
+  })
+
+  it('recognizes GATE_FLAKY when tests fail under stress', () => {
+    const reason = 'Stress check failed after rebasing onto main:\n\nflaky: lib/tests/test_a.py failed 2 of 3 runs\nflaky: lib/tests/test_b.py failed 1 of 3 runs'
+    const s = summarizeGateFailure(reason)
+    expect(s.code).toBe('GATE_FLAKY')
+    expect(s.comment).toContain('GATE_FLAKY')
+    expect(s.comment).toContain('lib/tests/test_a.py')
+  })
+})
+
+describe('failingTestsIn', () => {
+  it('extracts pytest test names', () => {
+    const output = [
+      'FAILED lib/tests/test_a.py::test_one - AssertionError: nope',
+      'FAILED lib/tests/test_b.py::test_two - KeyError'
+    ].join('\n')
+    expect(failingTestsIn(output)).toEqual(['lib/tests/test_a.py::test_one', 'lib/tests/test_b.py::test_two'])
+  })
+
+  it('extracts vitest test names', () => {
+    const output = ' FAIL  test/merge.test.js > mergePr > routes to re-engagement\n × other thing\nTests  1 failed | 10 passed'
+    expect(failingTestsIn(output)).toContain('test/merge.test.js > mergePr > routes to re-engagement')
+  })
+
+  it('extracts XCTest test names', () => {
+    const output = `Test Case '-[CaptionCoreTests.SpeakerAlignerTests testBad]' failed (0.1 seconds).`
+    expect(failingTestsIn(output)).toEqual(['CaptionCoreTests.SpeakerAlignerTests/testBad'])
+  })
+
+  it('deduplicates and limits to 15 results', () => {
+    const output = Array.from({ length: 20 }, (_, i) => `FAILED lib/tests/test_${i}.py::test`).join('\n')
+    const result = failingTestsIn(output)
+    expect(result.length).toBe(15)
+    expect([...new Set(result)].length).toBe(result.length)
   })
 })
 

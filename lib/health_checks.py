@@ -887,6 +887,15 @@ def check_profile_parity() -> dict | None:
     return profile_parity.check()
 
 
+def check_features_coverage() -> dict | None:
+    """The owner's product features (instance config/features-catalog.json) match every surface: the site, README,
+    portfolio pages, etc. (marvin#1243). Amber names the surface and feature that drifted; a surface that couldn't be
+    read is never a pass. Nothing to report when the instance keeps no catalogue. The surfaces are read at most every
+    few hours (feature_parity.REFRESH_HOURS); between reads the last report shows."""
+    import feature_parity
+    return feature_parity.check()
+
+
 SEAL_BETA_STATUS_PATH = Path.home() / ".claude" / "seal-beta" / "status.json"
 SEAL_BETA_PLIST = "com.marvin.seal-beta-ingest.plist"
 SEAL_BETA_STALE_MINUTES = 60      # the job runs every 10 minutes
@@ -2378,6 +2387,11 @@ def _mirror_health():
     return mirror_health
 
 
+def _check_capture_fresh() -> dict:
+    import portfolio_parity      # imported here: it pulls in the portfolio modules, which the rest of the sweep never needs
+    return portfolio_parity.check_capture_fresh()
+
+
 def default_checks(reach: dict[str, str] | None = None, reach_results: list[dict] | None = None) -> list[tuple]:
     """Every check the sweep runs, in the order the Health tab shows them. `reach` maps machine:<id> -> severity from
     the reachability check, which runs first; `reach_results` are its rows, listed where they always appeared."""
@@ -2390,6 +2404,7 @@ def default_checks(reach: dict[str, str] | None = None, reach_results: list[dict
         ("pipeline:breaker", "Ticket pipeline circuit breaker", lambda: check_pipeline_breaker(reach), CROSS_MACHINE_BUDGET_S),
         ("pipeline:stalled", "Ticket pipeline is starting work", check_pipeline_stalled, CHECK_BUDGET_S),
         ("pipeline:conflict-repair", "Conflict repair is working", check_conflict_repair, CHECK_BUDGET_S),
+        ("portfolio:capture-fresh", "Portfolio element captures match the dev site", _check_capture_fresh, CHECK_BUDGET_S),
         ("sync:stuck", "Code sync", lambda: check_sync_stuck(reach), CROSS_MACHINE_BUDGET_S),
         ("sync:union-review", "Code sync: merged lines to check", check_union_merge_review, CHECK_BUDGET_S),
         ("dispatch:parallel", "Parallel dispatch keeping up", check_parallel_dispatch, CHECK_BUDGET_S),
@@ -2414,6 +2429,7 @@ def default_checks(reach: dict[str, str] | None = None, reach_results: list[dict
         ("memory:lint", "Memory links and index are sound", check_memory_lint, CHECK_BUDGET_S),
         ("memory:claims", "Memory doesn't call finished work open", check_memory_claims, CHECK_BUDGET_S),
         ("profile:parity", "Public profile matches everywhere", check_profile_parity, CHECK_BUDGET_S),
+        ("features:coverage", "Features shown correctly on all surfaces", check_features_coverage, CHECK_BUDGET_S),
         ("site:published", "The site is published", check_site_published, CHECK_BUDGET_S),
         ("seal:beta-ingest", "Seal Speak beta reports are picked up", check_seal_beta_ingest, CHECK_BUDGET_S),
         ("brief:builder", "Morning brief builder", check_brief_builder, CHECK_BUDGET_S),

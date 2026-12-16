@@ -114,6 +114,8 @@ JOBS: dict[str, dict] = {
     "independence-ledger": {"machine": "both", "goal": "ns1", "reporter": "independence-ledger.jsonl",
                             "healthy": "a daily row recorded for each work kind",
                             "consumer": "Vitals Independence card (#878), model-usage view (#1087)"},
+    "github-traffic": {"machine": "mini", "goal": "ns1", "reporter": "github-traffic-state.json",
+                       "healthy": "a run in the last day", "consumer": "the Metrics tab's traffic view"},
 }
 
 

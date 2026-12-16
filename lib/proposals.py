@@ -37,7 +37,7 @@ import resume_check  # noqa: E402
 from inbox import ID_RE, MAX_FILE_BYTES, write_atomic as _write_atomic, locked as _locked  # noqa: E402,F401
 
 NORTH_STARS = {1: "Minimise resources", 2: "Phone OS", 3: "Raise the human experience", 4: "Best tool for making tools",
-               5: "Every machine works, none overloaded"}
+               5: "Every machine works, none overloaded", 6: "Research compounds"}
 SIZES = ("Small", "Medium", "Large")
 LIMITS = {"title": 140, "problem": 600, "fix": 600, "why": 600, "area": 40, "source": 60, "technical": 5000}
 REQUIRED = ("title", "problem", "fix", "why")
@@ -76,7 +76,7 @@ def _validate(proposal: object) -> dict:
             out[k] = v
     star = proposal.get("north_star")
     if type(star) is not int or star not in NORTH_STARS:
-        raise ProposalError("north_star must be 1, 2, 3 or 4 (docs/north-stars.md)")
+        raise ProposalError(f"north_star must be one of {', '.join(map(str, NORTH_STARS))} (docs/north-stars.md)")
     out["north_star"] = star
     size = proposal.get("size")
     if size is not None and size not in SIZES:
