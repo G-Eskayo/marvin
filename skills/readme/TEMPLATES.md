@@ -60,3 +60,20 @@ One sentence: what it is, for whom, and why they would want it. (<= ~120 charact
 6. **Status**: what is built, what is deliberately not, what is next
 7. **Operating it**: health, logs, how it fails and recovers
 8. **Contributing**, **License**
+
+## Add-on (public GitHub face)
+
+For paid add-ons or projects that mix public code and private personal data: a repository that shows the architecture and
+usage patterns, but whose full power lives in private deployments or local configuration.
+
+1. Header (reuse the Common Header)
+2. **What it does for you**: plain-language introduction for a hiring manager reading a portfolio
+3. **How it works** (deeper-technical section): architecture diagram (Mermaid), data flow, the parts a user touches
+4. **Privacy Boundary**: a table showing what stays local, what stays private, what is public (follow the shape in
+   `skills/resume-tailor/README.md`'s "Privacy model")
+5. One line citing the design decision (see [ADR 0071](../../docs/adr/0071-public-engine-private-instance.md) and [ADR 0072](../../docs/adr/0072-paid-add-ons-live-in-private-repos.md)) explaining what
+   is public vs private
+6. **Paid-add-on variant** (README section or link): for projects with commercial licensing, one paragraph and a link to
+   the full offering page; keep the proof visual (a screenshot, a diagram, a transcript) in the README so a reader can see
+   the difference
+7. **Contributing**, **License**

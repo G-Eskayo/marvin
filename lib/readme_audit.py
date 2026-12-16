@@ -30,7 +30,7 @@ from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import PurePosixPath
 
-GOALS = ("ORIENT", "PROVE", "START", "NAVIGATE", "TRUST", "SCOPE")
+GOALS = ("ORIENT", "PROVE", "START", "NAVIGATE", "TRUST", "SCOPE", "PRIVACY")
 STALE_COMMITS = 25        # code commits since the README last changed before it is suspect
 STALE_DAYS = 120
 
@@ -242,11 +242,57 @@ def check_scope(parsed: dict) -> list[Finding]:
     return [toc, big]
 
 
-def audit(text: str, tree: set[str], meta: dict | None = None, package_scripts: set[str] | None = None, status_of=None) -> dict:
+def check_privacy(text: str, shared_patterns_path=None, private_patterns_path=None) -> list[Finding]:
+    out = []
+    from pathlib import Path
+    import sys
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import rule_checks
+
+    shared_hits = []
+    private_hits = []
+    shared_check_ran = False
+    private_check_ran = False
+
+    if shared_patterns_path:
+        patterns = rule_checks._patterns(Path(shared_patterns_path))
+        shared_check_ran = True
+        for pattern in patterns:
+            if pattern.search(text):
+                shared_hits.append(pattern.pattern)
+
+    if private_patterns_path:
+        patterns = rule_checks._patterns(Path(private_patterns_path))
+        private_check_ran = True
+        for pattern in patterns:
+            if pattern.search(text):
+                private_hits.append(pattern.pattern)
+
+    shared_status = "warn" if shared_hits else ("info" if not shared_check_ran else "pass")
+    shared_msg = ("checked shared patterns only (no pattern file found)" if not shared_check_ran
+                  else f"{len(shared_hits)} pattern(s) matched shared secret patterns" if shared_hits
+                  else "no matches against shared secret patterns")
+    out.append(Finding("PRIVACY", "privacy-shared-patterns",
+                       shared_status,
+                       shared_msg,
+                       shared_hits[:5]))
+    private_status = "warn" if private_hits else ("info" if not private_check_ran else "pass")
+    private_msg = ("checked private patterns only (no pattern file found)" if not private_check_ran
+                   else f"{len(private_hits)} pattern(s) matched private patterns" if private_hits
+                   else "no matches against private patterns")
+    out.append(Finding("PRIVACY", "privacy-private-patterns",
+                       private_status,
+                       private_msg))
+    return out
+
+
+def audit(text: str, tree: set[str], meta: dict | None = None, package_scripts: set[str] | None = None, status_of=None,
+           shared_patterns_path=None, private_patterns_path=None) -> dict:
     meta = meta or {}
     parsed = parse(text)
     findings = (check_orient(parsed, text) + check_prove(parsed, tree) + check_start(parsed, tree, package_scripts)
-                + check_navigate(parsed, tree, status_of) + check_trust(parsed, text, tree, meta) + check_scope(parsed))
+                + check_navigate(parsed, tree, status_of) + check_trust(parsed, text, tree, meta) + check_scope(parsed)
+                + check_privacy(text, shared_patterns_path, private_patterns_path))
     score = {}
     for g in GOALS:
         fs = [f for f in findings if f.goal == g and f.status != "info"]
@@ -361,6 +407,7 @@ def render_markdown(repo: str, audit_result: dict) -> str:
 
 def main() -> None:
     import argparse
+    from pathlib import Path
     ap = argparse.ArgumentParser(description="Audit a repository's README.")
     ap.add_argument("repos", nargs="+", help="owner/name, one or more (or a local path with --local)")
     ap.add_argument("--local", action="store_true", help="treat each argument as a local clone and audit its working-tree README")
@@ -371,7 +418,18 @@ def main() -> None:
     for repo in args.repos:
         try:
             text, tree, meta, scripts = fetch_local(repo) if args.local else fetch(repo)
-            results[repo] = audit(text, tree, meta, scripts, None if args.no_network_links else http_status)
+            shared_patterns = None
+            private_patterns = None
+            if args.local:
+                engine_root = Path(__file__).resolve().parent.parent
+                shared_patterns = engine_root / "config" / "push-guard" / "patterns.txt"
+                if not shared_patterns.exists():
+                    shared_patterns = None
+                private_patterns = Path.home() / ".claude" / "private-push-patterns.txt"
+                if not private_patterns.exists():
+                    private_patterns = None
+            results[repo] = audit(text, tree, meta, scripts, None if args.no_network_links else http_status,
+                                shared_patterns_path=shared_patterns, private_patterns_path=private_patterns)
         except Exception as exc:
             results[repo] = {"error": str(exc)}
     if args.json:

@@ -18,7 +18,7 @@ READMEs serve two readers at different depths. See "Two readers on every page" i
 
 - **The opening paragraph** (what it is, why it matters, what it does) must be written for a lay reader — no unexplained jargon, plain language, every technical term hyperlinked to a definition further down.
 - **Sections below the opening** (How it works, Quickstart, API docs, architecture diagrams, technical design) are for readers who already understand the first paragraph and want depth.
-- **The portfolio**: for hiring-manager-facing projects, a portfolio page (outside this README) provides the fullest technical view, and the README opening should link to it for readers who want that depth.
+- **The portfolio**: for hiring-manager-facing projects, a portfolio page (outside this README) provides the fullest technical view, and the README opening should link to it for readers who want that depth. See the **Add-on (public GitHub face)** profile in [`TEMPLATES.md`](../skills/readme/TEMPLATES.md) for how to structure a README that serves both a public repository and a private offering.
 - **The lay-reader test**: read only the first paragraph and the pictures; does a stranger understand what this is and why it exists? The proof: can you explain it to a non-technical friend in those words alone, without backfilling from the rest of the README?
 
 This matters because README clarity compounds across a career's portfolio and across teams' shared documentation; a clear opening is not a nicety, it is the job.

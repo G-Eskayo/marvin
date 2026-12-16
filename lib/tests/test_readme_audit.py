@@ -123,6 +123,42 @@ def test_a_long_readme_without_a_contents_list_is_flagged():
     assert by(ra.audit("# X\n\nA tool for things.\n", set()), "navigation-aid")["status"] == "pass"
 
 
+def test_privacy_check_with_no_pattern_files_reports_info():
+    r = ra.audit("# X\n\nA tool.\n", set(), shared_patterns_path=None, private_patterns_path=None)
+    shared = by(r, "privacy-shared-patterns")
+    private = by(r, "privacy-private-patterns")
+    assert shared["status"] == "info" and "checked shared patterns only" in shared["message"]
+    assert private["status"] == "info" and "checked private patterns only" in private["message"]
+
+
+def test_privacy_check_reports_pass_when_patterns_exist_but_no_matches():
+    text = "# X\n\nA tool for things.\n"
+    import tempfile
+    with tempfile.NamedTemporaryFile(mode='w', suffix='.txt', delete=False) as f:
+        f.write("secret-pattern-xyz\n")
+        f.flush()
+        try:
+            r = ra.audit(text, set(), shared_patterns_path=f.name)
+            shared = by(r, "privacy-shared-patterns")
+            assert shared["status"] == "pass" and "no matches" in shared["message"]
+        finally:
+            Path(f.name).unlink()
+
+
+def test_privacy_check_reports_warn_when_patterns_match():
+    import tempfile
+    with tempfile.NamedTemporaryFile(mode='w', suffix='.txt', delete=False) as f:
+        f.write("sk-ant-[A-Za-z0-9_-]{30,}\n")
+        f.flush()
+        try:
+            text = "# X\n\nA tool with API key sk-ant-" + "a1B2" * 10 + ".\n"
+            r = ra.audit(text, set(), shared_patterns_path=f.name)
+            shared = by(r, "privacy-shared-patterns")
+            assert shared["status"] == "warn" and "matched" in shared["message"]
+        finally:
+            Path(f.name).unlink()
+
+
 def test_goal_scores_are_pass_fractions_and_info_is_left_out():
     r = ra.audit(GOOD, TREE, {"description": "d"})
     assert set(r["score"]) == set(ra.GOALS) and all(0 <= v <= 1 for v in r["score"].values() if v is not None)
@@ -174,3 +210,34 @@ def test_percent_encoded_local_paths_resolve_to_files_with_spaces():
     parsed = ra.parse("![alt](Confusion%20Matrix.jpg)\n\n[doc](docs/My%20Notes.md)\n")
     finds = {f.check: f for f in ra.check_prove(parsed, {"Confusion Matrix.jpg"})}
     assert finds["images-exist"].status == "pass"
+
+
+def test_privacy_check_flags_matches_against_shared_patterns(tmp_path):
+    import readme_audit as ra
+    patterns_file = tmp_path / "patterns.txt"
+    patterns_file.write_text("# shared\nsk-ant-[A-Za-z0-9_-]{30,}\n")
+    # Key: sk-ant- (7 chars) + 30+ alphanumeric; "a1B2" repeated 10 times = 40 chars
+    text = "# X\n\nA tool that does things.\n\nDefault key: `sk-ant-" + "a1B2" * 10 + "`\n"
+    r = ra.audit(text, set(), shared_patterns_path=patterns_file)
+    f = by(r, "privacy-shared-patterns")
+    assert f["status"] == "warn"
+
+
+def test_privacy_check_flags_matches_against_private_patterns(tmp_path):
+    import readme_audit as ra
+    private_file = tmp_path / "private.txt"
+    private_file.write_text("# mine\n555-0199\n")
+    text = "# X\n\nA tool. Contact: 555-0199\n"
+    r = ra.audit(text, set(), private_patterns_path=private_file)
+    f = by(r, "privacy-private-patterns")
+    assert f["status"] == "warn"
+
+
+def test_privacy_check_passes_when_clean(tmp_path):
+    import readme_audit as ra
+    patterns_file = tmp_path / "patterns.txt"
+    patterns_file.write_text("# shared\nsk-ant-[A-Za-z0-9_-]{30,}\n")
+    text = "# X\n\nA safe tool that does things.\n"
+    r = ra.audit(text, set(), shared_patterns_path=patterns_file)
+    f = by(r, "privacy-shared-patterns")
+    assert f["status"] == "pass"

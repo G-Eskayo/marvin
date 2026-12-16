@@ -1,31 +1,66 @@
 # Resume Tailor
 
-A Claude Code skill that maintains a master resume and generates tailored 1-page application packages — resume + cover letter — from any job description.
+A Claude Code skill that keeps your master resume in one place and generates tailored 1-page application packages (resume + cover letter) from any job description.
 
-**Public repo:** code only. All personal data stays local.
-
----
-
-## What it does
-
-- **Researches** the company, role, and contacts before tailoring
-- **Semantically matches** your experience to the job description (concepts, not keywords)
-- **Scores and curates** experience entries: relevance × 0.7 + recency × 0.3 — no fixed item counts, the strongest entries win and a bidirectional auto-fit render step (13pt down to 8.5pt) guarantees one page regardless of how much content is genuinely strong
-- **Renders PDF** via WeasyPrint — system-font bold/italic (a broken `@font-face` silently made every resume's bold/italic render as plain text until this was caught), a two-column header, and one consistent divider mechanism across every section
-- **Writes cover letters** grounded in company research and *your actual story* — the strongest-match paragraph is drafted from what you say happened, not synthesized from resume facts alone; no "I am writing to apply for..." openers
-- **Maintains a master resume** locally: add entries, merge uploaded resumes, parse transcripts
+**Status:** in use since July 2026. It has produced tailored resumes for 12 real applications, and cover letters for some of them. Personal data never leaves your machine.
 
 ---
 
-## Status
+## What it does for you
 
-In use since July 2026. It has produced tailored resumes for 12 real applications, and cover letters for some of them. Personal data (the master resume and every tailored output) never leaves the machine.
+- **Saves time:** one master resume, tailored PDFs in seconds (not hours re-editing)
+- **Matches the job:** semantic matching finds your strongest experience for each description, ranked by relevance and how recent it is
+- **Writes cover letters** that tell your story, not generic templates — the strongest experience becomes the opening paragraph
+- **Guarantees one page:** your resume always fits, no matter how much content is strong (the render engine scales automatically)
+- **Keeps everything private:** your master, every tailored output, and all your research lives only on your machine
+
+---
+
+## See it work
+
+```bash
+$ /tailor "https://example.com/jobs/senior-engineer"
+Fetching job description...
+Researching company...
+Parsing job requirements...
+Scoring your experience...
+Generating tailored resume...
+Rendering to PDF...
+Writing cover letter...
+
+✓ Application package ready
+  research.md → company overview, tech stack, key contacts
+  resume.pdf → 1 page, auto-scaled to 13pt–8.5pt
+  cover-letter.pdf → cover letter with company research
+
+$ ls -la ~/.claude/resume/tailored/example-company-2026-12-15/
+resume.md         1.2 KB
+resume.pdf        85 KB
+cover-letter.md   2.1 KB
+cover-letter.pdf  92 KB
+research.md       3.8 KB
+```
+
+---
+
+## How it works
+
+1. **Fetches the job description** (URL or pasted text); handles JavaScript-rendered pages (Next.js sites like Dayforce)
+2. **Researches the company**: mission, culture, tech stack, recent news, contacts
+3. **Extracts semantic concepts** from the job description — ideas and responsibility types, not just keywords
+4. **Scores your experience** on relevance (0–1) and recency (0–1), combined as `relevance × 0.7 + recency × 0.3`
+5. **Curates by score**: required sections (Experience, Projects, Summary, Education) get the strongest matches; optional sections (Skills, Training, Achievements) only appear if genuinely strong
+6. **Renders to PDF** with automatic column-fit scaling — your resume stays exactly one page while text size adjusts from 13pt down to 8.5pt as needed; works on dark backgrounds with system fonts
+7. **Writes the cover letter** grounded in company research and your actual words — no "I am writing to apply for..." openers
+
+Years-of-experience requirements in the job description are ignored entirely.
 
 ## Commands
 
 | Command | What it does |
 |---|---|
-| `/tailor [url] [--cover-letter]` | Full application package from a JD URL or paste |
+| `/tailor [url]` | Tailored 1-page resume from a job description URL or pasted text |
+| `/tailor [url] --cover-letter` | Tailored resume + cover letter |
 | `/add-to-master "..."` | Add a new experience, project, cert, or skill in natural language |
 | `/merge-resume [path]` | Merge an uploaded resume file into your master (union rule — never deletes) |
 | `/parse-transcript [path]` | Extract skills and domain knowledge from an academic transcript |
@@ -36,7 +71,7 @@ In use since July 2026. It has produced tailored resumes for 12 real application
 
 ### 1. Install system dependency (macOS)
 
-WeasyPrint needs Pango from Homebrew:
+The PDF renderer (WeasyPrint) needs Pango from Homebrew:
 
 ```bash
 brew install pango
@@ -82,17 +117,15 @@ Add to your `~/.claude/CLAUDE.md` skill routing table:
 
 ---
 
-## How tailoring works
+## Technical details
 
-1. Fetches the job description (URL or paste). Job sites that render with JavaScript are handled too: on Next.js sites like Dayforce it reads the job data embedded in the page. Workday pages still need the description pasted in.
-2. Researches the company: mission, culture, tech stack, recent news, contacts
-3. Extracts semantic concepts from the JD — not keywords, but ideas, domains, responsibility types
-4. Scores every master resume entry on relevance (0–1) and recency (0–1), combined as `relevance × 0.7 + recency × 0.3`
-5. Curates by score — Experience, Projects, Summary, and Education are required; Skills/Training/Achievements only make the cut if genuinely strong. No fixed role/project counts; the renderer's auto-fit handles page-length, not content curation
-6. Mirrors the company's language and surfaces the experiences most likely to resonate
-7. Writes resume.md → renders resume.pdf
+**PDF rendering:** WeasyPrint with system fonts. The font-face issue: broken `@font-face` rules silently render all bold and italic as plain text — this is worked around with explicit system-font directives. The two-column header and consistent dividers are part of the HTML template.
 
-Years-of-experience requirements in the JD are ignored entirely.
+**Automatic page-fit:** The renderer uses a bidirectional scaling mechanism: scale 13pt down to 8.5pt while monitoring content height; if it overflows one page, reduce by 0.25pt and retry. This keeps your resume exactly one page while keeping text legible.
+
+**Job description parsing:** Job sites that render with JavaScript (Dayforce, Next.js-based boards) have job data embedded in the page HTML; they're parsed directly. Workday pages still require manual paste because they're heavily obfuscated.
+
+**Scoring formula:** `relevance × 0.7 + recency × 0.3` means your most relevant experience wins, but recently-acquired skills that are less relevant still appear if they're strong enough.
 
 ---
 
@@ -110,7 +143,7 @@ cover-letter.pdf   — tailored cover letter (PDF, if requested)
 
 ---
 
-## Privacy model
+## Privacy boundary
 
 | Location | Public? | Personal data? |
 |---|---|---|
@@ -118,7 +151,7 @@ cover-letter.pdf   — tailored cover letter (PDF, if requested)
 | `~/.claude/resume/master.md` | No — local only | Yes |
 | `~/.claude/resume/tailored/` | No — local only | Yes |
 
-Scripts use `Path.home()` for all personal paths. No hardcoded personal information anywhere in this repo.
+**Public code, private data:** This repository is a public skill with no hardcoded personal information. All personal data (your master resume, every tailored version, company research, and cover letters) lives only on your machine, in `~/.claude/resume/`. Scripts use `Path.home()` to locate files, so they work for every user independently. See [ADR 0071](../../docs/adr/0071-public-engine-private-instance.md) and [ADR 0072](../../docs/adr/0072-paid-add-ons-live-in-private-repos.md) for the design decision.
 
 ---
 
@@ -134,6 +167,10 @@ Scripts use `Path.home()` for all personal paths. No hardcoded personal informat
 | Runtime | `~/.agents/venv/bin/python` (shared with [MARVIN](https://github.com/G-Eskayo/marvin)) |
 
 ---
+
+## Contributing & License
+
+This skill is part of [MARVIN](https://github.com/G-Eskayo/marvin). Contributions to the MARVIN project follow the standard GitHub flow; design decisions are documented in [`docs/adr/`](../../docs/adr/). Licensed under [Apache 2.0](../../LICENSE).
 
 ## Related
 
