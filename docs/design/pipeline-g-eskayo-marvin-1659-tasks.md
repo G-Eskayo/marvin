@@ -1,0 +1,15 @@
+1. Add `lib/wait_until.py`: `wait_until(cond, timeout=5.0, interval=0.05) -> bool`, pure, no module state. Write `lib/tests/test_wait_until.py` first (tests 1–7).
+2. Add `lib/timing_check.py`: AST-based Python sleep/asyncio-sleep detection (bare-statement vs. in-loop, alias resolution), regex-based JS `setTimeout` detection, regex-based `~/.cache`/`~/.claude` literal detection, regex-based wall-clock minute/second-bucket detection, and `# timing-ok:`/`// timing-ok:` marker handling — all scoped to test-file paths only (`test_*.py`/`*_test.py`, `*.test.js`/`*.test.jsx`). Write `lib/tests/test_timing_check.py` first (tests 8–21).
+3. Generalize `lib/rule_checks.py::_added_lines` to accept either `--cached` (pre-commit) or an explicit `base HEAD` range (CI), reusing its existing diff-parsing loop. Add `timing_hits(repo, added_lines, read_file=...)` calling into `lib/timing_check.py`, and a whole-file-scan fallback for CI's no-base case (mirrors `decisions_problems`'s existing fallback).
+4. Wire `timing_hits` into `pre_commit()` (skipped under `MARVIN_COMMIT_KIND=auto-sync`, like decisions) and into `ci()`. Add `"lib/tests/test_timing_check.py"` to `RULE_FILES`. Write the integration tests first (tests 22–29) against `lib/tests/test_rule_checks.py`'s existing `repo` fixture.
+5. Add `dashboard/test/support/wait_until.js`: `export async function waitUntil(cond, { timeout = 5000, interval = 50 } = {})`, same style as `temp_home.js`. Add `dashboard/test/support/wait_until.test.js` covering the vitest-side equivalents of tests 1–4.
+6. Migrate the four existing pollers to the shared helper, updating call sites where the signature differs (bool-returning, so three bare `_wait_for(...)` calls in `lib/tests/test_memory_guard.py` become `assert wait_until(...)`):
+   - `lib/tests/test_job_hooks.py` (`wait_for` → import `wait_until`)
+   - `lib/tests/test_memory_guard.py` (`_wait_for` → `wait_until`, 3 call sites get an explicit `assert`)
+   - `lib/tests/test_dispatch_fallback.py` (`_wait_for(path, seconds)` → `wait_until(lambda: path.exists() and path.read_text().strip(), timeout=seconds)`; also rebuild `_gone` on `wait_until`)
+   - `lib/tests/test_test_slot.py` (`_wait_for` → `wait_until`)
+7. Resolve Decision 1 per the owner's answer:
+   - If **A**: confirm #1665 is merged, then add only test 32 (the rollover-through-subprocess gap it left) plus test 34's repeat-loop confirmation.
+   - If **B**: implement the `MARVIN_GH_NOW` seam in `bin/gh` directly, folding in tests 30–34, and flag the likely conflict with #1665 in the PR description.
+8. Run the full Python suite and the dashboard vitest suite once, locally, honoring "never run the suite under `nice`" and "full suites before a hand-merge" — confirm zero flakes on a tight repeat of the previously-flaky gh_budget test and that the Rules check itself still passes on its own changed files.
+9. Open the PR naming this ticket ("Closes #1659"), carrying the Decision above, and listing which existing per-file waiters were removed in favor of `wait_until`.
