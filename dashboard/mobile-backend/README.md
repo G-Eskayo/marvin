@@ -306,6 +306,26 @@ Thread with `source: "voice"` and `meta.device`, so a question asked on a HomePo
 - `deepPending: true`: the deep brain didn't finish within 8 s. `speech` says the answer will come to the Thread,
   and it lands there when ready.
 
+### Siri doorway (ADR 0075)
+
+A native iOS/macOS Shortcut that acts as the voice input layer for MARVIN on iPhone, Apple Watch, and HomePod (via Siri Personal Requests). The Shortcut captures voice input, sends it to the `/voice` endpoint over Tailscale, speaks the reply aloud, and loops until the user says "that's all".
+
+**Setup**: The user builds the Shortcut in the iOS/macOS Shortcuts app using a step-by-step specification (`docs/siri-doorway-shortcut-spec.md`). The Shortcut requires:
+- Tailscale address or DNS name (e.g., `100.x.x.x` or `marvin.ts.net`)
+- Dashboard port (default `8788`)
+- Device name (`iphone`, `watch`, or `homepod`)
+
+**Configuration** lives in three Text actions inside the Shortcut (address, port, device), never in run-time prompts, which a "Hey Siri" or HomePod run couldn't answer. Whoever builds it types them in. A shared iCloud link asks for them once, at import, through Import Questions. Then add it to Siri (Shortcuts app → ⓘ → Add to Siri) with a phrase such as "MARVIN".
+
+**Enabling Personal Requests**: Before building, enable Siri's "Personal Requests" on your device:
+- **iPhone**: Settings > Siri & Search > Personal Requests (enable toggle)
+- **HomePod**: Home app > tap HomePod > Settings > Personal Requests (enable toggle)
+- **Apple Watch**: Watch app > Siri > Personal Requests (enable toggle)
+
+**Install link** (Decision): After the Shortcut is built and exported, an iCloud link is generated and provided here, allowing any user to import and configure the Shortcut for their own Tailscale network.
+
+**Device gate**: The Tailscale device-gate check applies before the `/voice` endpoint. If the caller's Tailscale peer is not in `~/.claude/mobile-allowlist.json`, the request is refused with `403 { "ok": false, "error": "not allowlisted" }`. The Shortcut speaks a helpful error message in this case.
+
 **Response (`stream: true`, for the Mac loop and the phone)**: `application/x-ndjson`, one event per line:
 `{type:"turn", turnId, brain}`, then `{type:"sentence", text, holding?}` as each sentence finishes (a deep turn
 starts with a holding line such as "Checking."), `{type:"pending", actionId, summary}` for an action, and finally
