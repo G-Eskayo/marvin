@@ -105,7 +105,7 @@ const XCTEST_FAILED = /Test Case '-\[(\S+) (\S+)\]' failed/
 
 // Signatures of the BUILD MACHINE or the project's test SETUP failing rather than the PR's code (a locked build
 // database from two builds at once, a full disk, a lost network, a project with no test script yet). These must not send a good PR back for a pointless rebuild.
-const GATE_INFRA = /did not finish within \d+ min|has no test command|missing script|database is locked|unable to attach db|no space left on device|could not resolve host|operation not permitted|resource temporarily unavailable|too many open files|cannot allocate memory/i
+const GATE_INFRA = /did not finish within \d+ min|waiting for the test slot|has no test command|missing script|database is locked|unable to attach db|no space left on device|could not resolve host|operation not permitted|resource temporarily unavailable|too many open files|cannot allocate memory/i
 
 // Which part of the machine failed, in words the owner can act on (2026-10-28: Approve on #600 and #739 was refused with
 // "the build machine or the project's test setup failed" while the gate knew the disk had 1.6 GB free). Each GATE_INFRA
@@ -118,6 +118,7 @@ const oneLine = (s, max = CAUSE_MAX) => String(s).replace(/\s+/g, ' ').trim().sl
 const DISK_CHECK = /^Disk check before rebasing[^\n]*\n+No space left on device for the check: (\d+(?:\.\d+)?) GB free, the gate needs (\d+(?:\.\d+)?) GB/i
 const FIRST_AID_RAN = /^First aid ran first: ([^\n]+)$/m
 const INFRA_CAUSES = [
+  { test: /waiting for the test slot/i, cause: (w) => `${w}'s test slot stayed busy for hours: another test run held it, so this check never got to start`, next: "See which run holds it in Health; MARVIN stops a run whose session is gone. Approve again once the slot is free." },
   { test: /no space left on device/i, cause: (w) => `${w}'s disk filled up during the check (no space left on device)`, next: 'Free up space on this Mac, then approve again.' },
   { test: /has no test command|missing script/i, cause: () => 'This project has no test command yet, so the check could not run', next: 'Add a test script to the project, then approve again.' },
   { test: /database is locked|unable to attach db/i, cause: () => 'Two builds used the same build database at once (database is locked)', next: 'Approve again once the other build has finished.' },

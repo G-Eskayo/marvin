@@ -48,7 +48,7 @@ export const ALLOWLIST = {
   'webhook-server/gh_watch.js': { interval: [2, 'ETag-based backstop for GitHub changes: real push now via HMAC-verified /github-webhook relay (ADR 0075); detects misses at 20s intervals, 304 is free'] },
   'webhook-server/index.js': { interval: [3, 'starts gh_watch backstop + check watch for queued PRs + (marvin#954) GitHub feed sync'] },
   'webhook-server/failure.js': { 'timeout-loop': [1, 'withRetry: bounded exponential backoff on a failed call, not a poll for change'] },
-  'webhook-server/merge.js': { 'timeout-loop': [1, 'mergeableNow: GitHub computes mergeable lazily with no event; bounded 6 x 5 s'] },
+  'webhook-server/merge.js': { 'timeout-loop': [2, 'mergeableNow: GitHub computes mergeable lazily with no event; bounded 6 x 5 s. withGateTimeout (#1770): re-arms the limit only by time spent waiting for the test slot, capped at 6 h; it awaits the run itself, not a timer'] },
   'mobile-backend/dashboard_gh_api.js': { interval: [1, `starts ${CHECK_WATCH}`] },
   'mobile-backend/pending_actions.js': { 'timeout-loop': [1, 'waits on its own local store for an approval, bounded by the hook timeout; no network'] }
 }

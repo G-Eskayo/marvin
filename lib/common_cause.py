@@ -55,7 +55,7 @@ _PATTERNS = [
     ("RATE_LIMITED", re.compile(r"rate limit|secondary rate|abuse detection", re.IGNORECASE)),
     ("GITHUB_OUTAGE", re.compile(r"internal server error|http 500|returned error: 50[0-4]", re.IGNORECASE)),
     ("GATE_INFRA", re.compile(
-        r"did not finish within \d+ min|no space left on device|"
+        r"did not finish within \d+ min|waiting for the test slot|no space left on device|"
         r"too many open files|cannot allocate memory|operation not permitted|"
         r"resource temporarily unavailable",
         re.IGNORECASE

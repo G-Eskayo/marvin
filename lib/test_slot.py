@@ -36,6 +36,8 @@ import json
 import os
 import pwd
 import re
+import signal
+import threading
 import subprocess
 import sys
 import time
@@ -97,6 +99,207 @@ def _wait_no_merge(d: Path) -> None:
         fcntl.flock(fh, fcntl.LOCK_UN)
 
 
+# ── reclaiming the slot from an orphaned run (marvin#1770) ────────────────────────────────────────────────────────
+# 2026-12-14: a pipeline worker's `pytest lib/tests/` lost its worker (pytest <- zsh <- launchd) and held the Mac mini's
+# slot for 11 hours; every merge gate waited, hit its 40-minute limit and was retried. "Nothing running is ever stopped"
+# still holds for a run with a live session above it (a claude, a terminal, an ssh login): only a run with no live
+# session above it, holding the slot longer than ORPHAN_AGE while a merge waits, is stopped, with its children, and
+# the stop is logged in the slot folder's RECLAIM_LOG. A merge's own hold is never reclaimed; a helper never reclaims.
+ORPHAN_AGE_ENV = "MARVIN_TEST_SLOT_ORPHAN_S"
+ORPHAN_AGE_S = 80 * 60          # twice the merge gate's 40-minute limit: no healthy full suite holds it this long
+RECLAIM_LOG = "reclaims.jsonl"
+LIVE_SESSIONS = ("claude", "wezterm", "tmux", "sshd", "login", "terminal", "iterm", "screen")
+MAX_ANCESTORS = 64
+
+
+def orphan_age_s() -> float:
+    raw = os.environ.get(ORPHAN_AGE_ENV, "")
+    try:
+        v = float(raw)
+    except ValueError:
+        return ORPHAN_AGE_S
+    return v if v > 0 else ORPHAN_AGE_S
+
+
+def read_proc(pid: int) -> dict | None:
+    """{pid, ppid, comm, started} from ps (macOS and Linux both print lstart as 'Mon Dec 14 00:42:08 2026'), or None."""
+    try:
+        out = subprocess.run(["ps", "-o", "ppid=", "-o", "lstart=", "-o", "comm=", "-p", str(pid)],
+                             capture_output=True, text=True, timeout=5).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return None
+    parts = out.split(None, 6)
+    if len(parts) < 7:
+        return None
+    try:
+        started = time.mktime(time.strptime(" ".join(parts[1:6]), "%a %b %d %H:%M:%S %Y"))
+        return {"pid": pid, "ppid": int(parts[0]), "comm": parts[6], "started": started}
+    except ValueError:
+        return None
+
+
+def _live_session(comm: str) -> bool:
+    name = os.path.basename(str(comm or "")).lower()
+    return any(name.startswith(s) for s in LIVE_SESSIONS)
+
+
+def _own_line() -> set[int]:
+    """This process and its ancestors: never reclaimed, whatever holder.json says."""
+    seen, pid = set(), os.getpid()
+    for _ in range(MAX_ANCESTORS):
+        if pid <= 1 or pid in seen:
+            break
+        seen.add(pid)
+        p = read_proc(pid)
+        pid = p["ppid"] if p else 0
+    return seen
+
+
+def reclaim_decision(h, read_proc=read_proc, now: float | None = None, orphan_age_s: float | None = None) -> dict:
+    """Should a waiting merge stop the slot's holder? {reclaim, why[, recheck_in_s]}. Pure given read_proc."""
+    now = time.time() if now is None else now
+    age_limit = globals()["orphan_age_s"]() if orphan_age_s is None else orphan_age_s
+    if not isinstance(h, dict) or not isinstance(h.get("pid"), int) or h["pid"] <= 1:
+        return {"reclaim": False, "why": "no readable holder"}
+    since = h.get("since")
+    if not isinstance(since, (int, float)):
+        return {"reclaim": False, "why": "the holder's start time is unreadable"}
+    pid = h["pid"]
+    if h.get("merge") is True:
+        return {"reclaim": False, "why": "a merge's own hold"}
+    if pid == os.getpid() or (read_proc is globals()["read_proc"] and pid in _own_line()):
+        return {"reclaim": False, "why": "this process's own line"}
+    p = read_proc(pid)
+    if not p:
+        return {"reclaim": False, "why": "the holder is gone"}
+    if p["started"] > since + 5:
+        return {"reclaim": False, "why": f"pid {pid} now belongs to a newer process (pid reused)"}
+    up, seen = p["ppid"], {pid}
+    for _ in range(MAX_ANCESTORS):
+        if up <= 1 or up in seen:
+            break
+        seen.add(up)
+        a = read_proc(up)
+        if not a:
+            break
+        if _live_session(a["comm"]):
+            return {"reclaim": False, "why": f"it runs under a live session ({os.path.basename(a['comm'])})",
+                    "recheck_in_s": age_limit}
+        up = a["ppid"]
+    age = now - since
+    if age < age_limit:
+        return {"reclaim": False, "why": f"no live session above it, but held only {round(age)} s",
+                "recheck_in_s": max(0.2, age_limit - age)}
+    return {"reclaim": True, "why": f"no live session above it, held {round(age)} s while a merge waits"}
+
+
+def _descendants(pid: int) -> list[int]:
+    try:
+        out = subprocess.run(["ps", "-A", "-o", "pid=", "-o", "ppid="], capture_output=True, text=True, timeout=5).stdout
+    except (OSError, subprocess.SubprocessError):
+        return []
+    kids: dict[int, list[int]] = {}
+    for line in out.splitlines():
+        try:
+            c, par = (int(x) for x in line.split())
+        except ValueError:
+            continue
+        kids.setdefault(par, []).append(c)
+    order, stack = [], [pid]
+    while stack:
+        for c in kids.get(stack.pop(), []):
+            if c not in order:
+                order.append(c)
+                stack.append(c)
+    return order
+
+
+def _gone(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return True
+    except PermissionError:
+        return False
+    p = read_proc(pid)
+    return p is None
+
+
+def reclaim(h: dict, d: Path, why: str, say=None) -> list[int]:
+    """Stop the holder and everything under it (TERM, then KILL after 5 s), and log it. Returns the pids signalled."""
+    pid = h["pid"]
+    targets = [*reversed(_descendants(pid)), pid]
+    own = _own_line()
+    targets = [t for t in targets if t not in own]
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        for t in targets:
+            try:
+                os.kill(t, sig)
+            except (ProcessLookupError, PermissionError):
+                pass
+        end = time.monotonic() + 5
+        while time.monotonic() < end and not all(_gone(t) for t in targets):   # bounded: at most 5 s per signal
+            time.sleep(0.1)
+        if all(_gone(t) for t in targets):
+            break
+    rec = {"at": time.time(), "pid": pid, "what": h.get("what"), "age_s": round(time.time() - h.get("since", time.time())),
+           "why": why, "signalled": targets}
+    try:
+        with open(d / RECLAIM_LOG, "a") as fh:
+            fh.write(json.dumps(rec) + "\n")
+    except OSError:
+        pass
+    if say:
+        say(f"reclaimed the test slot from {h.get('what') or 'a run'} (pid {pid}, {rec['age_s']} s): {why}")
+    return targets
+
+
+class _TimedOut(Exception):
+    pass
+
+
+def _lock_within(fh, seconds: float | None) -> bool:
+    """Block for the exclusive lock, at most `seconds` (None: no limit). Only the main thread can time out (SIGALRM);
+    elsewhere it simply blocks, as before."""
+    if not seconds or threading.current_thread() is not threading.main_thread():
+        fcntl.flock(fh, fcntl.LOCK_EX)
+        return True
+
+    def ring(_sig, _frame):
+        raise _TimedOut()
+
+    old = signal.signal(signal.SIGALRM, ring)
+    signal.setitimer(signal.ITIMER_REAL, seconds)
+    try:
+        fcntl.flock(fh, fcntl.LOCK_EX)
+        return True
+    except _TimedOut:
+        return False
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, old)
+
+
+def _merge_takes_slot(fh, d: Path, say=None) -> None:
+    """A merge's wait: block on the slot, and when its holder is an orphan old enough, reclaim it. Re-checks only when
+    the holder could next become reclaimable, never on a short timer."""
+    while True:
+        try:
+            fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return
+        except OSError:
+            pass
+        h = holder(d)
+        dec = reclaim_decision(h)
+        if dec["reclaim"]:
+            reclaim(h, d, dec["why"], say)
+            if _lock_within(fh, 10):
+                return
+            continue
+        if _lock_within(fh, dec.get("recheck_in_s")):
+            return
+
+
 def holder(d: Path | None = None) -> dict | None:
     try:
         return json.loads(((d or slot_dir()) / "holder.json").read_text())
@@ -131,7 +334,7 @@ def slot(what: str, merge: bool = False, d: Path | None = None, say=None) -> Ite
                         " to finish (one test run at a time on this machine)")
                     told = True
                 if merge:
-                    fcntl.flock(fh, fcntl.LOCK_EX)
+                    _merge_takes_slot(fh, d, say)
                 else:
                     _wait_no_merge(d)
                     fcntl.flock(fh, fcntl.LOCK_EX)
