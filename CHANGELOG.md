@@ -1,5 +1,7 @@
 # Changelog
 
+- Workshop lists page 10 at a time with a <<< segments 3/5 >>> pager on top (MARVIN style) ([#1768](https://github.com/G-Eskayo/marvin/pull/1768))
+
 - Failure containment: no network or DNS is a machine state that builds and helpers wait out, not a ticket failure ([#1637](https://github.com/G-Eskayo/marvin/pull/1637))
 
 - Clickable tickets, PRs and file paths, and quick select that knows MARVIN's ids ([#1586](https://github.com/G-Eskayo/marvin/pull/1586))
