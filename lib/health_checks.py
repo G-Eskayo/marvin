@@ -2379,7 +2379,14 @@ def check_cold_mover_backups() -> dict | None:
         detail_lines = [f"{r.get('name')}: {r.get('reason')}" for r in refused[:3]]
         more = f", +{len(refused) - 3} more" if len(refused) > 3 else ""
         return {"severity": "yellow", "detail": f"refused backups: {'; '.join(detail_lines)}{more}"}
-    return {"severity": "green", "detail": f"moved {status.get('moved', 0)} worktree(s) in last run"}
+    return {"severity": "green", "detail": f"moved {status.get('moved', 0)} worktree(s) in last run"
+                                           + _offload_detail()}
+
+
+def _offload_detail() -> str:
+    """The cold offload's last run (marvin#1789): hand-made worktrees, build output, simulators, and df's change."""
+    import cold_offload
+    return cold_offload.status_summary()
 
 
 def _mirror_health():
