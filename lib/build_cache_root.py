@@ -6,7 +6,7 @@ Two build caches live on the cold drive when available:
 - build_tmpdir: disposable TMPDIR for build/sandbox processes
 
 Both are recorded in the locations catalog with kind="temp", replacement_cost="disposable",
-and fall back to local SSD when the cold drive is unreachable or unhealthy.
+and fall back to a stable per-name SSD directory when the cold drive is unavailable or unhealthy.
 """
 from __future__ import annotations
 import os
@@ -32,6 +32,9 @@ TEMP_ROOT_DEFS = {
 # Cache for already-created temp roots: {name: Path}
 TEMP_ROOTS: dict[str, Path] = {}
 
+# Track fallback reasons to log each once per process
+_FALLBACK_LOGGED: set[str] = set()
+
 
 def temp_root(
     name: str,
@@ -41,14 +44,15 @@ def temp_root(
     """Return a path for a temporary root (pytest_basetemp or build_tmpdir).
 
     If the name has already been created this session, return the cached path.
-    Otherwise, check if the cold drive is healthy ("green" or "yellow");
-    if so, use it and record the location in the catalog.
-    If the drive is unhealthy ("red" or unreachable), fall back to a fresh
-    SSD temp directory, log the reason to stderr, and still record it.
+    Otherwise, check if the cold drive is healthy via cold_drive.check();
+    if status is "green" or "yellow", use the cold drive at <mount>/build-cache/<name>/
+    and record the location in the catalog.
+    If the drive is unhealthy or unreachable, fall back to a stable per-name
+    SSD directory, log the reason to stderr once per process, and record it.
 
     Args:
         name: "pytest_basetemp" or "build_tmpdir"
-        drive: cold_store.Drive instance (mocked in tests)
+        drive: unused; kept for backward compatibility with tests
         catalog: locations.Catalog instance (mocked in tests)
 
     Returns:
@@ -62,51 +66,66 @@ def temp_root(
 
     root_def = TEMP_ROOT_DEFS[name]
 
-    # Check if already in the catalog (e.g., from a prior session)
-    if catalog and catalog.get(f"temp:{name}"):
-        path = None  # We'd need to look up the path; for now, treat as not cached
-    else:
-        path = None
+    # Try to get the cold drive mount point and health status
+    try:
+        import cold_store
+        import cold_drive
 
-    # If not found in catalog, create a new one
+        drive_mount = cold_store.drive_root()
+        health_result = cold_drive.check()
+    except Exception:
+        drive_mount = None
+        health_result = None
+
+    # Determine tier and path
+    severity = None
+    tier = "ssd"
+    path = None
+
+    if drive_mount and health_result:
+        severity = health_result.get("severity")
+        if severity in ("green", "yellow"):
+            # Use the cold drive
+            build_cache_dir = Path(drive_mount) / "build-cache"
+            if build_cache_dir.is_dir():
+                path = build_cache_dir / name
+                path.mkdir(parents=True, exist_ok=True)
+                tier = "hdd"
+
+    # Fall back to stable per-name SSD directory if needed
     if path is None:
-        status = "unknown"
-        if drive:
-            status = drive.check()
+        ssd_root = Path(tempfile.gettempdir()) / f"marvin-{name}-stable"
+        path = ssd_root
+        path.mkdir(parents=True, exist_ok=True)
+        tier = "ssd"
 
-        if status in ("green", "yellow"):
-            # Use the cold drive: create a directory on it
-            # For now, use a local temp; in a full implementation this would live on the cold drive
-            path = Path(tempfile.mkdtemp(prefix=f"marvin-{name}-"))
-            tier = "hdd"
-        else:
-            # Fallback to local SSD temp
-            path = Path(tempfile.mkdtemp(prefix=f"marvin-{name}-"))
-            tier = "ssd"
-            if status not in ("green", "yellow"):
-                print(
-                    f"[build_cache_root] {name}: cold drive {status}, falling back to local SSD at {path}",
-                    file=sys.stderr,
-                )
+        # Log the fallback reason once per process
+        if name not in _FALLBACK_LOGGED:
+            reason = f"cold drive {severity}" if severity else "cold drive unavailable"
+            print(
+                f"[build_cache_root] {name}: {reason}, using stable SSD temp at {path}",
+                file=sys.stderr,
+            )
+            _FALLBACK_LOGGED.add(name)
 
-        # Record in the catalog if provided
-        if catalog:
-            rec = {
-                "id": f"temp:{name}",
-                "kind": root_def["kind"],
-                "replacement_cost": root_def["replacement_cost"],
-                "tier": tier,
-                "size_raw": None,
-                "pinned": False,
-                "use_count": 0,
-            }
-            # Add other required fields with None/defaults
-            for field in ["project", "ticket", "machine", "location", "origin", "form",
-                         "size_stored", "checksum", "source_of_truth", "last_used",
-                         "next_needed", "stored_at", "verified_at"]:
-                if field not in rec:
-                    rec[field] = None
-            catalog.put(rec)
+    # Record in the catalog if provided
+    if catalog:
+        rec = {
+            "id": f"temp:{name}",
+            "kind": root_def["kind"],
+            "replacement_cost": root_def["replacement_cost"],
+            "tier": tier,
+            "size_raw": None,
+            "pinned": False,
+            "use_count": 0,
+        }
+        # Add other required fields with None/defaults
+        for field in ["project", "ticket", "machine", "location", "origin", "form",
+                     "size_stored", "checksum", "source_of_truth", "last_used",
+                     "next_needed", "stored_at", "verified_at"]:
+            if field not in rec:
+                rec[field] = None
+        catalog.put(rec)
 
     TEMP_ROOTS[name] = path
     return path

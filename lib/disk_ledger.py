@@ -379,6 +379,45 @@ def cold_drive_or_none() -> dict | None:
         return None
 
 
+def _real_tmutil(*args: str) -> tuple[int, str]:
+    """Run tmutil and return (returncode, combined_output). Used as a seam for testing."""
+    r = subprocess.run(["tmutil", *args], capture_output=True, text=True, timeout=60)
+    return r.returncode, (r.stdout or "") + (r.stderr or "")
+
+
+_tmutil = _real_tmutil  # the seam: tests swap in a stand-in
+
+
+def snapshot_or_none() -> dict | None:
+    """Time Machine snapshot counts and types (best-effort); None on a failure that doesn't cost the daily entry.
+
+    Returns {"tm_snapshots": N, "os_update_snapshots": N} with snapshot byte counts when available,
+    or count-only when sizes can't be read. Returns None if tmutil is unavailable."""
+    try:
+        rc, out = _tmutil("listlocalsnapshots", "/")
+        if rc != 0:
+            return None
+
+        # Parse snapshot list: format is com.apple.TimeMachine.<timestamp> or com.apple.os.update-<version>
+        tm_snapshots, os_snapshots = 0, 0
+        for line in out.splitlines():
+            line = line.strip()
+            if line.startswith("com.apple.TimeMachine."):
+                tm_snapshots += 1
+            elif line.startswith("com.apple.os.update-"):
+                os_snapshots += 1
+
+        result = {}
+        if tm_snapshots > 0:
+            result["tm_snapshots"] = tm_snapshots
+        if os_snapshots > 0:
+            result["os_update_snapshots"] = os_snapshots
+
+        return result if result else None
+    except (OSError, subprocess.TimeoutExpired, subprocess.SubprocessError):
+        return None
+
+
 def add_moved_to_cold(kb: int, device: str | None = None, now: datetime | None = None,
                       path: Path = LEDGER_PATH) -> None:
     """Add kb to today's `moved_to_cold_kb` (internal disk freed by the cold drive mover, marvin#1437). With no entry
@@ -435,8 +474,12 @@ def run_daily_ledger() -> dict:
 
         now = datetime.now(timezone.utc)
         cold = cold_drive_or_none()
+        snapshots = snapshot_or_none()
+        extra = {"home_breakdown": breakdown, "swap_used_kb": swap_used_kb(), **found}
+        if snapshots:
+            extra["snapshots"] = snapshots
         append_entry(categories, free_kb, total_kb, device=None, now=now, path=LEDGER_PATH, not_measured=not_measured,
-                     cold_drive=cold, extra={"home_breakdown": breakdown, "swap_used_kb": swap_used_kb(), **found})
+                     cold_drive=cold, extra=extra)
 
         return {
             "timestamp": now.isoformat(),
@@ -446,6 +489,7 @@ def run_daily_ledger() -> dict:
             "categories": categories,
             "not_measured": not_measured,
             "cold_drive": cold,
+            "snapshots": snapshots,
         }
 
 

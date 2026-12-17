@@ -84,6 +84,13 @@ PYTEST_TEMP_MIN_AGE_S = 3600
 # A disposable basetemp (disposable_basetemp) must NOT start with "pytest-": every plain pytest session prunes that
 # prefix to its newest 3, and a name it can't number goes first, so a live run's folder was wiped mid-run.
 PYTEST_BASETEMP_RE = re.compile(r"^(?:pytest-\d+|marvin-pytest-[0-9a-f]+)$")
+# Prefixes for top-level temp directories that may be orphaned
+LEAKED_TEMP_PREFIXES = (
+    "marvin-pytest_basetemp-stable",
+    "marvin-build_tmpdir-stable",
+    "mr-merge-gate-",
+    "marvin-build_tmpdir-",
+)
 
 # Every gh call below runs through gh_env (#866): launchd and ssh shells have a locked keychain, so plain gh answered
 # 401 and the sweep kept every worktree as "could not check GitHub".
@@ -345,13 +352,15 @@ def disposable_basetemp():
     import build_cache_root
     owner_dir = None
     path = None
+    parent_dir = None
     try:
         # Try to use the build_cache_root temp root (which falls back to SSD if cold drive is unavailable)
         try:
-            path = build_cache_root.temp_root("pytest_basetemp", drive=None, catalog=None)
-            # The path is already created and cached, but add a unique suffix for this session
+            root_path = build_cache_root.temp_root("pytest_basetemp", drive=None, catalog=None)
+            parent_dir = root_path
+            # Add a unique suffix for this session
             hex_suffix = uuid.uuid4().hex[:8]
-            session_path = path / f"marvin-pytest-{hex_suffix}"
+            session_path = root_path / f"marvin-pytest-{hex_suffix}"
             session_path.mkdir(parents=True, exist_ok=True)
             path = session_path
         except Exception:
@@ -368,6 +377,12 @@ def disposable_basetemp():
     finally:
         if path and path.exists():
             shutil.rmtree(path, ignore_errors=True)
+        # Clean up the parent stable-temp directory if it's empty (after removing our subfolder)
+        if parent_dir and parent_dir.exists() and not any(parent_dir.iterdir()):
+            try:
+                parent_dir.rmdir()
+            except (OSError, FileNotFoundError):
+                pass  # leave it if cleanup fails
 
 
 def _open_paths() -> set[str] | None:
@@ -490,6 +505,70 @@ def trim_pytest_temps(roots: list[Path] | None = None, open_paths: set[str] | No
         freed += size
     return {"removed": removed, "kept": kept, "freed_bytes": freed,
             "detail": f"removed {len(removed)} pytest temp folder(s), {freed // 2**20} MiB"}
+
+
+def sweep_leaked_temp_folders(roots: list[Path] | None = None, open_paths: set[str] | None = None,
+                              now: float | None = None, min_age_s: float = 86400) -> dict:
+    """Remove orphaned top-level temp folders that match known leak prefixes (from mkdtemp calls that didn't clean up).
+
+    Removes folders that are:
+    - Under TMPDIR or related temp roots
+    - Named with a known leak prefix
+    - Older than min_age_s (default 24 hours)
+    - Not currently in use (no open files inside)
+
+    Returns {"removed": [names], "kept": [{"name", "reason"}], "freed_bytes", "detail"}."""
+    roots = pytest_temp_roots() if roots is None else roots
+    now = time.time() if now is None else now
+    removed, kept, freed = [], [], 0
+
+    opened = _open_paths() if open_paths is None else open_paths
+    if opened is None:
+        return {"removed": [], "kept": [{"name": p.name, "reason": "open files unknown"} for root in roots for p in root.glob(f"{'|'.join(LEAKED_TEMP_PREFIXES)}*") if p.is_dir()],
+                "freed_bytes": 0, "detail": "kept all: could not list open files (lsof), so can't tell what is in use"}
+
+    for root in roots:
+        if not root.exists():
+            continue
+        try:
+            entries = root.iterdir()
+        except OSError:
+            continue
+
+        for entry in entries:
+            # Check if name matches a known leak prefix
+            if not any(entry.name.startswith(prefix) for prefix in LEAKED_TEMP_PREFIXES):
+                continue
+            if not entry.is_dir() or entry.is_symlink():
+                continue
+
+            # Check age
+            try:
+                mtime = entry.stat().st_mtime
+            except OSError:
+                continue
+
+            if now - mtime < min_age_s:
+                kept.append({"name": entry.name, "reason": f"created less than {min_age_s / 3600:.0f} hours ago"})
+                continue
+
+            # Check if in use
+            real = str(entry.resolve())
+            if any(p == real or p.startswith(real + "/") for p in opened):
+                kept.append({"name": entry.name, "reason": "a process has a file open inside it"})
+                continue
+
+            # Remove it
+            size = _tree_bytes(entry)
+            shutil.rmtree(entry, ignore_errors=True)
+            if entry.exists():
+                kept.append({"name": entry.name, "reason": "could not remove all of it"})
+                continue
+            removed.append(entry.name)
+            freed += size
+
+    return {"removed": removed, "kept": kept, "freed_bytes": freed,
+            "detail": f"removed {len(removed)} leaked temp folder(s), {freed // 2**20} MiB freed"}
 
 
 def drop_build_output(worktree: Path, rel_paths: list[str]) -> list[str]:
@@ -1046,7 +1125,7 @@ def _default_compress_transcripts() -> dict | None:
 
 def _write_log(stale: list[dict], worktrees: dict, simulators: dict | None = None,
                compressed: dict | None = None, aerials_freed: int = 0, pytest_temps: dict | None = None,
-               notes: list[str] | None = None) -> None:
+               notes: list[str] | None = None, leaked_temps: dict | None = None) -> None:
     timestamp = datetime.now(timezone.utc).isoformat()
     lines = [f"- {n}" for n in notes or []]
     lines += [
@@ -1073,6 +1152,11 @@ def _write_log(stale: list[dict], worktrees: dict, simulators: dict | None = Non
                      "(kept the newest and any in use)")
     elif str(pt.get("detail", "")).startswith(("kept all", "pytest temp trim failed")):
         lines.append(f"- pytest temp folders: {pt['detail']}")
+    lt = leaked_temps or {}
+    if lt.get("removed"):
+        lines.append(f"- Removed {len(lt['removed'])} orphaned temp folder(s): {lt.get('freed_bytes', 0) // 2**20} MiB")
+    elif lt.get("detail") and not "removed 0" in lt["detail"]:
+        lines.append(f"- Orphaned temp folders: {lt['detail']}")
     body = "\n".join(lines) + "\n" if lines else "Nothing to clean up: no stale claims, no resolved worktrees.\n"
     OUTPUT_PATH.parent.mkdir(parents=True, exist_ok=True)
     existing = OUTPUT_PATH.read_text() if OUTPUT_PATH.exists() else "# MR pipeline cleanup sweep\n\n"
@@ -1463,6 +1547,11 @@ def run_daily_sweep(
         pytest_temps = {"removed": [], "freed_bytes": 0, "detail": f"pytest temp trim failed: {type(exc).__name__}"}
 
     try:
+        leaked_temps = sweep_leaked_temp_folders()
+    except Exception as exc:  # noqa: BLE001 -- never stops the sweep
+        leaked_temps = {"removed": [], "freed_bytes": 0, "detail": f"leaked temp sweep failed: {type(exc).__name__}"}
+
+    try:
         tm = thin_local_snapshots()
     except Exception as exc:  # noqa: BLE001 -- never stops the sweep
         tm = {"ok": False, "before": 0, "detail": f"failed ({type(exc).__name__})"}
@@ -1479,7 +1568,7 @@ def run_daily_sweep(
         except Exception as exc:  # noqa: BLE001 -- a mover failure must not break the daily sweep
             notes.append(f"Clone mover failed: {type(exc).__name__}: {str(exc)[:200]}")
 
-    _write_log(stale, worktrees, simulators, compressed, aerials_freed, pytest_temps, notes)
+    _write_log(stale, worktrees, simulators, compressed, aerials_freed, pytest_temps, notes, leaked_temps)
     return {"stale_claims_released": len(stale), "worktrees_removed": len(worktrees["removed"]),
             "worktrees_for_review": len(worktrees["review"]), "simulators_removed": len(simulators["removed"])}
 

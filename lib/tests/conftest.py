@@ -150,6 +150,42 @@ def _real_checkout_never_judged(request, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_leaked_temp_folders(tmp_path_factory):
+    """Fail a test if it leaves orphaned temp folders matching known leak prefixes (from mkdtemp calls that didn't clean up).
+
+    Snapshots $TMPDIR's top-level entries before the test and fails if new entries matching leak prefixes are still there
+    after. Exempts the suite's own basetemp (the one pytest created for this run)."""
+    import os
+    import tempfile
+
+    tmpdir = Path(tempfile.gettempdir())
+    base = tmp_path_factory.getbasetemp().resolve()
+
+    # Snapshot before test
+    before = set()
+    try:
+        before = {e.name for e in tmpdir.iterdir() if e.is_dir() and e.resolve() != base}
+    except OSError:
+        pass
+
+    yield
+
+    # Check after test: fail if new leaked-temp folders are there
+    import cleanup_sweep
+    after = set()
+    try:
+        after = {e.name for e in tmpdir.iterdir() if e.is_dir() and e.resolve() != base}
+    except OSError:
+        return
+
+    new_entries = after - before
+    leaked = [n for n in new_entries if any(n.startswith(p) for p in cleanup_sweep.LEAKED_TEMP_PREFIXES)]
+
+    if leaked:
+        raise AssertionError(f"test left behind orphaned temp folders: {leaked}; cleanup_sweep.sweep_leaked_temp_folders() will remove them")
+
+
+@pytest.fixture(autouse=True)
 def _isolate_board_registry(tmp_path_factory, monkeypatch):
     # _claim() registers a dashboard board; tests must never write the real, synced registry.
     import board_registry
