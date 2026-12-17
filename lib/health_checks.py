@@ -29,6 +29,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import code_sync  # noqa: E402
 import cron_health as ch  # noqa: E402
 import machine_profile  # noqa: E402
+import swap_growth  # noqa: E402
 from machine_profile import machine_label  # noqa: E402
 from task_dispatch import TAILSCALE_BIN, TAILSCALE_ENV  # noqa: E402  (absolute path -- launchd's PATH omits the shell's additions)
 
@@ -1459,7 +1460,7 @@ if [ -f "$LASTCHK" ]; then echo "disk_last_check=$(cat "$LASTCHK")"; fi
 # marvin#845: the kernel's memory pressure level, what the memory guard holds back and what it refused/resumed today
 MG="$HOME/.agents/lib/memory_guard.py"
 if [ -f "$MG" ]; then echo "memory_guard=$("$HOME/.agents/venv/bin/python" "$MG" status 2>/dev/null | /usr/bin/tail -1)"; fi
-'''.replace("__ETIME_AWK__", _ETIME_AWK)
+'''.replace("__ETIME_AWK__", _ETIME_AWK) + swap_growth.SCRIPT
 
 
 # Which machine is meant to run each com.marvin.* launchd job: "both", "mini" (the primary automation host, ADR 0032,
@@ -1523,7 +1524,8 @@ def parse_machine_state(text: str) -> dict:
             "disk_last_check": _parse_last_check(raw.get("disk_last_check", "")),
             "jobs": [j for j in raw.get("jobs", "").strip().split(",") if j],
             "job_exits": _parse_job_exits(raw.get("job_exits", "")),
-            "memory_guard": _parse_memory_guard(raw.get("memory_guard", ""))}
+            "memory_guard": _parse_memory_guard(raw.get("memory_guard", "")),
+            **swap_growth.parse(text)}   # marvin#1788: swap, its last readings, swapfiles, top RSS, Ollama's clients
 
 
 def _parse_memory_guard(text: str) -> dict | None:
@@ -1753,6 +1755,9 @@ def evaluate_machine_state(state: dict, now: datetime, min_disk_gb: float | None
     memory = memory_pressure(state.get("memory_guard"))
     if memory:
         out.append(("memory:pressure", *memory))
+    swap = swap_growth.evaluate(state, now)
+    if swap:
+        out.append(("memory:swap-growth", *swap))
     if state.get("job_exits"):
         # A running job's status is its previous instance's (a KeepAlive restart shows -15), so only idle jobs count.
         failed = [(label, status) for label, pid, status in state["job_exits"] if pid is None and status != 0]
@@ -1866,7 +1871,8 @@ MACHINE_STATE_LABELS = {
     "dashboard:build": "Dashboard app build", "webhook:build": "Webhook server build", "auth:gh": "GitHub credential",
     "desktoplive:running": "Desktop brain-map background", "jobs:placement": "Scheduled jobs vs. placement",
     "disk:space": "Disk space", "disk:build-floor": "Room to take tickets", "disk:headroom": "Disk headroom forecast", "jobs:exit": "Scheduled jobs' last run",
-    "memory:pressure": "Memory pressure", "disk:activity": "Disk writes by work"}
+    "memory:pressure": "Memory pressure", "disk:activity": "Disk writes by work",
+    "memory:swap-growth": "Swap growth"}
 
 
 def check_machine_state_everywhere(reachability: dict[str, str], runner=_run_machine_state) -> list[dict]:
