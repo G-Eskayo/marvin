@@ -9,11 +9,16 @@ Partial settings are merged onto the existing config (merge-on-set): passing {"m
 all other fields like `parallel`, `machine_slots`, and `box_builds.slots`. Nested sections are merged per-key
 only when the patch value is itself a dict; None values (at any depth) are skipped, never overwrite.
 
+Corrupt config files recover from git when possible (ADR 0052 amendment 2026-12-16): a live JSON parse failure
+triggers recovery of the last-good committed version, preserving real settings instead of silently resetting to
+defaults or stalling dispatch.
+
 Also tracks running tasks via per-task JSON records in TASKS_DIR, reaping dead processes, and maintains a
 dispatch-state summary for the UI (AC 0193).
 """
 from __future__ import annotations
 
+import fcntl
 import json
 import os
 import subprocess
@@ -21,7 +26,8 @@ import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 
-PATH = Path(__file__).resolve().parents[1] / "config" / "dispatch.json"
+_REPO_ROOT = Path(__file__).resolve().parents[1]
+PATH = _REPO_ROOT / "config" / "dispatch.json"
 TASKS_DIR = Path.home() / ".claude" / "dispatch" / "tasks"
 DISPATCH_STATE_PATH = Path.home() / ".claude" / "dispatch-state.json"
 DISPATCH_TOLERANCE_S = 3600
@@ -130,6 +136,37 @@ def validate(raw: dict) -> tuple[dict, list[str]]:
     return out, problems
 
 
+def _last_good_from_git(target: Path, run=None) -> dict | None:
+    """Recover the last committed version of a config file from git HEAD. Returns the validated settings dict,
+    or None if the file is not under _REPO_ROOT, not in HEAD, unreadable, or invalid JSON. Never raises."""
+    try:
+        # Ensure the target is under _REPO_ROOT (never attempt git access outside the repo)
+        target_abs = target.resolve()
+        repo_abs = _REPO_ROOT.resolve()
+        if not str(target_abs).startswith(str(repo_abs)):
+            return None
+
+        # Compute the relative path for 'git show'
+        relpath = target_abs.relative_to(repo_abs)
+
+        # Run git show to get the committed content
+        run_fn = run or subprocess.run
+        result = run_fn(
+            ["git", "show", f"HEAD:{relpath}"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+        if result.returncode != 0:
+            return None
+
+        # Parse and validate the recovered content
+        raw = json.loads(result.stdout)
+        return validate(raw)[0]
+    except Exception:
+        return None
+
+
 def load(path: Path | None = None) -> dict:
     """Missing, unreadable or invalid settings fall back to the safe defaults, field by field, never to an error."""
     try:
@@ -139,25 +176,83 @@ def load(path: Path | None = None) -> dict:
     return validate(raw)[0]
 
 
-def save(settings: dict, path: Path | None = None) -> dict:
+def save(settings: dict, path: Path | None = None, run=None, on_repair=None) -> dict:
     """Merge partial settings onto the current config and write atomically; invalid ones are refused (ValueError).
     Non-dict settings argument is rejected immediately. Missing, unreadable, or invalid existing config is treated
-    as DEFAULTS before merging."""
+    as DEFAULTS before merging.
+
+    If the live file exists but fails JSON parsing, _last_good_from_git() attempts recovery from HEAD. If recovery
+    succeeds, the patch merges onto the recovered settings instead of DEFAULTS, the corrupt bytes are saved to a
+    timestamped backup (target.with_name(f"{target.name}.corrupt-<µs>")), and on_repair(backup_path) is called after
+    the whole save succeeds. If recovery fails or the target is not in git, behavior is unchanged (merge onto DEFAULTS).
+
+    run is an injected subprocess.run for testing; on_repair is an optional callback fired with the backup Path once
+    the atomic write succeeds."""
     if not isinstance(settings, dict):
         raise ValueError("settings must be an object")
     target = Path(path or PATH)
-    base = load(target)
-    merged = _merge(base, settings)
-    clean, problems = validate(merged)
-    if problems:
-        raise ValueError("; ".join(problems))
     target.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(dir=target.parent, suffix=".tmp")
-    with os.fdopen(fd, "w") as f:
-        json.dump(clean, f, indent=2)
-        f.write("\n")
-    os.replace(tmp, target)
-    return clean
+
+    # Acquire an exclusive lock on the config file to serialize concurrent saves
+    lock_path = target.with_name(f"{target.name}.lock")
+    lock_fd = os.open(lock_path, os.O_CREAT | os.O_WRONLY, 0o644)
+    try:
+        fcntl.flock(lock_fd, fcntl.LOCK_EX)
+
+        # Load or recover the base config
+        base = None
+        corrupt_text = None
+        repaired = False
+
+        # Try to read and parse the existing config
+        if target.exists():
+            try:
+                raw = json.loads(target.read_text())
+                base = validate(raw)[0]
+            except (OSError, json.JSONDecodeError) as e:
+                # JSON parse failure: try recovery from git
+                if isinstance(e, json.JSONDecodeError):
+                    corrupt_text = target.read_text()
+                    recovered = _last_good_from_git(target, run=run)
+                    if recovered is not None:
+                        base = recovered
+                        repaired = True
+
+        # Fall back to defaults if no base was loaded
+        if base is None:
+            base = json.loads(json.dumps(DEFAULTS))
+
+        # Merge and validate
+        merged = _merge(base, settings)
+        clean, problems = validate(merged)
+        if problems:
+            raise ValueError("; ".join(problems))
+
+        # Write atomically
+        fd, tmp = tempfile.mkstemp(dir=target.parent, suffix=".tmp")
+        try:
+            with os.fdopen(fd, "w") as f:
+                json.dump(clean, f, indent=2)
+                f.write("\n")
+            os.replace(tmp, target)
+        except Exception:
+            os.unlink(tmp)
+            raise
+
+        # If we recovered from corruption, write the backup file and call on_repair
+        if repaired and corrupt_text is not None:
+            # Use microsecond-precision timestamp to avoid collisions within the same second
+            import time
+            timestamp_us = int(time.time() * 1_000_000)
+            backup_path = target.with_name(f"{target.name}.corrupt-{timestamp_us}")
+            backup_path.write_text(corrupt_text)
+            if on_repair:
+                on_repair(backup_path)
+
+        return clean
+    finally:
+        fcntl.flock(lock_fd, fcntl.LOCK_UN)
+        os.close(lock_fd)
 
 
 def effective_limit(settings: dict, machine: str, credit_ready: bool = False) -> int:
@@ -465,7 +560,11 @@ def _cli(argv: list[str]) -> int:
         return 0
     if argv[:1] == ["set"] and len(argv) == 2:
         try:
-            print(json.dumps(save(json.loads(argv[1]))))
+            def on_repair(backup_path):
+                print(f"repaired {PATH} from git; corrupt copy kept as {backup_path}", file=sys.stderr)
+
+            result = save(json.loads(argv[1]), on_repair=on_repair)
+            print(json.dumps(result))
             return 0
         except (ValueError, TypeError) as exc:
             print(str(exc), file=sys.stderr)

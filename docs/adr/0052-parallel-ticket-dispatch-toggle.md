@@ -140,3 +140,22 @@ now:
   and the live two-project run (#199).
 - **Guard rails left to the scan:** a tripped circuit breaker already removes that project from the scan, and the tools check
   is `pp.missing_here` for this machine; `can_start_another` takes both as injected readers for the machine-level case.
+
+## Amendment (2026-12-16): corrupt config/dispatch.json recovers from git instead of resetting to defaults
+
+**Decision:** when the live config file fails JSON parsing (file corruption, mid-sync abort, or other failure), `save()`
+attempts recovery by reading the last-good committed version from `git show HEAD:config/dispatch.json`. If recovery succeeds,
+the patch merges onto the recovered settings instead of DEFAULTS, and the corrupt bytes are saved to a timestamped backup
+(`config/dispatch.json.corrupt-<microseconds>`). If recovery fails (file not committed, git unavailable, committed version
+also invalid), behavior is unchanged (merge onto DEFAULTS).
+
+**Why Recover, not Refuse or Reset:** keeping real machine-slot and guard settings alive across a corrupt sync prevents
+silent misconfiguration (settings reset to defaults without anyone noticing, potentially over- or under-provisioning a
+machine). Stalling dispatch (Refuse) is worse; losing user settings (Reset, the prior implicit behavior) is a silent bug.
+Recovery is a correctness fix for a rare but real failure mode (corrupted config during concurrent syncs or aborted writes).
+
+**Implementation:** `lib/dispatch_concurrency.py` gains `_last_good_from_git(target, run=None)` and both `save()` parameters
+(`run=None` for injection, `on_repair=None` callback fired with the backup path once the atomic write succeeds). The lock
+acquired by `fcntl.flock` serializes concurrent saves so recovery is single-threaded. Corrupt backups are excluded from
+git via `.gitignore` (config/*.corrupt-*) to match the reasoning that already moved lock files out of the config/ directory
+(transient forensic artifacts, not code).

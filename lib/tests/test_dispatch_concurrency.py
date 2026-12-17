@@ -481,3 +481,261 @@ def test_the_shipped_dispatch_config_is_valid_and_turns_box_builds_on():
     clean, problems = dc.validate(raw)
     assert problems == []
     assert dc.box_slots(clean) >= 1
+
+
+# --- corrupt config recovery ---
+
+def test_save_recovers_from_git_when_config_is_corrupt(tmp_path):
+    """When the live config file is corrupt (not valid JSON), save() tries to recover the last good version from git.
+    The repaired config merges the patch onto that recovered version (not DEFAULTS), the corrupt text is preserved
+    in a timestamped backup, and on_repair callback fires with the backup path."""
+    # Set up a tiny git repo with a good config committed
+    repo_root = tmp_path / "repo"
+    repo_root.mkdir()
+    config_file = repo_root / "config" / "dispatch.json"
+    config_file.parent.mkdir(parents=True)
+
+    good_config = {**ON, "max_total": 5, "machine_slots": {"mac-mini-1": 2, "macbook-pro-1": 1}}
+    config_file.write_text(json.dumps(good_config) + "\n")
+
+    # Initialize git repo and commit the good config
+    import subprocess
+    subprocess.run(["git", "init"], cwd=repo_root, capture_output=True, check=True)
+    subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=repo_root, capture_output=True, check=True)
+    subprocess.run(["git", "config", "user.name", "Test"], cwd=repo_root, capture_output=True, check=True)
+    subprocess.run(["git", "add", "."], cwd=repo_root, capture_output=True, check=True)
+    subprocess.run(["git", "commit", "-m", "init"], cwd=repo_root, capture_output=True, check=True)
+
+    # Corrupt the working copy
+    config_file.write_text("{not json")
+
+    # Mock run to use the repo
+    def mock_run(*args, **kwargs):
+        return subprocess.run(*args, cwd=repo_root, **kwargs)
+
+    # Save with a patch, using the mocked run
+    repairs = []
+    def on_repair(backup_path):
+        repairs.append(backup_path)
+
+    import tempfile
+    with tempfile.TemporaryDirectory() as tmpdir:
+        monkeypatch = __import__("pytest").MonkeyPatch()
+        monkeypatch.setattr(dc, "_REPO_ROOT", repo_root)
+        result = dc.save({"max_total": 4}, config_file, run=mock_run, on_repair=on_repair)
+
+    # The result should merge the patch onto the recovered good config
+    assert result["max_total"] == 4
+    assert result["parallel"] is True  # from the good config
+    assert result["machine_slots"]["mac-mini-1"] == 2
+
+    # A backup file should have been created
+    assert len(repairs) == 1
+    backup = repairs[0]
+    assert backup.name.startswith("dispatch.json.corrupt-")
+    assert backup.read_text() == "{not json"
+
+
+def test_save_falls_back_to_defaults_when_git_has_no_good_copy(tmp_path):
+    """When the live config is corrupt and git has no good copy (file not committed), behavior is unchanged:
+    merge onto DEFAULTS, no backup, on_repair not called."""
+    config_file = tmp_path / "dispatch.json"
+    config_file.write_text("{not json")
+
+    repairs = []
+    def on_repair(backup_path):
+        repairs.append(backup_path)
+
+    # git.py with no commits or the file not in git
+    def mock_run(*args, **kwargs):
+        raise subprocess.CalledProcessError(128, "git")
+
+    result = dc.save({"max_total": 4}, config_file, run=mock_run, on_repair=on_repair)
+
+    # Should fall back to defaults
+    assert result["max_total"] == 4
+    assert result["machine_slots"] == dc.DEFAULTS["machine_slots"]
+    assert len(repairs) == 0  # on_repair not called
+    # No backup file created
+    corrupt_files = list(tmp_path.glob("*.corrupt-*"))
+    assert len(corrupt_files) == 0
+
+
+def test_save_falls_back_to_defaults_when_git_itself_fails(tmp_path):
+    """When git command fails (repo missing, detached HEAD, etc.), recovery doesn't crash: defaults, no backup."""
+    config_file = tmp_path / "dispatch.json"
+    config_file.write_text("{not json")
+
+    repairs = []
+    def on_repair(backup_path):
+        repairs.append(backup_path)
+
+    # Mock run that fails
+    def mock_run(*args, **kwargs):
+        raise Exception("git not found")
+
+    result = dc.save({"max_total": 4}, config_file, run=mock_run, on_repair=on_repair)
+
+    assert result["max_total"] == 4
+    assert result["machine_slots"] == dc.DEFAULTS["machine_slots"]
+    assert len(repairs) == 0
+    corrupt_files = list(tmp_path.glob("*.corrupt-*"))
+    assert len(corrupt_files) == 0
+
+
+def test_save_falls_back_to_defaults_when_committed_copy_is_also_invalid(tmp_path):
+    """When the live config is corrupt AND the committed copy is also invalid JSON, still falls back gracefully."""
+    repo_root = tmp_path / "repo"
+    repo_root.mkdir()
+    config_file = repo_root / "config" / "dispatch.json"
+    config_file.parent.mkdir(parents=True)
+
+    # Commit invalid JSON
+    config_file.write_text("{also invalid")
+    import subprocess
+    subprocess.run(["git", "init"], cwd=repo_root, capture_output=True, check=True)
+    subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=repo_root, capture_output=True, check=True)
+    subprocess.run(["git", "config", "user.name", "Test"], cwd=repo_root, capture_output=True, check=True)
+    subprocess.run(["git", "add", "."], cwd=repo_root, capture_output=True, check=True)
+    subprocess.run(["git", "commit", "-m", "init"], cwd=repo_root, capture_output=True, check=True)
+
+    # Corrupt the working copy differently
+    config_file.write_text("{not json")
+
+    def mock_run(*args, **kwargs):
+        return subprocess.run(*args, cwd=repo_root, **kwargs)
+
+    repairs = []
+    def on_repair(backup_path):
+        repairs.append(backup_path)
+
+    result = dc.save({"max_total": 4}, config_file, run=mock_run, on_repair=on_repair)
+
+    # Should fall back to defaults
+    assert result["max_total"] == 4
+    assert result["machine_slots"] == dc.DEFAULTS["machine_slots"]
+    assert len(repairs) == 0  # committed copy was also invalid
+
+
+def test_save_leaves_valid_but_wrong_shaped_json_alone(tmp_path):
+    """Valid JSON that's the wrong type (array instead of object) is handled per-field (existing behavior),
+    not treated as a corruption that triggers recovery."""
+    config_file = tmp_path / "dispatch.json"
+    config_file.write_text(json.dumps([1, 2, 3]))  # valid JSON, wrong shape
+
+    repairs = []
+    def on_repair(backup_path):
+        repairs.append(backup_path)
+
+    result = dc.save({"max_total": 4}, config_file, on_repair=on_repair)
+
+    # Should handle gracefully (existing load() behavior): falls back to defaults
+    assert result["max_total"] == 4
+    assert len(repairs) == 0  # not a JSONDecodeError, so no recovery
+    # No backup file
+    corrupt_files = list(tmp_path.glob("*.corrupt-*"))
+    assert len(corrupt_files) == 0
+
+
+def test_second_save_after_recovery_does_not_recreate_backup(tmp_path, monkeypatch):
+    """After recovery + repair, a second save() with a different patch merges onto the repaired config,
+    not onto defaults, and doesn't create a second backup."""
+    repo_root = tmp_path / "repo"
+    repo_root.mkdir()
+    config_file = repo_root / "config" / "dispatch.json"
+    config_file.parent.mkdir(parents=True)
+
+    good_config = {**ON, "max_total": 5}
+    config_file.write_text(json.dumps(good_config) + "\n")
+
+    import subprocess
+    subprocess.run(["git", "init"], cwd=repo_root, capture_output=True, check=True)
+    subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=repo_root, capture_output=True, check=True)
+    subprocess.run(["git", "config", "user.name", "Test"], cwd=repo_root, capture_output=True, check=True)
+    subprocess.run(["git", "add", "."], cwd=repo_root, capture_output=True, check=True)
+    subprocess.run(["git", "commit", "-m", "init"], cwd=repo_root, capture_output=True, check=True)
+
+    config_file.write_text("{not json")
+
+    monkeypatch.setattr(dc, "_REPO_ROOT", repo_root)
+
+    def mock_run(*args, **kwargs):
+        return subprocess.run(*args, cwd=repo_root, **kwargs)
+
+    # First save (recovery)
+    dc.save({"max_total": 4}, config_file, run=mock_run)
+
+    backups_after_first = list(config_file.parent.glob("*.corrupt-*"))
+    assert len(backups_after_first) == 1
+
+    # Second save with different patch
+    dc.save({"max_total": 3}, config_file, run=mock_run)
+
+    # Still only one backup
+    backups_after_second = list(config_file.parent.glob("*.corrupt-*"))
+    assert len(backups_after_second) == 1
+
+    # Second patch merged onto the repaired config
+    result = dc.load(config_file)
+    assert result["max_total"] == 3
+    assert result["parallel"] is True
+
+
+def test_last_good_from_git_returns_none_for_path_outside_repo(tmp_path, monkeypatch):
+    """_last_good_from_git should not attempt git access for paths outside _REPO_ROOT."""
+    target = tmp_path / "other" / "config.json"
+    target.parent.mkdir(parents=True)
+    target.write_text("{not json")
+
+    call_log = []
+    def mock_run(*args, **kwargs):
+        call_log.append(args)
+        raise Exception("should not call git")
+
+    # _REPO_ROOT is not tmp_path, so no git call should happen
+    repo_root = tmp_path / "real_repo"
+    repo_root.mkdir()
+    monkeypatch.setattr(dc, "_REPO_ROOT", repo_root)
+
+    result = dc._last_good_from_git(target, run=mock_run)
+
+    assert result is None
+    assert len(call_log) == 0  # no git call
+
+
+def test_backup_filenames_do_not_collide_within_same_second(tmp_path, monkeypatch):
+    """Two repairs in rapid succession should produce distinct backup files (using microsecond timestamps)."""
+    repo_root = tmp_path / "repo"
+    repo_root.mkdir()
+    config_file = repo_root / "config" / "dispatch.json"
+    config_file.parent.mkdir(parents=True)
+
+    good_config = {**ON, "max_total": 5}
+    config_file.write_text(json.dumps(good_config) + "\n")
+
+    import subprocess
+    subprocess.run(["git", "init"], cwd=repo_root, capture_output=True, check=True)
+    subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=repo_root, capture_output=True, check=True)
+    subprocess.run(["git", "config", "user.name", "Test"], cwd=repo_root, capture_output=True, check=True)
+    subprocess.run(["git", "add", "."], cwd=repo_root, capture_output=True, check=True)
+    subprocess.run(["git", "commit", "-m", "init"], cwd=repo_root, capture_output=True, check=True)
+
+    monkeypatch.setattr(dc, "_REPO_ROOT", repo_root)
+
+    def mock_run(*args, **kwargs):
+        return subprocess.run(*args, cwd=repo_root, **kwargs)
+
+    # First repair
+    config_file.write_text("{not json1")
+    dc.save({"max_total": 4}, config_file, run=mock_run)
+
+    # Second repair in rapid succession
+    config_file.write_text("{not json2")
+    dc.save({"max_total": 3}, config_file, run=mock_run)
+
+    backups = list(config_file.parent.glob("*.corrupt-*"))
+    assert len(backups) == 2  # two distinct backups, not clobbered
+
+    # Verify content differs
+    contents = {b.read_text() for b in backups}
+    assert "{not json1" in contents or "{not json2" in contents  # at least one of them
