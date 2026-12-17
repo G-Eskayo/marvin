@@ -4,6 +4,20 @@
   "root": "marvin-cold",
   "drive": {
     "_doc": "The cold drive mover (marvin#1437, `marvin-cold drive move-worktrees`). worktree_policy finished (the default, Gil 2026-12-01, superseding parked) = every worktree whose run has ended: leftover edits backed up to GitHub, ignored output packed onto the drive, worktree removed; Approve and rework fetch from GitHub. parked = also idle attempts (3+ days, no open PR): only their git-ignored output moves; code and edits stay. done = only worktrees whose PR merged or closed, clean and pushed (packed, then removed).",
-    "worktree_policy": "finished"
+    "worktree_policy": "finished",
+    "offload": {
+      "_doc": "marvin#1789, `marvin-cold drive offload [--dry-run]` and the daily sweep (lib/cold_offload.py). Hand-made worktrees one level under hand_worktree_roots: merged/closed + clean + pushed -> packed and removed. Git-ignored build_dir_names in clones and worktrees there idle build_output_idle_days -> deleted. Shut-down simulators not booted in simulator_idle_days and holding simulator_min_bytes -> erased, only when the disk is short (ADR 0065 costly tier).",
+      "hand_worktree_roots": [
+        "~/Developer"
+      ],
+      "build_dir_names": [
+        ".build",
+        "DerivedData",
+        "node_modules"
+      ],
+      "build_output_idle_days": 3,
+      "simulator_idle_days": 7,
+      "simulator_min_bytes": 100000000
+    }
   }
 }

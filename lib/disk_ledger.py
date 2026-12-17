@@ -354,8 +354,10 @@ def append_entry(
                 row = json.loads(line)
                 if not (row.get("device") == device and row.get("date") == iso_date):
                     existing.append(row)
-                elif row.get("moved_to_cold_kb"):
-                    entry["moved_to_cold_kb"] = row["moved_to_cold_kb"]   # the mover's tally survives a re-measure
+                else:   # the movers' tallies survive a re-measure
+                    for tally in ("moved_to_cold_kb", "offloaded_kb"):
+                        if row.get(tally):
+                            entry[tally] = row[tally]
             except json.JSONDecodeError:
                 pass
 
@@ -384,6 +386,23 @@ def add_moved_to_cold(kb: int, device: str | None = None, now: datetime | None =
     """Add kb to today's `moved_to_cold_kb` (internal disk freed by the cold drive mover, marvin#1437). With no entry
     yet today, one is started with free/total read now and its categories marked not measured; the daily run fills
     them in later and keeps the tally."""
+    _add_to_today(lambda today: today.__setitem__("moved_to_cold_kb", int(today.get("moved_to_cold_kb") or 0) + int(kb)),
+                  device, now, path)
+
+
+def add_offloaded(kb_by_category: dict[str, int], device: str | None = None, now: datetime | None = None,
+                  path: Path = LEDGER_PATH) -> None:
+    """Add to today's `offloaded_kb` {category: KB} (cold offload, marvin#1789: hand_worktrees, build_output,
+    simulators). Kept like moved_to_cold_kb: it survives the daily re-measure."""
+    def add(today):
+        tally = dict(today.get("offloaded_kb") or {})
+        for cat, kb in kb_by_category.items():
+            tally[cat] = int(tally.get(cat) or 0) + int(kb)
+        today["offloaded_kb"] = tally
+    _add_to_today(add, device, now, path)
+
+
+def _add_to_today(update, device: str | None, now: datetime | None, path: Path) -> None:
     device = device or machine_profile.registry_id()
     now = now or datetime.now(timezone.utc)
     iso_date = now.date().isoformat()
@@ -404,7 +423,7 @@ def add_moved_to_cold(kb: int, device: str | None = None, now: datetime | None =
                      "free_kb": (stat.f_bavail * stat.f_frsize) // 1024,
                      "total_kb": (stat.f_blocks * stat.f_frsize) // 1024, "categories": {}, "not_measured": ["all"]}
             rows.append(today)
-        today["moved_to_cold_kb"] = int(today.get("moved_to_cold_kb") or 0) + int(kb)
+        update(today)
         tmp = path.with_suffix(".tmp")
         tmp.write_text("".join(json.dumps(r) + "\n" for r in rows))
         os.replace(tmp, path)
