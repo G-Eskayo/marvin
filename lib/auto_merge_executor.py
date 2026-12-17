@@ -155,6 +155,30 @@ def resume(path: Path = STATE_PATH, by: str = "owner", now: float | None = None)
     return "resumed"
 
 
+def mark_reverted(url: str, by: str, reason: str, path: Path = STATE_PATH, now: float | None = None) -> bool:
+    """Mark a merged PR as reverted. Returns True if marked (was not already reverted), False if already reverted."""
+    with _locked(path) as st:
+        for m in st["merges"]:
+            if m["url"] == url:
+                if m.get("reverted"):
+                    return False
+                m["reverted"] = {"by": by, "reason": reason[:300], "at": now or time.time()}
+                return True
+        return False
+
+
+def is_reverted(url: str, path: Path = STATE_PATH) -> bool:
+    """Check if a merged PR has been reverted."""
+    try:
+        st = read_state(path)
+    except StateUnreadable:
+        return False
+    for m in st["merges"]:
+        if m["url"] == url and m.get("reverted"):
+            return True
+    return False
+
+
 # ── one run ──────────────────────────────────────────────────────────────────
 
 def _reconcile(io, st: dict, busy: bool, now: float) -> None:

@@ -11,6 +11,7 @@ import { snapshotExec } from './pr_snapshot.js'
 import { createMergeTracker, createInflightStore, takeInterruptedMerges, recordMergeDuration, estimateMergeMs, machineLoad, approveResponder, wantsStream, createMergeLatch, alreadyMergingBody } from './merge_progress.js'
 import { resolveDeviceId, peerHosts, isPrimaryHost } from '../electron/main/device_identity.js'
 import { sendFeedback, dropEntirely, handleDenyRequest } from './deny.js'
+import { handleRevertRequest } from './auto_merge_revert.js'
 import { forwardRefreshPing } from './refresh_relay.js'
 import { announceMergeHost, relayMergeHostUp } from './merge_host_announce.js'
 import { createStageRelay, createLiveMerges, allowedPeerAddress, cleanStageMessage, stageFanOut } from './merge_stage_relay.js'
@@ -216,6 +217,19 @@ const server = createServer(async (req, res) => {
     return
   }
 
+  // Auto-merge executor state (marvin#1123): merged PRs and revert history, read-only, for MR Review's Auto-merged list.
+  if (req.method === 'GET' && req.url === '/auto-merge-executor') {
+    let body = '{"merges":[],"reverted":{}}'
+    try {
+      body = readFileSync(path.join(os.homedir(), '.claude', 'logs', 'auto-merge-executor.json'), 'utf-8')
+      JSON.parse(body)
+    } catch {
+      body = '{"merges":[],"reverted":{}}'
+    }
+    res.writeHead(200, { 'Content-Type': 'application/json' }).end(body)
+    return
+  }
+
   // MR Review's Merged view (#419): what this server merged and every Approve it refused, for either Mac.
   if (req.method === 'GET' && req.url === '/merge-history') {
     res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(readMergeHistory()))
@@ -312,6 +326,24 @@ const server = createServer(async (req, res) => {
     try { body = await readJsonBody(req) } catch { /* answered below */ }
     const prUrl = typeof body?.pr_url === 'string' && body.pr_url.startsWith('https://github.com/') ? body.pr_url : null
     res.writeHead(prUrl ? 200 : 400, { 'Content-Type': 'application/json' }).end(JSON.stringify({ forgotten: prUrl ? await forgetQueuedMerge(prUrl) : false }))
+    return
+  }
+
+  // marvin#1123: check revert impact (what later PRs depend on this merge) or revert an auto-merged PR.
+  if (req.method === 'GET' && req.url.split('?')[0] === '/revert-impact') {
+    const url = new URL(req.url, 'http://localhost').searchParams.get('pr')
+    const { status, body, error } = await handleRevertRequest({ action: 'impact', prUrl: url })
+    if (error) console.error(error)
+    res.writeHead(status, { 'Content-Type': 'application/json' }).end(JSON.stringify(body))
+    return
+  }
+
+  if (req.method === 'POST' && req.url === '/revert') {
+    let body = null
+    try { body = await readJsonBody(req) } catch { /* answered below */ }
+    const { status, json: response, error } = await handleRevertRequest({ action: 'revert', prUrl: body?.pr_url, reason: body?.reason })
+    if (error) console.error(error)
+    res.writeHead(status, { 'Content-Type': 'application/json' }).end(JSON.stringify(response))
     return
   }
 

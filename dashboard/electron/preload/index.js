@@ -45,6 +45,10 @@ contextBridge.exposeInMainWorld('api', {
     parity: () => ipcRenderer.invoke('mr:parity'),
     reviewStatus: () => ipcRenderer.invoke('mr:reviewStatus'),
     autoMergeReport: () => ipcRenderer.invoke('mr:autoMergeReport'),
+    // marvin#1123: auto-merged PRs and revert functionality
+    autoMerged: () => ipcRenderer.invoke('mr:autoMerged'),
+    revertImpact: (prUrl) => ipcRenderer.invoke('mr:revertImpact', prUrl),
+    revert: (prUrl, reason) => ipcRenderer.invoke('mr:revert', { prUrl, reason }),
     // The Merged view (#419): saved history now, or a fresh read; and one PR's read-only detail.
     history: (opts) => ipcRenderer.invoke('mr:history', opts),
     listStatus: () => ipcRenderer.invoke('mr:listStatus'),

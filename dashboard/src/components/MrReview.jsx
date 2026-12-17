@@ -1,4 +1,5 @@
 import MrHistory from './MrHistory.jsx'
+import AutoMergedList from './AutoMergedList.jsx'
 import { prFetchBanner } from '../lib/pr_fetch_status.js'
 import { withLastGood, savedOpenPrs } from '../lib/last_good_prs.js'
 import { cleanIpcError } from '../lib/ipcError.js'
@@ -606,11 +607,11 @@ function PrCard({ pr, parity, onOpenTicket, onApproved, onDenied, onSelect, wait
 }
 
 // Open | Merged (marvin#419): the Merged view shows history, so a merged PR never just vanishes.
-// Open | Merged | Proposals (marvin#419, #102): Proposals are big north-star ideas weighed in the same place as PRs (ADR 0068).
+// Open | Merged | Auto-merged | Proposals (marvin#419, #102, #1123): Proposals are big north-star ideas weighed in the same place as PRs (ADR 0068).
 export function ViewToggle({ view, setView, openCount, proposalCount }) {
   return (
     <div className="flex gap-1 px-6 pt-6" role="group" aria-label="Which PRs">
-      {[['open', `Open${openCount != null ? ` (${openCount})` : ''}`], ['merged', 'Merged'], ['proposals', toggleLabel(proposalCount)]].map(([id, label]) => (
+      {[['open', `Open${openCount != null ? ` (${openCount})` : ''}`], ['merged', 'Merged'], ['autoMerged', 'Auto-merged'], ['proposals', toggleLabel(proposalCount)]].map(([id, label]) => (
         <button key={id} aria-pressed={view === id} onClick={() => setView(id)}
           className={`rounded-md px-3 py-1.5 text-sm ${view === id ? 'bg-neutral-800 text-white' : 'text-neutral-400 hover:text-neutral-200'}`}>{label}</button>
       ))}
@@ -631,7 +632,7 @@ export default function MrReview(props) {
   }, [])
   // The Workshop's control (#862) links its unbuilt views here: Shipped opens Merged, Proposals opens Proposals.
   useEffect(() => {
-    if (['open', 'merged', 'proposals'].includes(props.nav?.view)) { setHistoryPr(null); setView(props.nav.view) }
+    if (['open', 'merged', 'autoMerged', 'proposals'].includes(props.nav?.view)) { setHistoryPr(null); setView(props.nav.view) }
   }, [props.nav?.at])
   // Open, Merged and Proposals each keep their place; a merged PR opens at its top and Back returns to it (#755).
   useScrollPlace('mr-view', historyPr ? `merged:${historyPr.url}` : view)
@@ -649,6 +650,8 @@ export default function MrReview(props) {
         <div className="min-h-0 flex-1"><ProposalsSection onCount={setProposalCount} /></div>
       ) : view === 'open' ? (
         <div className="min-h-0 flex-1"><OpenPrs {...props} onCount={setOpenCount} /></div>
+      ) : view === 'autoMerged' ? (
+        <div className="min-h-0 flex-1 overflow-auto p-6"><AutoMergedList /></div>
       ) : (
         <div className="p-6">
           {historyError && <div role="alert" className="mb-3 rounded-lg border border-red-700 bg-red-950/50 px-4 py-3 text-sm text-red-200">{historyError}</div>}

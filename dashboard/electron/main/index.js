@@ -1075,6 +1075,78 @@ function registerMrReviewHandlers() {
       return null
     }
   })
+
+  // marvin#1123: auto-merged PRs and revert history
+  const getAutoMergeExecutor = async () => {
+    const res = await fetch(MR_WEBHOOK_URL.replace(/\/approve$/, '/auto-merge-executor'), { signal: AbortSignal.timeout(3000) })
+    return res.ok ? res.json() : { merges: [] }
+  }
+
+  // Parse mutation score and ticket ref from PR body (mirrors mr_review.js::parseEvidence)
+  function parseEvidence(body) {
+    const mutationMatch = (body || '').match(/## Mutation Score[\s\S]*?\n([^\n]+)/)
+    const mutation = mutationMatch ? mutationMatch[1].trim() : '0%'
+    const closesMatch = (body || '').match(/Closes #(\d+)/)
+    const ticketRef = closesMatch ? closesMatch[1] : null
+    return { mutation, ticketRef }
+  }
+
+  ipcMain.handle('mr:autoMerged', async () => {
+    try {
+      const state = await getAutoMergeExecutor()
+      const repo = MARVIN_REPO
+      const rows = []
+      for (const merge of (state.merges || []).slice(-20).reverse()) {
+        try {
+          const stdout = await ghOut(['pr', 'view', merge.url, '--json', 'number,title,url,body,mergedAt,author'])
+          const pr = JSON.parse(stdout)
+          const { mutation, ticketRef } = parseEvidence(pr.body)
+          rows.push({
+            number: pr.number,
+            url: pr.url,
+            title: pr.title,
+            at: merge.at,
+            mutation,
+            ticketRef,
+            reverted: merge.reverted || null
+          })
+        } catch (e) {
+          console.error(`Failed to fetch PR ${merge.url}: ${e.message}`)
+        }
+      }
+      return rows
+    } catch (e) {
+      console.error(`Failed to get auto-merged list: ${e.message}`)
+      return []
+    }
+  })
+
+  ipcMain.handle('mr:revertImpact', async (_event, prUrl) => {
+    try {
+      const res = await fetch(`${MR_WEBHOOK_URL.replace(/\/approve$/, '/revert-impact')}?pr=${encodeURIComponent(prUrl)}`, { signal: AbortSignal.timeout(10000) })
+      return res.ok ? res.json() : { dependents: [] }
+    } catch (e) {
+      console.error(`Failed to check revert impact: ${e.message}`)
+      return { dependents: [] }
+    }
+  })
+
+  ipcMain.handle('mr:revert', async (_event, { prUrl, reason = '' }) => {
+    try {
+      const res = await fetch(MR_WEBHOOK_URL.replace(/\/approve$/, '/revert'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ pr_url: prUrl, reason }),
+        signal: AbortSignal.timeout(60000)
+      })
+      const body = await res.json()
+      return { ok: res.ok, ...body }
+    } catch (e) {
+      console.error(`Failed to revert PR: ${e.message}`)
+      return { ok: false, message: e.message }
+    }
+  })
+
   const getRebaseStatus = async () => {
     const res = await fetch(MR_WEBHOOK_URL.replace(/\/approve$/, '/rebase-status'), { signal: AbortSignal.timeout(3000) })
     return res.ok ? res.json() : {}

@@ -267,8 +267,32 @@ def _late_night(now: datetime) -> str | None:
 
 
 def _auto_merge_report() -> str | None:
-    """Auto-merge's shadow report line once it is ready (ADR 0064, #341), else None."""
+    """Auto-merge's shadow report line, or executor line if auto-merge is on (ADR 0064, marvin#1123)."""
     import auto_merge_shadow
+
+    # If auto-merge is on, show the executor line instead of shadow line.
+    if auto_merge_shadow.mode() == "on":
+        try:
+            st = json.loads((CLAUDE / "logs" / "auto-merge-executor.json").read_text())
+        except (OSError, ValueError, json.JSONDecodeError):
+            return None
+
+        merges = st.get("merges") or []
+        now_ts = datetime.now(timezone.utc).timestamp()
+        since_yesterday = [m for m in merges if now_ts - m.get("at", 0) <= 24 * 3600]
+
+        if not since_yesterday:
+            return None
+
+        reverted = [m for m in since_yesterday if m.get("reverted")]
+        if reverted:
+            names = ", ".join(f"#{m['number']}" for m in reverted[:3])
+            if len(reverted) > 3:
+                names += f", +{len(reverted) - 3}"
+            return f"auto-merged since yesterday: {len(since_yesterday)} (reverted: {names})"
+        else:
+            return f"auto-merged since yesterday: {len(since_yesterday)}, all green"
+
     return auto_merge_shadow.report_line_anywhere()
 
 
