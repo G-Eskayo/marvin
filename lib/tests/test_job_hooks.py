@@ -13,6 +13,7 @@ import pytest
 
 import job_hooks as jh
 import task_dispatch as td
+import test_support
 
 
 @pytest.fixture
@@ -38,7 +39,7 @@ def box(monkeypatch, tmp_path):
         def show(self):
             p = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)", pattern])
             procs.append(p)
-            wait_for(lambda: jh.display_pids())
+            test_support.wait_until(lambda: jh.display_pids())
             return p
 
         def job(self, name):
@@ -63,13 +64,6 @@ def box(monkeypatch, tmp_path):
         os.kill(pid, 9)
 
 
-def wait_for(cond, secs=5.0):
-    end = time.monotonic() + secs
-    while time.monotonic() < end:
-        if cond():
-            return True
-        time.sleep(0.05)
-    return False
 
 
 def test_the_first_job_stops_the_display_and_the_last_one_brings_it_back_with_its_session(box):
@@ -80,7 +74,7 @@ def test_the_first_job_stops_the_display_and_the_last_one_brings_it_back_with_it
     assert json.loads(jh.PAUSE_FILE.read_text())["env"]["DISPLAY"] == ":0"
     box.end("a", a)
     assert jh.on_stop() == "started"
-    assert wait_for(lambda: jh.display_pids()) and wait_for(lambda: box.starts() == [":0"])
+    assert test_support.wait_until(lambda: jh.display_pids()) and test_support.wait_until(lambda: box.starts() == [":0"])
     assert not jh.PAUSE_FILE.exists()
 
 
@@ -95,8 +89,8 @@ def test_overlapping_jobs_keep_it_off_until_both_end_and_it_comes_back_exactly_o
     box.end("b", b)
     assert jh.on_stop() == "started"
     assert jh.on_stop() == "not-paused"                # a second stop (a late trap) starts nothing more
-    wait_for(lambda: box.starts())
-    time.sleep(0.3)
+    test_support.wait_until(lambda: box.starts())
+    time.sleep(0.3)  # timing-ok: necessary pause after launcher restart to ensure writes flush
     assert box.starts() == [":0"]
 
 
@@ -181,7 +175,7 @@ def test_the_session_environment_is_read_from_proc():
             env = jh.process_env(p.pid)
             if env.get("DISPLAY") == ":7":
                 break
-            time.sleep(0.01)
+            time.sleep(0.01)  # timing-ok: polling delay waiting for subprocess environment to stabilize
         assert env["DISPLAY"] == ":7" and env["XAUTHORITY"] == "/x" and "SECRET" not in env
     finally:
         p.kill()

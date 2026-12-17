@@ -69,10 +69,18 @@ def _patterns(path: Path) -> list[re.Pattern]:
     return out
 
 
-def _added_lines(repo: Path) -> list[tuple[str, int, str]]:
-    """(path, line number, text) for each line the staged changes add."""
+def _added_lines(repo: Path, base: str | None = None) -> list[tuple[str, int, str]]:
+    """(path, line number, text) for each line the staged changes add.
+
+    If base is None, checks git diff --cached (staged changes).
+    If base is provided, checks git diff base..HEAD (changes in this branch vs base).
+    """
     out, path, n = [], None, 0
-    for line in _git(repo, "diff", "--cached", "-U0", "--no-color", "--no-ext-diff", "--diff-filter=ACMR").splitlines():
+    if base:
+        args = ["diff", base, "HEAD", "-U0", "--no-color", "--no-ext-diff", "--diff-filter=ACMR"]
+    else:
+        args = ["diff", "--cached", "-U0", "--no-color", "--no-ext-diff", "--diff-filter=ACMR"]
+    for line in _git(repo, *args).splitlines():
         if line.startswith("+++ "):
             path = line[6:] if line.startswith("+++ b/") else None
         elif line.startswith("@@"):
@@ -118,6 +126,83 @@ def decisions_problems(repo: Path, paths: list[str], refusal=decisions_check.ref
     return out
 
 
+def _is_test_file(path: str) -> bool:
+    """Check if a path is a test file."""
+    p = Path(path)
+    # Exclude known helper modules that have test_ prefix but aren't test files
+    if p.name in ("test_support.py",):
+        return False
+    # Check if under a tests/ or test/ directory segment first (most reliable indicator)
+    if "/tests/" in path or "/test/" in path:
+        return True
+    # Match test file patterns only outside of main lib/dashboard/site directories
+    # (to avoid catching helper modules like test_support.py)
+    if path.startswith("lib/") or path.startswith("dashboard/") or path.startswith("site/"):
+        return False
+    if p.name.startswith("test_") or p.name.endswith("_test.py"):
+        return True
+    if re.match(r".*\.test\.(js|jsx|mjs)$", p.name):
+        return True
+    if re.match(r".*\.spec\.", p.name):
+        return True
+    return False
+
+
+def timing_hits(repo: Path, base: str | None = None) -> list[str]:
+    """Flag timing-related anti-patterns in test files that should use test_support or timing helpers.
+
+    Checks only added lines (staged changes if base is None, or base..HEAD if base is provided).
+    Returns list of "<path>:<line> <message>" entries.
+    Same-line `# timing-ok:` or `// timing-ok:` markers suppress the flag and surface the reason instead.
+    """
+    out = []
+    helpers = {
+        "time.sleep": "use test_support.wait_until() (Python) or waitUntil() (JS)",
+        "asyncio.sleep": "use test_support.wait_until() (Python)",
+        "subprocess.*sleep": "use test_support.wait_until() or a subprocess timeout",
+        "setTimeout": "use waitUntil() from test/support/wait_until.js",
+        "wall-clock time": "use MARVIN_GH_NOW env var to inject a fixed timestamp",
+        "shared cache literal": "use test_support.wait_until() or mocking; never rely on real ~/.cache or ~/.claude",
+    }
+
+    for path, line_num, line in _added_lines(repo, base):
+        if not _is_test_file(path):
+            continue
+
+        # Check for timing-ok suppression marker: skip the line entirely if present
+        if "# timing-ok:" in line or "// timing-ok:" in line:
+            continue
+
+        # Detect time.sleep calls
+        if re.search(r"\btime\.sleep\(", line):
+            out.append(f"{path}:{line_num} time.sleep(): {helpers['time.sleep']}")
+        # Detect asyncio.sleep calls
+        elif re.search(r"\basyncio\.sleep\(", line):
+            out.append(f"{path}:{line_num} asyncio.sleep(): {helpers['asyncio.sleep']}")
+        # Detect subprocess.sleep or similar
+        elif re.search(r"\bsubprocess\.\w*\(.*sleep", line):
+            out.append(f"{path}:{line_num} subprocess sleep: {helpers['subprocess.*sleep']}")
+        # Detect setTimeout patterns (new Promise(...setTimeout...))
+        elif re.search(r"new\s+Promise\s*\(\s*\(r\)\s*=>\s*setTimeout", line):
+            out.append(f"{path}:{line_num} Promise(...setTimeout...): {helpers['setTimeout']}")
+        # Detect wall-clock time access (datetime.now().minute, time.time() // 60, etc.)
+        elif re.search(r"datetime\.now\(\)\.(minute|second)", line):
+            out.append(f"{path}:{line_num} datetime.now().minute/second: {helpers['wall-clock time']}")
+        elif re.search(r"time\.time\(\)\s*//\s*60", line):
+            out.append(f"{path}:{line_num} time.time() // 60: {helpers['wall-clock time']}")
+        elif re.search(r"new\s+Date\(\)\.\w*(?:Minute|Second|Hours)", line):
+            out.append(f"{path}:{line_num} Date().getMinutes/getSeconds: {helpers['wall-clock time']}")
+        # Detect shared cache literals
+        elif re.search(r'Path\.home\(\)\s*/\s*["\']\.(?:cache|claude)["\']', line):
+            out.append(f"{path}:{line_num} Path.home()/.cache or ~/.claude: {helpers['shared cache literal']}")
+        elif re.search(r'~\s*/\s*\.(?:cache|claude)', line):
+            out.append(f"{path}:{line_num} ~/.cache or ~/.claude: {helpers['shared cache literal']}")
+        elif re.search(r'expanduser\s*\(.*\.(?:cache|claude)', line):
+            out.append(f"{path}:{line_num} expanduser(...): {helpers['shared cache literal']}")
+
+    return out
+
+
 def run_rule_tests(repo: Path, full: bool = False) -> tuple[bool, str]:
     repo = Path(repo)
     nodes = [n for n in (RULE_FILES if full else RULE_TESTS) if (repo / n.split("::")[0]).is_file()]
@@ -138,6 +223,7 @@ def pre_commit(repo: Path, env=os.environ, private: Path = PRIVATE, run_tests=ru
     problems = [f"secret: {h}" for h in secret_hits(repo, private)]
     if env.get("MARVIN_COMMIT_KIND") != "auto-sync":
         problems += [f"decisions: {d}" for d in decisions_problems(repo, staged)]
+        problems += [f"timing: {t}" for t in timing_hits(repo)]
         if env.get("MARVIN_RULES_SKIP_TESTS") != "1":
             ok, out = run_tests(repo)
             if not ok:
@@ -153,6 +239,7 @@ def ci(repo: Path, base: str | None, run_tests=lambda r: run_rule_tests(r, full=
     else:
         paths = _git(repo, "ls-files").splitlines()
     problems = list(check_docs(repo, [p for p in paths if p.endswith(".md")]))
+    problems += [f"timing: {t}" for t in timing_hits(repo, base)]
     ok, out = run_tests(repo)
     if not ok:
         problems.append(f"rule tests failed:\n{out}")

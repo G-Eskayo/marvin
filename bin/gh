@@ -397,7 +397,15 @@ def main(argv: list[str]) -> int:
     prio = priority_of(os.environ)
     caller = _caller()
     cmd = " ".join(a for a in argv[:2] if not a.startswith("-"))
-    now = time.time()
+    # MARVIN_GH_NOW: inject a fixed timestamp for testing time-dependent logic (e.g., minute-based rate limiting)
+    override = os.environ.get("MARVIN_GH_NOW", "").strip()
+    try:
+        now = float(override) if override else time.time()
+        # Fall back if the parsed value is falsy (e.g., 0.0)
+        if now == 0:
+            now = time.time()
+    except (ValueError, TypeError):
+        now = time.time()  # fall back on parse errors
     with _State() as st:
         state = dict(st)
     verdict, secs = decide(prio, state, _budget(real, now) if prio == "background" else None, now)

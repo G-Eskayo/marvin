@@ -9,6 +9,7 @@ import os
 import stat
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -334,11 +335,14 @@ def test_on_a_pull_only_node_the_real_gh_is_never_run(tmp_path):
 # ── GitHub API budget tracking (#1463) ──────────────────────────────────────
 
 def test_caller_bursting_past_share_emits_one_warning_in_the_log_per_minute(tmp_path):
-    """End-to-end: a caller over its share in a minute gets one budget_warning in gh-calls.jsonl, not one per call."""
+    """End-to-end: a caller over its share in a minute gets one budget_warning in gh-calls.jsonl, not one per call.
+
+    Uses MARVIN_GH_NOW to inject a fixed timestamp so all 4 calls happen at the same logical time."""
     realbin = _fake_gh(tmp_path, stdout="ok")
-    # Make 4 calls rapidly with the same caller (share is 2 by default)
+    fixed_time = str(NOW)
+    # Make 4 calls with the same timestamp (all in the same minute): share is 2 by default
     for i in range(4):
-        p = _run(tmp_path, realbin, "api", "users/octocat", env_extra={"XPC_SERVICE_NAME": "com.marvin.test-caller"})
+        p = _run(tmp_path, realbin, "api", "users/octocat", env_extra={"XPC_SERVICE_NAME": "com.marvin.test-caller", "MARVIN_GH_NOW": fixed_time})
         assert p.returncode == 0
     log = [json.loads(l) for l in (tmp_path / ".claude" / "logs" / "gh-calls.jsonl").read_text().splitlines()]
     # All 4 calls should be from the same caller
@@ -383,3 +387,54 @@ def test_a_gate_with_no_gh_budget_module_still_runs_calls_normally(tmp_path):
     finally:
         if gb_backup.exists() and not gb_path.exists():
             shutil.move(gb_backup, gb_path)
+
+
+# ── MARVIN_GH_NOW clock injection tests ──────────────────────────────────────
+
+def test_marvin_gh_now_injects_a_fixed_timestamp(tmp_path):
+    """MARVIN_GH_NOW env var is parsed as float and used as the gate's clock."""
+    realbin = _fake_gh(tmp_path, stdout="ok")
+    fixed_time = str(NOW + 1000)  # future time
+    p = _run(tmp_path, realbin, "api", "users/octocat", env_extra={"MARVIN_GH_NOW": fixed_time})
+    assert p.returncode == 0
+    log = [json.loads(l) for l in (tmp_path / ".claude" / "logs" / "gh-calls.jsonl").read_text().splitlines()]
+    assert len(log) >= 1
+    assert log[0]["t"] == float(fixed_time), f"expected injected timestamp {fixed_time}, got {log[0]['t']}"
+
+
+def test_marvin_gh_now_invalid_falls_back_to_time_time(tmp_path):
+    """An unparseable MARVIN_GH_NOW falls back to time.time()."""
+    realbin = _fake_gh(tmp_path, stdout="ok")
+    before = time.time()
+    p = _run(tmp_path, realbin, "api", "users/octocat", env_extra={"MARVIN_GH_NOW": "not-a-number"})
+    after = time.time()
+    assert p.returncode == 0
+    log = [json.loads(l) for l in (tmp_path / ".claude" / "logs" / "gh-calls.jsonl").read_text().splitlines()]
+    assert len(log) >= 1
+    # The timestamp should be close to now, not the fixed time
+    assert before <= log[0]["t"] <= after, f"timestamp {log[0]['t']} outside [{before}, {after}]"
+
+
+def test_marvin_gh_now_empty_falls_back_to_time_time(tmp_path):
+    """An empty MARVIN_GH_NOW falls back to time.time()."""
+    realbin = _fake_gh(tmp_path, stdout="ok")
+    before = time.time()
+    p = _run(tmp_path, realbin, "api", "users/octocat", env_extra={"MARVIN_GH_NOW": ""})
+    after = time.time()
+    assert p.returncode == 0
+    log = [json.loads(l) for l in (tmp_path / ".claude" / "logs" / "gh-calls.jsonl").read_text().splitlines()]
+    assert len(log) >= 1
+    assert before <= log[0]["t"] <= after
+
+
+def test_marvin_gh_now_zero_falls_back_to_time_time(tmp_path):
+    """A zero or falsy MARVIN_GH_NOW falls back to time.time()."""
+    realbin = _fake_gh(tmp_path, stdout="ok")
+    before = time.time()
+    p = _run(tmp_path, realbin, "api", "users/octocat", env_extra={"MARVIN_GH_NOW": "0"})
+    after = time.time()
+    assert p.returncode == 0
+    log = [json.loads(l) for l in (tmp_path / ".claude" / "logs" / "gh-calls.jsonl").read_text().splitlines()]
+    assert len(log) >= 1
+    # Zero is falsy and should fall back to current time (not to 0)
+    assert before <= log[0]["t"] <= after, f"expected fallback to current time, got {log[0]['t']}"
