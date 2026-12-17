@@ -96,13 +96,13 @@
       "used_by": "exo-test"
     },
     "qwen2.5:7b": {
-      "heavy": false,
+      "heavy": true,
       "last_used": null,
-      "location": "~/.ollama/models",
-      "reason": "logic auditing, competing ideas, argument mapper",
+      "location": "mac-mini-1:~/.ollama",
+      "reason": "fast local research reader on the Mini (Metal); same Qwen2.5-7B as the box, ~25x faster",
       "runtime": "ollama",
       "size_gb": 4.7,
-      "used_by": "paper-dive"
+      "used_by": "box-research runner (HomePod root research, marvin#651)"
     },
     "specter2": {
       "heavy": false,
