@@ -225,33 +225,18 @@ def test_fewer_than_cap_returns_all_no_crash():
 
 
 def test_within_category_ranked_by_shared_words():
-    """Higher word overlap ranks first within a category."""
-    findings = [
-        {
-            "kind": "category-match",
-            "cat": "skill",
-            "node_a": "qa-knowledge-helper",
-            "node_b": "qa-research-friend",
-            "desc_a": "qa knowledge helper",
-            "desc_b": "qa research friend",
-            "reason": "same category",
-        },
-        {
-            "kind": "category-match",
-            "cat": "skill",
-            "node_a": "admin-panel",
-            "node_b": "admin-tools",
-            "desc_a": "admin panel",
-            "desc_b": "admin tools",
-            "reason": "same category",
-        },
+    """More candidates than the cap, so ranking really runs: the pair sharing the most words comes first even though
+    its names sort last, and ties fall back to name order."""
+    filler = [
+        {"kind": "category-match", "cat": "skill", "node_a": f"n{i:02d}a", "node_b": f"m{i:02d}b",
+         "desc_a": f"alpha{i:02d}", "desc_b": f"beta{i:02d}", "reason": "same category"}
+        for i in range(10)
     ]
-
-    selected = select_for_run(findings, existing_keys=set(), cap=25, random_slots=0, seed=42)
-
-    # With zero random slots, all picks are deterministic/ranked
-    # The pair with more shared words should appear first
-    assert len(selected) == 2
+    best = {"kind": "category-match", "cat": "skill", "node_a": "zz-left", "node_b": "zz-right",
+            "desc_a": "brain map gaps report", "desc_b": "brain map gaps report", "reason": "same category"}
+    selected = select_for_run(filler + [best], existing_keys=set(), cap=3, random_slots=0, seed=42)
+    assert [(f["node_a"], f["node_b"]) for f in selected] == [
+        ("zz-left", "zz-right"), ("n00a", "m00b"), ("n01a", "m01b")]
 
 
 def test_empty_candidate_pool():
@@ -262,36 +247,24 @@ def test_empty_candidate_pool():
     assert selected == []
 
 
-def test_malformed_existing_item_ignored_not_fatal():
-    """Corrupted pile items don't stop the selection."""
-    findings = [
-        {
-            "kind": "category-match",
-            "cat": "skill",
-            "node_a": "node-1",
-            "node_b": "node-2",
-            "desc_a": "node 1 description",
-            "desc_b": "node 2 description",
-            "reason": "same category",
-        },
-    ]
+def test_malformed_existing_item_ignored_not_fatal(tmp_path, monkeypatch, capsys):
+    """A corrupt file in the pile is reported and skipped by the real main(); the readable item still counts as
+    already picked, so its pair isn't added twice."""
+    import category_pass
+    root = _use_temp_inbox(tmp_path, monkeypatch)
+    _write_tree(tmp_path, monkeypatch, [("s1", "skill"), ("s2", "skill"), ("s3", "skill")])
+    first = find_gaps(_flat_tree([("s1", "skill"), ("s2", "skill"), ("s3", "skill")]), [])[0]
+    inbox.add_many("brain-map-gaps", [to_inbox_item(first)], root=root)
+    (root / "brain-map-gaps" / "broken.json").write_text("{not json")
+    assert inbox.list_items("brain-map-gaps", root=root)["problems"], "precondition: the pile has a bad file"
 
-    # Mock inbox.list_items to return a corrupted entry
-    mock_result = {
-        "items": [
-            {"id": "item-1", "key": "good-key", "title": "Good"},
-        ],
-        "problems": [
-            {"entry": "item-2", "error": "corrupted"},
-        ],
-    }
+    category_pass.main()
 
-    with patch("category_pass.inbox.list_items", return_value=mock_result):
-        # Should not crash, should use the readable keys
-        existing_keys = {item["key"] for item in mock_result["items"] if "key" in item}
-        selected = select_for_run(findings, existing_keys=existing_keys, cap=25, random_slots=3, seed=42)
-
-        assert len(selected) == 1  # Finding not filtered out
+    out = capsys.readouterr().out
+    assert "Added this run: 2" in out
+    assert "Unreadable pile files skipped: 1" in out
+    keys = [i["key"] for i in inbox.list_items("brain-map-gaps", root=root)["items"]]
+    assert len(keys) == len(set(keys)) == 3
 
 
 def test_consecutive_runs_progress_through_backlog():
@@ -326,23 +299,103 @@ def test_consecutive_runs_progress_through_backlog():
     assert len(keys1 & keys2) == 0  # No intersection
 
 
-def test_wrong_permissions_surfaces_cleanly():
-    """Permission errors are surfaced (pre-existing behavior with new selection step)."""
-    findings = [
-        {
-            "kind": "category-match",
-            "cat": "skill",
-            "node_a": "node-1",
-            "node_b": "node-2",
-            "desc_a": "node 1 description",
-            "desc_b": "node 2 description",
-            "reason": "same category",
-        },
-    ]
+def test_wrong_permissions_surfaces_cleanly(tmp_path, monkeypatch, capsys):
+    """The inbox folder can't be written: main() prints one ERROR line and exits 1, with no traceback."""
+    import os
+    import pytest
+    import category_pass
+    if os.geteuid() == 0:
+        pytest.skip("root ignores folder permissions")
+    root = _use_temp_inbox(tmp_path, monkeypatch)
+    _write_tree(tmp_path, monkeypatch, [("s1", "skill"), ("s2", "skill")])
+    root.chmod(0o500)
+    try:
+        with pytest.raises(SystemExit) as exc:
+            category_pass.main()
+    finally:
+        root.chmod(0o700)
+    assert exc.value.code == 1
+    err = capsys.readouterr().err
+    assert err.startswith("ERROR:") and "Traceback" not in err
 
-    # select_for_run should work fine; the error comes from main() when writing
-    selected = select_for_run(findings, existing_keys=set(), cap=25, random_slots=3, seed=42)
-    assert len(selected) == 1  # Selection works
+
+
+# --- Review fixes on PR #1783 (2026-12-17) ---
+
+def _use_temp_inbox(tmp_path, monkeypatch):
+    root = tmp_path / "inbox"
+    root.mkdir()
+    monkeypatch.setattr(inbox, "default_root", lambda: root)
+    return root
+
+
+def _write_tree(tmp_path, monkeypatch, nodes, synapses=()):
+    import category_pass
+    path = tmp_path / "tree-data.json"
+    path.write_text(json.dumps({"tree": _flat_tree(nodes), "synapses": list(synapses)}))
+    monkeypatch.setattr(category_pass, "TREE_DATA_PATH", path)
+
+
+def test_remaining_ignores_pile_items_that_are_not_current_pairs(tmp_path, monkeypatch, capsys):
+    """Stale keys from older maps or other passes must not be subtracted: 36 pairs, 5 already in the pile,
+    25 added now, so 6 remain (the old formula gave -24)."""
+    import category_pass
+    root = _use_temp_inbox(tmp_path, monkeypatch)
+    nodes = [(f"s{i}", "skill") for i in range(9)]  # C(9,2) = 36 pairs
+    _write_tree(tmp_path, monkeypatch, nodes)
+    current = [to_inbox_item(f) for f in find_gaps(_flat_tree(nodes), [])[:5]]
+    stale = [{"title": f"old {i}", "source": "elsewhere", "key": f"shared-resource:{i:04d}"} for i in range(30)]
+    inbox.add_many("brain-map-gaps", current + stale, root=root)
+
+    category_pass.main()
+
+    out = capsys.readouterr().out
+    assert "Found 36 category-match gap(s)" in out
+    assert "Added this run: 25" in out
+    assert "Remaining for future runs: 6" in out
+
+
+def test_remaining_reaches_zero_when_backlog_is_done(tmp_path, monkeypatch, capsys):
+    import category_pass
+    _use_temp_inbox(tmp_path, monkeypatch)
+    _write_tree(tmp_path, monkeypatch, [(f"s{i}", "skill") for i in range(4)])  # 6 pairs, under the cap
+    category_pass.main()
+    assert "Remaining for future runs: 0" in capsys.readouterr().out
+    category_pass.main()  # second run: nothing new, still 0, never negative
+    out = capsys.readouterr().out
+    assert "Added this run: 0" in out and "Remaining for future runs: 0" in out
+
+
+def test_lib_path_points_at_this_repos_lib():
+    import category_pass
+    assert (category_pass.lib_path / "inbox.py").is_file()
+    assert Path(category_pass.inbox.__file__).resolve().parent == category_pass.lib_path.resolve()
+
+
+def test_container_and_its_child_are_not_a_gap():
+    tree = {"id": "MARVIN", "cat": "root", "children": [
+        {"id": "Memory", "cat": "memory", "children": [{"id": "qa-knowledge", "cat": "memory", "children": []}]}]}
+    assert find_gaps(tree, []) == []
+
+
+def test_ancestor_that_sorts_after_its_child_is_not_a_gap():
+    """Pairs are sorted by name, so here the ancestor is node_b: the second ancestor check must catch it."""
+    tree = {"id": "MARVIN", "cat": "root", "children": [
+        {"id": "zeta", "cat": "x", "children": [{"id": "alpha", "cat": "x", "children": []}]}]}
+    assert find_gaps(tree, []) == []
+
+
+def test_siblings_under_a_container_are_a_gap():
+    tree = {"id": "MARVIN", "cat": "root", "children": [
+        {"id": "Memory", "cat": "memory", "children": [
+            {"id": "m1", "cat": "memory", "children": []}, {"id": "m2", "cat": "memory", "children": []}]}]}
+    assert [(f["node_a"], f["node_b"]) for f in find_gaps(tree, [])] == [("m1", "m2")]
+
+
+def test_direct_edge_either_direction_is_not_a_gap():
+    tree = _flat_tree([("s1", "skill"), ("s2", "skill"), ("s3", "skill")])
+    found = find_gaps(tree, [{"a": "s2", "b": "s1"}])
+    assert [(f["node_a"], f["node_b"]) for f in found] == [("s1", "s3"), ("s2", "s3")]
 
 
 if __name__ == "__main__":

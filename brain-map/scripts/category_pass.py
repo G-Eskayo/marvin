@@ -330,9 +330,10 @@ def main() -> None:
         list_result = inbox.list_items("brain-map-gaps")
         existing_items = list_result.get("items", [])
         existing_keys = {item["key"] for item in existing_items if "key" in item}
-        # Problems are reported but don't stop the run
+        unreadable = len(list_result.get("problems", []))  # reported below, never fatal
     except (inbox.InboxError, OSError):
         existing_keys = set()
+        unreadable = 0
 
     # Select findings for this run
     selected = select_for_run(findings, existing_keys=existing_keys, cap=25, random_slots=3, seed=None)
@@ -347,12 +348,16 @@ def main() -> None:
         problems = result.get("problems", [])
 
         total_gaps = len(findings)
-        remaining = total_gaps - len(existing_keys) - added
+        # Count only current pairs not yet in the pile: stale keys (older maps, other passes) must not be subtracted.
+        not_yet_picked = sum(1 for f in findings if to_inbox_item(f)["key"] not in existing_keys)
+        remaining = max(0, not_yet_picked - added)
 
         print(f"Found {total_gaps} category-match gap(s)")
         print(f"  Added this run: {added}")
         print(f"  Already present: {already_there}")
         print(f"  Remaining for future runs: {remaining}")
+        if unreadable:
+            print(f"  Unreadable pile files skipped: {unreadable}")
         if problems:
             print(f"  Problems: {len(problems)}")
             for p in problems:
