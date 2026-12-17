@@ -240,7 +240,7 @@ def test_the_script_only_reads_it_never_stops_anything():
         assert word not in lowered
 
 
-@pytest.mark.skipif(sys.platform != "darwin", reason="reads macOS sysctl and /System/Volumes/VM")
+@pytest.mark.macos_only("reads macOS sysctl and /System/Volumes/VM")
 def test_the_real_script_emits_parseable_lines_and_trims_its_sample_file(tmp_path):
     logs = tmp_path / ".claude" / "logs"
     logs.mkdir(parents=True)
