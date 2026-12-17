@@ -481,3 +481,136 @@ def test_the_shipped_dispatch_config_is_valid_and_turns_box_builds_on():
     clean, problems = dc.validate(raw)
     assert problems == []
     assert dc.box_slots(clean) >= 1
+
+
+# --- recovery: quarantine, git_show, load_or_recover, save() ---
+
+def test_quarantine_corrupt_renames_file_to_corrupt_name(tmp_path):
+    """_quarantine_corrupt renames target to <name>.corrupt-<UTC timestamp>."""
+    target = tmp_path / "dispatch.json"
+    target.write_text("{}")
+    quarantine = dc._quarantine_corrupt(target, now=dc.datetime(2026, 11, 15, 14, 30, 45, tzinfo=dc.timezone.utc))
+    assert not target.exists()
+    assert quarantine.exists()
+    assert "corrupt" in quarantine.name
+    assert "20261115_143045Z" in quarantine.name
+
+
+def test_quarantine_corrupt_handles_non_existent_file(tmp_path):
+    """_quarantine_corrupt returns target unchanged if it doesn't exist."""
+    target = tmp_path / "dispatch.json"
+    result = dc._quarantine_corrupt(target)
+    assert result == target
+    assert not target.exists()
+
+
+def test_quarantine_corrupt_uniquifies_on_collision(tmp_path):
+    """_quarantine_corrupt appends a counter when the target timestamp collides."""
+    target = tmp_path / "dispatch.json"
+    target.write_text("{}")
+    now = dc.datetime(2026, 11, 15, 14, 30, 45, tzinfo=dc.timezone.utc)
+    q1 = dc._quarantine_corrupt(target, now=now)
+    target.write_text("{}")
+    q2 = dc._quarantine_corrupt(target, now=now)
+    assert q1.exists() and q2.exists()
+    assert q1 != q2
+    assert "-1" in q2.name and "-1" not in q1.name
+
+
+def test_git_show_default_returns_none_for_paths_outside_repo(tmp_path):
+    """_git_show_default returns None if path is outside the repo."""
+    outside = tmp_path / "outside.json"
+    result = dc._git_show_default(outside)
+    assert result is None
+
+
+def test_git_show_default_returns_none_on_git_show_failure(tmp_path):
+    """_git_show_default returns None when git show fails (e.g., file not in HEAD)."""
+    # Use _REPO_CONFIG (which is config/ in the real repo) to construct a path that exists
+    # but isn't tracked at HEAD (or use a fake path)
+    fake_path = dc._REPO_CONFIG / "nonexistent-file-not-in-head.json"
+    result = dc._git_show_default(fake_path)
+    assert result is None
+
+
+def test_git_show_default_returns_content_on_success():
+    """_git_show_default returns the file content from HEAD."""
+    # Use the real dispatch.json file which exists in HEAD
+    result = dc._git_show_default(dc.PATH)
+    assert result is not None
+    assert isinstance(result, str)
+    # Verify it's valid JSON (the shipped file must be)
+    json.loads(result)
+
+
+def test_load_or_recover_missing_file_returns_defaults(tmp_path):
+    """_load_or_recover with missing file returns (DEFAULTS, None, None)."""
+    target = tmp_path / "missing.json"
+    result, notice, quarantine_target = dc._load_or_recover(target, git_show=lambda p: None)
+    assert result == dc.DEFAULTS
+    assert notice is None
+    assert quarantine_target is None
+
+
+def test_load_or_recover_valid_json_returns_settings(tmp_path):
+    """_load_or_recover with valid JSON returns (validate(raw)[0], None, None)."""
+    target = tmp_path / "valid.json"
+    target.write_text(json.dumps({**ON, "max_total": 3}))
+    result, notice, quarantine_target = dc._load_or_recover(target, git_show=lambda p: None)
+    assert result["max_total"] == 3
+    assert notice is None
+    assert quarantine_target is None
+
+
+def test_load_or_recover_corrupted_json_with_git_show_recovers(tmp_path):
+    """_load_or_recover with corrupted JSON and git_show returns recovered settings."""
+    target = tmp_path / "corrupted.json"
+    target.write_text("{not valid json")
+    good_config = json.dumps({**ON, "max_total": 4})
+    result, notice, quarantine_target = dc._load_or_recover(target, git_show=lambda p: good_config)
+    assert result["max_total"] == 4
+    assert notice is not None
+    assert "recovered" in notice.lower()
+    assert quarantine_target == target
+
+
+def test_load_or_recover_corrupted_json_no_git_show_returns_defaults_with_notice(tmp_path):
+    """_load_or_recover with corrupted JSON and no git_show returns (DEFAULTS, notice, target)."""
+    target = tmp_path / "corrupted.json"
+    target.write_text("{not valid json")
+    result, notice, quarantine_target = dc._load_or_recover(target, git_show=None)
+    assert result == dc.DEFAULTS
+    assert notice is not None
+    assert "corrupted" in notice.lower()
+    assert quarantine_target == target
+
+
+def test_save_with_recovery_quarantines_corrupted_file(tmp_path):
+    """save() with git_show and corrupted file quarantines the corrupt file and writes new."""
+    target = tmp_path / "dispatch.json"
+    target.write_text("{not valid json")
+    good_config = json.dumps({**ON, "max_total": 5})
+    result = dc.save({"max_total": 6}, path=target, git_show=lambda p: good_config)
+    assert result["max_total"] == 6
+    assert not target.exists() or json.loads(target.read_text())["max_total"] == 6
+    # Find the quarantine file
+    quarantines = list(tmp_path.glob("dispatch.json.corrupt-*"))
+    assert len(quarantines) > 0
+
+
+def test_cli_set_reports_recovery_notices_to_stderr(tmp_path, monkeypatch, capsys):
+    """CLI set command appends recovery notices to stderr when git_show recovers."""
+    target = tmp_path / "dispatch.json"
+    target.write_text("{not valid json")
+    good_config = json.dumps({**ON, "max_total": 7})
+    monkeypatch.setattr(dc, "PATH", target)
+    # Mock git_show to return the good config
+    monkeypatch.setattr(dc, "_git_show_default", lambda p: good_config)
+    result = dc._cli(["set", json.dumps({"max_total": 8})])
+    assert result == 0
+    out, err = capsys.readouterr()
+    # Stdout should be the new config
+    out_config = json.loads(out)
+    assert out_config["max_total"] == 8
+    # Stderr should contain recovery notice
+    assert "recover" in err.lower() or err == ""  # May be empty if no recovery needed

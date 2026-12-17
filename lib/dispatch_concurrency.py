@@ -11,6 +11,10 @@ only when the patch value is itself a dict; None values (at any depth) are skipp
 
 Also tracks running tasks via per-task JSON records in TASKS_DIR, reaping dead processes, and maintains a
 dispatch-state summary for the UI (AC 0193).
+
+Recovery: if `config/dispatch.json` becomes unreadable or corrupted, `save()` can recover the settings from
+HEAD (the git index) if `git_show` is provided, falling back to DEFAULTS if recovery fails. The corrupted file
+is quarantined aside as `config/dispatch.json.corrupt-<UTC timestamp>` to prevent repeated failures.
 """
 from __future__ import annotations
 
@@ -22,6 +26,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 PATH = Path(__file__).resolve().parents[1] / "config" / "dispatch.json"
+_REPO_CONFIG = Path(__file__).resolve().parents[1] / "config"
 TASKS_DIR = Path.home() / ".claude" / "dispatch" / "tasks"
 DISPATCH_STATE_PATH = Path.home() / ".claude" / "dispatch-state.json"
 DISPATCH_TOLERANCE_S = 3600
@@ -130,6 +135,75 @@ def validate(raw: dict) -> tuple[dict, list[str]]:
     return out, problems
 
 
+def _quarantine_corrupt(target: Path, now: datetime | None = None) -> Path:
+    """Rename target to <name>.corrupt-<UTC timestamp>, uniquifying on collision.
+    Returns the new path. If target doesn't exist, returns target unchanged."""
+    target = Path(target)
+    if not target.exists():
+        return target
+    now_utc = (now or datetime.now(timezone.utc)).strftime("%Y%m%d_%H%M%SZ")
+    quarantine = target.parent / f"{target.name}.corrupt-{now_utc}"
+    counter = 0
+    orig_quarantine = quarantine
+    while quarantine.exists():
+        counter += 1
+        quarantine = target.parent / f"{target.name}.corrupt-{now_utc}-{counter}"
+    target.rename(quarantine)
+    return quarantine
+
+
+def _git_show_default(path: Path) -> str | None:
+    """Resolve path relative to the repo root (via _REPO_CONFIG's parents), return git show HEAD:<rel> or None.
+    Returns None if path is outside the repo, git show fails, times out, or any error occurs."""
+    path = Path(path)
+    try:
+        repo_root = _REPO_CONFIG.parents[0]
+        try:
+            rel = path.relative_to(repo_root)
+        except ValueError:
+            return None
+        proc = subprocess.run(
+            ["git", "-C", str(repo_root), "show", f"HEAD:{rel}"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+        if proc.returncode != 0:
+            return None
+        return proc.stdout
+    except (subprocess.TimeoutExpired, OSError, ValueError, TypeError):
+        return None
+
+
+def _load_or_recover(target: Path, git_show=None) -> tuple[dict, str | None, Path | None]:
+    """Load settings from target, with recovery: returns (settings_dict, notice_or_None, quarantine_path_or_None).
+
+    - OSError (missing/unreadable): returns (DEFAULTS, None, None).
+    - Valid JSON: returns (validate(raw)[0], None, None).
+    - JSON-parse failure + git_show callable: tries git_show(target); if recovered and parseable,
+      returns (validate(recovered)[0], notice, target).
+    - Recovery unavailable or recovery fails: returns (DEFAULTS, fallback_notice, target).
+    """
+    target = Path(target)
+    try:
+        raw = json.loads(target.read_text())
+        return validate(raw)[0], None, None
+    except OSError:
+        return json.loads(json.dumps(DEFAULTS)), None, None
+    except ValueError:
+        if git_show is None:
+            return json.loads(json.dumps(DEFAULTS)), "settings corrupted; recovery disabled", target
+        try:
+            recovered_text = git_show(target)
+            if recovered_text is None:
+                return json.loads(json.dumps(DEFAULTS)), "settings corrupted; git show failed", target
+            recovered = json.loads(recovered_text)
+            notice = f"settings were corrupted; recovered from HEAD (git show)"
+            return validate(recovered)[0], notice, target
+        except (ValueError, TypeError, OSError):
+            return json.loads(json.dumps(DEFAULTS)), "settings corrupted; recovery failed", target
+
+
 def load(path: Path | None = None) -> dict:
     """Missing, unreadable or invalid settings fall back to the safe defaults, field by field, never to an error."""
     try:
@@ -139,23 +213,48 @@ def load(path: Path | None = None) -> dict:
     return validate(raw)[0]
 
 
-def save(settings: dict, path: Path | None = None) -> dict:
+def save(settings: dict, path: Path | None = None, report: list[str] | None = None, git_show=None) -> dict:
     """Merge partial settings onto the current config and write atomically; invalid ones are refused (ValueError).
     Non-dict settings argument is rejected immediately. Missing, unreadable, or invalid existing config is treated
-    as DEFAULTS before merging."""
+    as DEFAULTS before merging. With recovery: if the target file becomes corrupted, `git_show` can recover
+    settings from HEAD.
+
+    Args:
+        settings: partial settings dict to merge.
+        path: target file path; defaults to PATH.
+        report: optional list to append notices to (e.g., recovery messages).
+        git_show: optional callable(path) -> str | None; if provided and the target is unreadable or corrupted,
+                 attempt to recover the settings from git. The corrupted file is quarantined aside as
+                 <name>.corrupt-<UTC timestamp>.
+
+    Returns:
+        The merged and validated settings dict.
+
+    Raises:
+        ValueError: if settings is not a dict or if the merged result is invalid.
+    """
     if not isinstance(settings, dict):
         raise ValueError("settings must be an object")
     target = Path(path or PATH)
-    base = load(target)
+    target.parent.mkdir(parents=True, exist_ok=True)
+
+    base, notice, quarantine_target = _load_or_recover(target, git_show)
+    if notice and report is not None:
+        report.append(notice)
+
     merged = _merge(base, settings)
     clean, problems = validate(merged)
     if problems:
         raise ValueError("; ".join(problems))
-    target.parent.mkdir(parents=True, exist_ok=True)
+
     fd, tmp = tempfile.mkstemp(dir=target.parent, suffix=".tmp")
     with os.fdopen(fd, "w") as f:
         json.dump(clean, f, indent=2)
         f.write("\n")
+
+    if quarantine_target is not None and quarantine_target.exists():
+        _quarantine_corrupt(quarantine_target)
+
     os.replace(tmp, target)
     return clean
 
@@ -465,7 +564,11 @@ def _cli(argv: list[str]) -> int:
         return 0
     if argv[:1] == ["set"] and len(argv) == 2:
         try:
-            print(json.dumps(save(json.loads(argv[1]))))
+            report = []
+            result = save(json.loads(argv[1]), report=report, git_show=_git_show_default)
+            print(json.dumps(result))
+            for notice in report:
+                print(notice, file=sys.stderr)
             return 0
         except (ValueError, TypeError) as exc:
             print(str(exc), file=sys.stderr)

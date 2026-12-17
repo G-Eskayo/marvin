@@ -1,0 +1,10 @@
+1. Add `_quarantine_corrupt(target, now=None) -> Path` to `lib/dispatch_concurrency.py`: renames `target` to `<name>.corrupt-<UTC timestamp>`, uniquifying on collision.
+2. Add `_git_show_default(path) -> str | None`: resolves `path` relative to the repo root (via `_REPO_CONFIG`'s parents), returns `None` if outside the repo or `git show HEAD:<rel>` fails/times out, else its stdout.
+3. Add `_load_or_recover(target, git_show) -> tuple[dict, str | None, Path | None]`: returns `(base_settings, notice_or_None, pending_quarantine_path_or_None)` — OSError (missing/unreadable) → `(DEFAULTS, None, None)`; valid JSON → `(validate(raw)[0], None, None)`; JSON-parse failure → try `git_show`; recovered-and-parseable → `(validate(recovered)[0], notice, target)`; recovery unavailable → `(DEFAULTS, fallback_notice, target)`.
+4. Rewrite `save()` to: accept new `report: list[str] | None = None` and `git_show=None` kwargs; call `_load_or_recover` inside the existing lock; validate the merge *before* touching disk; write the tmp file; only then (if `pending_quarantine`) rename the corrupt file aside; then `os.replace(tmp, target)`; append any notice to `report` if given.
+5. Update `_cli`'s `set` branch to pass `report = []`, print the JSON result to stdout unchanged, then print each notice to stderr.
+6. Update the module docstring and `save()`'s docstring to describe the Recover behavior (mirroring the existing documentation style).
+7. Write the 12 tests above.
+8. Run the full `lib/tests/test_dispatch_concurrency.py` plus the broader pytest/vitest suites (per `feedback-full-suites-before-hand-merge`) before pushing.
+9. Push the commit to `pipeline/g-eskayo/marvin#1440` (the PR #1564 branch), linking/closing nothing extra since #1564 already tracks #1440.
+10. Post the PR reply on #1564 carrying `<!-- marvin:decisions-addressed -->`: name the commit, state what changed, note the memory-amendment check (kept, unrelated), and state the screenshots are unchanged ("backend-only change, no UI, screenshots stand").
