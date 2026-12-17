@@ -1,0 +1,13 @@
+1. On the PR's branch (`pipeline/g-eskayo/marvin#1440`, currently at `ff1ef0ed`) — reset this worktree's branch to that commit (not `main`), since this is a continuation of that same open PR, not a new one.
+2. Write the 15 tests above in `lib/tests/test_dispatch_concurrency.py`; confirm each new one fails against the current code (recovery doesn't exist yet) and `test_save_starts_from_defaults_when_file_unreadable` is renamed/repurposed per item 5.
+3. In `lib/dispatch_concurrency.py`: add `_repo_root(path, run=None)` and `_last_good_from_git(path, run=None, limit=20)` next to the existing `credit_ready_remote`/`slots_in_use_remote` injected-subprocess helpers; scan up to `limit` revisions newest-first, skip any that fail to parse or fail current `validate()`, return the first clean dict or `None`.
+4. Add `_archive_corrupt(target, content, now=None)`: writes `content` verbatim to `target.with_name(f"{target.name}.corrupt-<ts>")`, suffixing `-2`, `-3`, ... on collision; returns the path written.
+5. Rewrite `save()`'s existing `base = load(target)` line: read the file directly, catch `OSError` → `DEFAULTS` (unchanged), catch JSON `ValueError` → try `_last_good_from_git`; if found, validate it as `base` and remember to archive+report after a successful validate of the merged result; if not found, fall back to `DEFAULTS` as today. Keep validate-before-write ordering so an invalid patch still writes/archives nothing.
+6. Add `run=None`, `report=None`, `now=None` keyword-only parameters to `save()` (all optional, defaulting to current behavior for every existing caller).
+7. Wire `_cli`'s `set` branch to pass `report=lambda msg: print(msg, file=sys.stderr)`.
+8. Update the module docstring and `save()`'s docstring to describe the corrupt-file recovery path in one sentence, next to the existing lock sentence.
+9. Run `pytest lib/tests/test_dispatch_concurrency.py` (and the full suite per the merge-gate requirement) until green.
+10. Extend `docs/design/pipeline-g-eskayo-marvin-1440.md` with a short "Decision: corrupt config" note recording the owner's chosen Recover option and this implementation, rather than creating a new design doc for ticket #1765 (same underlying work, same branch).
+11. Push the commit(s) to `pipeline/g-eskayo/marvin#1440`, mark PR #1564 ready for review (it's currently a draft).
+12. Reply on PR #1564 with the `<!-- marvin:decisions-addressed -->` marker: name the commit, state the Recover behavior now shipped, confirm the one earlier-answer hit (the memory file) needed no further amendment and why, and say explicitly there are no screenshots because this PR has no UI surface change.
+13. Confirm issue #1765 self-closes once #1564 is addressed (per `lib/owner_decisions.py`), or close it manually if it doesn't.

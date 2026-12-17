@@ -9,6 +9,9 @@ Partial settings are merged onto the existing config (merge-on-set): passing {"m
 all other fields like `parallel`, `machine_slots`, and `box_builds.slots`. Nested sections are merged per-key
 only when the patch value is itself a dict; None values (at any depth) are skipped, never overwrite.
 
+If `save()` detects a corrupt config file (JSON parse failure), it scans git history for a known-good revision,
+merges the caller's patch onto it, archives the corrupt bytes for inspection, and continues normally.
+
 Also tracks running tasks via per-task JSON records in TASKS_DIR, reaping dead processes, and maintains a
 dispatch-state summary for the UI (AC 0193).
 """
@@ -139,18 +142,56 @@ def load(path: Path | None = None) -> dict:
     return validate(raw)[0]
 
 
-def save(settings: dict, path: Path | None = None) -> dict:
+def save(settings: dict, path: Path | None = None, *, run=None, report=None, now=None) -> dict:
     """Merge partial settings onto the current config and write atomically; invalid ones are refused (ValueError).
     Non-dict settings argument is rejected immediately. Missing, unreadable, or invalid existing config is treated
-    as DEFAULTS before merging."""
+    as DEFAULTS before merging. If the config file is corrupt JSON, recovery scans git history for a known-good
+    revision, merges the patch onto it, archives the corrupt bytes, and reports the repair."""
     if not isinstance(settings, dict):
         raise ValueError("settings must be an object")
     target = Path(path or PATH)
-    base = load(target)
+
+    # Try to read the existing config; handle corrupt JSON specially
+    base = None
+    corrupt_bytes = None
+    archive_path = None
+
+    try:
+        raw = json.loads(target.read_text())
+        base = validate(raw)[0]
+    except OSError:
+        # File missing or unreadable: use DEFAULTS
+        base = json.loads(json.dumps(DEFAULTS))
+    except ValueError:
+        # JSON parse error: try recovery from git
+        try:
+            corrupt_bytes = target.read_text()
+        except OSError:
+            # Shouldn't happen (we just read it above), but be safe
+            corrupt_bytes = None
+
+        if corrupt_bytes:
+            recovered = _last_good_from_git(target, run=run)
+            if recovered:
+                base = recovered
+                # Remember to archive after successful validation of merged result
+                archive_path = True  # flag to archive later
+            else:
+                base = json.loads(json.dumps(DEFAULTS))
+        else:
+            base = json.loads(json.dumps(DEFAULTS))
+
     merged = _merge(base, settings)
     clean, problems = validate(merged)
     if problems:
         raise ValueError("; ".join(problems))
+
+    # Validation passed; now archive the corrupt file if recovery happened
+    if archive_path is True and corrupt_bytes:
+        archive_path = _archive_corrupt(target, corrupt_bytes, now=now)
+        if report:
+            report(f"Recovered dispatch config from git; corrupt bytes archived to {archive_path.name}")
+
     target.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=target.parent, suffix=".tmp")
     with os.fdopen(fd, "w") as f:
@@ -435,6 +476,81 @@ def slots_in_use_remote(host: str, machine: str, run=None) -> list[dict] | None:
         return None
 
 
+def _repo_root(path: Path, run=None) -> Path | None:
+    """Find the git repository root containing path, or None if not in a git repo."""
+    run = run or subprocess.run
+    try:
+        proc = run(["git", "rev-parse", "--show-toplevel"], cwd=path.parent if path.is_file() else path,
+                   capture_output=True, text=True, timeout=5)
+        if proc.returncode == 0:
+            return Path(proc.stdout.strip())
+    except Exception:
+        pass
+    return None
+
+
+def _last_good_from_git(path: Path, run=None, limit: int = 20) -> dict | None:
+    """Scan the last `limit` commits of path's file in git history, return the first that parses
+    and validates, or None if none are found or git is unavailable."""
+    run = run or subprocess.run
+    repo_root = _repo_root(path, run)
+    if not repo_root:
+        return None
+
+    # Relative path from repo root to the file
+    try:
+        rel_path = path.relative_to(repo_root)
+    except ValueError:
+        return None
+
+    try:
+        # Get the last `limit` commits that touched this file
+        proc = run(["git", "log", "--follow", f"-{limit}", "--format=%H", "--", str(rel_path)],
+                   cwd=repo_root, capture_output=True, text=True, timeout=10)
+        if proc.returncode != 0:
+            return None
+
+        commits = [c.strip() for c in proc.stdout.strip().split("\n") if c.strip()]
+
+        # Try each commit, newest first
+        for commit in commits:
+            try:
+                proc = run(["git", "show", f"{commit}:{rel_path}"], cwd=repo_root,
+                           capture_output=True, text=True, timeout=5)
+                if proc.returncode != 0:
+                    continue
+                raw = json.loads(proc.stdout)
+                clean, problems = validate(raw)
+                if not problems:
+                    return clean
+            except (json.JSONDecodeError, ValueError, AttributeError):
+                continue
+
+        return None
+    except Exception:
+        return None
+
+
+def _archive_corrupt(target: Path, content: str, now: datetime | None = None) -> Path:
+    """Write content to target.with_name(f"{target.name}.corrupt-<ts>"), suffixing -2, -3, ...
+    on collision; return the path written."""
+    now = now or datetime.now(timezone.utc)
+    ts = now.strftime("%Y%m%d-%H%M%S")
+    base_name = f"{target.name}.corrupt-{ts}"
+    archive_path = target.parent / base_name
+
+    # Handle collisions: corrupt-<ts>, corrupt-<ts>-2, corrupt-<ts>-3, ...
+    suffix = ""
+    counter = 2
+    while archive_path.exists():
+        suffix = f"-{counter}"
+        archive_path = target.parent / f"{base_name}{suffix}"
+        counter += 1
+
+    archive_path.write_text(content)
+    return archive_path
+
+
 def refresh_dispatch_state_summary(tasks_dir: Path | None = None) -> None:
     """Recompute dispatch-state.json from alive task records: {"busy": False} if none, else
     {"busy": True, "task": ..., "task_id": ..., "started_at": ...} from the earliest-started record."""
@@ -465,7 +581,7 @@ def _cli(argv: list[str]) -> int:
         return 0
     if argv[:1] == ["set"] and len(argv) == 2:
         try:
-            print(json.dumps(save(json.loads(argv[1]))))
+            print(json.dumps(save(json.loads(argv[1]), report=lambda msg: print(msg, file=sys.stderr))))
             return 0
         except (ValueError, TypeError) as exc:
             print(str(exc), file=sys.stderr)

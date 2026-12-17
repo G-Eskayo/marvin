@@ -481,3 +481,384 @@ def test_the_shipped_dispatch_config_is_valid_and_turns_box_builds_on():
     clean, problems = dc.validate(raw)
     assert problems == []
     assert dc.box_slots(clean) >= 1
+
+
+# --- corrupt config recovery ---
+
+def test_save_recovers_last_good_from_git_when_file_is_corrupt_json(tmp_path):
+    """When working file is corrupt JSON, recover from last git commit for that file."""
+    import subprocess
+    # Init git repo and commit a valid config
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    subprocess.run(["git", "init"], cwd=repo, check=True, capture_output=True)
+    subprocess.run(["git", "config", "user.email", "test@test.com"], cwd=repo, check=True, capture_output=True)
+    subprocess.run(["git", "config", "user.name", "Test"], cwd=repo, check=True, capture_output=True)
+
+    p = repo / "dispatch.json"
+    good_config = {**ON, "max_total": 2, "max_per_project": 1}
+    p.write_text(json.dumps(good_config) + "\n")
+    subprocess.run(["git", "add", "dispatch.json"], cwd=repo, check=True, capture_output=True)
+    subprocess.run(["git", "commit", "-m", "good config"], cwd=repo, check=True, capture_output=True)
+
+    # Corrupt the working file
+    p.write_text("{not json")
+
+    # Recover by saving with a patch
+    result = dc.save({"max_total": 5}, p, run=lambda args, **kw: subprocess.run(args, **kw, cwd=repo))
+
+    # Merged result should have max_total=5 and other fields from good commit
+    assert result["max_total"] == 5
+    assert result["max_per_project"] == 1  # from committed good config
+    assert result["parallel"] == good_config["parallel"]
+
+
+def test_save_archives_corrupt_file_with_original_bytes_intact(tmp_path):
+    """After recovery, corrupt-<ts> file exists with exact original bytes."""
+    import subprocess
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    subprocess.run(["git", "init"], cwd=repo, check=True, capture_output=True)
+    subprocess.run(["git", "config", "user.email", "test@test.com"], cwd=repo, check=True, capture_output=True)
+    subprocess.run(["git", "config", "user.name", "Test"], cwd=repo, check=True, capture_output=True)
+
+    p = repo / "dispatch.json"
+    good_config = {**ON}
+    p.write_text(json.dumps(good_config) + "\n")
+    subprocess.run(["git", "add", "dispatch.json"], cwd=repo, check=True, capture_output=True)
+    subprocess.run(["git", "commit", "-m", "good"], cwd=repo, check=True, capture_output=True)
+
+    corrupt_bytes = "{not json"
+    p.write_text(corrupt_bytes)
+
+    dc.save({}, p, run=lambda args, **kw: subprocess.run(args, **kw, cwd=repo))
+
+    # Find the corrupt archive file
+    archives = list(p.parent.glob("dispatch.json.corrupt-*"))
+    assert len(archives) == 1
+    assert archives[0].read_text() == corrupt_bytes
+
+
+def test_save_scans_back_past_a_bad_commit_to_find_the_last_good_one(tmp_path):
+    """Skip a syntactically-broken HEAD commit and use an earlier good one."""
+    import subprocess
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    subprocess.run(["git", "init"], cwd=repo, check=True, capture_output=True)
+    subprocess.run(["git", "config", "user.email", "test@test.com"], cwd=repo, check=True, capture_output=True)
+    subprocess.run(["git", "config", "user.name", "Test"], cwd=repo, check=True, capture_output=True)
+
+    p = repo / "dispatch.json"
+    good_config = {**ON, "max_total": 2}
+    p.write_text(json.dumps(good_config) + "\n")
+    subprocess.run(["git", "add", "dispatch.json"], cwd=repo, check=True, capture_output=True)
+    subprocess.run(["git", "commit", "-m", "good"], cwd=repo, check=True, capture_output=True)
+
+    # Commit a broken JSON revision as HEAD
+    p.write_text("{bad json")
+    subprocess.run(["git", "add", "dispatch.json"], cwd=repo, check=True, capture_output=True)
+    subprocess.run(["git", "commit", "-m", "broken"], cwd=repo, check=True, capture_output=True)
+
+    # Corrupt the working copy
+    p.write_text("{also bad")
+
+    # Recovery should skip HEAD (bad json) and use the earlier good one
+    result = dc.save({"max_total": 7}, p, run=lambda args, **kw: subprocess.run(args, **kw, cwd=repo))
+    assert result["max_total"] == 7
+    assert result["max_per_project"] == good_config["max_per_project"]
+
+
+def test_save_skips_a_historically_valid_json_revision_that_fails_current_validation(tmp_path):
+    """Skip JSON revisions that parse but fail current validation schema."""
+    import subprocess
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    subprocess.run(["git", "init"], cwd=repo, check=True, capture_output=True)
+    subprocess.run(["git", "config", "user.email", "test@test.com"], cwd=repo, check=True, capture_output=True)
+    subprocess.run(["git", "config", "user.name", "Test"], cwd=repo, check=True, capture_output=True)
+
+    p = repo / "dispatch.json"
+    good_config = {**ON}
+    p.write_text(json.dumps(good_config) + "\n")
+    subprocess.run(["git", "add", "dispatch.json"], cwd=repo, check=True, capture_output=True)
+    subprocess.run(["git", "commit", "-m", "good"], cwd=repo, check=True, capture_output=True)
+
+    # Commit a valid JSON but invalid by current schema (max_total too high)
+    invalid_config = {**ON, "max_total": 999}
+    p.write_text(json.dumps(invalid_config) + "\n")
+    subprocess.run(["git", "add", "dispatch.json"], cwd=repo, check=True, capture_output=True)
+    subprocess.run(["git", "commit", "-m", "invalid schema"], cwd=repo, check=True, capture_output=True)
+
+    # Corrupt working copy
+    p.write_text("{bad")
+
+    # Recovery should skip the invalid-schema commit and use the earlier good one
+    result = dc.save({}, p, run=lambda args, **kw: subprocess.run(args, **kw, cwd=repo))
+    assert result["max_total"] == good_config["max_total"]
+
+
+def test_save_falls_back_to_defaults_when_corrupt_and_git_has_no_history_for_the_file(tmp_path):
+    """Corrupt file with no git repo or no history falls back to DEFAULTS."""
+    p = tmp_path / "dispatch.json"
+    p.write_text("{bad json")
+
+    # No git repo at all, so recovery can't happen
+    result = dc.save({"parallel": True}, p)
+    assert result["parallel"] is True
+    assert result["max_total"] == dc.DEFAULTS["max_total"]
+
+
+def test_save_falls_back_to_defaults_when_git_itself_fails(tmp_path):
+    """When git subprocess fails, recovery falls back to DEFAULTS."""
+    import subprocess
+
+    p = tmp_path / "dispatch.json"
+    p.write_text("{bad json")
+
+    # Fake run that always fails
+    def fake_run(*args, **kw):
+        result = subprocess.CompletedProcess(args=args, returncode=1)
+        result.stdout = ""
+        result.stderr = "git failed"
+        return result
+
+    result = dc.save({"max_total": 3}, p, run=fake_run)
+    assert result["max_total"] == 3
+    assert result["parallel"] == dc.DEFAULTS["parallel"]
+
+
+def test_save_reports_the_repair(tmp_path):
+    """When recovery happens, report callback fires exactly once with archive filename."""
+    import subprocess
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    subprocess.run(["git", "init"], cwd=repo, check=True, capture_output=True)
+    subprocess.run(["git", "config", "user.email", "test@test.com"], cwd=repo, check=True, capture_output=True)
+    subprocess.run(["git", "config", "user.name", "Test"], cwd=repo, check=True, capture_output=True)
+
+    p = repo / "dispatch.json"
+    p.write_text(json.dumps({**ON}) + "\n")
+    subprocess.run(["git", "add", "dispatch.json"], cwd=repo, check=True, capture_output=True)
+    subprocess.run(["git", "commit", "-m", "good"], cwd=repo, check=True, capture_output=True)
+
+    p.write_text("{bad")
+
+    reports = []
+    def capture_report(msg):
+        reports.append(msg)
+
+    dc.save({}, p, run=lambda args, **kw: subprocess.run(args, **kw, cwd=repo), report=capture_report)
+
+    assert len(reports) == 1
+    assert "corrupt" in reports[0].lower()
+    assert "dispatch.json.corrupt-" in reports[0]
+
+
+def test_save_does_not_recover_when_file_is_valid_json_even_if_different_from_git(tmp_path):
+    """Valid JSON that differs from git must not trigger recovery."""
+    import subprocess
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    subprocess.run(["git", "init"], cwd=repo, check=True, capture_output=True)
+    subprocess.run(["git", "config", "user.email", "test@test.com"], cwd=repo, check=True, capture_output=True)
+    subprocess.run(["git", "config", "user.name", "Test"], cwd=repo, check=True, capture_output=True)
+
+    p = repo / "dispatch.json"
+    p.write_text(json.dumps({**ON, "max_total": 2}) + "\n")
+    subprocess.run(["git", "add", "dispatch.json"], cwd=repo, check=True, capture_output=True)
+    subprocess.run(["git", "commit", "-m", "good"], cwd=repo, check=True, capture_output=True)
+
+    # Change working file to valid but different JSON
+    p.write_text(json.dumps({**ON, "max_total": 3}) + "\n")
+
+    reports = []
+    dc.save({}, p, run=lambda args, **kw: subprocess.run(args, **kw, cwd=repo), report=lambda m: reports.append(m))
+
+    # No report means no recovery
+    assert len(reports) == 0
+    # File content is from working copy, not git
+    assert json.loads(p.read_text())["max_total"] == 3
+
+
+def test_save_missing_file_never_shells_out_to_git(tmp_path):
+    """Missing file (OSError) path never invokes git."""
+    p = tmp_path / "nope.json"
+
+    calls = []
+    def spy_run(*args, **kw):
+        calls.append(args)
+        raise AssertionError("Should not shell out to git for missing file")
+
+    result = dc.save({"parallel": True}, p, run=spy_run)
+    assert len(calls) == 0
+    assert result["parallel"] is True
+
+
+def test_load_on_a_corrupt_file_still_returns_defaults_without_touching_the_file(tmp_path):
+    """`load()` alone must not archive, rewrite, or shell out; file untouched."""
+    p = tmp_path / "dispatch.json"
+    corrupt_bytes = "{bad json"
+    p.write_text(corrupt_bytes)
+
+    result = dc.load(p)
+
+    assert result == dc.DEFAULTS
+    assert p.read_text() == corrupt_bytes  # file untouched
+    assert len(list(p.parent.glob("*.corrupt-*"))) == 0  # no archive
+
+
+def test_save_with_invalid_patch_onto_recovered_base_raises_and_archives_nothing(tmp_path):
+    """If merged result is invalid, save() raises, nothing written, nothing archived."""
+    import subprocess
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    subprocess.run(["git", "init"], cwd=repo, check=True, capture_output=True)
+    subprocess.run(["git", "config", "user.email", "test@test.com"], cwd=repo, check=True, capture_output=True)
+    subprocess.run(["git", "config", "user.name", "Test"], cwd=repo, check=True, capture_output=True)
+
+    p = repo / "dispatch.json"
+    p.write_text(json.dumps({**ON}) + "\n")
+    subprocess.run(["git", "add", "dispatch.json"], cwd=repo, check=True, capture_output=True)
+    subprocess.run(["git", "commit", "-m", "good"], cwd=repo, check=True, capture_output=True)
+
+    corrupt_bytes = "{bad"
+    p.write_text(corrupt_bytes)
+
+    # Patch is invalid (max_total too high)
+    with pytest.raises(ValueError):
+        dc.save({"max_total": 999}, p, run=lambda args, **kw: subprocess.run(args, **kw, cwd=repo))
+
+    # Original corrupt file untouched
+    assert p.read_text() == corrupt_bytes
+    # No archive created (validation failed before archive)
+    assert len(list(p.parent.glob("*.corrupt-*"))) == 0
+
+
+def test_second_save_after_recovery_is_an_ordinary_merge_not_another_recovery(tmp_path):
+    """Second save after recovery is normal merge, creates no second archive."""
+    import subprocess
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    subprocess.run(["git", "init"], cwd=repo, check=True, capture_output=True)
+    subprocess.run(["git", "config", "user.email", "test@test.com"], cwd=repo, check=True, capture_output=True)
+    subprocess.run(["git", "config", "user.name", "Test"], cwd=repo, check=True, capture_output=True)
+
+    p = repo / "dispatch.json"
+    p.write_text(json.dumps({**ON, "max_total": 2}) + "\n")
+    subprocess.run(["git", "add", "dispatch.json"], cwd=repo, check=True, capture_output=True)
+    subprocess.run(["git", "commit", "-m", "good"], cwd=repo, check=True, capture_output=True)
+
+    p.write_text("{bad")
+
+    # First recovery
+    reports1 = []
+    dc.save({"max_total": 5}, p, run=lambda args, **kw: subprocess.run(args, **kw, cwd=repo), report=lambda m: reports1.append(m))
+    assert len(reports1) == 1
+    archives_after_1 = list(p.parent.glob("*.corrupt-*"))
+    assert len(archives_after_1) == 1
+
+    # Second save with the now-valid file (normal merge, not recovery)
+    reports2 = []
+    dc.save({"max_per_project": 2}, p, run=lambda args, **kw: subprocess.run(args, **kw, cwd=repo), report=lambda m: reports2.append(m))
+    assert len(reports2) == 0  # No recovery report on second save
+    archives_after_2 = list(p.parent.glob("*.corrupt-*"))
+    assert len(archives_after_2) == 1  # Still only one archive
+
+
+def test_archive_name_does_not_collide_on_repeated_corruption(tmp_path):
+    """Repeated corruption with different timestamps produces different archive names."""
+    import subprocess
+    from datetime import datetime, timezone, timedelta
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    subprocess.run(["git", "init"], cwd=repo, check=True, capture_output=True)
+    subprocess.run(["git", "config", "user.email", "test@test.com"], cwd=repo, check=True, capture_output=True)
+    subprocess.run(["git", "config", "user.name", "Test"], cwd=repo, check=True, capture_output=True)
+
+    p = repo / "dispatch.json"
+    p.write_text(json.dumps({**ON}) + "\n")
+    subprocess.run(["git", "add", "dispatch.json"], cwd=repo, check=True, capture_output=True)
+    subprocess.run(["git", "commit", "-m", "good"], cwd=repo, check=True, capture_output=True)
+
+    now = datetime(2026, 12, 16, 10, 0, 0, tzinfo=timezone.utc)
+
+    # First corruption
+    p.write_text("{bad1")
+    dc.save({}, p, run=lambda args, **kw: subprocess.run(args, **kw, cwd=repo), now=now)
+
+    # Advance time and corrupt again
+    now2 = now + timedelta(seconds=1)
+    p.write_text("{bad2")
+    dc.save({}, p, run=lambda args, **kw: subprocess.run(args, **kw, cwd=repo), now=now2)
+
+    archives = sorted(p.parent.glob("*.corrupt-*"))
+    assert len(archives) == 2
+    assert archives[0].read_text() == "{bad1"
+    assert archives[1].read_text() == "{bad2"
+
+
+def test_save_raises_and_leaves_original_corrupt_file_untouched_when_archive_write_fails(tmp_path, monkeypatch):
+    """When archive write fails, original corrupt file untouched and exception propagated."""
+    import subprocess
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    subprocess.run(["git", "init"], cwd=repo, check=True, capture_output=True)
+    subprocess.run(["git", "config", "user.email", "test@test.com"], cwd=repo, check=True, capture_output=True)
+    subprocess.run(["git", "config", "user.name", "Test"], cwd=repo, check=True, capture_output=True)
+
+    p = repo / "dispatch.json"
+    p.write_text(json.dumps({**ON}) + "\n")
+    subprocess.run(["git", "add", "dispatch.json"], cwd=repo, check=True, capture_output=True)
+    subprocess.run(["git", "commit", "-m", "good"], cwd=repo, check=True, capture_output=True)
+
+    corrupt_bytes = "{bad"
+    p.write_text(corrupt_bytes)
+
+    # Monkeypatch _archive_corrupt to raise
+    original_archive = dc._archive_corrupt
+    def failing_archive(*args, **kw):
+        raise OSError("Permission denied")
+    monkeypatch.setattr(dc, "_archive_corrupt", failing_archive)
+
+    try:
+        with pytest.raises(OSError, match="Permission denied"):
+            dc.save({}, p, run=lambda args, **kw: subprocess.run(args, **kw, cwd=repo))
+
+        # Original file still there and corrupt
+        assert p.read_text() == corrupt_bytes
+    finally:
+        monkeypatch.setattr(dc, "_archive_corrupt", original_archive)
+
+
+def test_save_recovers_the_real_shipped_config_shape(tmp_path):
+    """Recover and merge with real shipped config nested sections."""
+    import subprocess
+    import json as json_lib
+    from pathlib import Path
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    subprocess.run(["git", "init"], cwd=repo, check=True, capture_output=True)
+    subprocess.run(["git", "config", "user.email", "test@test.com"], cwd=repo, check=True, capture_output=True)
+    subprocess.run(["git", "config", "user.name", "Test"], cwd=repo, check=True, capture_output=True)
+
+    # Read the real shipped config
+    real_config = json_lib.loads((Path(__file__).resolve().parents[2] / "config" / "dispatch.json").read_text())
+
+    p = repo / "dispatch.json"
+    p.write_text(json_lib.dumps(real_config) + "\n")
+    subprocess.run(["git", "add", "dispatch.json"], cwd=repo, check=True, capture_output=True)
+    subprocess.run(["git", "commit", "-m", "good"], cwd=repo, check=True, capture_output=True)
+
+    p.write_text("{bad")
+
+    # Recover with a partial patch
+    result = dc.save({"max_total": 7}, p, run=lambda args, **kw: subprocess.run(args, **kw, cwd=repo))
+
+    # Merged result should have the patch applied and nested sections preserved
+    assert result["max_total"] == 7
+    assert result["machine_slots"] == real_config["machine_slots"]
+    assert result["box_builds"]["slots"] == real_config["box_builds"]["slots"]
+    assert result["guards"]["min_disk_gb"] == real_config["guards"]["min_disk_gb"]
