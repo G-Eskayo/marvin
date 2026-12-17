@@ -44,7 +44,9 @@ import {
   execWithGroupTimeout,
   assertTargetsBase,
   assertNotSentBack,
-  rerunFailingTests
+  rerunFailingTests,
+  sweepGateClones,
+  gateClones
 } from '../webhook-server/merge.js'
 import { summarizeGateFailure } from '../webhook-server/failure.js'
 import { MergeFailure, refusal, summarizeGateFailure } from '../webhook-server/failure.js'
@@ -1533,5 +1535,39 @@ describe('the CI wait after the gate records its refusals (#1580)', () => {
     expect(out?.payload?.code).toBe('CI_FAILED')
     expect(recordFailureFn).toHaveBeenCalledWith(expect.objectContaining({ code: 'CI_FAILED', stage: 'gate', ticket: 71 }))
     expect(reengage).not.toHaveBeenCalled()
+  })
+})
+
+// ── Test 11-13: gateClones async root ────────────────────────────────
+
+describe('gateClones async root integration', () => {
+  it('test 11: gateClones.root() is async and falls back to tmpdir on error', async () => {
+    // Test that gateClones.root is a function that returns a promise
+    const root = gateClones.root()
+    expect(root).toBeInstanceOf(Promise)
+    const resolved = await root
+    expect(typeof resolved).toBe('string')
+    // Should be a valid path
+    expect(resolved.length).toBeGreaterThan(0)
+  })
+
+  it('test 12: gateClones.root() can be used in async contexts', async () => {
+    // This just verifies the basic async/await pattern works
+    const root1 = await gateClones.root()
+    const root2 = await gateClones.root()
+    // Both should be valid paths
+    expect(typeof root1).toBe('string')
+    expect(typeof root2).toBe('string')
+    expect(root1.length).toBeGreaterThan(0)
+    expect(root2.length).toBeGreaterThan(0)
+  })
+
+  it('test 13: sweepGateClones handles null root parameter and awaits gateClones.root()', async () => {
+    // Test that sweepGateClones can be called without a root parameter
+    // and it will await gateClones.root() internally
+    const { removed, kept } = await sweepGateClones({ live: new Set() })
+    // Should return a valid result object
+    expect(Array.isArray(removed)).toBe(true)
+    expect(Array.isArray(kept)).toBe(true)
   })
 })

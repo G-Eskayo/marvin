@@ -492,6 +492,60 @@ def trim_pytest_temps(roots: list[Path] | None = None, open_paths: set[str] | No
             "detail": f"removed {len(removed)} pytest temp folder(s), {freed // 2**20} MiB"}
 
 
+def trim_leaked_test_temps(roots: list[Path] | None = None, open_paths: set[str] | None = None,
+                           now: float | None = None, min_age_s: float = PYTEST_TEMP_MIN_AGE_S,
+                           prefixes: list[str] | None = None) -> dict:
+    """Generalized temp folder cleanup for test-generated temporary directories with specific prefixes.
+
+    Removes each folder with a name starting with one of the prefixes that was last written over
+    `min_age_s` ago and that no process has open. Uses the same age/lsof-safety pattern as trim_pytest_temps.
+    Returns {"removed": [names], "kept": [{"name", "reason"}], "freed_bytes", "detail"}."""
+    if prefixes is None:
+        prefixes = ["gh-feed-", "gh-feed-w-", "mrhist-", "fake-real-home-", "marvin-test-home-",
+                    "mr-merge-gate-", "mr-baseline-", "marvin-pytest_basetemp-", "marvin-build_tmpdir-"]
+    roots = pytest_temp_roots() if roots is None else roots
+    now = time.time() if now is None else now
+    removed, kept, freed = [], [], 0
+    cands: list[tuple[Path, Path, float]] = []
+
+    for root in roots:
+        try:
+            entries = [d for d in Path(root).iterdir() if d.is_dir() and not d.is_symlink()]
+        except OSError:
+            continue
+        for d in entries:
+            if any(d.name.startswith(p) for p in prefixes):
+                t = _last_write(d)
+                if now - t < min_age_s:
+                    kept.append({"name": d.name, "reason": "written in the last hour"})
+                else:
+                    cands.append((root, d, t))
+
+    if not cands:
+        return {"removed": [], "kept": kept, "freed_bytes": 0, "detail": "no old leaked test temp folders"}
+
+    opened = _open_paths() if open_paths is None else open_paths
+    if opened is None:
+        return {"removed": [], "kept": kept + [{"name": d.name, "reason": "open files unknown"} for _, d, _ in cands],
+                "freed_bytes": 0, "detail": "kept all leaked test temps: could not list open files (lsof)"}
+
+    for _root, d, _t in cands:
+        real = str(d.resolve())
+        if any(p == real or p.startswith(real + "/") for p in opened):
+            kept.append({"name": d.name, "reason": "a process has a file open inside it"})
+            continue
+        size = _tree_bytes(d)
+        shutil.rmtree(d, ignore_errors=True)
+        if d.exists():
+            kept.append({"name": d.name, "reason": "could not remove all of it"})
+            continue
+        removed.append(d.name)
+        freed += size
+
+    return {"removed": removed, "kept": kept, "freed_bytes": freed,
+            "detail": f"removed {len(removed)} leaked test temp folder(s), {freed // 2**20} MiB"}
+
+
 def drop_build_output(worktree: Path, rel_paths: list[str]) -> list[str]:
     """Remove regenerable build output (SwiftPM .build, node_modules) from a pipeline worktree once a ticket run
     ends; returns what was removed. Only directories inside the worktree that git ignores are removed, and an
@@ -1461,6 +1515,11 @@ def run_daily_sweep(
         pytest_temps = trim_pytest_temps()
     except Exception as exc:  # noqa: BLE001 -- never stops the sweep
         pytest_temps = {"removed": [], "freed_bytes": 0, "detail": f"pytest temp trim failed: {type(exc).__name__}"}
+
+    try:
+        leaked_temps = trim_leaked_test_temps()
+    except Exception as exc:  # noqa: BLE001 -- never stops the sweep
+        leaked_temps = {"removed": [], "freed_bytes": 0, "detail": f"leaked temp trim failed: {type(exc).__name__}"}
 
     try:
         tm = thin_local_snapshots()

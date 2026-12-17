@@ -36,6 +36,7 @@ const GENERATED_SCRIPT = path.resolve(__dirname, '..', '..', 'lib', 'generated_p
 const PURPOSE_METRICS_SCRIPT = path.resolve(__dirname, '..', '..', 'lib', 'purpose_metrics.py')
 const NODE_MODULES_SEED_SCRIPT = path.resolve(__dirname, '..', '..', 'lib', 'node_modules_seed.py')
 const BOX_RUNNER_SCRIPT = path.resolve(__dirname, '..', '..', 'lib', 'box_runner.py')
+const BUILD_CACHE_ROOT_SCRIPT = path.resolve(__dirname, '..', '..', 'lib', 'build_cache_root.py')
 
 // #687: a gate copy gets node_modules as a copy-on-write clone of a cached install (lib/node_modules_seed.py), so the
 // `npm install` below finds everything in place instead of writing ~0.8 GB. Best effort: a miss or an error just means
@@ -377,11 +378,21 @@ export const GATE_CLONE_MAX_AGE_MS = 2 * 60 * 60_000
 // A clone named for this process but not (yet) in `live` is being made by a concurrent run (mkdtemp has returned, the
 // add to `live` hasn't); younger than this, the sweep leaves it.
 const GATE_CLONE_BEING_MADE_MS = 60_000
-export const gateClones = { root: () => tmpdir(), live: new Set() }
+export const gateClones = {
+  root: async () => {
+    try {
+      const { stdout } = await execFileAsync(VENV_PYTHON, [BUILD_CACHE_ROOT_SCRIPT, 'build_tmpdir'], { timeout: 10_000 })
+      return String(stdout || '').trim()
+    } catch {
+      return tmpdir()
+    }
+  },
+  live: new Set()
+}
 const PID_IN_NAME = /^mr-(?:merge-gate|baseline)-(\d+)-/
 
 async function makeGateClone(prefix) {
-  const dir = await mkdtemp(path.join(gateClones.root(), `${prefix}${process.pid}-`))
+  const dir = await mkdtemp(path.join(await gateClones.root(), `${prefix}${process.pid}-`))
   gateClones.live.add(dir)
   return dir
 }
@@ -418,8 +429,11 @@ export async function pidStartedAt(pid, exec = execFileAsync) {
 const START_CLOCK_SLACK_MS = 2_000
 
 // O(entries in the temp folder) plus one rm per stale clone. Never throws; never follows a link.
-export async function sweepGateClones({ root = gateClones.root(), live = gateClones.live, now = Date.now(), maxAgeMs = GATE_CLONE_MAX_AGE_MS, isAlive = pidAlive, startedAt = pidStartedAt, repoPath = REPO_PATH, exec = execFileAsync, log = console.log, label = 'sweep' } = {}) {
+export async function sweepGateClones({ root = null, live = gateClones.live, now = Date.now(), maxAgeMs = GATE_CLONE_MAX_AGE_MS, isAlive = pidAlive, startedAt = pidStartedAt, repoPath = REPO_PATH, exec = execFileAsync, log = console.log, label = 'sweep' } = {}) {
   const removed = [], kept = []
+  if (root === null) {
+    root = await gateClones.root()
+  }
   let names = []
   try { names = await readdir(root) } catch { return { removed, kept } }
   for (const name of names) {

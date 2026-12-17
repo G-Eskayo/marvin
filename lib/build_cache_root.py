@@ -32,6 +32,9 @@ TEMP_ROOT_DEFS = {
 # Cache for already-created temp roots: {name: Path}
 TEMP_ROOTS: dict[str, Path] = {}
 
+# Track fallback reasons logged: set of names already logged in this process
+_FALLBACK_LOGGED: set[str] = set()
+
 
 def temp_root(
     name: str,
@@ -44,11 +47,11 @@ def temp_root(
     Otherwise, check if the cold drive is healthy ("green" or "yellow");
     if so, use it and record the location in the catalog.
     If the drive is unhealthy ("red" or unreachable), fall back to a fresh
-    SSD temp directory, log the reason to stderr, and still record it.
+    SSD temp directory, log the reason to stderr once per name, and still record it.
 
     Args:
         name: "pytest_basetemp" or "build_tmpdir"
-        drive: cold_store.Drive instance (mocked in tests)
+        drive: cold_store.Drive instance (mocked in tests); if None, calls real cold_drive.check()
         catalog: locations.Catalog instance (mocked in tests)
 
     Returns:
@@ -71,23 +74,44 @@ def temp_root(
     # If not found in catalog, create a new one
     if path is None:
         status = "unknown"
+        mount = None
         if drive:
             status = drive.check()
+            mount = getattr(drive, "root", None)
+        else:
+            # Call real cold_drive.check() and cold_store.drive_root() when drive=None
+            try:
+                import cold_drive
+                result = cold_drive.check()
+                if result:
+                    status = result.get("severity", "unknown")
+            except Exception:
+                status = "unknown"
+            try:
+                import cold_store
+                mount = cold_store.drive_root()
+            except Exception:
+                mount = None
 
-        if status in ("green", "yellow"):
+        if status in ("green", "yellow") and mount:
             # Use the cold drive: create a directory on it
-            # For now, use a local temp; in a full implementation this would live on the cold drive
-            path = Path(tempfile.mkdtemp(prefix=f"marvin-{name}-"))
+            build_cache_dir = Path(mount) / "build-cache"
+            build_cache_dir.mkdir(parents=True, exist_ok=True)
+            path = Path(tempfile.mkdtemp(dir=str(build_cache_dir), prefix=f"{name}-"))
             tier = "hdd"
         else:
             # Fallback to local SSD temp
             path = Path(tempfile.mkdtemp(prefix=f"marvin-{name}-"))
             tier = "ssd"
-            if status not in ("green", "yellow"):
+            if name not in _FALLBACK_LOGGED:
+                reason = f"cold drive {status}"
+                if status in ("green", "yellow") and not mount:
+                    reason = "no mount point available"
                 print(
-                    f"[build_cache_root] {name}: cold drive {status}, falling back to local SSD at {path}",
+                    f"[build_cache_root] {name}: {reason}, falling back to local SSD at {path}",
                     file=sys.stderr,
                 )
+                _FALLBACK_LOGGED.add(name)
 
         # Record in the catalog if provided
         if catalog:
@@ -110,3 +134,12 @@ def temp_root(
 
     TEMP_ROOTS[name] = path
     return path
+
+
+if __name__ == "__main__":
+    import argparse
+    parser = argparse.ArgumentParser(prog="build_cache_root.py", description="Get or create a temporary root directory")
+    parser.add_argument("name", choices=list(TEMP_ROOT_DEFS.keys()), help="Temporary root name")
+    args = parser.parse_args()
+    path = temp_root(args.name, drive=None, catalog=None)
+    print(path)

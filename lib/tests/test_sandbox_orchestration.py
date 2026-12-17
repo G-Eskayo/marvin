@@ -4,6 +4,7 @@
 from __future__ import annotations
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -1857,3 +1858,32 @@ def test_other_executor_errors_still_end_the_run(git_repo, metrics_dir):
 def test_the_limits_clear_the_slowest_runs_measured():
     # 2026-11-09, launches.jsonl on both Macs since 10-25: slowest successful planner 814 s, executor 864 s.
     assert so.PLAN_TIMEOUT_S >= 1.5 * 814 and so.EXEC_TIMEOUT_S >= 1.5 * 864
+
+
+# ── test 10: temp_root integration ──────────────────────────────────────
+
+def test_10_sandbox_uses_temp_root_for_build_tmpdir(git_repo, metrics_dir, monkeypatch, tmp_path):
+    """Test 10: sandbox_orchestration calls temp_root('build_tmpdir', drive=None) correctly."""
+    import build_cache_root as bcr
+
+    # Track what temp_root is called with
+    original_temp_root = bcr.temp_root
+    temp_root_calls = []
+
+    def tracked_temp_root(name, drive=None, catalog=None):
+        temp_root_calls.append({"name": name, "drive": drive, "catalog": catalog})
+        # Create a simple temp dir for the test
+        return Path(tempfile.mkdtemp(prefix=f"marvin-{name}-"))
+
+    monkeypatch.setattr(bcr, "temp_root", tracked_temp_root)
+
+    # Execute a ticket to trigger sandbox_orchestration
+    so.execute_ticket(
+        "TICKET-1", "test-subsystem",
+        measure=lambda wt: {"accuracy": _metric(0.9)},
+        executor=_noop_executor, repo_path=git_repo,
+    )
+
+    # Verify that temp_root was called with build_tmpdir and drive=None
+    assert any(call["name"] == "build_tmpdir" and call["drive"] is None for call in temp_root_calls), \
+        f"Expected temp_root('build_tmpdir', drive=None) call, got {temp_root_calls}"

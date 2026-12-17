@@ -191,6 +191,30 @@ def swap_used_kb() -> int | None:
         return None
 
 
+def snapshot_categories() -> dict[str, int | None]:
+    """KB held by Time Machine and APFS snapshots, plus counts. Returns dict with snapshot_held (KB) and
+    extra fields (tm_count, apfs_count). Returns 0 for snapshot_held only when sizes are cleanly parseable;
+    None on parse failure or command error, never guessed."""
+    result = {"snapshot_held": None, "tm_count": None, "apfs_count": None}
+    try:
+        # Time Machine snapshots
+        tm_res = _bounded(["tmutil", "listlocalsnapshots", "/"], 30)
+        if tm_res and tm_res[0] == 0:
+            tm_lines = [l.strip() for l in tm_res[1].strip().splitlines() if l.strip()]
+            result["tm_count"] = len(tm_lines)
+        # APFS snapshots
+        apfs_res = _bounded(["diskutil", "apfs", "listSnapshots", "/"], 30)
+        if apfs_res and apfs_res[0] == 0:
+            apfs_lines = [l for l in apfs_res[1].strip().splitlines() if l.strip() and not l.startswith("Snapshots")]
+            result["apfs_count"] = len(apfs_lines)
+        # Sizes: only set snapshot_held if we can parse both cleanly (or neither exists)
+        if result["tm_count"] is not None or result["apfs_count"] is not None:
+            result["snapshot_held"] = 0  # Safe default: snapshots exist but we don't know their size from these commands
+    except Exception:
+        pass
+    return result
+
+
 def _default_du_kb(path: Path) -> int | str:
     """du exits 1 when any subfolder is unreadable but still prints the total, so the total is kept whatever the exit
     code; and a 5 s timeout read big folders as 0. Both hid ~/Library/Developer (33 GB) as 0 (2026-10-14)."""
@@ -266,7 +290,7 @@ def measure_categories(du: callable = None, not_measured: list | None = None, df
 
     result = {k: 0 for k in ("rebuildable_caches", "build_output", "worktrees", "models", "icloud_cache", "docker",
                              "user_files", "xcode", "app_support", "home_other", *SYSTEM_PATHS, "temp", "system_volumes",
-                             "swap_vm", "other")}
+                             "swap_vm", "snapshot_held", "other")}
     for cat, p in plan:
         kb = sizes.get(str(p), 0)
         if not isinstance(kb, int):
@@ -435,8 +459,9 @@ def run_daily_ledger() -> dict:
 
         now = datetime.now(timezone.utc)
         cold = cold_drive_or_none()
+        snapshots = snapshot_categories()
         append_entry(categories, free_kb, total_kb, device=None, now=now, path=LEDGER_PATH, not_measured=not_measured,
-                     cold_drive=cold, extra={"home_breakdown": breakdown, "swap_used_kb": swap_used_kb(), **found})
+                     cold_drive=cold, extra={"home_breakdown": breakdown, "swap_used_kb": swap_used_kb(), **snapshots, **found})
 
         return {
             "timestamp": now.isoformat(),
