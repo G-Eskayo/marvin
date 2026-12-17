@@ -398,6 +398,51 @@ def test_direct_edge_either_direction_is_not_a_gap():
     assert [(f["node_a"], f["node_b"]) for f in found] == [("s1", "s3"), ("s2", "s3")]
 
 
+
+# --- Ported from PR #1744 (342cab90): main() failure paths 1783 didn't cover ---
+
+import pytest  # noqa: E402
+
+
+@pytest.mark.parametrize("content, message", [(None, "not found"), ("{oops", "invalid JSON"),
+                                              ('{"tree": {}}', "missing required key")])
+def test_a_missing_or_broken_tree_file_exits_one_with_a_message(tmp_path, monkeypatch, capsys, content, message):
+    import category_pass
+    path = tmp_path / "tree-data.json"
+    if content is not None:
+        path.write_text(content)
+    monkeypatch.setattr(category_pass, "TREE_DATA_PATH", path)
+    monkeypatch.setattr(inbox, "add_many", lambda *a, **k: pytest.fail("nothing should be written"))
+    with pytest.raises(SystemExit) as e:
+        category_pass.main()
+    assert e.value.code == 1 and message in capsys.readouterr().err
+
+
+def test_per_item_problems_are_reported_but_never_fatal(tmp_path, monkeypatch, capsys):
+    import category_pass
+    _use_temp_inbox(tmp_path, monkeypatch)
+    _write_tree(tmp_path, monkeypatch, [("s1", "skill"), ("s2", "skill")])
+    monkeypatch.setattr(inbox, "add_many", lambda pile, items, **k: {
+        "added": 0, "already_there": 0, "problems": [{"entry": 0, "error": "title too long"}]})
+    category_pass.main()  # no SystemExit: add_many's per-item problems don't fail the run
+    out = capsys.readouterr().out
+    assert "Problems: 1" in out and "Entry 0: title too long" in out
+
+
+def test_an_inbox_error_on_write_exits_one(tmp_path, monkeypatch, capsys):
+    import category_pass
+    _use_temp_inbox(tmp_path, monkeypatch)
+    _write_tree(tmp_path, monkeypatch, [("s1", "skill"), ("s2", "skill")])
+
+    def fail(pile, items, **k):
+        raise inbox.InboxError("pile is a symlink")
+    monkeypatch.setattr(inbox, "add_many", fail)
+    with pytest.raises(SystemExit) as e:
+        category_pass.main()
+    assert e.value.code == 1
+    assert "ERROR: pile is a symlink" in capsys.readouterr().err
+
+
 if __name__ == "__main__":
     # Run tests manually
     test_extract_words()
