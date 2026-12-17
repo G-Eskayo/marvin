@@ -1,6 +1,7 @@
-import { readStamped } from './stamped.js'
+import { readStamped, producerOf } from './stamped.js'
 import { homedir } from 'os'
 import path from 'path'
+import { readFileSync, existsSync } from 'fs'
 
 // Must run via the venv interpreter, not bare `python3` -- a bare
 // interpreter silently lacks chromadb/requests and every check that needs
@@ -37,22 +38,64 @@ export async function rebuildCodeGraph(execFileAsync) {
 // dispatch_status.js -- the other machine's health needs its own scheduled
 // job writing its own file, not an SSH read from here.
 export const HEALTH_STATUS_PATH = path.join(homedir(), '.claude', 'logs', 'health-status.json')
+const NETWORK_PATH = path.join(homedir(), '.claude', 'marvin-network.json')
+
+function loadRegistry(networkPath = NETWORK_PATH) {
+  if (!existsSync(networkPath)) return {}
+  try {
+    return JSON.parse(readFileSync(networkPath, 'utf-8')).devices || {}
+  } catch {
+    return {}
+  }
+}
+
+function machineNames(registry = {}) {
+  const names = {}
+  for (const [id, info] of Object.entries(registry)) {
+    names[id] = info.label || info.display_name || id
+  }
+  return names
+}
 
 const EMPTY_STATUS = { generated_at: null, overall: 'grey', coverage: null, anomaly: null, checks: [] }
 
 // Through stamped.js (marvin#1223): `copy` says which Mac made this snapshot and how old it is.
-export function readHealthStatus(statusPath = HEALTH_STATUS_PATH) {
-  const c = readStamped(statusPath, { defaultToleranceS: 20 * 60 })
-  if (c.missing) return EMPTY_STATUS
-  return { ...c.value, copy: copyMeta(c) }
-}
-// The standby's read (marvin#1223): past its tolerance on a Mac that isn't the producer, the producer's live copy
-// (peer_copy.js); `copy.from` says which one this is.
-export async function readHealthStatusFresh(peers, statusPath = HEALTH_STATUS_PATH) {
-  const c = await peers.read('health-status', statusPath, { defaultToleranceS: 20 * 60 })
-  if (c.missing) return EMPTY_STATUS
-  return { ...c.value, copy: { ...copyMeta(c), from: c.from, producerUnreachable: !!c.producerUnreachable } }
+// Treats `legacy` and `missing` the same at this layer: both display as untrusted (grey).
+export function readHealthStatus(statusPath = HEALTH_STATUS_PATH, registry = null, machineNamesMap = null, now = null) {
+  const registryToUse = registry !== null ? registry : loadRegistry()
+  const namesMap = machineNamesMap !== null ? machineNamesMap : machineNames(registryToUse)
+
+  const opts = { defaultToleranceS: 20 * 60 }
+  if (now !== null) opts.now = now
+  const c = readStamped(statusPath, opts)
+  if (c.missing || c.legacy) return { ...EMPTY_STATUS, copy: copyMeta(c, registryToUse, namesMap) }
+  return { ...c.value, copy: copyMeta(c, registryToUse, namesMap) }
 }
 
-const copyMeta = (c) => ({ host: c.host || null, ageS: c.ageS, stale: !!c.stale, legacy: !!c.legacy, toleranceS: c.toleranceS ?? null })
+// The standby's read (marvin#1223): past its tolerance on a Mac that isn't the producer, the producer's live copy
+// (peer_copy.js); `copy.from` says which one this is.
+export async function readHealthStatusFresh(peers, statusPath = HEALTH_STATUS_PATH, registry = null, machineNamesMap = null, now = null) {
+  const registryToUse = registry !== null ? registry : loadRegistry()
+  const namesMap = machineNamesMap !== null ? machineNamesMap : machineNames(registryToUse)
+
+  const opts = { defaultToleranceS: 20 * 60 }
+  if (now !== null) opts.now = now
+  const c = await peers.read('health-status', statusPath, opts)
+  if (c.missing || c.legacy) return { ...EMPTY_STATUS, copy: { ...copyMeta(c, registryToUse, namesMap), from: c.from, producerUnreachable: !!c.producerUnreachable } }
+  return { ...c.value, copy: { ...copyMeta(c, registryToUse, namesMap), from: c.from, producerUnreachable: !!c.producerUnreachable } }
+}
+
+const copyMeta = (c, registry = {}, machineNamesMap = {}) => {
+  const producer = producerOf(c, registry)
+  const hostLabel = producer && machineNamesMap[producer] ? machineNamesMap[producer] : null
+  return {
+    host: c.host || null,
+    ageS: c.ageS,
+    stale: !!c.stale,
+    legacy: !!c.legacy,
+    toleranceS: c.toleranceS ?? null,
+    hostLabel,
+    missing: !!c.missing
+  }
+}
 

@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest'
 import { mkdtempSync, writeFileSync, rmSync, mkdirSync, utimesSync } from 'fs'
 import { tmpdir } from 'os'
 import path from 'path'
-import { buildBootData, createBootGate, STALE_MINUTES } from '../electron/main/boot_data.js'
+import { buildBootData, createBootGate, STALE_MINUTES, ageLabel } from '../electron/main/boot_data.js'
 
 // The boot's verdict banner says "ALL SYSTEMS NOMINAL" at every launch, so these tests try hard to make it lie:
 // stale snapshots, an `overall: green` that still holds red checks, missing or corrupt files, unknown severities.
@@ -55,12 +55,14 @@ describe('the verdict: ALL SYSTEMS NOMINAL only when it is true', () => {
     t.done()
   })
 
-  it('is NOT nominal when the snapshot is older than the stale limit, and says so with a STALE line', () => {
+  it('is NOT nominal when the snapshot is older than the stale limit, and shows an AGE line in amber', () => {
     const t = tree({ health: { ...GREEN(), generated_at: minutesAgo(STALE_MINUTES + 1) } })
     const d = buildBootData(t)
     expect(d.verdict.nominal).toBe(false)
     expect(d.verdict.text).not.toMatch(/NOMINAL/)
-    expect(line(d, 'STALE').text).toMatch(new RegExp(`${STALE_MINUTES + 1} MIN OLD`))
+    const ageLine = line(d, 'AGE')
+    expect(ageLine.level).toBe('yellow')
+    expect(ageLine.text).toMatch(/AGE/)
     t.done()
   })
 
@@ -204,7 +206,7 @@ describe('the summary lines read real sources', () => {
 })
 
 describe('each summary line knows where its real thing lives (#433)', () => {
-  it('SYNC, LINK and TEST point at the exact check behind them; STALE at Health; LOCK, OK and PLOT at nothing', () => {
+  it('SYNC, LINK and TEST point at the exact check behind them; AGE at Health; LOCK, OK and PLOT at nothing', () => {
     const h = GREEN([check('repo:integrity:~/.claude', 'red', 'stash integrity')])
     h.checks = h.checks.map((c) => c.id === 'disk:space@mac-mini-1' ? { ...c, severity: 'red', detail: '22 GiB free of 228 (10%)' } : c)
     const t = tree({ health: { ...h, generated_at: minutesAgo(STALE_MINUTES + 5) } })
@@ -212,7 +214,7 @@ describe('each summary line knows where its real thing lives (#433)', () => {
     expect(line(d, 'SYNC').target).toEqual({ tab: 'health', check: 'repo:integrity:~/.claude' })
     expect(line(d, 'LINK').target).toEqual({ tab: 'health', check: 'disk:space@mac-mini-1' })
     expect(line(d, 'TEST').target).toEqual({ tab: 'health', check: 'main:green' })
-    expect(line(d, 'STALE').target).toEqual({ tab: 'health' })
+    expect(line(d, 'AGE').target).toEqual({ tab: 'health' })
     for (const chip of ['LOCK', 'OK', 'PLOT']) expect(line(d, chip).target ?? null).toBeNull()
     t.done()
   })
@@ -322,6 +324,74 @@ describe('device lines for multi-machine setups', () => {
     expect(links[0].level).toBe('yellow')
     expect(links[0].text).toMatch(/DEVICES · UNKNOWN/)
     t.done()
+  })
+})
+
+describe('ageLabel and AGE line (always-present, AC4/#899-AC1 scoping)', () => {
+  it('formats age in minutes when less than an hour', () => {
+    expect(ageLabel(5)).toBe('5 min ago')
+    expect(ageLabel(30)).toBe('30 min ago')
+  })
+
+  it('formats age in hours when >= 1 hour and < 1 day', () => {
+    expect(ageLabel(60)).toBe('1 h ago')
+    expect(ageLabel(90)).toBe('2 h ago')
+    expect(ageLabel(1439)).toBe('24 h ago')
+  })
+
+  it('formats age in days when >= 1 day', () => {
+    expect(ageLabel(1440)).toBe('1 days ago')
+    expect(ageLabel(2880)).toBe('2 days ago')
+  })
+
+  it('handles just now for 0 or fractional minutes', () => {
+    expect(ageLabel(0)).toBe('just now')
+    expect(ageLabel(0.5)).toBe('just now')
+  })
+
+  it('returns null for null, non-finite, or negative ages', () => {
+    expect(ageLabel(null)).toBeNull()
+    expect(ageLabel(NaN)).toBeNull()
+    expect(ageLabel(Infinity)).toBeNull()
+    expect(ageLabel(-5)).toBeNull()
+  })
+
+  it('AGE line is always present when health exists and shows green if fresh', () => {
+    const t = tree({ health: GREEN() })
+    const d = buildBootData(t)
+    const age = line(d, 'AGE')
+    expect(age).toBeDefined()
+    expect(age.level).toBe('green')
+    expect(age.text).toMatch(/AGE · .* AGO/)
+  })
+
+  it('AGE line shows amber if health is older than STALE_MINUTES', () => {
+    const t = tree({ health: { ...GREEN(), generated_at: minutesAgo(STALE_MINUTES + 5) } })
+    const d = buildBootData(t)
+    const age = line(d, 'AGE')
+    expect(age.level).toBe('yellow')
+  })
+
+  it('AGE line shows UNKNOWN when age cannot be computed', () => {
+    const t = tree({ health: { generated_at: 'invalid-date', overall: 'green', checks: [] } })
+    const d = buildBootData(t)
+    const age = line(d, 'AGE')
+    expect(age.text).toBe('AGE · UNKNOWN')
+  })
+
+  it('AGE line does not appear when health is null', () => {
+    const t = tree({ health: undefined })
+    const d = buildBootData(t)
+    const age = line(d, 'AGE')
+    expect(age).toBeUndefined()
+  })
+
+  it('clock-forward scenario: future time is unknown age and shows UNKNOWN', () => {
+    const future = new Date(NOW.getTime() + 60_000).toISOString()
+    const t = tree({ health: { host: 'test', generated_at: future, overall: 'green', checks: [], tolerance_s: 1200 } })
+    const d = buildBootData(t)
+    const age = line(d, 'AGE')
+    expect(age.text).toBe('AGE · UNKNOWN')
   })
 })
 

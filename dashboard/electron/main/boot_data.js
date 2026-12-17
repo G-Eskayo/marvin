@@ -21,6 +21,14 @@ const up = (s) => String(s ?? '').toUpperCase()
 const HEALTH = { tab: 'health' }
 const onCheck = (c) => (c?.id ? { tab: 'health', check: c.id } : HEALTH)
 
+export function ageLabel(ageMin) {
+  if (ageMin === null || !Number.isFinite(ageMin) || ageMin < 0) return null
+  if (ageMin < 1) return 'just now'
+  if (ageMin < 60) return `${Math.round(ageMin)} min ago`
+  if (ageMin < 1440) return `${Math.round(ageMin / 60)} h ago`
+  return `${Math.round(ageMin / 1440)} days ago`
+}
+
 export function homeMemoryDir() {
   const home = homedir()
   const slug = home.replace(/\//g, '-')
@@ -170,8 +178,14 @@ export function buildBootData(opts = {}) {
     handoffLine(p.handoffsDir),
     testLine(checks, freshInstall)
   ]
-  if (health && (ageMin === null || ageMin > STALE_MINUTES)) {
-    lines.push({ chip: 'STALE', level: 'yellow', text: ageMin === null ? 'HEALTH SNAPSHOT UNDATED' : `HEALTH SNAPSHOT ${ageMin} MIN OLD`, target: HEALTH })
+
+  // Always-present age line: green if fresh, amber if stale (AC4/#899-AC1 scoping)
+  if (health) {
+    const age = ageLabel(ageMin)
+    const stale = ageMin !== null && ageMin > STALE_MINUTES
+    const level = stale ? 'yellow' : 'green'
+    const text = age ? `AGE · ${age.toUpperCase()}` : 'AGE · UNKNOWN'
+    lines.push({ chip: 'AGE', level, text, target: HEALTH })
   }
   return {
     generatedAt: now.toISOString(),

@@ -17,6 +17,7 @@ import { visibleTabs } from './lib/tabs.js'
 import { ScrollArea, useScrollArea } from '@components/ScrollPlaces.jsx'
 import { reviewDotStatus } from './lib/pr_fetch_status.js'
 import { prKeyTarget } from './lib/workshop_item.js'
+import { verdictAge, staleBannerCopy } from './lib/vitals_verdict.js'
 
 
 const DOT_COLOR = {
@@ -42,7 +43,8 @@ const FALLBACK_POLL_MS = 120000
 const HEALTH_DOT_COLOR = {
   red: 'bg-red-500',
   yellow: 'bg-amber-500',
-  green: 'bg-emerald-500'
+  green: 'bg-emerald-500',
+  grey: 'bg-neutral-500'
 }
 
 export default function App() {
@@ -61,7 +63,7 @@ export default function App() {
     if (target) openItem(target.repo, target.pr, 'pr')
   }
   const [reviewStatus, setReviewStatus] = useState(null)
-  const [healthOverall, setHealthOverall] = useState(null)
+  const [health, setHealth] = useState(null)
   const [support, setSupport] = useState({ role: null, badge: 0 })
   // Workshop ▸ Now (#862): read on triggers, here so the tab's count shows from any tab.
   const workshop = useWorkshopNow()
@@ -119,7 +121,7 @@ export default function App() {
       window.api.health
         .status()
         .then((result) => {
-          if (!cancelled) setHealthOverall(result.overall)
+          if (!cancelled) setHealth({ overall: result.overall, copy: result.copy })
         })
         .catch(() => {})
     }
@@ -139,21 +141,37 @@ export default function App() {
         <nav className="flex flex-wrap gap-1">
           {visibleTabs(support.role).map((tab) => {
             const { dot: mrDot, note: mrNote } = tab.id === 'mr-review' && reviewStatus ? reviewDotStatus(reviewStatus) : { dot: null, note: null }
-            const dot = tab.id === 'mr-review' ? mrDot : tab.id === 'health' ? healthOverall : null
+            let dot = tab.id === 'mr-review' ? mrDot : tab.id === 'health' && health ? health.overall : null
+            let dotColor = dot
+            let tooltipText = tab.id === 'mr-review' && dot ? (mrDot === 'grey' ? mrNote : `${STATUS_LABEL[dot]}${mrNote ? ` — ${mrNote}` : ''}`) : null
+
+            // Health dot: stale-but-would-read-healthy becomes amber
+            if (tab.id === 'health' && health && health.copy) {
+              const stale = staleBannerCopy(health.copy)
+              if (stale && (health.overall === 'green' || health.overall === 'yellow' || health.overall === 'red')) {
+                dotColor = 'yellow'
+              }
+              const age = verdictAge(health.copy)
+              if (age !== null) {
+                tooltipText = `Overall: ${health.overall}${stale ? ' · stale' : ''}, ${age} min old`
+              } else {
+                tooltipText = `Overall: ${health.overall}${stale ? ' · stale' : ''}`
+              }
+            }
+
             const dotColorMap = tab.id === 'health' ? HEALTH_DOT_COLOR : DOT_COLOR
-            const title = tab.id === 'mr-review' && dot ? (mrDot === 'grey' ? mrNote : `${STATUS_LABEL[dot]}${mrNote ? ` — ${mrNote}` : ''}`) : tab.id === 'health' && dot ? `Overall: ${dot}` : undefined
             return (
               <button
                 key={tab.id}
                 onClick={() => setActiveTab(tab.id)}
-                title={title}
+                title={tooltipText}
                 className={`flex items-center gap-1.5 whitespace-nowrap rounded-md px-3 py-1.5 text-sm transition-colors ${
                   activeTab === tab.id
                     ? 'bg-neutral-800 text-white'
                     : 'text-neutral-400 hover:text-neutral-200'
                 }`}
               >
-                {dot && <span className={`h-2 w-2 shrink-0 rounded-full ${dotColorMap[dot]}`} />}
+                {dot && <span className={`h-2 w-2 shrink-0 rounded-full ${dotColorMap[dotColor]}`} />}
                 {tab.label}
                 {tab.id === 'workshop' && (neverRead || yourMove > 0) && (
                   <span className="rounded-full bg-amber-500 px-1.5 text-xs font-semibold text-black" title={neverRead ? 'Failed to load' : 'Your move'}>{neverRead ? '?' : yourMove}</span>

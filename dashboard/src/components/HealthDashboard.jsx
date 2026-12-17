@@ -10,6 +10,7 @@ import SafetyReviews from './SafetyReviews.jsx'
 import DeviceColumns from './DeviceColumns.jsx'
 import { healthFocus } from '../lib/boot_view.js'
 import { STALE_AFTER_MS, stalenessOpacity } from '../lib/staleness.js'
+import { sourceLineCopy } from '../lib/vitals_verdict.js'
 
 const SEVERITY_COLOR = {
   red: { bg: 'bg-red-950', border: 'border-red-900', dot: 'bg-red-500', text: 'text-red-300' },
@@ -109,24 +110,36 @@ function UnmonitoredCard({ jobName, onClick }) {
   )
 }
 
-function OverallBadge({ overall, generatedAt, refreshing, onRefresh }) {
-  const colors = SEVERITY_COLOR[overall] ?? SEVERITY_COLOR.unmonitored
+export function OverallBadge({ overall, generatedAt, refreshing, onRefresh, copy }) {
+  // Severity is checked before no-data/stale override (must-fix #1 from #1605's review)
+  let severity = overall
+  let badgeText = overall === 'red' ? 'Something is broken' : overall === 'yellow' ? 'Degraded' : 'All checks healthy'
+
+  // No-data override: grey always shows "No health data yet" regardless of other state
+  if (severity === 'grey') {
+    badgeText = 'No health data yet'
+  }
+
+  const colors = SEVERITY_COLOR[severity] ?? SEVERITY_COLOR.unmonitored
   return (
-    <div className="mb-4 flex items-center gap-3">
-      <span className={`flex items-center gap-2 rounded-md ${colors.bg} ${colors.border} border px-3 py-1.5 text-sm font-medium ${colors.text}`}>
-        <span className={`h-2 w-2 rounded-full ${colors.dot}`} />
-        {overall === 'red' ? 'Something is broken' : overall === 'yellow' ? 'Degraded' : 'All checks healthy'}
-      </span>
-      <span className="text-xs text-neutral-500">
-        last run: {generatedAt ? new Date(generatedAt).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' }) : 'never'}
-      </span>
-      <button
-        onClick={onRefresh}
-        disabled={refreshing}
-        className="ml-auto rounded-md border border-neutral-700 px-3 py-1.5 text-xs text-neutral-300 transition-colors hover:border-neutral-500 disabled:opacity-50"
-      >
-        {refreshing ? 'Refreshing…' : 'Refresh now'}
-      </button>
+    <div className="mb-4 flex flex-col gap-3">
+      <div className="flex items-center gap-3">
+        <span className={`flex items-center gap-2 rounded-md ${colors.bg} ${colors.border} border px-3 py-1.5 text-sm font-medium ${colors.text}`}>
+          <span className={`h-2 w-2 rounded-full ${colors.dot}`} />
+          {badgeText}
+        </span>
+        <span className="text-xs text-neutral-500">
+          last run: {generatedAt ? new Date(generatedAt).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' }) : 'never'}
+        </span>
+        <button
+          onClick={onRefresh}
+          disabled={refreshing}
+          className="ml-auto rounded-md border border-neutral-700 px-3 py-1.5 text-xs text-neutral-300 transition-colors hover:border-neutral-500 disabled:opacity-50"
+        >
+          {refreshing ? 'Refreshing…' : 'Refresh now'}
+        </button>
+      </div>
+      {copy && <p className="text-xs text-neutral-400">{copy}</p>}
     </div>
   )
 }
@@ -280,7 +293,7 @@ export default function HealthDashboard({ nav, onOpenTicket = null, onOpenMr = n
         <ProjectReadinessPanel plans={readiness} profiles={profiles} loading={readinessLoading} onChanged={reloadReadinessAndProfiles} />
       ) : (
       <>
-      <OverallBadge overall={status.overall} generatedAt={status.generated_at} refreshing={refreshing} onRefresh={handleRefresh} />
+      <OverallBadge overall={status.overall} generatedAt={status.generated_at} refreshing={refreshing} onRefresh={handleRefresh} copy={sourceLineCopy(status.copy)} />
       <DeviceColumns />
       <ReachRow />
       <AccountsPanel />
