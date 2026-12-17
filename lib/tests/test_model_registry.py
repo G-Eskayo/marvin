@@ -102,7 +102,7 @@ class TestModelMetadata:
         """Each model should have a valid runtime."""
         with TemporaryRegistry() as reg:
             models = reg.all().get("models", {})
-            valid_runtimes = {"ollama", "hf", "mlx", "flux"}
+            valid_runtimes = {"ollama", "hf", "mlx", "flux", "llama-server"}
 
             for model_name, model_data in models.items():
                 runtime = model_data.get("runtime")
@@ -368,6 +368,33 @@ class TestBootstrapDictVsRealConfig:
         real_caps = set(real_config.get("capabilities", {}).keys())
         assert bootstrap_caps == real_caps, \
             f"Bootstrap capabilities {bootstrap_caps} should match real config capabilities {real_caps}"
+
+    def test_bootstrap_box_research_model_metadata_matches_config(self):
+        """Bootstrap entry for Qwen2.5-7B-Instruct-Q4_K_M should match config field-for-field."""
+        from pathlib import Path
+        import pytest
+        config_path = Path(__file__).resolve().parents[2] / "config" / "models.json"
+        if not config_path.exists():
+            pytest.skip("config/models.json not found")
+
+        import json
+        real_config = json.loads(config_path.read_text())
+
+        with TemporaryRegistry() as reg:
+            bootstrap = reg._read()
+
+        model_name = "Qwen2.5-7B-Instruct-Q4_K_M"
+        bootstrap_entry = bootstrap.get("models", {}).get(model_name)
+        config_entry = real_config.get("models", {}).get(model_name)
+
+        assert bootstrap_entry is not None, f"Model {model_name} not in bootstrap"
+        assert config_entry is not None, f"Model {model_name} not in config"
+
+        # Check field-for-field equality (all fields except last_used which can differ)
+        fields_to_check = ["heavy", "location", "reason", "runtime", "size_gb", "used_by"]
+        for field in fields_to_check:
+            assert bootstrap_entry.get(field) == config_entry.get(field), \
+                f"Field '{field}' mismatch for {model_name}: bootstrap={bootstrap_entry.get(field)}, config={config_entry.get(field)}"
 
 
 # ── Capability-points-at-available-model regression guard (test 17) ────────
