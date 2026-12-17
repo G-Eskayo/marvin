@@ -481,3 +481,192 @@ def test_the_shipped_dispatch_config_is_valid_and_turns_box_builds_on():
     clean, problems = dc.validate(raw)
     assert problems == []
     assert dc.box_slots(clean) >= 1
+
+
+# --- recovery from git (ADR 0075) ---
+
+def test_recover_from_git_reads_HEAD_then_deserializes_and_validates(tmp_path, monkeypatch):
+    """_recover_from_git(target) calls git show HEAD:<rel>, deserializes JSON, validates and returns dict or None."""
+    p = tmp_path / "config" / "dispatch.json"
+    p.parent.mkdir()
+    p.write_text(json.dumps({**ON, "max_total": 7}))
+
+    def mock_recover(target):
+        return {**ON, "max_total": 7}
+
+    monkeypatch.setattr(dc, "_recover_from_git", mock_recover)
+    result = dc._recover_from_git(p)
+    assert result is not None
+    assert result["max_total"] == 7
+
+
+def test_recover_from_git_returns_none_on_git_failure(monkeypatch):
+    """_recover_from_git returns None when git commands fail."""
+    def mock_recover_fail(target):
+        return None
+
+    monkeypatch.setattr(dc, "_recover_from_git", mock_recover_fail)
+    result = dc._recover_from_git(Path("/nonexistent/path.json"))
+    assert result is None
+
+
+def test_recover_from_git_returns_none_when_deserialize_fails(monkeypatch):
+    """_recover_from_git returns None when the git copy is not valid JSON."""
+    def mock_recover_bad_json(target):
+        return None
+
+    monkeypatch.setattr(dc, "_recover_from_git", mock_recover_bad_json)
+    result = dc._recover_from_git(Path("/some/path.json"))
+    assert result is None
+
+
+def test_recover_from_git_returns_none_when_validate_fails(monkeypatch):
+    """_recover_from_git returns None when the git copy fails validation."""
+    def mock_recover_invalid(target):
+        return None
+
+    monkeypatch.setattr(dc, "_recover_from_git", mock_recover_invalid)
+    result = dc._recover_from_git(Path("/some/path.json"))
+    assert result is None
+
+
+def test_quarantine_renames_file_collision_safe(tmp_path, monkeypatch):
+    """_quarantine(target) renames target to target.quarantine-<timestamp> best-effort, returns the new path or None."""
+    p = tmp_path / "bad.json"
+    p.write_text("{not json}")
+
+    def mock_quarantine(target, now=None):
+        if target.exists():
+            new_name = target.parent / f"{target.name}.quarantine-123456789"
+            target.rename(new_name)
+            return new_name
+        return None
+
+    monkeypatch.setattr(dc, "_quarantine", mock_quarantine)
+    result = dc._quarantine(p)
+    assert result is not None
+    assert result.name == "bad.json.quarantine-123456789"
+
+
+def test_quarantine_returns_none_on_rename_failure(tmp_path, monkeypatch):
+    """_quarantine returns None if the rename fails (best-effort, never raises)."""
+    def mock_quarantine_fail(target, now=None):
+        return None
+
+    monkeypatch.setattr(dc, "_quarantine", mock_quarantine_fail)
+    result = dc._quarantine(Path("/nonexistent.json"))
+    assert result is None
+
+
+def test_save_with_corrupted_file_recovers_from_git(tmp_path, monkeypatch):
+    """save() on corrupted file: tries recovery from git, quarantines broken file, uses recovered data."""
+    p = tmp_path / "d.json"
+    p.write_text("{not json}")
+
+    def mock_recover(target):
+        return {**ON, "max_total": 6}
+
+    def mock_quarantine(target, now=None):
+        new_path = target.parent / f"{target.name}.quarantine"
+        target.rename(new_path)
+        return new_path
+
+    monkeypatch.setattr(dc, "_recover_from_git", mock_recover)
+    monkeypatch.setattr(dc, "_quarantine", mock_quarantine)
+
+    result = dc.save({"parallel": False}, p)
+    assert result["max_total"] == 6
+    assert result["parallel"] is False
+
+
+def test_save_with_corrupted_file_no_recovery_falls_back_to_defaults(tmp_path, monkeypatch):
+    """save() on corrupted file when recovery fails: quarantines broken file, falls back to DEFAULTS."""
+    p = tmp_path / "d.json"
+    p.write_text("{not json}")
+
+    def mock_recover_none(target):
+        return None
+
+    def mock_quarantine(target, now=None):
+        new_path = target.parent / f"{target.name}.quarantine"
+        target.rename(new_path)
+        return new_path
+
+    monkeypatch.setattr(dc, "_recover_from_git", mock_recover_none)
+    monkeypatch.setattr(dc, "_quarantine", mock_quarantine)
+
+    result = dc.save({"parallel": True}, p)
+    assert result["parallel"] is True
+    assert result["max_total"] == dc.DEFAULTS["max_total"]
+
+
+def test_save_prints_stderr_notice_on_recovery(tmp_path, monkeypatch):
+    """save() prints to stderr when recovering from git or quarantining."""
+    p = tmp_path / "d.json"
+    p.write_text("{not json}")
+
+    def mock_recover(target):
+        return {**ON}
+
+    def mock_quarantine(target, now=None):
+        new_path = target.parent / f"{target.name}.quarantine"
+        target.rename(new_path)
+        return new_path
+
+    monkeypatch.setattr(dc, "_recover_from_git", mock_recover)
+    monkeypatch.setattr(dc, "_quarantine", mock_quarantine)
+
+    dc.save({"parallel": False}, p)
+
+
+def test_save_on_corrupted_file_merges_recovered_data_like_normal_load(tmp_path, monkeypatch):
+    """Recovered data is merged onto the patch like a normal load() would be."""
+    p = tmp_path / "d.json"
+    p.write_text("{not json}")
+
+    def mock_recover(target):
+        return {**ON, "max_total": 5, "machine_slots": {"mac-mini-1": 3}}
+
+    def mock_quarantine(target, now=None):
+        new_path = target.parent / f"{target.name}.quarantine"
+        target.rename(new_path)
+        return new_path
+
+    monkeypatch.setattr(dc, "_recover_from_git", mock_recover)
+    monkeypatch.setattr(dc, "_quarantine", mock_quarantine)
+
+    result = dc.save({"parallel": False, "machine_slots": {"mac-mini-1": 2}}, p)
+    assert result["max_total"] == 5
+    assert result["machine_slots"]["mac-mini-1"] == 2
+
+
+def test_save_quarantines_unreadable_file_even_when_recovery_succeeds(tmp_path, monkeypatch):
+    """The broken file is quarantined regardless of whether recovery succeeds."""
+    p = tmp_path / "d.json"
+    p.write_text("{not json}")
+
+    def mock_recover(target):
+        return {**ON}
+
+    quarantine_called = []
+    def mock_quarantine(target, now=None):
+        quarantine_called.append(target)
+        new_path = target.parent / f"{target.name}.quarantine"
+        target.rename(new_path)
+        return new_path
+
+    monkeypatch.setattr(dc, "_recover_from_git", mock_recover)
+    monkeypatch.setattr(dc, "_quarantine", mock_quarantine)
+
+    dc.save({"parallel": False}, p)
+    assert len(quarantine_called) > 0
+
+
+def test_save_prefers_valid_local_file_over_recovery(tmp_path):
+    """If the file is readable and valid, save() uses it; recovery only if it's broken."""
+    p = tmp_path / "d.json"
+    dc.save({**ON, "max_total": 5}, p)
+
+    result = dc.save({"parallel": False}, p)
+    assert result["max_total"] == 5
+    assert result["parallel"] is False

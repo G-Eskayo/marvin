@@ -9,6 +9,11 @@ Partial settings are merged onto the existing config (merge-on-set): passing {"m
 all other fields like `parallel`, `machine_slots`, and `box_builds.slots`. Nested sections are merged per-key
 only when the patch value is itself a dict; None values (at any depth) are skipped, never overwrite.
 
+Concurrent writes to dispatch.json may corrupt the file. When save() detects corruption, it tries to recover
+from git HEAD (ADR 0075): git HEAD is always a good copy, so read it via git show, deserialize, and validate.
+If recovery succeeds, the broken file is quarantined (renamed .quarantine-<timestamp>). If recovery fails,
+the file is quarantined and defaults are used. This strategy favors not losing state over silent data loss.
+
 Also tracks running tasks via per-task JSON records in TASKS_DIR, reaping dead processes, and maintains a
 dispatch-state summary for the UI (AC 0193).
 """
@@ -17,6 +22,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import sys
 import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
@@ -139,14 +145,82 @@ def load(path: Path | None = None) -> dict:
     return validate(raw)[0]
 
 
-def save(settings: dict, path: Path | None = None) -> dict:
+def _recover_from_git(target: Path) -> dict | None:
+    """Recover dispatch.json from git HEAD (the git-tracked copy is always a good copy). Returns dict or None."""
+    try:
+        toplevel_proc = subprocess.run(
+            ["git", "rev-parse", "--show-toplevel"],
+            capture_output=True, text=True, timeout=5, cwd=target.parent
+        )
+        if toplevel_proc.returncode != 0:
+            return None
+        toplevel = toplevel_proc.stdout.strip()
+        rel_path = target.relative_to(toplevel)
+        show_proc = subprocess.run(
+            ["git", "show", f"HEAD:{rel_path}"],
+            capture_output=True, text=True, timeout=5, cwd=toplevel
+        )
+        if show_proc.returncode != 0:
+            return None
+        raw = json.loads(show_proc.stdout)
+        clean, problems = validate(raw)
+        return clean if not problems else None
+    except Exception:
+        return None
+
+
+def _quarantine(target: Path, now: datetime | None = None) -> Path | None:
+    """Rename target to target.quarantine-<timestamp> best-effort, never raises. Returns the new path or None."""
+    try:
+        if not target.exists():
+            return None
+        now = now or datetime.now(timezone.utc)
+        timestamp = int(now.timestamp())
+        new_path = target.parent / f"{target.name}.quarantine-{timestamp}"
+        target.rename(new_path)
+        return new_path
+    except Exception:
+        return None
+
+
+def save(settings: dict, path: Path | None = None, now: datetime | None = None) -> dict:
     """Merge partial settings onto the current config and write atomically; invalid ones are refused (ValueError).
-    Non-dict settings argument is rejected immediately. Missing, unreadable, or invalid existing config is treated
-    as DEFAULTS before merging."""
+    Non-dict settings argument is rejected immediately. When the existing config is unreadable/invalid, tries to
+    recover from git HEAD (which should always be a good copy per ADR 0075), quarantines the broken file if recovery
+    is needed, and falls back to DEFAULTS if recovery also fails."""
     if not isinstance(settings, dict):
         raise ValueError("settings must be an object")
     target = Path(path or PATH)
-    base = load(target)
+
+    # Try to load the existing config (file missing, unreadable, or invalid).
+    try:
+        raw = json.loads(target.read_text())
+        base, problems = validate(raw)
+        if not problems:
+            # File is valid; use it as-is.
+            pass
+        else:
+            # File is unreadable or invalid JSON; try recovery from git.
+            recovered = _safe(_recover_from_git, target)
+            if recovered is not None:
+                base = recovered
+                _safe(_quarantine, target, now)
+                print(f"Recovered {target} from git HEAD after detecting corruption", file=sys.stderr)
+            else:
+                # Recovery failed; quarantine and fall back to DEFAULTS.
+                _safe(_quarantine, target, now)
+                base = json.loads(json.dumps(DEFAULTS))
+                print(f"Quarantined broken {target} and fell back to defaults", file=sys.stderr)
+    except (OSError, ValueError):
+        # File missing or not readable; try recovery if possible.
+        recovered = _safe(_recover_from_git, target)
+        if recovered is not None:
+            base = recovered
+            _safe(_quarantine, target, now)
+            print(f"Recovered {target} from git HEAD (file was missing or unreadable)", file=sys.stderr)
+        else:
+            base = json.loads(json.dumps(DEFAULTS))
+
     merged = _merge(base, settings)
     clean, problems = validate(merged)
     if problems:

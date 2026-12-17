@@ -1,0 +1,11 @@
+1. Enter/create the worktree for branch `pipeline/g-eskayo/marvin#1440` (this plan was written from the `#1765` worktree; implementation happens on the other branch).
+2. Write the 12 tests above in `lib/tests/test_dispatch_concurrency.py` (red first).
+3. Add `import sys` to `lib/dispatch_concurrency.py`; add `_recover_from_git(target: Path) -> dict | None` (git rev-parse --show-toplevel → git show HEAD:<rel> → json.loads → validate()[0], no internal try/except — relies on caller's `_safe()`).
+4. Add `_quarantine(target: Path, now: datetime | None = None) -> Path | None` (collision-safe rename, best-effort, never raises).
+5. Rewrite `save()`'s base-loading step: missing file → DEFAULTS (unchanged); existing-but-unparseable → `_safe(_recover_from_git, target)`, quarantine the broken file either way, print the stderr notice, fall back to DEFAULTS only if recovery truly found nothing; existing-and-valid-JSON → unchanged (`validate()` per-field, as today). Add `now: datetime | None = None` param threaded to `_quarantine`.
+6. Update `save()`'s and the module's docstrings to describe the Recover behavior and cite the decision.
+7. Run the full `lib/tests/test_dispatch_concurrency.py` suite (and the broader pytest suite per the full-suite-before-hand-merge rule) until green.
+8. Commit on `pipeline/g-eskayo/marvin#1440`, referencing `#1440` and the PR.
+9. Amend `~/.claude/projects/-Users-gileskayo/memory/feedback-laptop-one-slot-while-working.md`: add an "Amendment (2026-12-16)" note correcting "it replaces the whole file" to reflect merge-on-set (shipped via #1471, independent of this PR), so the memory stops citing a stale pre-fix behavior.
+10. Post a PR #1564 comment carrying `<!-- marvin:decisions-addressed -->`: answer the owner's note (git-tracked HEAD is always a good copy, so recover-then-reapply beats both silently resetting and refusing to run), name the commit, state no screenshots were retaken because this is a non-UI backend change, and note the memory amendment from step 9.
+11. Mark PR #1564 ready for review (draft blockers are now all cleared).
