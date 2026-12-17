@@ -1,0 +1,13 @@
+1. `health_graph_view.js`: add exported `STATE_GROUP_ORDER` / `STATE_GROUP_LABEL` constants; refactor `timelineBySeverity` to use `STATE_GROUP_ORDER` instead of its inline array (no behavior change).
+2. `health_graph_view.js`: rewrite `groupByModule` to sort modules by tier (via each module's own `timelineBySeverity` result) → newest-in-top-tier → module name, returning `{ module, nodes, groups }`.
+3. `health_graph_view.js`: add exported `moduleCountsLine(groups)`, built on the existing `getEmptyState()`.
+4. `health_graph_view.js`: delete `clusterNodes`, `rollupAllRed`, `getClusterRepresentativeState`, `groupRepeatedFailures`, `clusterSummary`, the now-unused `failedIn` helper, and `STATE.REPEAT_FAILURE_GROUPED_BY_CAUSE` + its `STATE_STYLE` entry.
+5. `dashboard/test/health_graph_view.test.js`: write the 17 new/updated tests above (red first), delete the 5 obsolete `describe` blocks for the removed functions, confirm green.
+6. `sample_data.js`: remove `DIRECTIONS` export and the `all-red` / `narrow-boundary` / `repeat-failures` fixtures; update the file's top comment.
+7. `index.html`: remove the direction switcher UI, the `?direction=` param, `renderAllStates()`, `renderClusteredView()`, `renderTimeline()`; rewrite `renderTree(open)` to render module cards using `moduleCountsLine(m.groups)` for the counts line and group-coloured styling (tier-based, not binary failed/green), and to render an open module's checks under per-tier headers (`STATE_GROUP_LABEL`) using `m.groups`; update imports accordingly; update the page's static header text (no more "3 directions").
+8. `shoot.mjs`: replace the 68-shot, 3-direction matrix with `normal` and `hundreds-of-nodes` × levels 0/1 × widths 1180/820 (8 shots), drop `direction` from the URL and filenames (keep the existing `714-b-...` naming already used in the PR's prior screenshots).
+9. Delete `README.md`, `PR_BODY.md`, `IMPLEMENTATION_SUMMARY.md` from `docs/design/714-health-graph/` (matches the owner's instruction plus the `847-health-card/`/`864-projects-shipped/` scaffold pattern, which carries neither of the latter two).
+10. Run the full dashboard test suite (not just the affected file) and the scope-boundary test specifically, on the PR branch.
+11. Run `node docs/design/714-health-graph/shoot.mjs` locally (Mac + Chrome) to generate the 8 screenshots, then `bin/pr-shots --pr 1735` to pin them to the new commit.
+12. Push the commit to `pipeline/g-eskayo/marvin#714`, then reply on PR #1735 stating what changed and the commit SHA, carrying `<!-- marvin:decisions-addressed -->`.
+13. Close out ticket #1769 referencing the PR.
