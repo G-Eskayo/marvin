@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { BackButton, useBackShortcuts } from './BackControl.jsx'
 
 const SEVERITY_LABEL = {
   red: 'Broken',
@@ -49,11 +50,13 @@ function RebuildGraphButton({ onRebuildGraph }) {
 }
 
 export default function HealthDrilldown({ check, onBack, onRebuildGraph }) {
+  useBackShortcuts(onBack)
+
   return (
     <div className="p-6">
-      <button onClick={onBack} className="mb-4 text-sm text-neutral-400 hover:text-neutral-200">
-        ← Back to all checks
-      </button>
+      <div className="mb-4">
+        <BackButton onBack={onBack} label="Back to all checks" />
+      </div>
       <h2 className="mb-1 font-mono text-lg font-semibold text-white">{check.label}</h2>
       <p className="mb-4 text-xs text-neutral-500">{check.id}</p>
 

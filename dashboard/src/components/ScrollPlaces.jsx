@@ -1,5 +1,6 @@
 import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useState } from 'react'
 import { createScrollArea } from '../lib/scroll_places.js'
+import { focusRow } from '../lib/row_focus.js'
 
 // React side of lib/scroll_places.js (#755). The component that owns a scroll box calls useScrollArea, puts the ref it
 // returns on the box (a callback ref, so a box drawn after a loading state is still found) and wraps the box's children
@@ -58,4 +59,15 @@ export function useScrollPlace(slot, value) {
 // For a deliberate jump inside the nearest area (a search hit, a flagged check): it wins over a waiting restore.
 export function useScrollAreaControl() {
   return useContext(AreaContext)
+}
+
+// Jump to and flash a row when transitioning back from a drill-down. The row's key is captured at open time
+// and passed here with the data attribute name and highlight color. Cancels any pending scroll restore.
+export function useRowFocus(rowKey, attributeName, highlightColor) {
+  const area = useScrollAreaControl()
+  useEffect(() => {
+    if (!rowKey) return
+    area?.cancelRestore?.()
+    focusRow(attributeName, rowKey, highlightColor)
+  }, [rowKey, attributeName, highlightColor, area])
 }

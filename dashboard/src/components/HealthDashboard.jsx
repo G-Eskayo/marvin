@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import AccountsPanel from './AccountsPanel.jsx'
 import ReachRow from './ReachRow.jsx'
 import LoopsPanel from './LoopsPanel.jsx'
-import { useScrollPlace, useScrollAreaControl } from './ScrollPlaces.jsx'
+import { useScrollPlace, useScrollAreaControl, useRowFocus } from './ScrollPlaces.jsx'
 import HealthDrilldown from './HealthDrilldown.jsx'
 import AgentsPanel from './AgentsPanel.jsx'
 import ProjectReadinessPanel from './ProjectReadinessPanel.jsx'
@@ -12,6 +12,7 @@ import DeviceColumns from './DeviceColumns.jsx'
 import { healthFocus } from '../lib/boot_view.js'
 import { verdictAge, sourceLineCopy, staleBannerCopy, noDataLineCopy } from '../lib/vitals_verdict.js'
 import { STALE_AFTER_MS, stalenessOpacity } from '../lib/staleness.js'
+import { focusRow } from '../lib/row_focus.js'
 
 const SEVERITY_COLOR = {
   red: { bg: 'bg-red-950', border: 'border-red-900', dot: 'bg-red-500', text: 'text-red-300' },
@@ -153,6 +154,7 @@ export default function HealthDashboard({ nav, onOpenTicket = null, onOpenMr = n
   const [status, setStatus] = useState(null)
   const [error, setError] = useState(null)
   const [selected, setSelected] = useState(null)
+  const [closedRowKey, setClosedRowKey] = useState(null)
   const [refreshing, setRefreshing] = useState(false)
   const [view, setView] = useState('checks')
   const [focus, setFocus] = useState(null) // { id, at }: the check to scroll to and flash once (#433)
@@ -168,14 +170,10 @@ export default function HealthDashboard({ nav, onOpenTicket = null, onOpenMr = n
   }, [nav?.at])
   useEffect(() => {
     if (!focus || !status || view !== 'checks') return
-    const card = document.querySelector(`[data-check-id="${CSS.escape(focus.id)}"]`)
-    if (card) {
-      scrollArea?.cancelRestore()
-      card.scrollIntoView({ block: 'center', behavior: 'smooth' })
-      card.animate([{ boxShadow: '0 0 0 2px #ff6a1f, 0 0 22px #ff6a1f99' }, { boxShadow: '0 0 0 2px #ff6a1f, 0 0 22px #ff6a1f99', offset: 0.35 }, { boxShadow: '0 0 0 0 transparent' }], { duration: 1600, easing: 'ease-out' })
-    }
+    scrollArea?.cancelRestore()
+    focusRow('data-check-id', focus.id, '#ff6a1f')
     setFocus(null)
-  }, [focus, status, view])
+  }, [focus, status, view, scrollArea])
   const [agents, setAgents] = useState(null)
   const [readiness, setReadiness] = useState(null)
   const [profiles, setProfiles] = useState(null)
@@ -259,6 +257,19 @@ export default function HealthDashboard({ nav, onOpenTicket = null, onOpenMr = n
     setProfiles(profsList)
   }
 
+  // Capture check id when opening, and focus on it when returning
+  useEffect(() => {
+    if (selected) {
+      setClosedRowKey(selected.id)
+    }
+  }, [selected])
+
+  const handleBackFromCheck = () => {
+    setSelected(null)
+  }
+
+  useRowFocus(!selected && closedRowKey ? closedRowKey : null, 'data-check-id', '#ff6a1f')
+
   if (error) {
     return <div className="flex h-full items-center justify-center text-red-400">Failed to load health status: {error}</div>
   }
@@ -267,7 +278,7 @@ export default function HealthDashboard({ nav, onOpenTicket = null, onOpenMr = n
   }
 
   if (selected) {
-    return <HealthDrilldown check={selected} onBack={() => setSelected(null)} onRebuildGraph={handleRebuildGraph} />
+    return <HealthDrilldown check={selected} onBack={handleBackFromCheck} onRebuildGraph={handleRebuildGraph} />
   }
 
   const cov = status.coverage

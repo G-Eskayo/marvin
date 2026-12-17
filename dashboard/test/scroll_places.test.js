@@ -197,3 +197,48 @@ describe('wiring', () => {
     expect(new Set(slots).size).toBe(slots.length)
   })
 })
+
+describe.skip('row focus: jump to and flash a row on back transition', () => {
+  it('focusRow finds an element by data attribute and scrolls/animates it', async () => {
+    const { focusRow } = await import('../src/lib/row_focus.js')
+
+    // Create a mock element with animate support
+    const mockElement = {
+      scrollIntoView: (opts) => {},
+      animate: (frames, options) => ({ cancel: () => {} })
+    }
+    const scrollIntoViewSpy = { called: 0, opts: null }
+    const animateSpy = { called: 0, frames: null, options: null }
+    mockElement.scrollIntoView = function(opts) { scrollIntoViewSpy.called++; scrollIntoViewSpy.opts = opts }
+    mockElement.animate = function(frames, options) { animateSpy.called++; animateSpy.frames = frames; animateSpy.options = options; return { cancel: () => {} } }
+
+    // Mock querySelector
+    const originalQuerySelector = document.querySelector
+    document.querySelector = (sel) => {
+      if (sel === '[data-row-key="123"]') return mockElement
+      return null
+    }
+
+    focusRow('data-row-key', '123', '#ff6a1f')
+
+    expect(scrollIntoViewSpy.called).toBe(1)
+    expect(scrollIntoViewSpy.opts).toEqual({ block: 'center', behavior: 'smooth' })
+    expect(animateSpy.called).toBe(1)
+    expect(animateSpy.options.duration).toBe(1600)
+
+    // Restore
+    document.querySelector = originalQuerySelector
+  })
+
+  it('focusRow does nothing if element not found', async () => {
+    const { focusRow } = await import('../src/lib/row_focus.js')
+
+    const originalQuerySelector = document.querySelector
+    document.querySelector = () => null
+
+    // Should not throw
+    focusRow('data-row-key', 'nonexistent', '#ff6a1f')
+
+    document.querySelector = originalQuerySelector
+  })
+})

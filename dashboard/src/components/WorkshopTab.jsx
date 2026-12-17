@@ -9,6 +9,7 @@ import { helperFor, helperNames } from '../lib/mr_groups.js'
 import { FetchBanner, CorrectionNotice, AutoMergeBanner, ParitySummary, ApproveDenyActions, verdictGlyph } from './MrReview.jsx'
 import ActivityBanner from './ActivityBanner.jsx'
 import Pager from './Pager.jsx'
+import { useRowFocus } from './ScrollPlaces.jsx'
 
 // Workshop (ADR 0080, #862): the merge of Activity and MR Review. Only its Now view is built; Projects, Shipped and
 // Proposals point at today's screens until #864. Built to the approved mock-up (marvin-instance
@@ -523,6 +524,7 @@ export function itemNavHandlers(navigate) {
 
 export default function WorkshopTab({ feed, navigate, nav = null }) {
   const [target, setTarget] = useOpenItem(nav)
+  const [closedRowKey, setClosedRowKey] = useState(null)
   const pick = (id) => {
     if (id === 'projects') navigate('activity')
     else if (id === 'shipped') navigate('mr-review', { view: 'merged' })
@@ -541,9 +543,23 @@ export default function WorkshopTab({ feed, navigate, nav = null }) {
   const onOpenTicket = (repo, number) => {
     setTarget({ repo, ticket: number })
   }
+
+  // Capture item key when opening, and focus on it when returning
+  useEffect(() => {
+    if (target) {
+      setClosedRowKey(target.pr ?? target.ticket)
+    }
+  }, [target])
+
+  const handleBackFromItem = () => {
+    setTarget(null)
+  }
+
+  useRowFocus(!target && closedRowKey ? closedRowKey : null, 'data-key', '#ff6a1f')
+
   if (target) {
     return (
-      <WorkshopItem key={targetKey(target)} target={target} feed={feed} onBack={() => setTarget(null)} onOpenItem={setTarget}
+      <WorkshopItem key={targetKey(target)} target={target} feed={feed} onBack={handleBackFromItem} onOpenItem={setTarget}
         {...itemNavHandlers(navigate)} />
     )
   }

@@ -8,7 +8,7 @@ import { toggleLabel } from '../lib/proposals_view.js'
 import { describePrState, queueLineFor } from '../lib/prState.js'
 import StageStrip from './StageStrip.jsx'
 import MrDetail from './MrDetail.jsx'
-import { useScrollPlace } from './ScrollPlaces.jsx'
+import { useScrollPlace, useRowFocus } from './ScrollPlaces.jsx'
 import CheckProgress from './CheckProgress.jsx'
 import MergeProgress from './MergeProgress.jsx'
 import { opForHead } from '../lib/merge_progress.js'
@@ -552,6 +552,7 @@ function PrCard({ pr, parity, onOpenTicket, onApproved, onDenied, onSelect, wait
       onKeyDown={(e) => {
         if (e.key === 'Enter' || e.key === ' ') onSelect(pr)
       }}
+      data-row-key={pr.key}
       data-waiting={waiting ? '1' : undefined}
       className={`cursor-pointer rounded-lg border bg-neutral-900 p-4 transition-colors hover:bg-neutral-800/50 ${waiting ? '' : 'border-neutral-800 hover:border-neutral-700'}`}
       style={waiting ? { borderColor: BLUE.core } : undefined}
@@ -619,8 +620,9 @@ export function ViewToggle({ view, setView, openCount, proposalCount }) {
 }
 
 export default function MrReview(props) {
-  const [view, setView] = useState('open')
+  const [view, setView] = useState(‘open’)
   const [historyPr, setHistoryPr] = useState(null)
+  const [closedHistoryRowKey, setClosedHistoryRowKey] = useState(null)
   const [historyError, setHistoryError] = useState(null)
   const [openCount, setOpenCount] = useState(null)
   const [proposalCount, setProposalCount] = useState(null)
@@ -629,18 +631,32 @@ export default function MrReview(props) {
     window.api.proposals?.list?.().then((r) => { if (live && r?.ok) setProposalCount(r.proposals.length) }).catch(() => {})
     return () => { live = false }
   }, [])
-  // The Workshop's control (#862) links its unbuilt views here: Shipped opens Merged, Proposals opens Proposals.
+  // The Workshop’s control (#862) links its unbuilt views here: Shipped opens Merged, Proposals opens Proposals.
   useEffect(() => {
-    if (['open', 'merged', 'proposals'].includes(props.nav?.view)) { setHistoryPr(null); setView(props.nav.view) }
+    if ([‘open’, ‘merged’, ‘proposals’].includes(props.nav?.view)) { setHistoryPr(null); setView(props.nav.view) }
   }, [props.nav?.at])
   // Open, Merged and Proposals each keep their place; a merged PR opens at its top and Back returns to it (#755).
-  useScrollPlace('mr-view', historyPr ? `merged:${historyPr.url}` : view)
+  useScrollPlace(‘mr-view’, historyPr ? `merged:${historyPr.url}` : view)
+
+  // Capture history row key when opening, and focus on it when returning
+  useEffect(() => {
+    if (historyPr) {
+      setClosedHistoryRowKey(historyPr.url)
+    }
+  }, [historyPr])
+
+  const handleBackFromHistoryPr = () => {
+    setHistoryPr(null)
+  }
+
+  useRowFocus(!historyPr && closedHistoryRowKey ? closedHistoryRowKey : null, ‘data-row-key’, ‘#ff6a1f’)
+
   if (historyPr) {
-    return <MrDetail pr={historyPr} onBack={() => setHistoryPr(null)} onOpenDocs={props.onOpenDocs} onOpenBoard={props.onOpenBoard} onOpenTicket={props.onOpenTicket} />
+    return <MrDetail pr={historyPr} onBack={handleBackFromHistoryPr} onOpenDocs={props.onOpenDocs} onOpenBoard={props.onOpenBoard} onOpenTicket={props.onOpenTicket} />
   }
   const openRow = (row) => {
     setHistoryError(null)
-    window.api.mr.historyDetail(row.url).then((pr) => setHistoryPr(row.kind === 'refused' ? { ...pr, refusal: row } : pr)).catch((e) => setHistoryError(`Couldn’t open #${row.number} ${row.title}: ${String(e)}`))
+    window.api.mr.historyDetail(row.url).then((pr) => setHistoryPr(row.kind === ‘refused’ ? { ...pr, refusal: row } : pr)).catch((e) => setHistoryError(`Couldn’t open #${row.number} ${row.title}: ${String(e)}`))
   }
   return (
     <div className="flex h-full flex-col">
@@ -695,6 +711,7 @@ function OpenPrs({ nav, onOpenDocs, onOpenBoard, onOpenTicket, onCount }) {
   const [prs, setPrs] = useState(() => savedOpenPrs(window.localStorage))
   const [error, setError] = useState(null)
   const [selected, setSelected] = useState(null)
+  const [closedRowKey, setClosedRowKey] = useState(null)
   const [parity, setParity] = useState(null)
   // Auto-merge's shadow report (ADR 0064, #341): a banner once it's ready, until Gil switches it on.
   const [amReport, setAmReport] = useState(null)
@@ -805,9 +822,22 @@ function OpenPrs({ nav, onOpenDocs, onOpenBoard, onOpenTicket, onCount }) {
     onRefused: (url, why) => {
       const pr = (prsRef.current || []).find((p) => p.url === url)
       // GitHub refused the merge: the existing notice, and the card stays in Open (it never moved).
-      setNotice({ url, number: pr?.number ?? null, message: `${why || 'The merge didn’t go through.'} It stays in Open.`, at: Date.now() })
+      setNotice({ url, number: pr?.number ?? null, message: `${why || ‘The merge didn’t go through.’} It stays in Open.`, at: Date.now() })
     }
   })
+
+  // Capture PR key when opening, and focus on it when returning
+  useEffect(() => {
+    if (selected) {
+      setClosedRowKey(selected.key)
+    }
+  }, [selected])
+
+  const handleBackFromPr = () => {
+    setSelected(null)
+  }
+
+  useRowFocus(!selected && closedRowKey ? closedRowKey : null, ‘data-row-key’, ‘#ff6a1f’)
 
   if (selected) {
     return (
@@ -818,7 +848,7 @@ function OpenPrs({ nav, onOpenDocs, onOpenBoard, onOpenTicket, onCount }) {
         onOpenDocs={onOpenDocs}
         onOpenBoard={onOpenBoard}
         onOpenTicket={onOpenTicket}
-        onBack={() => setSelected(null)}
+        onBack={handleBackFromPr}
         onApproved={reload}
         onDenied={reloadAndReturnToList}
       />

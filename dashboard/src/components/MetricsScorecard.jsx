@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { useScrollPlace } from './ScrollPlaces.jsx'
+import { useScrollPlace, useRowFocus } from './ScrollPlaces.jsx'
 import SubsystemDrilldown from './SubsystemDrilldown.jsx'
 
 function formatTimestamp(iso) {
@@ -32,6 +32,7 @@ function SubsystemCard({ subsystem, snapshot, onClick }) {
   return (
     <button
       onClick={onClick}
+      data-row-key={subsystem}
       className="flex flex-col gap-3 rounded-lg border border-neutral-800 bg-neutral-900 p-4 text-left transition-colors hover:border-neutral-600"
     >
       <div className="flex items-center justify-between">
@@ -54,6 +55,7 @@ function SubsystemCard({ subsystem, snapshot, onClick }) {
 export default function MetricsScorecard() {
   const [index, setIndex] = useState(null)
   const [selected, setSelected] = useState(null)
+  const [closedRowKey, setClosedRowKey] = useState(null)
   const [error, setError] = useState(null)
 
   useEffect(() => {
@@ -74,8 +76,21 @@ export default function MetricsScorecard() {
   // A subsystem opens at its top; Back returns to the same place in the scorecard (#755).
   useScrollPlace('metrics-subsystem', selected ? `subsystem:${selected}` : null)
 
+  // Capture subsystem name when opening, and focus on it when returning
+  useEffect(() => {
+    if (selected) {
+      setClosedRowKey(selected)
+    }
+  }, [selected])
+
+  const handleBackFromSubsystem = () => {
+    setSelected(null)
+  }
+
+  useRowFocus(!selected && closedRowKey ? closedRowKey : null, 'data-row-key', '#ff6a1f')
+
   if (selected) {
-    return <SubsystemDrilldown subsystem={selected} onBack={() => setSelected(null)} />
+    return <SubsystemDrilldown subsystem={selected} onBack={handleBackFromSubsystem} />
   }
 
   if (error) {

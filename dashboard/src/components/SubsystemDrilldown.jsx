@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { LineChart, Line, XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid } from 'recharts'
+import { BackButton, useBackShortcuts } from './BackControl.jsx'
 
 function formatTick(iso) {
   try {
@@ -78,11 +79,13 @@ export default function SubsystemDrilldown({ subsystem, onBack }) {
     }
   }, [subsystem])
 
+  useBackShortcuts(onBack)
+
   return (
     <div className="p-6">
-      <button onClick={onBack} className="mb-4 text-sm text-neutral-400 hover:text-neutral-200">
-        ← Back to all subsystems
-      </button>
+      <div className="mb-4">
+        <BackButton onBack={onBack} label="Back to all subsystems" />
+      </div>
       <h2 className="mb-4 font-mono text-lg font-semibold text-white">{subsystem}</h2>
 
       {error && <p className="text-red-400">Failed to load history: {error}</p>}

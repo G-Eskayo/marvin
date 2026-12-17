@@ -8,6 +8,7 @@ import MockupLauncher from './MockupLauncher.jsx'
 import IssueBody from './IssueBody.jsx'
 import Related, { useRelated } from './Related.jsx'
 import { useScrollPlace } from './ScrollPlaces.jsx'
+import { BackButton, useBackShortcuts } from './BackControl.jsx'
 import { imageRefsFor } from '../lib/decision_refs.js'
 import { summarizeDecisions } from '../../webhook-server/decisions.js'
 import { parseHumanTask } from '../lib/human_task.js'
@@ -190,11 +191,15 @@ export default function WorkshopItem({ target, feed, onBack, onOpenItem, onOpenD
   const [slot, setSlot] = useState(null)
   useScrollPlace('workshop-item', `${repo}|${target.pr ?? ''}|${target.ticket ?? ''}`)
 
+  useBackShortcuts(onBack)
+
   if (!item) {
     return (
       <div className="px-4 py-5 lg:px-6" data-testid="workshop-item">
-        <BackLink onBack={onBack} />
-        <p className="mt-6 text-sm text-neutral-500" data-testid="item-loading">{feed?.loaded ? 'Couldn’t read this item.' : 'Loading…'}</p>
+        <div className="text-sm text-neutral-400 hover:text-neutral-200" data-testid="item-back">
+          ← Now
+        </div>
+        <p className="mt-6 text-sm text-neutral-500" data-testid="item-loading">{feed?.loaded ? "Could not read this item." : "Loading…"}</p>
       </div>
     )
   }
@@ -217,7 +222,9 @@ export default function WorkshopItem({ target, feed, onBack, onOpenItem, onOpenD
 
   return (
     <div className="flex max-w-[1100px] flex-col gap-4 px-4 py-5 lg:px-6" data-testid="workshop-item" data-item={`${repo}|${pr?.number ?? ''}|${ticketNumber ?? ''}`}>
-      <BackLink onBack={onBack} />
+      <button type="button" onClick={onBack} className="self-start text-sm text-neutral-400 hover:text-neutral-200" data-testid="item-back">
+        ← Now
+      </button>
 
       {/* The next-step bar: whose move, the one action, its buttons (next_step, ADR 0080 I4). */}
       <div className={`flex flex-wrap items-center justify-between gap-x-4 gap-y-3 rounded-lg border px-4 py-3 ${BAR_TONE[who.tone]}`} data-testid="next-step-bar" data-tone={who.tone}>
@@ -317,14 +324,6 @@ export default function WorkshopItem({ target, feed, onBack, onOpenItem, onOpenD
         />
       </div>
     </div>
-  )
-}
-
-function BackLink({ onBack }) {
-  return (
-    <button type="button" onClick={onBack} className="self-start text-sm text-neutral-400 hover:text-neutral-200" data-testid="item-back">
-      ← Now
-    </button>
   )
 }
 

@@ -21,7 +21,7 @@ export function HistoryRow({ row, onOpen, reverted = null }) {
   const merged = row.kind === 'merged'
   const time = Number.isNaN(Date.parse(row.at)) ? '' : new Date(row.at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
   return (
-    <button onClick={() => onOpen(row)} data-kind={row.kind}
+    <button onClick={() => onOpen(row)} data-row-key={row.url} data-kind={row.kind}
       className="grid w-full grid-cols-[1.25rem_1fr_auto_auto_auto] items-baseline gap-3 rounded px-2 py-1.5 text-left text-sm hover:bg-neutral-800/60">
       <span className={merged ? 'text-emerald-400' : 'text-red-400'}>{merged ? '✓' : '✗'}</span>
       <span className="truncate text-neutral-200"><span className="font-mono text-neutral-400">#{row.number}</span> {row.title}{reverted != null && <span data-reverted-by={reverted} className="ml-2 rounded-full border border-neutral-700 px-1.5 py-px text-[11px] text-neutral-400">reverted by #{reverted}</span>}</span>

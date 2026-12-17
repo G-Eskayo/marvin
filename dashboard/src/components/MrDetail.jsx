@@ -8,6 +8,7 @@ import MockupLauncher from './MockupLauncher.jsx'
 import { imageRefsFor } from '../lib/decision_refs.js'
 import Decisions from './Decisions.jsx'
 import IssueBodyView from './IssueBody.jsx'
+import { BackButton, useBackShortcuts } from './BackControl.jsx'
 
 // Full evidence-schema drill-down for one MR (G-Eskayo/marvin#72, ADR
 // 0024) plus its linked ticket/parent-PRD requirements, design, and
@@ -220,11 +221,11 @@ export default function MrDetail({ pr, onBack, onApproved, onDenied, onOpenDocs,
 
   const contextLoading = context === null && !error
 
+  useBackShortcuts(onBack)
+
   return (
     <div className="flex flex-col gap-4 p-6">
-      <button onClick={onBack} className="text-sm text-neutral-400 hover:text-neutral-200">
-        ← Back to {pr.readOnly ? 'merged history' : 'MR Review'}
-      </button>
+      <BackButton onBack={onBack} label={`Back to ${pr.readOnly ? 'merged history' : 'MR Review'}`} />
 
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-0 flex-1 basis-80">
