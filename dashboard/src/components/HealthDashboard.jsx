@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import AccountsPanel from './AccountsPanel.jsx'
 import ReachRow from './ReachRow.jsx'
 import LoopsPanel from './LoopsPanel.jsx'
-import { useScrollPlace, useScrollAreaControl } from './ScrollPlaces.jsx'
+import { useScrollPlace, useScrollAreaControl, focusRow } from './ScrollPlaces.jsx'
 import HealthDrilldown from './HealthDrilldown.jsx'
 import AgentsPanel from './AgentsPanel.jsx'
 import ProjectReadinessPanel from './ProjectReadinessPanel.jsx'
@@ -168,14 +168,10 @@ export default function HealthDashboard({ nav, onOpenTicket = null, onOpenMr = n
   }, [nav?.at])
   useEffect(() => {
     if (!focus || !status || view !== 'checks') return
-    const card = document.querySelector(`[data-check-id="${CSS.escape(focus.id)}"]`)
-    if (card) {
-      scrollArea?.cancelRestore()
-      card.scrollIntoView({ block: 'center', behavior: 'smooth' })
-      card.animate([{ boxShadow: '0 0 0 2px #ff6a1f, 0 0 22px #ff6a1f99' }, { boxShadow: '0 0 0 2px #ff6a1f, 0 0 22px #ff6a1f99', offset: 0.35 }, { boxShadow: '0 0 0 0 transparent' }], { duration: 1600, easing: 'ease-out' })
-    }
+    scrollArea?.cancelRestore()
+    focusRow(document, 'data-check-id', focus.id, '#ff6a1f')
     setFocus(null)
-  }, [focus, status, view])
+  }, [focus, status, view, scrollArea])
   const [agents, setAgents] = useState(null)
   const [readiness, setReadiness] = useState(null)
   const [profiles, setProfiles] = useState(null)

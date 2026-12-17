@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
-import { useScrollPlace } from './ScrollPlaces.jsx'
+import { useScrollPlace, focusRow } from './ScrollPlaces.jsx'
 import SubsystemDrilldown from './SubsystemDrilldown.jsx'
+import { resolveRowAnchor } from '../lib/row_anchor.js'
 
 function formatTimestamp(iso) {
   if (!iso) return 'never'
@@ -32,6 +33,7 @@ function SubsystemCard({ subsystem, snapshot, onClick }) {
   return (
     <button
       onClick={onClick}
+      data-row-key={subsystem}
       className="flex flex-col gap-3 rounded-lg border border-neutral-800 bg-neutral-900 p-4 text-left transition-colors hover:border-neutral-600"
     >
       <div className="flex items-center justify-between">
@@ -54,6 +56,7 @@ function SubsystemCard({ subsystem, snapshot, onClick }) {
 export default function MetricsScorecard() {
   const [index, setIndex] = useState(null)
   const [selected, setSelected] = useState(null)
+  const [anchor, setAnchor] = useState(null)
   const [error, setError] = useState(null)
 
   useEffect(() => {
@@ -73,6 +76,15 @@ export default function MetricsScorecard() {
 
   // A subsystem opens at its top; Back returns to the same place in the scorecard (#755).
   useScrollPlace('metrics-subsystem', selected ? `subsystem:${selected}` : null)
+
+  // After the drilldown unmounts and cards are mounted, focus the row.
+  useEffect(() => {
+    if (!selected && anchor && index) {
+      const subsystems = Object.keys(index).sort()
+      const resolved = resolveRowAnchor(subsystems, anchor ?? {}, (s) => s)
+      if (resolved) focusRow(document, 'data-row-key', resolved)
+    }
+  }, [selected, anchor, index])
 
   if (selected) {
     return <SubsystemDrilldown subsystem={selected} onBack={() => setSelected(null)} />
@@ -103,12 +115,15 @@ export default function MetricsScorecard() {
         card for its full trajectory.
       </p>
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
-        {subsystems.map((subsystem) => (
+        {subsystems.map((subsystem, idx) => (
           <SubsystemCard
             key={subsystem}
             subsystem={subsystem}
             snapshot={index[subsystem]}
-            onClick={() => setSelected(subsystem)}
+            onClick={() => {
+              setAnchor({ key: subsystem, index: idx })
+              setSelected(subsystem)
+            }}
           />
         ))}
       </div>

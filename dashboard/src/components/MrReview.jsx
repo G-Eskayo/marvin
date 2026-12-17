@@ -8,7 +8,8 @@ import { toggleLabel } from '../lib/proposals_view.js'
 import { describePrState, queueLineFor } from '../lib/prState.js'
 import StageStrip from './StageStrip.jsx'
 import MrDetail from './MrDetail.jsx'
-import { useScrollPlace } from './ScrollPlaces.jsx'
+import { useScrollPlace, focusRow } from './ScrollPlaces.jsx'
+import { resolveRowAnchor } from '../lib/row_anchor.js'
 import CheckProgress from './CheckProgress.jsx'
 import MergeProgress from './MergeProgress.jsx'
 import { opForHead } from '../lib/merge_progress.js'
@@ -552,6 +553,7 @@ function PrCard({ pr, parity, onOpenTicket, onApproved, onDenied, onSelect, wait
       onKeyDown={(e) => {
         if (e.key === 'Enter' || e.key === ' ') onSelect(pr)
       }}
+      data-row-key={pr.key}
       data-waiting={waiting ? '1' : undefined}
       className={`cursor-pointer rounded-lg border bg-neutral-900 p-4 transition-colors hover:bg-neutral-800/50 ${waiting ? '' : 'border-neutral-800 hover:border-neutral-700'}`}
       style={waiting ? { borderColor: BLUE.core } : undefined}
@@ -621,6 +623,7 @@ export function ViewToggle({ view, setView, openCount, proposalCount }) {
 export default function MrReview(props) {
   const [view, setView] = useState('open')
   const [historyPr, setHistoryPr] = useState(null)
+  const [historyAnchor, setHistoryAnchor] = useState(null)
   const [historyError, setHistoryError] = useState(null)
   const [openCount, setOpenCount] = useState(null)
   const [proposalCount, setProposalCount] = useState(null)
@@ -635,12 +638,26 @@ export default function MrReview(props) {
   }, [props.nav?.at])
   // Open, Merged and Proposals each keep their place; a merged PR opens at its top and Back returns to it (#755).
   useScrollPlace('mr-view', historyPr ? `merged:${historyPr.url}` : view)
+
+  // After the detail unmounts and the history list remounts, focus the row.
+  useEffect(() => {
+    if (!historyPr && historyAnchor) {
+      focusRow(document, 'data-row-key', historyAnchor.url)
+    }
+  }, [historyPr, historyAnchor])
+
   if (historyPr) {
     return <MrDetail pr={historyPr} onBack={() => setHistoryPr(null)} onOpenDocs={props.onOpenDocs} onOpenBoard={props.onOpenBoard} onOpenTicket={props.onOpenTicket} />
   }
+
   const openRow = (row) => {
     setHistoryError(null)
-    window.api.mr.historyDetail(row.url).then((pr) => setHistoryPr(row.kind === 'refused' ? { ...pr, refusal: row } : pr)).catch((e) => setHistoryError(`Couldn’t open #${row.number} ${row.title}: ${String(e)}`))
+    window.api.mr.historyDetail(row.url).then((pr) => setHistoryPr(row.kind === ‘refused’ ? { ...pr, refusal: row } : pr)).catch((e) => setHistoryError(`Couldn’t open #${row.number} ${row.title}: ${String(e)}`))
+  }
+
+  const openRowWithIndex = (row, index) => {
+    setHistoryAnchor({ url: row.url, kind: row.kind, index })
+    openRow(row)
   }
   return (
     <div className="flex h-full flex-col">
@@ -652,7 +669,7 @@ export default function MrReview(props) {
       ) : (
         <div className="p-6">
           {historyError && <div role="alert" className="mb-3 rounded-lg border border-red-700 bg-red-950/50 px-4 py-3 text-sm text-red-200">{historyError}</div>}
-          <MrHistory onOpen={openRow} />
+          <MrHistory onOpen={openRow} onOpenWithIndex={openRowWithIndex} />
         </div>
       )}
     </div>
@@ -695,6 +712,7 @@ function OpenPrs({ nav, onOpenDocs, onOpenBoard, onOpenTicket, onCount }) {
   const [prs, setPrs] = useState(() => savedOpenPrs(window.localStorage))
   const [error, setError] = useState(null)
   const [selected, setSelected] = useState(null)
+  const [anchor, setAnchor] = useState(null)
   const [parity, setParity] = useState(null)
   // Auto-merge's shadow report (ADR 0064, #341): a banner once it's ready, until Gil switches it on.
   const [amReport, setAmReport] = useState(null)
@@ -759,7 +777,11 @@ function OpenPrs({ nav, onOpenDocs, onOpenBoard, onOpenTicket, onCount }) {
   useEffect(() => {
     if (!nav?.prKey || !prs || handledNav.current === nav.at) return
     const target = prs.find((p) => p.key === nav.prKey)
-    if (target) setSelected(target)
+    if (target) {
+      const index = prs.findIndex((p) => p.key === nav.prKey)
+      setAnchor({ key: nav.prKey, index: index >= 0 ? index : 0 })
+      setSelected(target)
+    }
     handledNav.current = nav.at
   }, [nav?.at, prs])
 
@@ -825,6 +847,14 @@ function OpenPrs({ nav, onOpenDocs, onOpenBoard, onOpenTicket, onCount }) {
     )
   }
 
+  // After the detail unmounts and cards are mounted, focus the row.
+  useEffect(() => {
+    if (!selected && anchor && prs) {
+      const resolved = resolveRowAnchor(prs, anchor ?? {}, (pr) => pr.key)
+      if (resolved) focusRow(document, 'data-row-key', resolved.key)
+    }
+  }, [selected, anchor, prs])
+
   if (error) {
     return <div className="flex h-full items-center justify-center text-red-400">Failed to load MRs: {error}</div>
   }
@@ -847,20 +877,26 @@ function OpenPrs({ nav, onOpenDocs, onOpenBoard, onOpenTicket, onCount }) {
     writeSaved(window.localStorage, COLLAPSED_KEY, next)
   }
   // Each card says its project's one name (marvin#848), not the repo's.
-  const card = (pr, project) => (
-    <MotionSlot key={pr.key} slotRef={motion.slotRef(pr.url)} waiting={motion.entering.has(pr.url)}>
-      <PrCard
-        pr={projects ? { ...pr, projectName: nameOf(pr.repo, projects) } : pr}
-        parity={parity?.prs.find((r) => r.key === pr.key)}
-        onOpenTicket={onOpenTicket}
-        onApproved={reloadAndReturnToList}
-        onDenied={reloadAndReturnToList}
-        onSelect={setSelected}
-        waiting={motion.isBlue(pr.url)}
-        helper={helperFor(pr, helperNames(project), helperTabs)}
-      />
-    </MotionSlot>
-  )
+  const card = (pr, project, index = null) => {
+    const idx = index ?? motion.shown.findIndex((p) => p.key === pr.key)
+    return (
+      <MotionSlot key={pr.key} slotRef={motion.slotRef(pr.url)} waiting={motion.entering.has(pr.url)}>
+        <PrCard
+          pr={projects ? { ...pr, projectName: nameOf(pr.repo, projects) } : pr}
+          parity={parity?.prs.find((r) => r.key === pr.key)}
+          onOpenTicket={onOpenTicket}
+          onApproved={reloadAndReturnToList}
+          onDenied={reloadAndReturnToList}
+          onSelect={(p) => {
+            setAnchor({ key: p.key, index: idx >= 0 ? idx : 0 })
+            setSelected(p)
+          }}
+          waiting={motion.isBlue(pr.url)}
+          helper={helperFor(pr, helperNames(project), helperTabs)}
+        />
+      </MotionSlot>
+    )
+  }
 
   return (
     <div className="flex flex-col gap-4 p-6">
@@ -881,7 +917,7 @@ function OpenPrs({ nav, onOpenDocs, onOpenBoard, onOpenTicket, onCount }) {
             <ProjectGroup key={g.id} group={g} collapsed={isCollapsed(g, collapsedSaved, COLLAPSE_RULE)} onToggle={toggle}
               renderPr={(pr) => card(pr, projectById.get(g.id))} />
           ))
-          : allView(motion.shown, { sort: true }).map((pr) => card(pr, projectById.get(projectIdOfCard(pr, projects))))}
+          : allView(motion.shown, { sort: true }).map((pr, index) => card(pr, projectById.get(projectIdOfCard(pr, projects)), index))}
       </div>
     </div>
   )

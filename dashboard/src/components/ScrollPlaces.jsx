@@ -59,3 +59,22 @@ export function useScrollPlace(slot, value) {
 export function useScrollAreaControl() {
   return useContext(AreaContext)
 }
+
+// Scroll a row into view and animate a highlight. Pure JS, no React hooks, so it can be tested without jsdom.
+// `root` defaults to `document` but can be passed explicitly for testing (e.g. a plain mock object with querySelector/scrollIntoView).
+// `attributeName` is the DOM attribute to match (e.g. 'data-check-id', 'data-row-key').
+// `highlightColor` is a CSS color for the glow effect (e.g. '#ff6a1f').
+export function focusRow(root = document, attributeName, value, highlightColor = '#ff6a1f') {
+  if (!root || !attributeName || value == null) return
+  // CSS.escape may not be available in test environments; provide a fallback
+  const escapedValue = typeof CSS !== 'undefined' && CSS.escape ? CSS.escape(String(value)) : String(value).replace(/"/g, '\\"')
+  const selector = `[${attributeName}="${escapedValue}"]`
+  const row = root.querySelector?.(selector)
+  if (!row) return
+  row.scrollIntoView?.({ block: 'center', behavior: 'smooth' })
+  row.animate?.([
+    { boxShadow: `0 0 0 2px ${highlightColor}, 0 0 22px ${highlightColor}99` },
+    { boxShadow: `0 0 0 2px ${highlightColor}, 0 0 22px ${highlightColor}99`, offset: 0.35 },
+    { boxShadow: '0 0 0 0 transparent' }
+  ], { duration: 1600, easing: 'ease-out' })
+}

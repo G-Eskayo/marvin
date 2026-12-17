@@ -10,10 +10,12 @@ import Markdown from './Markdown.jsx'
 import IssueBody from './IssueBody.jsx'
 import Related, { useRelated } from './Related.jsx'
 import CompletedView from './CompletedView.jsx'
-import { useScrollPlace } from './ScrollPlaces.jsx'
+import { useScrollPlace, focusRow } from './ScrollPlaces.jsx'
 import StageStrip from './StageStrip.jsx'
 import { GoalHeader, useGoals } from './ProjectGoals.jsx'
 import { ticketRepoOf } from '../lib/ticket_repo.js'
+import { resolveRowAnchor } from '../lib/row_anchor.js'
+import { BackButton, useBackShortcuts } from './BackControl.jsx'
 
 // Backstop only: triggers (window.api.triggers) drive refreshes; a poll that
 // finds a change no trigger announced is logged as a gap.
@@ -107,6 +109,7 @@ export function Card({ card, repo, onSelect, onOpenMr, activeTags, onTag }) {
   return (
     <button
       onClick={() => onSelect(card)}
+      data-row-key={card.number}
       className="w-full rounded-lg border border-neutral-800 bg-neutral-900 p-3 text-left transition-colors hover:border-neutral-600"
     >
       <p className="text-sm text-white">
@@ -284,6 +287,8 @@ function TicketDrilldown({ repo: boardRepo, card, boardCards, onBack, onOpenMr, 
   const titles = useMemo(() => Object.fromEntries((boardCards || []).map((k) => [`${k.repo || boardRepo}#${k.number}`, k.title])), [titlesKey, boardRepo])
   const onLink = useMemo(() => (l) => (l.type === 'ticket' ? onOpenTicket?.(l.repo, l.number) : onOpenDocs?.(l.project, l.path)), [onOpenTicket, onOpenDocs])
 
+  useBackShortcuts(onBack)
+
   useEffect(() => {
     window.api.relations.context(projectIdOf(boardRepo)).then(setCtx).catch(() => {})
   }, [boardRepo])
@@ -299,9 +304,7 @@ function TicketDrilldown({ repo: boardRepo, card, boardCards, onBack, onOpenMr, 
 
   return (
     <div className="max-w-3xl p-6">
-      <button onClick={onBack} className="mb-4 text-sm text-neutral-400 hover:text-neutral-200">
-        ← Back to board
-      </button>
+      <BackButton onBack={onBack} label="board" />
       <h2 className="text-lg font-semibold text-white">
         <span className="font-mono text-neutral-500">#{card.number}</span> {card.title}
       </h2>
@@ -525,6 +528,7 @@ export default function ProjectBoard({ onOpenMr, onOpenDocs, onOpenTicket, onOpe
   const [board, setBoard] = useState(null)
   const [error, setError] = useState(null)
   const [selected, setSelected] = useState(null)
+  const [anchor, setAnchor] = useState(null) // { key, index } for back navigation
   const [activeTags, setActiveTags] = useState(new Set())
   const [view, setView] = useState('board') // 'board' | 'completed'
   const goals = useGoals()
@@ -572,12 +576,30 @@ export default function ProjectBoard({ onOpenMr, onOpenDocs, onOpenTicket, onOpe
   const allCards = useMemo(() => board?.columns.flatMap((c) => [...c.cards, ...(c.archive || [])]) || [], [board])
 
   // Open a ticket from a link: same project stays here, another project goes through the app's navigation.
-  const openTicket = (r, n) => (r === repo ? setSelected(cardFor(n)) : onOpenTicket?.(r, n))
+  const openTicket = (r, n) => {
+    if (r === repo) {
+      const card = cardFor(n)
+      const index = allCards.findIndex((c) => c.number === card.number)
+      setAnchor({ key: card.number, index: index >= 0 ? index : 0 })
+      setSelected(card)
+    } else {
+      onOpenTicket?.(r, n)
+    }
+  }
+
+  const handleSelectCard = (card) => {
+    const index = allCards.findIndex((c) => c.number === card.number)
+    setAnchor({ key: card.number, index: index >= 0 ? index : 0 })
+    setSelected(card)
+  }
 
   // A deep link names a ticket: show it once its board has loaded.
   useEffect(() => {
     if (pendingTicket && board) {
-      setSelected(cardFor(pendingTicket))
+      const card = cardFor(pendingTicket)
+      const index = allCards.findIndex((c) => c.number === card.number)
+      setAnchor({ key: card.number, index: index >= 0 ? index : 0 })
+      setSelected(card)
       setPendingTicket(null)
     }
   }, [pendingTicket, board])
@@ -605,6 +627,14 @@ export default function ProjectBoard({ onOpenMr, onOpenDocs, onOpenTicket, onOpe
   // Each board keeps its place; a ticket opens at its top and Back returns to the card you clicked (#755).
   useScrollPlace('activity-board', selected ? `ticket:${repo}#${selected.number}` : `${repo}|${view}`)
 
+  // After the board re-renders (the TicketDrilldown unmounts and cards are mounted), focus the row.
+  useEffect(() => {
+    if (!selected && anchor) {
+      const resolved = resolveRowAnchor(allCards, anchor ?? {}, (card) => card.number)
+      if (resolved) focusRow(document, 'data-row-key', resolved.number)
+    }
+  }, [selected, allCards, anchor])
+
   if (boards === null && !error) return <div className="p-6 text-neutral-500">Loading…</div>
   if (boards && boards.length === 0) {
     return (
@@ -618,7 +648,10 @@ export default function ProjectBoard({ onOpenMr, onOpenDocs, onOpenTicket, onOpe
   const boardIsEmpty = board && board.columns.every((c) => c.cards.length === 0 && !(c.archive || []).length)
 
   if (selected) {
-    return <TicketDrilldown repo={repo} card={selected} boardCards={allCards} onBack={() => setSelected(null)} onOpenMr={onOpenMr} onOpenDocs={onOpenDocs} onOpenTicket={openTicket} />
+    const handleBack = () => {
+      setSelected(null)
+    }
+    return <TicketDrilldown repo={repo} card={selected} boardCards={allCards} onBack={handleBack} onOpenMr={onOpenMr} onOpenDocs={onOpenDocs} onOpenTicket={openTicket} />
   }
 
   return (
@@ -679,7 +712,7 @@ export default function ProjectBoard({ onOpenMr, onOpenDocs, onOpenTicket, onOpe
       {view === 'board' && board && (
         <div className="flex gap-4 overflow-x-auto pb-4">
           {board.columns.map((c) => (
-            <Column key={c.id} column={c} repo={repo} onSelect={setSelected} onOpenMr={onOpenMr} activeTags={activeTags} onTag={toggleTag} onAllCompleted={() => setView('completed')} onOpenWorkshop={onOpenWorkshop} />
+            <Column key={c.id} column={c} repo={repo} onSelect={handleSelectCard} onOpenMr={onOpenMr} activeTags={activeTags} onTag={toggleTag} onAllCompleted={() => setView('completed')} onOpenWorkshop={onOpenWorkshop} />
           ))}
         </div>
       )}

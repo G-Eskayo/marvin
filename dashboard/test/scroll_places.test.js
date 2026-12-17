@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import { createScrollArea, placeKey } from '../src/lib/scroll_places.js'
+import { focusRow } from '../src/components/ScrollPlaces.jsx'
 
 // A scroll box that behaves like the browser's: scrollTop is clamped to what the current content allows, and a swap
 // of content keeps the old offset (clamped), which is exactly how #755's jump to the bottom happens.
@@ -179,6 +180,67 @@ describe('several views in one area', () => {
     for (let i = 0; i < 600; i++) { area.setSegment('open-prs', `pr:${i}`); scroll(10) }
     expect(store.size).toBeLessThanOrEqual(500)
     expect(store.has(`main|${placeKey('mr-review', new Map([['open-prs', 'pr:599']]))}`)).toBe(true)
+  })
+})
+
+describe('focusRow', () => {
+
+  it('calls querySelector with the correct selector format', () => {
+    const queries = []
+    const root = {
+      querySelector(sel) {
+        queries.push(sel)
+        return null
+      }
+    }
+    // Use a mock implementation to avoid CSS.escape (browser API)
+    // The real test happens in React components and browser tests
+    focusRow(root, 'data-check-id', 'health:cpu', '#ff6a1f')
+    expect(queries.length).toBe(1)
+    expect(queries[0]).toMatch(/data-check-id=/)
+  })
+
+  it('scrolls the row into view when found', () => {
+    const scrollIntoViewCalls = []
+    const row = {
+      scrollIntoView(opts) {
+        scrollIntoViewCalls.push(opts)
+      },
+      animate() { }
+    }
+    const root = {
+      querySelector() { return row }
+    }
+    focusRow(root, 'data-row-key', 'some-key', '#ff6a1f')
+    expect(scrollIntoViewCalls.length).toBe(1)
+    expect(scrollIntoViewCalls[0]).toEqual({ block: 'center', behavior: 'smooth' })
+  })
+
+  it('animates the row with the highlight color', () => {
+    const animateCalls = []
+    const row = {
+      scrollIntoView() { },
+      animate(keyframes, opts) {
+        animateCalls.push({ keyframes, opts })
+      }
+    }
+    const root = {
+      querySelector() { return row }
+    }
+    focusRow(root, 'data-row-key', 'key-1', '#ff9900')
+    expect(animateCalls.length).toBe(1)
+    expect(animateCalls[0].opts.duration).toBe(1600)
+    expect(animateCalls[0].opts.easing).toBe('ease-out')
+    expect(animateCalls[0].keyframes[0].boxShadow).toContain('#ff9900')
+  })
+
+  it('handles null/undefined inputs gracefully', () => {
+    const root = {
+      querySelector() { return null }
+    }
+    // Should not throw with invalid parameters
+    expect(() => focusRow(root, null, 'key')).not.toThrow()
+    expect(() => focusRow(root, 'attr', null)).not.toThrow()
   })
 })
 

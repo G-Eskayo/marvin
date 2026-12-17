@@ -8,6 +8,7 @@ import MockupLauncher from './MockupLauncher.jsx'
 import IssueBody from './IssueBody.jsx'
 import Related, { useRelated } from './Related.jsx'
 import { useScrollPlace } from './ScrollPlaces.jsx'
+import { BackButton, useBackShortcuts } from './BackControl.jsx'
 import { imageRefsFor } from '../lib/decision_refs.js'
 import { summarizeDecisions } from '../../webhook-server/decisions.js'
 import { parseHumanTask } from '../lib/human_task.js'
@@ -182,6 +183,8 @@ export default function WorkshopItem({ target, feed, onBack, onOpenItem, onOpenD
   const ticketNumber = item?.ticketNumber ?? target.ticket ?? null
   const refresh = feed?.at ?? 0
 
+  useBackShortcuts(onBack)
+
   const ticketRead = useRead(ticketNumber != null && api?.boards?.ticket ? () => api.boards.ticket(repo, ticketNumber) : null, `${repo}#${ticketNumber}|${refresh}`, initial.ticket)
   const contextRead = useRead(ticketNumber != null && api?.mr?.ticketContext ? () => api.mr.ticketContext(ticketNumber, repo) : null, `${repo}#${ticketNumber}|${refresh}`, initial.context)
   const closedRead = useRead(item?.closedPr != null && api?.mr?.historyDetail ? () => api.mr.historyDetail(`https://github.com/${repo}/pull/${item.closedPr}`) : null, `${repo}#${item?.closedPr}`, initial.closedPr)
@@ -193,8 +196,8 @@ export default function WorkshopItem({ target, feed, onBack, onOpenItem, onOpenD
   if (!item) {
     return (
       <div className="px-4 py-5 lg:px-6" data-testid="workshop-item">
-        <BackLink onBack={onBack} />
-        <p className="mt-6 text-sm text-neutral-500" data-testid="item-loading">{feed?.loaded ? 'Couldn’t read this item.' : 'Loading…'}</p>
+        <BackButton onBack={onBack} label="now" data-testid="item-back" className="self-start" />
+        <p className="mt-6 text-sm text-neutral-500" data-testid="item-loading">{feed?.loaded ? "Couldn’t read this item." : "Loading..."}</p>
       </div>
     )
   }
@@ -217,7 +220,7 @@ export default function WorkshopItem({ target, feed, onBack, onOpenItem, onOpenD
 
   return (
     <div className="flex max-w-[1100px] flex-col gap-4 px-4 py-5 lg:px-6" data-testid="workshop-item" data-item={`${repo}|${pr?.number ?? ''}|${ticketNumber ?? ''}`}>
-      <BackLink onBack={onBack} />
+      <BackButton onBack={onBack} label="now" data-testid="item-back" className="self-start" />
 
       {/* The next-step bar: whose move, the one action, its buttons (next_step, ADR 0080 I4). */}
       <div className={`flex flex-wrap items-center justify-between gap-x-4 gap-y-3 rounded-lg border px-4 py-3 ${BAR_TONE[who.tone]}`} data-testid="next-step-bar" data-tone={who.tone}>
@@ -317,14 +320,6 @@ export default function WorkshopItem({ target, feed, onBack, onOpenItem, onOpenD
         />
       </div>
     </div>
-  )
-}
-
-function BackLink({ onBack }) {
-  return (
-    <button type="button" onClick={onBack} className="self-start text-sm text-neutral-400 hover:text-neutral-200" data-testid="item-back">
-      ← Now
-    </button>
   )
 }
 

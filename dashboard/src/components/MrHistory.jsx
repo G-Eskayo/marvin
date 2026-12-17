@@ -21,7 +21,7 @@ export function HistoryRow({ row, onOpen, reverted = null }) {
   const merged = row.kind === 'merged'
   const time = Number.isNaN(Date.parse(row.at)) ? '' : new Date(row.at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
   return (
-    <button onClick={() => onOpen(row)} data-kind={row.kind}
+    <button onClick={() => onOpen(row)} data-row-key={row.url} data-kind={row.kind}
       className="grid w-full grid-cols-[1.25rem_1fr_auto_auto_auto] items-baseline gap-3 rounded px-2 py-1.5 text-left text-sm hover:bg-neutral-800/60">
       <span className={merged ? 'text-emerald-400' : 'text-red-400'}>{merged ? '✓' : '✗'}</span>
       <span className="truncate text-neutral-200"><span className="font-mono text-neutral-400">#{row.number}</span> {row.title}{reverted != null && <span data-reverted-by={reverted} className="ml-2 rounded-full border border-neutral-700 px-1.5 py-px text-[11px] text-neutral-400">reverted by #{reverted}</span>}</span>
@@ -61,35 +61,42 @@ export function HistoryList({ data, page, setPage, onOpen, now, motion = null })
   )
 }
 
-export default function MrHistory({ onOpen }) {
+export default function MrHistory({ onOpen, onOpenWithIndex }) {
   const [data, setData] = useState({ rows: [], updatedAt: null, errors: [] })
   const [loading, setLoading] = useState(true)
   const [page, setPage] = useState(0)
-  // Rows that arrive after the first fresh read sweep in (#838); the first read's new rows merged while you were away,
+  // Rows that arrive after the first fresh read sweep in (#838); the first read’s new rows merged while you were away,
   // so they just show (the result, not the motion).
   const [firstReadDone, setFirstReadDone] = useState(false)
 
   function refresh() {
     setLoading(true)
-    window.api.mr.history({ fresh: true }).then(setData).catch((e) => setData((d) => ({ ...d, errors: [{ repo: 'history', message: String(e) }] }))).finally(() => { setLoading(false); setFirstReadDone(true) })
+    window.api.mr.history({ fresh: true }).then(setData).catch((e) => setData((d) => ({ ...d, errors: [{ repo: "history", message: String(e) }] }))).finally(() => { setLoading(false); setFirstReadDone(true) })
   }
   useEffect(() => {
     window.api.mr.history({ fresh: false }).then((d) => d?.updatedAt && setData(d)).catch(() => {})
     refresh()
     // A merge GitHub confirms while this view is open arrives here: one fresh read per merge, pushed, never polled.
-    return window.api.mr.onMergeEvent?.((url, op) => { if (op?.state === 'merged') refresh() })
+    return window.api.mr.onMergeEvent?.((url, op) => { if (op?.state === ‘merged’) refresh() })
   }, [])
   const motion = useMergeMotion(data.updatedAt ? data.rows : null, { keyOf: rowKey, visible: page === 0, chips: false, animateChanges: firstReadDone })
+
+  // Wrap onOpen to also capture the index from the full rows list
+  const handleOpen = (row) => {
+    const index = data.rows.findIndex((r) => r.url === row.url && r.kind === row.kind)
+    onOpenWithIndex?.(row, index >= 0 ? index : 0)
+    onOpen?.(row)
+  }
 
   return (
     <div>
       <div className="mb-3 flex items-center gap-3 text-xs text-neutral-500">
         <span>Merged PRs across every project, and every Approve that was refused. Click one for its detail.</span>
-        <span className="ml-auto">{loading ? 'updating…' : age(data.updatedAt)}</span>
+        <span className="ml-auto">{loading ? ‘updating…’ : age(data.updatedAt)}</span>
         <button onClick={refresh} disabled={loading} className="rounded bg-neutral-900 px-2 py-1 text-neutral-400 hover:text-neutral-200 disabled:opacity-50">Refresh</button>
       </div>
-      {data.errors?.length > 0 && <p className="mb-2 text-xs text-amber-300">Couldn’t read: {data.errors.map((e) => `${e.repo} (${e.message})`).join('; ')}. Showing what could be read.</p>}
-      <HistoryList data={data} page={page} setPage={setPage} onOpen={onOpen} motion={motion} />
+      {data.errors?.length > 0 && <p className="mb-2 text-xs text-amber-300">Couldn’t read: {data.errors.map((e) => `${e.repo} (${e.message})`).join(‘; ‘)}. Showing what could be read.</p>}
+      <HistoryList data={data} page={page} setPage={setPage} onOpen={handleOpen} motion={motion} />
     </div>
   )
 }
