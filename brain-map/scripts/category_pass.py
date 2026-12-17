@@ -16,6 +16,7 @@ Algorithm:
   3. For each category, generate all pairs
   4. Skip pairs where one is an ancestor of the other
   5. Skip pairs with direct edges
+  (Categories in SKIPPED_CATEGORIES, today just `agents`, are left out entirely.)
   6. Emit findings for remaining pairs
 
 Output: items to inbox pile 'brain-map-gaps' (deduplicated by node pair).
@@ -41,6 +42,10 @@ import inbox
 
 HERE = Path(__file__).parent.parent
 TREE_DATA_PATH = HERE / "tree-data.json"
+
+# Categories left out of the pass. Every live-derived agent gets cat="agents" (brain-map/generate.py), so a pair of agents
+# only says "both are agents". The owner chose to drop them (PR #1744, 2026-12-17). Exact names only.
+SKIPPED_CATEGORIES = frozenset({"agents"})
 
 
 class Finding(TypedDict):
@@ -134,7 +139,7 @@ def find_gaps(tree: dict, synapses: list[dict]) -> list[Finding]:
     gaps_by_pair: dict[tuple[str, str], str] = {}
 
     for category, node_ids in groups.items():
-        if len(node_ids) < 2:
+        if category in SKIPPED_CATEGORIES or len(node_ids) < 2:
             continue
 
         for node_a, node_b in combinations(sorted(node_ids), 2):

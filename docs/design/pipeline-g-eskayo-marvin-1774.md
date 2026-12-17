@@ -62,3 +62,6 @@ Verify-fails-without-a-test-changing is satisfied because each behavior above (r
 7. Run `brain-map/scripts/test_category_pass.py`, `brain-map/scripts/test_shared_resource_pass.py`, and the full project test suite (pytest + vitest) to confirm no regression, matching the PR's existing merge-gate convention.
 8. Post the PR reply on #1744 carrying `<!-- marvin:decisions-addressed -->`: name the commit, state the earlier-answers disposition (2 amended cross-repo, 3 kept with reasons), and say explicitly no new screenshots are needed (backend-only change, no UI; the existing volume-options comparison screenshots stay pinned at `marvin-instance@9f102071` as the historical record of the now-resolved decision-aid page). Carry the `recency` Decision in that reply if it wasn't pre-answered by the time this work lands.
 9. Close out ticket #1774 once the reply is posted and every acceptance criterion is met.
+## Amendment (2026-12-17): agents dropped
+
+The owner chose to leave the `agents` category out of the pass, on top of the cap (option 3). `find_gaps` skips it via `SKIPPED_CATEGORIES`. On the 2026-12-17 map this takes the backlog from 906 pairs to 636. A new agent now adds nothing to the pile.

@@ -381,3 +381,53 @@ if __name__ == "__main__":
     print("✓ test_wrong_permissions_surfaces_cleanly")
 
     print("\nAll tests passed!")
+
+
+# --- Owner decision on PR #1744 (2026-12-17): drop the `agents` category ---
+# Every live-derived agent gets cat="agents" (brain-map/generate.py), so a pair of agents only says
+# "both are agents". The owner chose to leave those pairs out of the pile entirely.
+
+
+def _flat_tree(nodes):
+    return {
+        "id": "MARVIN",
+        "cat": "root",
+        "children": [{"id": i, "cat": c, "desc": "", "children": []} for i, c in nodes],
+    }
+
+
+def test_agent_pairs_are_never_flagged():
+    tree = _flat_tree([("auto-fix", "agents"), ("cleanup-sweep", "agents"), ("cron-health", "agents")])
+    assert find_gaps(tree, []) == []
+
+
+def test_other_categories_still_flagged_next_to_agents():
+    tree = _flat_tree([
+        ("auto-fix", "agents"), ("cleanup-sweep", "agents"),
+        ("infra-1", "infra"), ("infra-2", "infra"),
+    ])
+    found = find_gaps(tree, [])
+    assert [(f["node_a"], f["node_b"], f["cat"]) for f in found] == [("infra-1", "infra-2", "infra")]
+
+
+def test_only_the_exact_agents_category_is_skipped():
+    """Near-miss names are other categories and still count: the skip must not be a substring or prefix match."""
+    tree = _flat_tree([
+        ("a1", "agent"), ("a2", "agent"),
+        ("b1", "agents-lab"), ("b2", "agents-lab"),
+        ("c1", "Agents"), ("c2", "Agents"),
+    ])
+    cats = sorted(f["cat"] for f in find_gaps(tree, []))
+    assert cats == ["Agents", "agent", "agents-lab"]
+
+
+def test_a_full_run_never_picks_an_agent_pair():
+    """More candidates than the cap, with agents the biggest category: the run still holds no agent pairs."""
+    nodes = [(f"agent-{i:02d}", "agents") for i in range(20)]
+    nodes += [(f"proj-{i:02d}", "projects") for i in range(8)]
+    nodes += [(f"infra-{i:02d}", "infra") for i in range(6)]
+    findings = find_gaps(_flat_tree(nodes), [])
+    assert len(findings) == 28 + 15  # C(8,2) + C(6,2); C(20,2)=190 agent pairs gone
+    selected = select_for_run(findings, existing_keys=set(), cap=25, random_slots=3, seed=7)
+    assert len(selected) == 25
+    assert all(f["cat"] != "agents" for f in selected)
