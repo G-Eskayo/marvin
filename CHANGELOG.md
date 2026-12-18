@@ -1,5 +1,7 @@
 # Changelog
 
+- Approve on a code PR with a decision-aid page took the mock-up path and failed on a missing label ([#1797](https://github.com/G-Eskayo/marvin/pull/1797))
+
 - Act on owner decisions on PR #1790 ([#1795](https://github.com/G-Eskayo/marvin/pull/1795))
 
 - Main is red at 21b58fe: fix forward ([#1794](https://github.com/G-Eskayo/marvin/pull/1794))
