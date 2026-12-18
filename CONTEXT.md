@@ -1355,7 +1355,9 @@ untouched (it is the "legacy profile"); only repos with a profile file use the p
   model call is recorded. A real conflict on a hand-made PR (not `pipeline/`) that model cannot fix is flagged on the
   PR once per commit and never sent for an agent rebuild; on a pipeline PR it is sent back as before, naming the files.
   Two repairs per scan; a commit that failed a repair isn't retried. The Approve gate's resolver gained the same
-  both-added rule.
+  both-added rule. **A stacked PR (one whose base is another open PR on this machine, not main) is repaired against its
+  base PR's branch instead of main (marvin#1700): if repair fails, the PR is left untouched rather than sent back or
+  flagged, since it has a logical parent PR to target instead.**
 - **Approving and denying from MR Review (2026-10-05)**: the merge gate now reads the profile too. A project's
   PRs get Approve/Deny only if its profile says `"merge_from_dashboard": true`; the webhook enforces that
   itself (not just the screen) and refuses others with `NO_MERGE_PROFILE`. **Deny** needs no profile: the repo

@@ -349,3 +349,70 @@ def test_a_non_model_failure_from_before_is_still_remembered(tmp_path, monkeypat
     cr.attempt("o/r", {"number": 5, "headRefName": "h", "headRefOid": "sha1"}, cr.Budget(5), state,
                lambda *a, **k: calls.append(1) or {"outcome": "rebuild", "files": [], "reason": "x", "cost_usd": 0.0})
     assert calls == []
+
+
+def test_base_override_uses_custom_base_instead_of_where_default(origin_and_clone, monkeypatch):
+    """Test 1: base_override parameter in attempt() uses provided base instead of where(repo)'s default."""
+    origin, clone = origin_and_clone
+    # Create a custom base branch
+    _branch(clone, "custom-base", {"tests.py": "def test_a():\n    pass\n\ndef test_custom():\n    pass\n"})
+    # Create a PR branch based on main
+    _branch(clone, "pr", {"tests.py": "def test_a():\n    pass\n\ndef test_pr():\n    pass\n"})
+    # Create a conflicting change on custom-base
+    git(clone, "checkout", "-q", "origin/custom-base")
+    (clone / "tests.py").write_text("def test_a():\n    pass\n\ndef test_custom():\n    pass\n\ndef test_extra():\n    pass\n")
+    git(clone, "add", "-A"); git(clone, "commit", "-qm", "extra"); git(clone, "push", "-q", "origin", "custom-base")
+    git(clone, "checkout", "-q", "--detach")
+
+    # Mock where() to return the test clone
+    monkeypatch.setattr(cr, "where", lambda repo: (str(clone), "main"))
+
+    # Attempt repair with base_override pointing to custom-base
+    seen_base = []
+    def capture_repair(repo, head, clone_path, base, run_tests=cr.default_tests, pr=None):
+        seen_base.append(base)
+        return cr.repair(repo, head, clone_path, base, run_tests=PASS, pr=pr)
+
+    pr = {"number": 1, "headRefName": "pr", "headRefOid": git(clone, "rev-parse", "origin/pr")}
+    result = cr.attempt("o/r", pr, cr.Budget(), do_repair=capture_repair, base_override="custom-base")
+    assert seen_base == ["custom-base"], f"Expected repair to be called with 'custom-base', got {seen_base}"
+
+
+def test_base_override_none_uses_default_base(origin_and_clone, monkeypatch):
+    """Test 2: base_override=None uses default base from where(repo)."""
+    origin, clone = origin_and_clone
+    _branch(clone, "pr", {"tests.py": "def test_a():\n    pass\n\ndef test_pr():\n    pass\n"})
+    _main_moves(clone, {"tests.py": "def test_a():\n    pass\n\ndef test_main():\n    pass\n"})
+
+    # Mock where() to return the test clone
+    monkeypatch.setattr(cr, "where", lambda repo: (str(clone), "main"))
+
+    seen_base = []
+    def capture_repair(repo, head, clone_path, base, run_tests=cr.default_tests, pr=None):
+        seen_base.append(base)
+        return cr.repair(repo, head, clone_path, base, run_tests=PASS, pr=pr)
+
+    pr = {"number": 1, "headRefName": "pr", "headRefOid": git(clone, "rev-parse", "origin/pr")}
+    result = cr.attempt("o/r", pr, cr.Budget(), do_repair=capture_repair, base_override=None)
+    assert seen_base == ["main"], f"Expected repair to be called with 'main', got {seen_base}"
+    assert result["outcome"] == "repaired"
+
+
+def test_base_override_empty_string_uses_default(origin_and_clone, monkeypatch):
+    """Test 3: empty string base_override is falsy and uses default base."""
+    origin, clone = origin_and_clone
+    _branch(clone, "pr", {"tests.py": "def test_a():\n    pass\n\ndef test_pr():\n    pass\n"})
+    _main_moves(clone, {"tests.py": "def test_a():\n    pass\n\ndef test_main():\n    pass\n"})
+
+    # Mock where() to return the test clone
+    monkeypatch.setattr(cr, "where", lambda repo: (str(clone), "main"))
+
+    seen_base = []
+    def capture_repair(repo, head, clone_path, base, run_tests=cr.default_tests, pr=None):
+        seen_base.append(base)
+        return cr.repair(repo, head, clone_path, base, run_tests=PASS, pr=pr)
+
+    pr = {"number": 1, "headRefName": "pr", "headRefOid": git(clone, "rev-parse", "origin/pr")}
+    result = cr.attempt("o/r", pr, cr.Budget(), do_repair=capture_repair, base_override="")
+    assert seen_base == ["main"], f"Expected repair to be called with 'main' when base_override is empty, got {seen_base}"
+    assert result["outcome"] == "repaired"

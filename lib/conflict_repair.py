@@ -338,11 +338,14 @@ def _remembered(prev: dict, sha: str) -> bool:
     return not (str(prev.get("reason", "")).startswith(_MODEL_REASONS) and prev.get("resolver") != RESOLVER_VERSION)
 
 
-def attempt(repo: str, pr: dict, budget: Budget, state_path: Path | None = None, do_repair=repair) -> dict:
+def attempt(repo: str, pr: dict, budget: Budget, state_path: Path | None = None, do_repair=repair, base_override: str | None = None) -> dict:
     """One PR: repair it if this commit hasn't already failed a repair and the scan has budget left.
-    state_path is read at call time: bound as a default it pinned the real file, so tests could not move it."""
+    state_path is read at call time: bound as a default it pinned the real file, so tests could not move it.
+    base_override, when set, is used instead of where(repo)'s base branch for the repair."""
     state_path = STATE_PATH if state_path is None else state_path
     clone, base = where(repo)
+    if base_override:
+        base = base_override
     head, sha = pr.get("headRefName"), pr.get("headRefOid") or ""
     if not clone or not head:
         return {"outcome": "rebuild", "files": [], "reason": "no clone of this project here to repair it in", "cost_usd": 0.0}

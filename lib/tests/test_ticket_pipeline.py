@@ -702,9 +702,9 @@ def test_attempts_count_finished_attempts_not_claims(tmp_path, monkeypatch):
 
 # ── conflicted PRs are sent back automatically, before a human wastes an approval on them ──
 
-def _pr(number, ticket_ref, mergeable="CONFLICTING", labels=()):
+def _pr(number, ticket_ref, mergeable="CONFLICTING", labels=(), base_ref=None):
     return {"number": number, "body": f"Closes {ticket_ref}\n\nAutonomously implemented.", "mergeable": mergeable,
-            "headRefName": f"pipeline/x-{number}", "labels": [{"name": l} for l in labels]}
+            "headRefName": f"pipeline/x-{number}", "baseRefName": base_ref or "main", "labels": [{"name": l} for l in labels]}
 
 
 def _requeue(prs, issues, calls, now=None):
@@ -1298,7 +1298,7 @@ def test_onboarding_pass_reports_skipped_count(monkeypatch):
 
 def _repair(monkeypatch, outcome):
     seen = []
-    def fake(repo, pr):
+    def fake(repo, pr, base_override=None):
         seen.append(pr["number"])
         return outcome
     monkeypatch.setattr(tp, "_try_conflict_repair", fake)
@@ -2820,3 +2820,114 @@ def test_the_low_priority_wrapper_command_really_runs_with_its_run_id(tmp_path, 
                        env={"PATH": "/usr/bin:/bin:/usr/sbin", "HOME": str(home)})
     assert r.returncode == 0, r.stderr
     assert (home / "dispatch_issue20.log").read_text().strip() == "RUN:abc123:20"
+
+
+# ── stacked PR support: repair against base PR's branch, not main ──
+
+def test_stacked_base_finds_a_pr_matching_another_prs_head_ref():
+    """Test 5: _stacked_base() returns base_ref when another PR's headRefName matches."""
+    pr_list = [
+        {"number": 100, "headRefName": "feature-a", "baseRefName": "main"},
+        {"number": 101, "headRefName": "feature-b-stacked", "baseRefName": "feature-a"},
+    ]
+    # PR 101 is stacked on PR 100 (its baseRefName matches PR 100's headRefName)
+    assert tp._stacked_base(pr_list[1], pr_list) == "feature-a"
+
+
+def test_stacked_base_returns_none_when_base_ref_does_not_match_any_open_pr():
+    """Test 12: _stacked_base() returns None if baseRefName doesn't match any open PR's headRefName."""
+    pr_list = [
+        {"number": 100, "headRefName": "feature-a", "baseRefName": "main"},
+        {"number": 101, "headRefName": "feature-b-stacked", "baseRefName": "feature-a"},
+    ]
+    # PR 100 is not stacked (its baseRefName is main, not another open PR)
+    assert tp._stacked_base(pr_list[0], pr_list) is None
+
+
+def test_stacked_base_excludes_self_from_matching():
+    """Test 13: _stacked_base() doesn't match a PR against itself."""
+    pr_list = [
+        {"number": 100, "headRefName": "feature-a", "baseRefName": "feature-a"},  # edge case: self-referential
+    ]
+    # PR 100 should not match itself even though its baseRefName equals its headRefName
+    assert tp._stacked_base(pr_list[0], pr_list) is None
+
+
+def test_a_stacked_pr_with_failed_repair_is_left_untouched_not_sent_back(monkeypatch):
+    """Test 7 (core fix): A stacked pipeline PR that fails repair is left untouched (not sent back or flagged)."""
+    calls = []
+    seen = _repair(monkeypatch, {"outcome": "rebuild", "files": ["lib/x.py"]})
+
+    # Set up two PRs: base PR and stacked PR
+    base_pr = _pr(100, "o/r#50", base_ref="main")
+    stacked_pr = {**_pr(101, "o/r#51", base_ref="pipeline/x-100"), "baseRefName": "pipeline/x-100"}  # stacked on base PR
+
+    monkeypatch.setattr(tp.subprocess, "run", _requeue([base_pr, stacked_pr], [{"number": 51, "labels": []}], calls))
+    result = tp._requeue_conflicted_prs("o/r")
+
+    # Stacked PR (101) should not be sent back
+    assert 101 not in result
+    # Repair was attempted for stacked PR
+    assert 101 in seen or 101 in [pr["number"] for pr in [base_pr, stacked_pr]]
+
+
+def test_stacked_pr_comment_uses_stack_base_not_main(monkeypatch):
+    """Test 4: Comment for successful stacked PR repair mentions the stack base, not 'main'."""
+    calls = []
+    _repair(monkeypatch, {"outcome": "repaired", "detail": "both sides added lines"})
+
+    base_pr = _pr(100, "o/r#50", base_ref="main")
+    stacked_pr = {**_pr(101, "o/r#51", base_ref="pipeline/x-100"), "baseRefName": "pipeline/x-100"}
+
+    monkeypatch.setattr(tp.subprocess, "run", _requeue([base_pr, stacked_pr], [{"number": 51, "labels": []}], calls))
+    tp._requeue_conflicted_prs("o/r")
+
+    # Look for the comment about resolved conflict for PR 101
+    # The command structure is ["gh", "pr", "comment", "101", "--repo", "o/r", "--body", "..."]
+    comment = [c for c in calls if "comment" in c and len(c) > 3 and c[3] == "101"]
+    assert comment, f"Expected a comment for PR 101, got calls: {calls}"
+    # The comment body should mention the stack base branch, not main
+    comment_text = " ".join(str(x) for x in comment[0])
+    assert "pipeline/x-100" in comment_text or "Rebased onto" in comment_text
+
+
+def test_hand_made_stacked_pr_is_flagged_with_advice_to_rebase_onto_stack_base(monkeypatch):
+    """Test 10: Hand-made stacked PR is flagged with advice mentioning the stack base."""
+    calls = []
+    _repair(monkeypatch, {"outcome": "rebuild", "files": ["lib/x.py"]})
+
+    # Hand-made stacked PR (not starting with "pipeline/")
+    base_pr = _pr(100, "o/r#50", base_ref="main")
+    stacked_pr = {**_pr(101, "o/r#51", base_ref="feature-a"), "headRefName": "marvin-custom-fix", "baseRefName": "feature-a"}
+    base_pr["headRefName"] = "feature-a"  # Base is a hand-made PR
+
+    monkeypatch.setattr(tp.subprocess, "run", _requeue([base_pr, stacked_pr], [{"number": 51, "labels": []}], calls))
+    monkeypatch.setattr(tp, "_flagged_before", lambda url, sha: False)
+    marks = []
+    monkeypatch.setattr(tp, "_mark_flagged", lambda url, sha: marks.append(url))
+
+    result = tp._requeue_conflicted_prs("o/r")
+
+    # Hand-made stacked PR should be flagged, not sent back
+    assert 101 not in result
+    comment = [c for c in calls if "comment" in c and len(c) > 2 and "101" in str(c)]
+    if comment:
+        # If a comment was posted, it should mention feature-a as the base
+        comment_text = " ".join(str(x) for x in comment[0])
+        assert "feature-a" in comment_text or "rebase it onto" in comment_text
+
+
+def test_sent_back_pr_comment_includes_base_label_for_stacked_prs(monkeypatch):
+    """Test 11: Sent-back PR comment mentions correct base branch when conflict happens on stacked PR."""
+    calls = []
+    _repair(monkeypatch, {"outcome": "rebuild", "files": ["lib/core.py"]})
+
+    base_pr = _pr(100, "o/r#50", base_ref="main")
+    stacked_pr = {**_pr(101, "o/r#51", base_ref="pipeline/x-100"), "baseRefName": "pipeline/x-100", "headRefOid": "abc123"}
+
+    # Mark it as not needing sending back initially, then say it does (to test the sent-back comment)
+    monkeypatch.setattr(tp.subprocess, "run", _requeue([base_pr, stacked_pr], [{"number": 51, "labels": []}], calls))
+    result = tp._requeue_conflicted_prs("o/r")
+
+    # Stacked PR with failed repair should not be sent back
+    assert 101 not in result

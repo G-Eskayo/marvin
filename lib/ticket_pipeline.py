@@ -467,8 +467,20 @@ def _resolve_hunks_with_model(scratch_dir: str, prompt: str) -> dict:
     return {"cost_usd": result.cost_usd, "text": result.text, "exit_code": result.exit_code}
 
 
-def _try_conflict_repair(repo: str, pr: dict) -> dict:
-    """The cheap fix before any rebuild (conflict_repair.py): rebase resolving only safe conflicts, test, push."""
+def _stacked_base(pr: dict, pr_list: list) -> str | None:
+    """A PR's declared base when it matches another open PR's headRefName here (excluding itself), else None."""
+    base_ref = pr.get("baseRefName")
+    if not base_ref:
+        return None
+    for other in pr_list:
+        if other.get("number") != pr.get("number") and other.get("headRefName") == base_ref:
+            return base_ref
+    return None
+
+
+def _try_conflict_repair(repo: str, pr: dict, base_override: str | None = None) -> dict:
+    """The cheap fix before any rebuild (conflict_repair.py): rebase resolving only safe conflicts, test, push.
+    base_override, when set, is used as the base branch instead of main (for stacked PRs, the base PR's branch)."""
     global _REPAIR_BUDGET
     import conflict_repair
     if _REPAIR_BUDGET is None:
@@ -482,7 +494,8 @@ def _try_conflict_repair(repo: str, pr: dict) -> dict:
         # up at call time so a test can swap them; bound as repair()'s default they never could be.
         return conflict_repair.attempt(repo, pr, _REPAIR_BUDGET,
                                       do_repair=functools.partial(conflict_repair.repair, resolve_hunks=resolve_hunks,
-                                                                  run_tests=conflict_repair.default_tests))
+                                                                  run_tests=conflict_repair.default_tests),
+                                      base_override=base_override)
     except Exception as e:  # noqa: BLE001 -- a broken repair falls back to today's behaviour
         return {"outcome": "rebuild", "files": [], "reason": f"repair crashed: {e}", "cost_usd": 0.0}
 
@@ -534,7 +547,7 @@ def _requeue_conflicted_prs(repo: str) -> list[int]:
     def gh(*args):
         return subprocess.run(["gh", *args], capture_output=True, text=True, timeout=30)
 
-    prs = gh("pr", "list", "--repo", repo, "--state", "open", "--limit", "100", "--json", "number,title,url,body,mergeable,headRefName,headRefOid,statusCheckRollup,labels")
+    prs = gh("pr", "list", "--repo", repo, "--state", "open", "--limit", "100", "--json", "number,title,url,body,mergeable,headRefName,baseRefName,headRefOid,statusCheckRollup,labels")
     issues = gh("issue", "list", "--repo", repo, "--state", "open", "--limit", "1000", "--json", "number,labels")
     if prs.returncode != 0 or issues.returncode != 0:
         return []
@@ -575,19 +588,21 @@ def _requeue_conflicted_prs(repo: str) -> list[int]:
             url, sha = pr.get("url") or f"{repo}#{pr['number']}", pr.get("headRefOid") or ""
             if _flagged_before(url, sha):
                 continue
-            fix = _try_conflict_repair(repo, pr)
+            stack_base = _stacked_base(pr, pr_list)
+            base_label = stack_base or "main"
+            fix = _try_conflict_repair(repo, pr, base_override=stack_base)
             ts.record_stage(n, "gate", "passed" if fix["outcome"] == "repaired" else "failed",
                             detail=fix.get("detail", fix.get("reason", "")),
                             cost_usd=fix.get("cost_usd", 0.0), repo=repo)
             if fix["outcome"] == "repaired":
                 gh("pr", "comment", str(pr["number"]), "--repo", repo, "--body",
-                   f"Conflict with main resolved automatically: {fix.get('detail', '')} Rebased onto main and pushed.")
+                   f"Conflict with {base_label} resolved automatically: {fix.get('detail', '')} Rebased onto {base_label} and pushed.")
                 print(f"{LOG_PREFIX} {repo}#{n}: review-findings PR #{pr['number']} conflict repaired", file=sys.stderr)
             elif fix["outcome"] != "later":   # "later": out of repair budget this scan, so try again next scan
                 files = fix.get("files") or []
                 gh("pr", "comment", str(pr["number"]), "--repo", repo, "--body",
-                   f"This draft conflicts with main{' in ' + ', '.join(files) if files else ''}, and the conflict could not be "
-                   f"resolved automatically. It is not rebuilt: rebase it onto main (or ask MARVIN to), and its next "
+                   f"This draft conflicts with {base_label}{' in ' + ', '.join(files) if files else ''}, and the conflict could not be "
+                   f"resolved automatically. It is not rebuilt: rebase it onto {base_label} (or ask MARVIN to), and its next "
                    f"finishing round goes on from there.")
                 _mark_flagged(url, sha)
             continue
@@ -596,7 +611,8 @@ def _requeue_conflicted_prs(repo: str) -> list[int]:
             # Already sent back, but its PR still conflicts: the rebuild hasn't happened (#257 sat 12 hours, still
             # claimed). A repair makes the rebuild unnecessary; anything else stays the sent-back loop's business.
             if not red and pr.get("mergeable") == "CONFLICTING":
-                fix = _try_conflict_repair(repo, pr)
+                stack_base = _stacked_base(pr, pr_list)
+                fix = _try_conflict_repair(repo, pr, base_override=stack_base)
                 ts.record_stage(n, "gate", "passed" if fix["outcome"] == "repaired" else "failed",
                                detail=fix.get("detail", fix.get("reason", "")),
                                cost_usd=fix.get("cost_usd", 0.0), repo=repo)
@@ -610,13 +626,15 @@ def _requeue_conflicted_prs(repo: str) -> list[int]:
         files: list[str] = []
         if not red:
             # A conflict: try the cheap fix first (2026-10-09, #314). Most are two PRs appending to the same file.
-            fix = _try_conflict_repair(repo, pr)
+            stack_base = _stacked_base(pr, pr_list)
+            base_label = stack_base or "main"
+            fix = _try_conflict_repair(repo, pr, base_override=stack_base)
             ts.record_stage(n, "gate", "passed" if fix["outcome"] == "repaired" else "failed",
                            detail=fix.get("detail", fix.get("reason", "")),
                            cost_usd=fix.get("cost_usd", 0.0), repo=repo)
             if fix["outcome"] == "repaired":
                 gh("pr", "comment", str(pr["number"]), "--repo", repo, "--body",
-                   f"Conflict with main resolved automatically: {fix.get('detail', '')} Rebased onto main and pushed; nothing was rebuilt.")
+                   f"Conflict with {base_label} resolved automatically: {fix.get('detail', '')} Rebased onto {base_label} and pushed; nothing was rebuilt.")
                 print(f"{LOG_PREFIX} {repo}#{n}: PR #{pr['number']} conflict repaired ({fix.get('detail', '')})", file=sys.stderr)
                 continue
             if fix["outcome"] == "later":
@@ -627,10 +645,14 @@ def _requeue_conflicted_prs(repo: str) -> list[int]:
                 url, sha = pr.get("url") or f"{repo}#{pr['number']}", pr.get("headRefOid") or ""
                 if not _flagged_before(url, sha):
                     gh("pr", "comment", str(pr["number"]), "--repo", repo, "--body",
-                       f"This PR conflicts with main{' in ' + ', '.join(files) if files else ''}, and the conflict is a real one "
+                       f"This PR conflicts with {base_label}{' in ' + ', '.join(files) if files else ''}, and the conflict is a real one "
                        f"(the same existing lines changed on both sides), so it could not be resolved automatically. It was made "
-                       f"by hand, so it is not sent for an agent rebuild: rebase it onto main, or ask MARVIN to.")
+                       f"by hand, so it is not sent for an agent rebuild: rebase it onto {base_label}, or ask MARVIN to.")
                     _mark_flagged(url, sha)
+                continue
+            if stack_base and fix["outcome"] != "repaired":
+                # Stacked pipeline PR failed repair: leave it untouched; don't flag or send back (it has a base PR to target).
+                print(f"{LOG_PREFIX} {repo}#{n}: PR #{pr['number']} (stacked on {stack_base}) conflict repair failed, leaving untouched", file=sys.stderr)
                 continue
         if not _still_needs_sending_back(gh, repo, pr, red):
             print(f"{LOG_PREFIX} {repo}#{n}: PR #{pr['number']} changed since this scan listed it; not sent back", file=sys.stderr)
