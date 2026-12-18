@@ -236,6 +236,44 @@ export function applyAnswers(body, answers) {
 
 const oneLine = (s) => String(s).replace(/\s*\n+\s*/g, ' ').trim()
 
+// Builds a decision question from a list of image captions formatted as options.
+// Each caption "A: ...", "B: ..." etc. becomes an option in a single-choice decision.
+// captions: [{ label: 'A', caption: '...', url, kind, alt }]
+// Returns { id, question, kind: 'single', required: true, options: [...], answer, note, present: true }
+export function syntheticOptionDecisions(captions) {
+  if (!Array.isArray(captions) || captions.length === 0) return null
+  const id = 'visual-choice'
+  const options = captions.map((c) => ({ label: `${c.label}: ${c.caption || c.label}`.trim(), checked: false }))
+  return {
+    id,
+    question: 'Which option?',
+    kind: 'single',
+    required: true,
+    options,
+    answer: null,
+    note: null,
+    present: true
+  }
+}
+
+// Writes a synthetic Decisions section from option captions, following the standard format.
+// Returns markdown like:
+// ## Decisions
+// <!-- marvin:decisions -->
+// ### visual-choice: Which option?
+// - [ ] A: First option
+// - [ ] B: Second option
+export function buildOptionDecisionsSection(captions) {
+  if (!Array.isArray(captions) || captions.length === 0) return ''
+  const lines = ['## Decisions', DECISIONS_MARKER]
+  lines.push('### visual-choice: Which option?')
+  for (const c of captions) {
+    const label = `${c.label}: ${c.caption || c.label}`.trim()
+    lines.push(`- [ ] ${label}`)
+  }
+  return lines.join('\n')
+}
+
 // The record left on GitHub after submitting: readable, plus a machine-readable block.
 export function decisionsComment(parsed, answers) {
   const rows = []

@@ -68,6 +68,25 @@ async function recordAnswers({ repo, n, issue, parsed, answers, pending }, exec)
   return out
 }
 
+// Shared tail for decision submissions: PATCH the body and optionally post a record comment.
+async function patchAndRecord({ repo, n, issue, parsed, answers, body, updated }, { exec, writeTemp = writeTempJson, background = false }) {
+  const tmp = await writeTemp({ body: updated })
+  let answer
+  try {
+    answer = parseIncluded((await exec('gh', ['api', '-X', 'PATCH', `repos/${repo}/issues/${n}`, '--input', tmp.file, '--include'])).stdout)
+  } finally {
+    await tmp.cleanup()
+  }
+  const stored = typeof answer.json?.body === 'string' ? answer.json.body : updated
+  const pending = pendingDecisions(parseDecisions(stored))
+  const result = { ok: true, unchanged: false, pending, body: stored, sent: updated, etag: answer.etag, disagreed: stored !== updated, commentUrl: null, commentError: null, labelsChanged: false }
+  const recorded = result.disagreed
+    ? Promise.resolve({ commentUrl: null, commentError: null, labelsChanged: false, skipped: 'GitHub did not store the answers as sent' })
+    : recordAnswers({ repo, n, issue, parsed, answers, pending }, exec)
+  if (background) return { ...result, recorded }
+  return { ...result, ...(await recorded) }
+}
+
 // background: return as soon as GitHub has accepted the edit (with GitHub's own body), and hand the record comment and
 // label change back as `recorded`, a promise that never rejects. Without it, everything is awaited as before.
 export async function submitDecisions({ repo, number, answers }, { exec, writeTemp = writeTempJson, background = false }) {
@@ -85,23 +104,32 @@ export async function submitDecisions({ repo, number, answers }, { exec, writeTe
   const updated = applyAnswers(body, answers)
   if (updated === body) return { ok: true, unchanged: true, pending: pendingDecisions(parsed), commentUrl: null, body, etag: null, disagreed: false }
 
-  const tmp = await writeTemp({ body: updated })
-  let answer
-  try {
-    answer = parseIncluded((await exec('gh', ['api', '-X', 'PATCH', `repos/${repo}/issues/${n}`, '--input', tmp.file, '--include'])).stdout)
-  } finally {
-    await tmp.cleanup()
-  }
-  const stored = typeof answer.json?.body === 'string' ? answer.json.body : updated
-  const pending = pendingDecisions(parseDecisions(stored))
-  const result = { ok: true, unchanged: false, pending, body: stored, sent: updated, etag: answer.etag, disagreed: stored !== updated, commentUrl: null, commentError: null, labelsChanged: false }
+  return patchAndRecord({ repo, n, issue, parsed, answers, body, updated }, { exec, writeTemp, background })
+}
 
-  // GitHub kept something other than what was sent: no comment may claim answers the description does not hold.
-  const recorded = result.disagreed
-    ? Promise.resolve({ commentUrl: null, commentError: null, labelsChanged: false, skipped: 'GitHub did not store the answers as sent' })
-    : recordAnswers({ repo, n, issue, parsed, answers, pending }, exec)
-  if (background) return { ...result, recorded }
-  return { ...result, ...(await recorded) }
+// Submit a visual option choice from the captioned-options Decisions control, following the same validation/record pattern
+// as submitDecisions but using different answer structure: { label: 'A' } instead of { id: { choices: [...] } }.
+export async function submitOptionCaptionChoice({ repo, number, label }, { exec, writeTemp = writeTempJson, background = false }) {
+  if (!REPO_RE.test(String(repo || ''))) throw new Error(`not a repository: ${repo}`)
+  const n = Number(number)
+  if (!Number.isInteger(n) || n <= 0) throw new Error(`not an issue or PR number: ${number}`)
+  if (!label || typeof label !== 'string') throw new Error(`no option label: ${label}`)
+
+  const { stdout } = await exec('gh', ['api', `repos/${repo}/issues/${n}`])
+  const issue = JSON.parse(stdout)
+  const body = issue.body || ''
+  const parsed = parseDecisions(body)
+  if (!parsed.present) throw new Error('this description has no Decisions section (it may have changed: reload)')
+
+  const q = parsed.questions.find((x) => x.id === 'visual-choice')
+  if (!q) throw new Error('no visual-choice question in this description')
+  if (!q.options.some((o) => o.label === label)) throw new Error(`"${label}" is not an option (reload: they may have changed)`)
+
+  const answers = { 'visual-choice': { choices: [label], note: null } }
+  const updated = applyAnswers(body, answers)
+  if (updated === body) return { ok: true, unchanged: true, pending: pendingDecisions(parsed), commentUrl: null, body, etag: null, disagreed: false }
+
+  return patchAndRecord({ repo, n, issue, parsed, answers, body, updated }, { exec, writeTemp, background })
 }
 
 export const OPTIONS_REQUEST = (reasons = []) =>
@@ -113,13 +141,29 @@ export const OPTIONS_REQUEST = (reasons = []) =>
   'Then the owner picks from buttons in the dashboard and Approve unlocks once the required ones are answered.'
 
 // "Send back for options": a pipeline PR goes back to its ticket through the normal deny path with this reason; a
-// hand-made PR gets the same request as a comment.
+// hand-made PR gets the same request as a comment, and is labeled options-requested for tracking.
+// Returns { sentBack, commented, labeled? }
 export async function sendBackForOptions({ prUrl, ticketNumber, reasons }, { exec, deny }) {
   const comment = OPTIONS_REQUEST(reasons || [])
   if (ticketNumber) {
+    // Pipeline PR: deny to the ticket, which routes back to re-engagement
     await deny({ prUrl, ticketNumber, action: 'send_feedback', reasons: ['Design/requirements mismatch'], comment })
     return { sentBack: true, commented: true }
   }
+  // Hand-made PR: comment the request and add options-requested label
   await exec('gh', ['pr', 'comment', prUrl, '--body', comment])
-  return { sentBack: false, commented: true }
+
+  // Extract the PR number and repo from the URL and label it
+  // URL format: https://github.com/owner/repo/pull/number
+  const match = prUrl.match(/^https:\/\/github\.com\/([^/]+\/[^/]+)\/pull\/(\d+)$/)
+  if (!match) return { sentBack: false, commented: true, labeled: false }
+
+  const [, repo, prNumber] = match
+  try {
+    await exec('gh', ['issue', 'edit', prNumber, '--repo', repo, '--add-label', 'options-requested'])
+    return { sentBack: false, commented: true, labeled: true }
+  } catch {
+    // Label add might fail (label doesn't exist on repo), but comment already posted
+    return { sentBack: false, commented: true, labeled: false }
+  }
 }

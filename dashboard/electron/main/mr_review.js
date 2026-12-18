@@ -2,10 +2,10 @@ import { MARVIN_REPO, prKey, canMergeFromDashboard, repoFromPrUrl } from './mr_r
 import { waitingOn, baseProblem } from './pr_order.js'
 import { ciState, checkRuns } from '../../webhook-server/ci_status.js'
 import { uiFiles, hasImage, unpinnedImages } from '../../webhook-server/ui_evidence.js'
-import { parsePrImages } from './pr_images.js'
+import { parsePrImages, detectOptionCaptions } from './pr_images.js'
 import { detectMockups } from './mockups.js'
 import { prSummary } from './pr_summary.js'
-import { summarizeDecisions, vagueness } from '../../webhook-server/decisions.js'
+import { summarizeDecisions, vagueness, syntheticOptionDecisions } from '../../webhook-server/decisions.js'
 import { mergeOrder, enrichForOrder, mainStateFrom } from '../../webhook-server/merge_order.js'
 
 // Reads open PRs and identifies which follow the MR pipeline's evidence
@@ -150,7 +150,7 @@ function parseDeviceSection(section) {
 }
 
 export function parseTicketRef(body, repo = null) {
-  const regex = /\b(?:Closes|Fixes|Resolves)\s+([\w.-]+\/[\w.-]+)?#(\d+)/gi
+  const regex = /\b(?:Closes|Fixes|Resolves|Part of)\s+([\w.-]+\/[\w.-]+)?#(\d+)/gi
   let match
   while ((match = regex.exec(body)) !== null) {
     const capturedRepo = match[1]
@@ -361,6 +361,11 @@ export async function listPipelinePrs(listOpenPrs, { canMerge = canMergeFromDash
     const ticketRef = parseTicketRef(pr.body || '', pr.repo || MARVIN_REPO)
     const hasSchema = hasEvidenceSchema(pr.body)
     const evidence = hasSchema ? parseEvidence(pr.body) : null
+    const images = parsePrImages(pr.body || '', { repo: pr.repo || MARVIN_REPO, headRef: pr.headRefName })
+    const optionCaptions = detectOptionCaptions(images)
+    const decisionsForCaptions = optionCaptions.length ? syntheticOptionDecisions(optionCaptions) : null
+    const labels = (pr.labels || []).map((l) => (typeof l === 'string' ? l : l?.name)).filter(Boolean)
+    const optionsRequested = labels.includes('options-requested')
     return {
       number: pr.number,
       title: pr.title,
@@ -369,7 +374,7 @@ export async function listPipelinePrs(listOpenPrs, { canMerge = canMergeFromDash
       key: prKey(pr.repo || MARVIN_REPO, pr.number),
       // Grouping by project (marvin#848): a project:<id> label moves a PR to that project (ADR 0060); drafts sort last
       // and offer no Approve.
-      labels: (pr.labels || []).map((l) => (typeof l === 'string' ? l : l?.name)).filter(Boolean),
+      labels,
       isDraft: !!pr.isDraft,
       // When it was opened: the Workshop's Now view orders the owner's moves by oldest wait (#862).
       createdAt: pr.createdAt || null,
@@ -386,7 +391,11 @@ export async function listPipelinePrs(listOpenPrs, { canMerge = canMergeFromDash
       decisions: summarizeDecisions(pr.body || ''),
       vague: vagueness(pr.body || ''),
       // Every image in the description (mock-ups, screenshots, frame strips), for the detail view's gallery.
-      images: parsePrImages(pr.body || '', { repo: pr.repo || MARVIN_REPO, headRef: pr.headRefName }),
+      images,
+      // Visual choice options detected from image captions (A:, B:, C: prefixes), and the synthetic Decisions section they form
+      optionCaptions,
+      decisionsForCaptions,
+      optionsRequested,
       // The PR's own branch: repo-relative images in its description resolve there.
       headRef: pr.headRefName || null,
       // Its head commit: a mock-up is read at exactly this commit (marvin#938), so a later push or a deleted branch

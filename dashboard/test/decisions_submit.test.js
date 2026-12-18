@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest'
-import { submitDecisions, sendBackForOptions, validateAnswers, OPTIONS_REQUEST } from '../electron/main/decisions_submit.js'
+import { submitDecisions, submitOptionCaptionChoice, sendBackForOptions, validateAnswers, OPTIONS_REQUEST } from '../electron/main/decisions_submit.js'
 import { parseDecisions } from '../webhook-server/decisions.js'
 
 const BODY = `Images above.
@@ -15,6 +15,14 @@ const BODY = `Images above.
 - [ ] Dive
 
 ### character: Changes? (text) (optional)
+`
+
+const CAPTIONS_BODY = `## Decisions
+<!-- marvin:decisions -->
+### visual-choice: Which option?
+- [ ] A: Light theme
+- [ ] B: Dark theme
+- [ ] C: High contrast
 `
 
 // A fake gh: answers the issue read, records PATCH bodies (read from the --input file) and comments.
@@ -126,6 +134,7 @@ describe('sendBackForOptions', () => {
     const deny = vi.fn().mockResolvedValue({ ok: true })
     const r = await sendBackForOptions({ prUrl: 'https://github.com/o/r/pull/9', ticketNumber: 12, reasons: ['"## Choose" asks'] }, { exec: vi.fn(), deny })
     expect(r.sentBack).toBe(true)
+    expect(r.commented).toBe(true)
     expect(deny).toHaveBeenCalledWith(expect.objectContaining({ ticketNumber: 12, action: 'send_feedback', comment: expect.stringContaining('<!-- marvin:decisions -->') }))
   })
 
@@ -134,11 +143,23 @@ describe('sendBackForOptions', () => {
     await expect(sendBackForOptions({ prUrl: 'https://github.com/o/r/pull/9', ticketNumber: 12, reasons: [] }, { exec: vi.fn(), deny })).rejects.toThrow('webhook unavailable')
   })
 
-  it('a hand-made PR gets the request as a comment', async () => {
+  it('a hand-made PR gets the request as a comment and is labeled options-requested', async () => {
     const { exec, state } = fakeGh()
     const r = await sendBackForOptions({ prUrl: 'https://github.com/o/r/pull/9', ticketNumber: null, reasons: [] }, { exec, deny: vi.fn() })
-    expect(r).toEqual({ sentBack: false, commented: true })
+    expect(r).toEqual({ sentBack: false, commented: true, labeled: true })
     expect(state.comments[0]).toBe(OPTIONS_REQUEST([]))
+    expect(state.labelEdits[0]).toContain('--add-label')
+    expect(state.labelEdits[0]).toContain('options-requested')
+  })
+
+  it('when labeling fails, still returns success (comment was posted)', async () => {
+    const failExec = vi.fn(async (cmd, args) => {
+      if (args[0] === 'issue' && args[1] === 'edit') throw new Error('label not found')
+      if (args[0] === 'pr' && args[1] === 'comment') return { stdout: '' }
+      throw new Error(`unexpected ${args.join(' ')}`)
+    })
+    const r = await sendBackForOptions({ prUrl: 'https://github.com/o/r/pull/9', ticketNumber: null, reasons: [] }, { exec: failExec, deny: vi.fn() })
+    expect(r).toEqual({ sentBack: false, commented: true, labeled: false })
   })
 })
 
@@ -210,5 +231,86 @@ describe('submitDecisions: GitHub\'s answer to the write, and the record off the
     expect(state.labelEdits).toHaveLength(1) // moved to ready-for-agent while the comment is still held
     release()
     expect((await r.recorded).labelsChanged).toBe(true)
+  })
+})
+
+describe('submitOptionCaptionChoice: submit visual option choice', () => {
+  it('ticks the chosen option in a visual-choice question and posts the record comment', async () => {
+    const { exec, state } = fakeGh({ body: CAPTIONS_BODY })
+    const r = await submitOptionCaptionChoice({ repo: 'o/r', number: 9, label: 'B: Dark theme' }, { exec })
+    expect(r).toMatchObject({ ok: true, pending: [] })
+    expect(state.patched).toContain('- [x] B: Dark theme')
+    expect(state.patched).not.toContain('- [x] A:')
+    expect(state.comments[0]).toContain('Decisions from the owner')
+  })
+
+  it('reports when an option is still pending after submission (should not happen, but be safe)', async () => {
+    const { exec } = fakeGh({ body: CAPTIONS_BODY })
+    // Simulate GitHub stripping the answer (corner case)
+    const fakeExec = vi.fn(async (cmd, args) => {
+      if (args[0] === 'api' && args[1] === '-X' && args[2] === 'PATCH') {
+        const { readFileSync } = await import('fs')
+        const sent = JSON.parse(readFileSync(args[args.indexOf('--input') + 1], 'utf8')).body
+        return { stdout: `HTTP/2.0 200 OK\r\nEtag: W/"x"\r\nContent-Type: application/json\r\n\r\n${JSON.stringify({ body: CAPTIONS_BODY })}` }
+      }
+      if (args[0] === 'api') return { stdout: JSON.stringify({ body: CAPTIONS_BODY, labels: [], pull_request: {} }) }
+      if (/comments$/.test(args[1])) return { stdout: 'https://github.com/o/r/pull/9#issuecomment-1\n' }
+      throw new Error(`unexpected ${args.join(' ')}`)
+    })
+    const r = await submitOptionCaptionChoice({ repo: 'o/r', number: 9, label: 'B: Dark theme' }, { exec: fakeExec })
+    expect(r.pending).toContain('visual-choice') // GitHub didn't store it
+    expect(r.disagreed).toBe(true)
+  })
+
+  it('posts nothing when nothing changed (option already ticked)', async () => {
+    const alreadyTicked = CAPTIONS_BODY.replace('- [ ] C: High', '- [x] C: High')
+    const { exec, state } = fakeGh({ body: alreadyTicked })
+    const r = await submitOptionCaptionChoice({ repo: 'o/r', number: 9, label: 'C: High contrast' }, { exec })
+    expect(r.unchanged).toBe(true)
+    expect(state.patched).toBeNull()
+    expect(state.comments).toHaveLength(0)
+  })
+
+  it('refuses bad input: repo, number, no label, label not found, missing visual-choice question', async () => {
+    const { exec } = fakeGh({ body: CAPTIONS_BODY })
+    await expect(submitOptionCaptionChoice({ repo: 'nope', number: 9, label: 'A: Light theme' }, { exec })).rejects.toThrow(/not a repository/)
+    await expect(submitOptionCaptionChoice({ repo: 'o/r', number: -1, label: 'A: Light theme' }, { exec })).rejects.toThrow(/not an issue/)
+    await expect(submitOptionCaptionChoice({ repo: 'o/r', number: 9, label: null }, { exec })).rejects.toThrow(/no option label/)
+    await expect(submitOptionCaptionChoice({ repo: 'o/r', number: 9, label: 'D: Does not exist' }, { exec })).rejects.toThrow(/not an option/)
+  })
+
+  it('refuses when the description has no visual-choice question', async () => {
+    const { exec } = fakeGh({ body: BODY })
+    await expect(submitOptionCaptionChoice({ repo: 'o/r', number: 9, label: 'A: Light theme' }, { exec })).rejects.toThrow(/no visual-choice question/)
+  })
+
+  it('refuses when the description has no decisions section at all', async () => {
+    const { exec } = fakeGh({ body: 'plain text' })
+    await expect(submitOptionCaptionChoice({ repo: 'o/r', number: 9, label: 'A: Light theme' }, { exec })).rejects.toThrow(/no Decisions section/)
+  })
+
+  it('background mode: returns immediately with the patched result, records the comment later', async () => {
+    let release
+    const gate = new Promise((r) => (release = r))
+    const fakeExec = vi.fn(async (cmd, args) => {
+      if (args[0] === 'api' && args[1] === '-X' && args[2] === 'PATCH') {
+        const { readFileSync } = await import('fs')
+        const sent = JSON.parse(readFileSync(args[args.indexOf('--input') + 1], 'utf8')).body
+        return { stdout: `HTTP/2.0 200 OK\r\nEtag: W/"x"\r\nContent-Type: application/json\r\n\r\n${JSON.stringify({ body: sent })}` }
+      }
+      if (args[0] === 'api' && /\/comments$/.test(args[1])) {
+        await gate
+        return { stdout: 'https://github.com/o/r/pull/9#issuecomment-1\n' }
+      }
+      if (args[0] === 'api') return { stdout: JSON.stringify({ body: CAPTIONS_BODY, labels: [], pull_request: {} }) }
+      throw new Error(`unexpected ${args.join(' ')}`)
+    })
+    const r = await submitOptionCaptionChoice({ repo: 'o/r', number: 9, label: 'A: Light theme' }, { exec: fakeExec, background: true })
+    expect(r.ok).toBe(true)
+    expect(r.body).toContain('- [x] A: Light theme')
+    expect(r.commentUrl).toBeNull()
+    release()
+    const rec = await r.recorded
+    expect(rec.commentUrl).toBe('https://github.com/o/r/pull/9#issuecomment-1')
   })
 })

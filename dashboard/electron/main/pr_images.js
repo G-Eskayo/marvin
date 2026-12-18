@@ -92,6 +92,26 @@ function mediaOnLine(line) {
   return found.sort((a, b) => a.index - b.index)
 }
 
+// Detects image captions that mark visual options for a Decisions section.
+// A caption matching "^[A-Z][:\)]\s" (like "A: First option", "B) Second option")
+// indicates a visual choice. Returns [{ label: 'A', caption: 'First option', url: '...' }] in order.
+// Pure: no I/O, works over the parsed images list.
+export function detectOptionCaptions(images) {
+  if (!Array.isArray(images)) return []
+  const options = []
+  const seen = new Set()
+  for (const img of images) {
+    if (!img.caption || typeof img.caption !== 'string') continue
+    const m = img.caption.match(/^([A-Z])[:)]\s+(.*)$/)
+    if (!m) continue
+    const [, label, text] = m
+    if (seen.has(label)) continue
+    seen.add(label)
+    options.push({ label, caption: text, url: img.url, kind: img.kind, alt: img.alt || '' })
+  }
+  return options
+}
+
 // [{ url, kind: 'image'|'video'|'auto', alt, group, caption }] in the order they appear; duplicates once. Pure: no I/O.
 export function parsePrImages(body, { repo, headRef } = {}) {
   if (typeof body !== 'string' || !body) return []

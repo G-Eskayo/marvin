@@ -2,7 +2,7 @@ import { describe, it, expect, vi } from 'vitest'
 import { mkdtempSync, rmSync, readdirSync, writeFileSync } from 'fs'
 import { tmpdir } from 'os'
 import path from 'path'
-import { parsePrImages, resolvePrImageUrl, createImageLoader } from '../electron/main/pr_images.js'
+import { parsePrImages, resolvePrImageUrl, createImageLoader, detectOptionCaptions } from '../electron/main/pr_images.js'
 import { mediaFileFor, sniffMime } from '../electron/main/pr_images.js'
 
 const CTX = { repo: 'G-Eskayo/clarity-captions', headRef: 'design/v1-polish-mocks' }
@@ -129,6 +129,71 @@ describe('parsePrImages: every image in a PR description, in order', () => {
   it('with no image path traversal, existing path and repo-relative tests still work', () => {
     const images = parsePrImages('![rel](docs/x.png)', { repo: 'o/r', headRef: 'main' })
     expect(images[0].url).toBe('https://raw.githubusercontent.com/o/r/main/docs/x.png')
+  })
+})
+
+describe('detectOptionCaptions: identifies visual choice options in image captions', () => {
+  it('extracts A:, B:, C: prefixed captions as option choices', () => {
+    const images = [
+      { url: 'https://x/a.png', caption: 'A: First option looks like this', alt: 'Option A' },
+      { url: 'https://x/b.png', caption: 'B: Second option with different style', alt: 'Option B' },
+      { url: 'https://x/c.png', caption: 'C) Third option here', alt: 'Option C' }
+    ]
+    const options = detectOptionCaptions(images)
+    expect(options).toEqual([
+      { label: 'A', caption: 'First option looks like this', url: 'https://x/a.png', kind: undefined, alt: 'Option A' },
+      { label: 'B', caption: 'Second option with different style', url: 'https://x/b.png', kind: undefined, alt: 'Option B' },
+      { label: 'C', caption: 'Third option here', url: 'https://x/c.png', kind: undefined, alt: 'Option C' }
+    ])
+  })
+
+  it('requires whitespace after the letter and punctuation (skips A alone or A:no-space)', () => {
+    const images = [
+      { url: 'https://x/a.png', caption: 'A' },
+      { url: 'https://x/b.png', caption: 'B:text' },
+      { url: 'https://x/c.png', caption: 'C) Valid option' }
+    ]
+    const options = detectOptionCaptions(images)
+    expect(options.length).toBe(1)
+    expect(options[0].label).toBe('C')
+    expect(options[0].caption).toBe('Valid option')
+  })
+
+  it('skips duplicate labels, keeping only the first', () => {
+    const images = [
+      { url: 'https://x/a.png', caption: 'A: First' },
+      { url: 'https://x/a2.png', caption: 'A: Duplicate' },
+      { url: 'https://x/b.png', caption: 'B: Second' }
+    ]
+    const options = detectOptionCaptions(images)
+    expect(options.map((o) => o.label)).toEqual(['A', 'B'])
+    expect(options[0].url).toBe('https://x/a.png')
+  })
+
+  it('ignores captions that don\'t match the pattern', () => {
+    const images = [
+      { url: 'https://x/a.png', caption: 'Some description' },
+      { url: 'https://x/b.png', caption: 'B: Real option' },
+      { url: 'https://x/c.png', caption: 'aa: lowercase letter' }
+    ]
+    const options = detectOptionCaptions(images)
+    expect(options.length).toBe(1)
+    expect(options[0].label).toBe('B')
+  })
+
+  it('handles images without captions', () => {
+    const images = [
+      { url: 'https://x/a.png' },
+      { url: 'https://x/b.png', caption: 'B: Option B' }
+    ]
+    const options = detectOptionCaptions(images)
+    expect(options).toEqual([{ label: 'B', caption: 'Option B', url: 'https://x/b.png', kind: undefined, alt: '' }])
+  })
+
+  it('survives non-array input', () => {
+    expect(detectOptionCaptions(null)).toEqual([])
+    expect(detectOptionCaptions(undefined)).toEqual([])
+    expect(detectOptionCaptions('not an array')).toEqual([])
   })
 })
 

@@ -229,6 +229,25 @@ describe('parseTicketRef', () => {
     const body = 'Closes G-Eskayo/clarity-captions#35\n\nCloses G-Eskayo/seal#40'
     expect(parseTicketRef(body, 'G-Eskayo/marvin')).toBe(null)
   })
+
+  it('matches "Part of #N" in addition to Closes/Fixes/Resolves', () => {
+    expect(parseTicketRef('Part of #42')).toBe('42')
+  })
+
+  it('matches bare "Part of #N" with repo filter', () => {
+    const body = 'Closes G-Eskayo/clarity-captions#35\n\nPart of #42'
+    expect(parseTicketRef(body, 'G-Eskayo/marvin')).toBe('42')
+  })
+
+  it('matches "Part of owner/repo#N" with matching repo filter', () => {
+    const body = 'Part of G-Eskayo/marvin#42'
+    expect(parseTicketRef(body, 'G-Eskayo/marvin')).toBe('42')
+  })
+
+  it('skips "Part of" references from other repos when filtering', () => {
+    const body = 'Part of G-Eskayo/clarity-captions#35\n\nPart of G-Eskayo/marvin#42'
+    expect(parseTicketRef(body, 'G-Eskayo/marvin')).toBe('42')
+  })
 })
 
 describe('listPipelinePrs', () => {
@@ -319,6 +338,51 @@ describe('listPipelinePrs', () => {
   it('returns an empty list when there are no open PRs at all', async () => {
     const listOpenPrs = vi.fn().mockResolvedValue([])
     expect(await listPipelinePrs(listOpenPrs)).toEqual([])
+  })
+
+  it('detects visual option captions and builds decisionsForCaptions from them', async () => {
+    const body = `## Decisions
+<!-- marvin:decisions -->
+### color: Theme?
+- [ ] Light
+- [ ] Dark
+
+## Images
+
+A: Light theme
+![Light](https://raw.githubusercontent.com/G-Eskayo/x/main/light.png)
+
+B: Dark theme
+![Dark](https://raw.githubusercontent.com/G-Eskayo/x/main/dark.png)`
+    const listOpenPrs = vi.fn().mockResolvedValue([
+      { number: 1, title: 't', url: 'https://x/1', body, headRefName: 'main', repo: 'G-Eskayo/x' }
+    ])
+    const result = await listPipelinePrs(listOpenPrs)
+    expect(result[0].optionCaptions).toHaveLength(2)
+    expect(result[0].optionCaptions[0].label).toBe('A')
+    expect(result[0].optionCaptions[0].caption).toBe('Light theme')
+    expect(result[0].optionCaptions[1].label).toBe('B')
+    expect(result[0].optionCaptions[1].caption).toBe('Dark theme')
+    expect(result[0].decisionsForCaptions?.id).toBe('visual-choice')
+    expect(result[0].decisionsForCaptions?.options).toHaveLength(2)
+  })
+
+  it('flags PR with options-requested label', async () => {
+    const listOpenPrs = vi.fn().mockResolvedValue([
+      { number: 1, title: 't', url: 'u', body: '', labels: [{ name: 'options-requested' }, { name: 'enhancement' }] }
+    ])
+    const result = await listPipelinePrs(listOpenPrs)
+    expect(result[0].optionsRequested).toBe(true)
+  })
+
+  it('defaults optionsRequested to false and optionCaptions to empty array when not present', async () => {
+    const listOpenPrs = vi.fn().mockResolvedValue([
+      { number: 1, title: 't', url: 'u', body: 'plain text' }
+    ])
+    const result = await listPipelinePrs(listOpenPrs)
+    expect(result[0].optionsRequested).toBe(false)
+    expect(result[0].optionCaptions).toEqual([])
+    expect(result[0].decisionsForCaptions).toBeNull()
   })
 })
 

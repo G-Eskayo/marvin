@@ -1,0 +1,13 @@
+1. [ ] `parseTicketRef` (`dashboard/electron/main/mr_review.js`): extend the regex to accept `Part of` alongside `Closes|Fixes|Resolves`; add tests (bare `#N`, `owner/repo#N`, repo-filtered lookup).
+2. [ ] `detectOptionCaptions(images)` in `dashboard/electron/main/pr_images.js`, exported, with unit tests against #1745's and #1735's real caption text (as fixtures).
+3. [ ] `syntheticOptionDecisions(captions)` and `buildOptionDecisionsSection(captions)` in `dashboard/webhook-server/decisions.js`; round-trip test (`buildOptionDecisionsSection` output through `parseDecisions`/`applyAnswers` produces the expected ticked box).
+4. [ ] `mr_review.js`: wire `pr.optionCaptions`, `pr.decisionsForCaptions`, `pr.optionsRequested` (from the `options-requested` label) into `listPipelinePrs`'s returned shape; tests via the existing `mr_review.test.js` / `mr_list_parallel.test.js` patterns.
+5. [ ] Refactor `submitDecisions`'s PATCH-and-record tail in `decisions_submit.js` into a shared helper; add `submitOptionCaptionChoice` using it, with the stale/refuse checks (tests 9, 10, 17, 18).
+6. [ ] `sendBackForOptions` in `decisions_submit.js`: add the already-labelled short-circuit and the `options-requested` label-apply-with-create-fallback, for both the ticketed and ticketless branches (tests 2–6, 15, 16).
+7. [ ] `prState.js`: add the `options-sent` branch (ranked above `needs-options`), literal headline "Sent back, rework queued"; update `SAID_BY_HEADLINE`/merge-queue-line suppression map if needed; tests 2, 4, 6, 7.
+8. [ ] `MrReview.jsx`: stop relying on local `optionsAsk === 'done'` for the persisted message; render `view.headline`/`detail` for the `options-sent` kind, keep `optionsAsk` only for the in-flight spinner and failure text.
+9. [ ] `ipcMain`/`preload` wiring for `decisions:submitOptionChoice` (`index.js`, `preload/index.js`), guarded by the same `assertActsHere`/`assertMergeable` calls `mr:sendBackForOptions` already uses.
+10. [ ] `MrDetail.jsx`: render the pick-one control (`<Decisions decisions={pr.decisionsForCaptions} submit={...}/>`) above the Images section when triggered, mutually exclusive with the real Decisions block.
+11. [ ] `decisions_cli.js`: add `captionedOptions` to its stdout JSON (reusing `detectOptionCaptions`/`parsePrImages`); update its own tests.
+12. [ ] `lib/decisions_check.py`: extend `refusal()` with the captioned-options branch (per the chosen vocabulary option above); extend `lib/tests/test_decisions_check.py` with the #1745-body fixture (tests 11, 12) and the override-still-works case.
+13. [ ] Update `docs/agents/decisions-format.md` with a short note on the new captioned-options gate case, so a future chat/agent sees the rule before hitting the refusal.

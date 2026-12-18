@@ -7,7 +7,8 @@ vi.mock('../webhook-server/rebase_status.js', () => ({ writeRebaseStatus: vi.fn(
 import { mergePr } from '../webhook-server/merge.js'
 import { describePrState } from '../src/lib/prState.js'
 import {
-  parseDecisions, pendingDecisions, summarizeDecisions, vagueness, applyAnswers, decisionsComment, isAnswered
+  parseDecisions, pendingDecisions, summarizeDecisions, vagueness, applyAnswers, decisionsComment, isAnswered,
+  syntheticOptionDecisions, buildOptionDecisionsSection, DECISIONS_MARKER
 } from '../webhook-server/decisions.js'
 import { assertDecisions } from '../webhook-server/decisions_gate.js'
 
@@ -304,5 +305,87 @@ describe('mergePr and the review card', () => {
   it('a stale DECISIONS_ refusal is not shown as an error once the state explains it', () => {
     const s = describePrState({ decisions: { present: true, questions: [], problems: [], pending: [] } }, { status: 'error', errorMessage: 'DECISIONS_PENDING at request: x' })
     expect(s.kind).not.toBe('error')
+  })
+})
+
+describe('syntheticOptionDecisions: builds a decision from image captions', () => {
+  it('creates a single-choice question from A:, B:, C: prefixed captions', () => {
+    const captions = [
+      { label: 'A', caption: 'Light mode design', url: 'https://x/a.png', kind: 'image', alt: 'Option A' },
+      { label: 'B', caption: 'Dark mode design', url: 'https://x/b.png', kind: 'image', alt: 'Option B' }
+    ]
+    const q = syntheticOptionDecisions(captions)
+    expect(q).toMatchObject({
+      id: 'visual-choice',
+      question: 'Which option?',
+      kind: 'single',
+      required: true,
+      answer: null,
+      note: null,
+      present: true
+    })
+    expect(q.options.map((o) => o.label)).toEqual(['A: Light mode design', 'B: Dark mode design'])
+    expect(q.options[0].checked).toBe(false)
+  })
+
+  it('handles captions with just the label letter', () => {
+    const captions = [
+      { label: 'A', caption: '', url: 'https://x/a.png' },
+      { label: 'B', caption: '', url: 'https://x/b.png' }
+    ]
+    const q = syntheticOptionDecisions(captions)
+    expect(q.options.map((o) => o.label)).toEqual(['A: A', 'B: B'])
+  })
+
+  it('returns null for empty or non-array input', () => {
+    expect(syntheticOptionDecisions([])).toBeNull()
+    expect(syntheticOptionDecisions(null)).toBeNull()
+    expect(syntheticOptionDecisions(undefined)).toBeNull()
+  })
+})
+
+describe('buildOptionDecisionsSection: formats captions as markdown Decisions', () => {
+  it('creates a properly formatted Decisions section from visual options', () => {
+    const captions = [
+      { label: 'A', caption: 'Light theme', url: 'https://x/a.png' },
+      { label: 'B', caption: 'Dark theme', url: 'https://x/b.png' }
+    ]
+    const section = buildOptionDecisionsSection(captions)
+    expect(section).toBe(
+      `## Decisions\n${DECISIONS_MARKER}\n### visual-choice: Which option?\n- [ ] A: Light theme\n- [ ] B: Dark theme`
+    )
+  })
+
+  it('round-trips through parseDecisions correctly', () => {
+    const captions = [
+      { label: 'A', caption: 'First option', url: 'https://x/a.png' },
+      { label: 'B', caption: 'Second option', url: 'https://x/b.png' },
+      { label: 'C', caption: 'Third option', url: 'https://x/c.png' }
+    ]
+    const section = buildOptionDecisionsSection(captions)
+    const parsed = parseDecisions(section)
+    expect(parsed.present).toBe(true)
+    expect(parsed.problems).toEqual([])
+    expect(parsed.questions[0].id).toBe('visual-choice')
+    expect(parsed.questions[0].options.map((o) => o.label)).toEqual(['A: First option', 'B: Second option', 'C: Third option'])
+  })
+
+  it('and answers can be applied and re-parsed', () => {
+    const captions = [
+      { label: 'A', caption: 'First', url: 'https://x/a.png' },
+      { label: 'B', caption: 'Second', url: 'https://x/b.png' }
+    ]
+    const section = buildOptionDecisionsSection(captions)
+    const parsed = parseDecisions(section)
+    const answered = applyAnswers(section, { 'visual-choice': { choices: ['B: Second'] } })
+    const reparsed = parseDecisions(answered)
+    expect(reparsed.questions[0].options[1].checked).toBe(true)
+    expect(reparsed.questions[0].options[0].checked).toBe(false)
+  })
+
+  it('returns empty string for empty or non-array input', () => {
+    expect(buildOptionDecisionsSection([])).toBe('')
+    expect(buildOptionDecisionsSection(null)).toBe('')
+    expect(buildOptionDecisionsSection(undefined)).toBe('')
   })
 })
