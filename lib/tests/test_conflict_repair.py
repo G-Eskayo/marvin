@@ -349,3 +349,135 @@ def test_a_non_model_failure_from_before_is_still_remembered(tmp_path, monkeypat
     cr.attempt("o/r", {"number": 5, "headRefName": "h", "headRefOid": "sha1"}, cr.Budget(5), state,
                lambda *a, **k: calls.append(1) or {"outcome": "rebuild", "files": [], "reason": "x", "cost_usd": 0.0})
     assert calls == []
+
+
+def test_base_pr_state_merged(monkeypatch):
+    def mock_gh(*args, **kw):
+        return subprocess.CompletedProcess([], 0, json.dumps([{"state": "MERGED", "mergedAt": "2026-01-01"}]))
+    monkeypatch.setattr(subprocess, "run", mock_gh)
+    assert cr._base_pr_state("o/r", "feature-branch") == "merged"
+
+
+def test_base_pr_state_closed(monkeypatch):
+    def mock_gh(*args, **kw):
+        return subprocess.CompletedProcess([], 0, json.dumps([{"state": "CLOSED", "mergedAt": None}]))
+    monkeypatch.setattr(subprocess, "run", mock_gh)
+    assert cr._base_pr_state("o/r", "feature-branch") == "closed"
+
+
+def test_base_pr_state_open(monkeypatch):
+    def mock_gh(*args, **kw):
+        return subprocess.CompletedProcess([], 0, json.dumps([{"state": "OPEN", "mergedAt": None}]))
+    monkeypatch.setattr(subprocess, "run", mock_gh)
+    assert cr._base_pr_state("o/r", "feature-branch") == "open"
+
+
+def test_base_pr_state_no_pr(monkeypatch):
+    def mock_gh(*args, **kw):
+        return subprocess.CompletedProcess([], 0, json.dumps([]))
+    monkeypatch.setattr(subprocess, "run", mock_gh)
+    assert cr._base_pr_state("o/r", "feature-branch") == "unknown"
+
+
+def test_base_pr_state_gh_error(monkeypatch):
+    def mock_gh(*args, **kw):
+        return subprocess.CompletedProcess([], 1, "")
+    monkeypatch.setattr(subprocess, "run", mock_gh)
+    assert cr._base_pr_state("o/r", "feature-branch") == "unknown"
+
+
+def test_base_for_project_base_returns_project_base():
+    pr = {"baseRefName": "main", "isCrossRepository": False}
+    assert cr.base_for("o/r", pr, [], "main") == "main"
+
+
+def test_base_for_no_base_ref_returns_project_base():
+    pr = {"baseRefName": None, "isCrossRepository": False}
+    assert cr.base_for("o/r", pr, [], "main") == "main"
+
+
+def test_base_for_cross_repo_returns_project_base():
+    pr = {"baseRefName": "feature", "isCrossRepository": True}
+    assert cr.base_for("o/r", pr, [], "main") == "main"
+
+
+def test_base_for_stacked_base_pr_not_in_list(monkeypatch):
+    pr = {"baseRefName": "feature", "isCrossRepository": False}
+    # Base PR not in open_prs list; return the branch name as is
+    assert cr.base_for("o/r", pr, [], "main") == "feature"
+
+
+def test_base_for_stacked_base_pr_merged(monkeypatch):
+    def mock_state(repo, branch):
+        return "merged" if branch == "feature" else "unknown"
+    monkeypatch.setattr(cr, "_base_pr_state", mock_state)
+    pr = {"baseRefName": "feature", "isCrossRepository": False}
+    open_prs = [{"headRefName": "feature"}]
+    # Base PR merged: target the project base
+    assert cr.base_for("o/r", pr, open_prs, "main") == "main"
+
+
+def test_base_for_stacked_base_pr_closed(monkeypatch):
+    def mock_state(repo, branch):
+        return "closed" if branch == "feature" else "unknown"
+    monkeypatch.setattr(cr, "_base_pr_state", mock_state)
+    pr = {"baseRefName": "feature", "isCrossRepository": False}
+    open_prs = [{"headRefName": "feature"}]
+    # Base PR closed: cannot repair
+    assert cr.base_for("o/r", pr, open_prs, "main") is None
+
+
+def test_base_for_stacked_base_pr_open(monkeypatch):
+    def mock_state(repo, branch):
+        return "open" if branch == "feature" else "unknown"
+    monkeypatch.setattr(cr, "_base_pr_state", mock_state)
+    pr = {"baseRefName": "feature", "isCrossRepository": False}
+    open_prs = [{"headRefName": "feature"}]
+    # Base PR open: target its branch
+    assert cr.base_for("o/r", pr, open_prs, "main") == "feature"
+
+
+def test_attempt_with_stacked_pr_adds_base_and_stacked_fields(tmp_path, monkeypatch):
+    monkeypatch.setattr(cr, "where", lambda repo: ("/clone", "main"))
+
+    def mock_repair(repo, head, clone, base, pr=None):
+        return {"outcome": "repaired", "detail": "both sides added", "cost_usd": 0.0}
+
+    state = tmp_path / "s.json"
+    pr = {"number": 5, "headRefName": "h", "headRefOid": "sha1", "baseRefName": "main", "isCrossRepository": False}
+    result = cr.attempt("o/r", pr, cr.Budget(), state, do_repair=mock_repair, open_prs=[])
+
+    assert "base" in result
+    assert "stacked" in result
+    assert result["stacked"] is False
+    assert result["base"] == "main"
+
+
+def test_attempt_with_stacked_pr_flags_it_correctly(tmp_path, monkeypatch):
+    monkeypatch.setattr(cr, "where", lambda repo: ("/clone", "main"))
+    monkeypatch.setattr(cr, "_base_pr_state", lambda repo, branch: "open")
+
+    def mock_repair(repo, head, clone, base, pr=None):
+        return {"outcome": "repaired", "detail": "both sides added", "cost_usd": 0.0}
+
+    state = tmp_path / "s.json"
+    pr = {"number": 5, "headRefName": "h", "headRefOid": "sha1", "baseRefName": "feature", "isCrossRepository": False}
+    open_prs = [{"headRefName": "feature"}]
+    result = cr.attempt("o/r", pr, cr.Budget(), state, do_repair=mock_repair, open_prs=open_prs)
+
+    assert result["stacked"] is True
+    assert result["base"] == "feature"
+
+
+def test_attempt_returns_later_when_target_base_is_none(tmp_path, monkeypatch):
+    monkeypatch.setattr(cr, "where", lambda repo: ("/clone", "main"))
+    monkeypatch.setattr(cr, "_base_pr_state", lambda repo, branch: "closed")
+
+    state = tmp_path / "s.json"
+    pr = {"number": 5, "headRefName": "h", "headRefOid": "sha1", "baseRefName": "feature", "isCrossRepository": False}
+    open_prs = [{"headRefName": "feature"}]
+    result = cr.attempt("o/r", pr, cr.Budget(), state, open_prs=open_prs)
+
+    assert result["outcome"] == "later"
+    assert result["base"] is None
+    assert result["stacked"] is False

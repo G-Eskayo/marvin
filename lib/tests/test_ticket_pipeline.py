@@ -1298,7 +1298,7 @@ def test_onboarding_pass_reports_skipped_count(monkeypatch):
 
 def _repair(monkeypatch, outcome):
     seen = []
-    def fake(repo, pr):
+    def fake(repo, pr, open_prs=None):
         seen.append(pr["number"])
         return outcome
     monkeypatch.setattr(tp, "_try_conflict_repair", fake)
@@ -1387,6 +1387,57 @@ def test_a_sent_back_ticket_the_repair_cannot_fix_is_left_as_it_is(monkeypatch):
     monkeypatch.setattr(tp.subprocess, "run", _requeue([_pr(257, "o/r#255")], issues, calls))
     assert tp._requeue_conflicted_prs("o/r") == []
     assert not any("comment" in c or "edit" in c for c in calls)
+
+
+def test_a_stacked_pr_with_closed_base_is_flagged_and_not_sent_back(monkeypatch):
+    """A stacked PR whose base PR is closed cannot be repaired; flag it once."""
+    calls = []
+    _repair(monkeypatch, {"outcome": "rebuild", "files": ["lib/x.py"], "base": None, "stacked": True})
+    pr = {**_pr(48, "o/r#34"), "baseRefName": "feature", "isCrossRepository": False}
+    monkeypatch.setattr(tp.subprocess, "run", _requeue([pr], [{"number": 34, "labels": []}], calls))
+    monkeypatch.setattr(tp, "_flagged_before", lambda url, sha: False)
+    marks = []
+    monkeypatch.setattr(tp, "_mark_flagged", lambda url, sha: marks.append(url))
+    assert tp._requeue_conflicted_prs("o/r") == []
+    assert not any("needs-reengagement" in c for c in calls)
+    comment = " ".join([c for c in calls if "comment" in c][0])
+    assert "stacked" in comment.lower() and "rebase it onto main" in comment.lower()
+    assert marks
+
+
+def test_a_stacked_pr_already_flagged_for_this_commit_is_not_commented_again(monkeypatch):
+    """Stacked PR flagged before; don't comment again."""
+    calls = []
+    _repair(monkeypatch, {"outcome": "rebuild", "files": ["lib/x.py"], "base": None, "stacked": True})
+    pr = {**_pr(48, "o/r#34"), "baseRefName": "feature", "isCrossRepository": False}
+    monkeypatch.setattr(tp.subprocess, "run", _requeue([pr], [{"number": 34, "labels": []}], calls))
+    monkeypatch.setattr(tp, "_flagged_before", lambda url, sha: True)
+    tp._requeue_conflicted_prs("o/r")
+    assert not any("comment" in c for c in calls)
+
+
+def test_a_stacked_pr_repaired_to_its_base_pr_is_repaired_and_never_sent_back(monkeypatch):
+    """Stacked PR repaired onto its base PR branch; not sent back."""
+    calls = []
+    seen = _repair(monkeypatch, {"outcome": "repaired", "detail": "both sides added", "base": "feature", "stacked": True})
+    pr = {**_pr(48, "o/r#34"), "baseRefName": "feature", "isCrossRepository": False}
+    monkeypatch.setattr(tp.subprocess, "run", _requeue([pr], [{"number": 34, "labels": []}], calls))
+    assert tp._requeue_conflicted_prs("o/r") == []
+    assert seen == [48]
+    comment = [c for c in calls if "comment" in c][0]
+    assert comment[1:4] == ["pr", "comment", "48"] and "feature" in " ".join(comment)
+
+
+def test_a_stacked_pr_with_open_base_is_repaired_onto_base_branch(monkeypatch):
+    """Stacked PR with open base PR is repaired onto base PR's branch."""
+    calls = []
+    seen = _repair(monkeypatch, {"outcome": "repaired", "detail": "both sides added", "base": "feature", "stacked": True})
+    pr = {**_pr(50, "o/r#36"), "baseRefName": "feature", "isCrossRepository": False}
+    monkeypatch.setattr(tp.subprocess, "run", _requeue([pr], [{"number": 36, "labels": []}], calls))
+    assert tp._requeue_conflicted_prs("o/r") == []
+    assert seen == [50]
+    comment = [c for c in calls if "comment" in c][0]
+    assert "feature" in " ".join(comment)
 
 
 # ── scan lock: prevent concurrent scans from claiming the same ticket (#255) ──

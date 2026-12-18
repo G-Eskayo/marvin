@@ -338,23 +338,91 @@ def _remembered(prev: dict, sha: str) -> bool:
     return not (str(prev.get("reason", "")).startswith(_MODEL_REASONS) and prev.get("resolver") != RESOLVER_VERSION)
 
 
-def attempt(repo: str, pr: dict, budget: Budget, state_path: Path | None = None, do_repair=repair) -> dict:
+def _base_pr_state(repo: str, branch: str) -> str:
+    """Check if a PR on `branch` is merged, closed, or unknown (defensive against errors)."""
+    try:
+        p = subprocess.run(["gh", "pr", "list", "--head", branch, "--state", "all", "--repo", repo,
+                           "--json", "state,mergedAt"],
+                          capture_output=True, text=True, timeout=30, check=False)
+        if p.returncode != 0:
+            return "unknown"
+        prs = json.loads(p.stdout)
+        if not prs:
+            return "unknown"
+        pr = prs[0]
+        if pr.get("state") == "MERGED" and pr.get("mergedAt"):
+            return "merged"
+        if pr.get("state") == "CLOSED":
+            return "closed"
+        return pr.get("state", "unknown").lower()
+    except (subprocess.SubprocessError, json.JSONDecodeError, OSError, TypeError, ValueError):
+        return "unknown"
+
+
+def base_for(repo: str, pr: dict, open_prs: list[dict] | None, base: str) -> str | None:
+    """The correct base branch for repairing a PR. For stacked PRs, this may be another PR's branch.
+    Returns the branch name, or None if the base is closed/unknown."""
+    base_ref = pr.get("baseRefName")
+    base_cross = pr.get("isCrossRepository", False)
+
+    # Cross-repo PRs always use the project base
+    if base_cross:
+        return base
+
+    # If base is the project base, return it
+    if not base_ref or base_ref == base:
+        return base
+
+    # It's a stacked PR (base_ref != project base)
+    # Find the base PR in the open_prs list
+    if not open_prs:
+        return base_ref
+
+    base_pr = next((p for p in open_prs if p.get("headRefName") == base_ref), None)
+    if not base_pr:
+        # Base PR not in list; unknown or on another repo
+        return base_ref
+
+    # Check if the base PR is still open
+    state = _base_pr_state(repo, base_ref)
+    if state == "merged":
+        # Base PR merged: now target the project base
+        return base
+    elif state == "closed":
+        # Base PR closed without merging: cannot repair
+        return None
+    else:
+        # Base PR still open: target its branch
+        return base_ref
+
+
+def attempt(repo: str, pr: dict, budget: Budget, state_path: Path | None = None, do_repair=repair,
+           open_prs: list[dict] | None = None) -> dict:
     """One PR: repair it if this commit hasn't already failed a repair and the scan has budget left.
     state_path is read at call time: bound as a default it pinned the real file, so tests could not move it."""
     state_path = STATE_PATH if state_path is None else state_path
     clone, base = where(repo)
     head, sha = pr.get("headRefName"), pr.get("headRefOid") or ""
     if not clone or not head:
-        return {"outcome": "rebuild", "files": [], "reason": "no clone of this project here to repair it in", "cost_usd": 0.0}
+        return {"outcome": "rebuild", "files": [], "reason": "no clone of this project here to repair it in", "cost_usd": 0.0,
+                "base": None, "stacked": False}
+
+    target_base = base_for(repo, pr, open_prs, base)
+    if target_base is None:
+        return {"outcome": "later", "base": None, "stacked": False, "cost_usd": 0.0}
+
     state = _load(state_path)
     key = f"{repo}#{pr.get('number')}"
     if _remembered(state.get(key, {}), sha):
         prev = state[key]
-        return {"outcome": "rebuild", "files": prev.get("files", []), "reason": prev.get("reason", ""), "cost_usd": 0.0}
+        return {"outcome": "rebuild", "files": prev.get("files", []), "reason": prev.get("reason", ""), "cost_usd": 0.0,
+                "base": target_base, "stacked": (target_base != base)}
     if budget.left <= 0:
-        return {"outcome": "later", "cost_usd": 0.0}
+        return {"outcome": "later", "cost_usd": 0.0, "base": None, "stacked": False}
     budget.left -= 1
-    res = do_repair(repo, head, clone, base, pr=pr)
+    res = do_repair(repo, head, clone, target_base, pr=pr)
+    res["base"] = target_base
+    res["stacked"] = (target_base != base)
     if res["outcome"] == "rebuild" and sha:
         prev = state.get(key) if isinstance(state.get(key), dict) else {}
         reason = res.get("reason", "")
