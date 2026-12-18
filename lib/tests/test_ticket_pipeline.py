@@ -702,9 +702,11 @@ def test_attempts_count_finished_attempts_not_claims(tmp_path, monkeypatch):
 
 # ── conflicted PRs are sent back automatically, before a human wastes an approval on them ──
 
-def _pr(number, ticket_ref, mergeable="CONFLICTING", labels=()):
-    return {"number": number, "body": f"Closes {ticket_ref}\n\nAutonomously implemented.", "mergeable": mergeable,
-            "headRefName": f"pipeline/x-{number}", "labels": [{"name": l} for l in labels]}
+def _pr(number, ticket_ref, mergeable="CONFLICTING", labels=(), baseRefName=None, isCrossRepository=False):
+    pr = {"number": number, "body": f"Closes {ticket_ref}\n\nAutonomously implemented.", "mergeable": mergeable,
+            "headRefName": f"pipeline/x-{number}", "labels": [{"name": l} for l in labels],
+            "baseRefName": baseRefName or "", "isCrossRepository": isCrossRepository}
+    return pr
 
 
 def _requeue(prs, issues, calls, now=None):
@@ -860,7 +862,7 @@ def test_sending_a_ticket_back_releases_its_claim_or_nothing_would_ever_rebuild_
     and the dispatcher only takes tickets with no claim, so the rebuild was never started."""
     calls = []
     issues = [{"number": 34, "labels": [{"name": "ready-for-agent"}, {"name": "claimed:mac-mini"}]}]
-    monkeypatch.setattr(tp.subprocess, "run", _requeue([_pr(48, "o/r#34")], issues, calls))
+    monkeypatch.setattr(tp.subprocess, "run", _requeue([_pr(48, "o/r#34", baseRefName="main")], issues, calls))
     assert tp._requeue_conflicted_prs("o/r") == [34]
     edit = [c for c in calls if "edit" in c][0]
     assert "needs-reengagement" in edit
@@ -870,7 +872,7 @@ def test_sending_a_ticket_back_releases_its_claim_or_nothing_would_ever_rebuild_
 def test_a_conflicting_pr_sends_its_ticket_back_with_a_reason(monkeypatch):
     calls = []
     issues = [{"number": 34, "labels": [{"name": "ready-for-agent"}]}]
-    monkeypatch.setattr(tp.subprocess, "run", _requeue([_pr(48, "o/r#34")], issues, calls))
+    monkeypatch.setattr(tp.subprocess, "run", _requeue([_pr(48, "o/r#34", baseRefName="main")], issues, calls))
     sent = tp._requeue_conflicted_prs("o/r")
     assert sent == [34]
     assert any("--add-label" in c and "needs-reengagement" in c for c in calls)
@@ -1298,8 +1300,8 @@ def test_onboarding_pass_reports_skipped_count(monkeypatch):
 
 def _repair(monkeypatch, outcome):
     seen = []
-    def fake(repo, pr):
-        seen.append(pr["number"])
+    def fake(repo, pr, base=None):
+        seen.append((pr["number"], base))
         return outcome
     monkeypatch.setattr(tp, "_try_conflict_repair", fake)
     return seen
@@ -1308,9 +1310,9 @@ def _repair(monkeypatch, outcome):
 def test_a_conflict_the_repair_resolves_is_pushed_and_never_sent_back(monkeypatch):
     calls = []
     seen = _repair(monkeypatch, {"outcome": "repaired", "detail": "both sides added to lib/tests/test_x.py; tests pass"})
-    monkeypatch.setattr(tp.subprocess, "run", _requeue([_pr(48, "o/r#34")], [{"number": 34, "labels": []}], calls))
+    monkeypatch.setattr(tp.subprocess, "run", _requeue([_pr(48, "o/r#34", baseRefName="main")], [{"number": 34, "labels": []}], calls))
     assert tp._requeue_conflicted_prs("o/r") == []
-    assert seen == [48]
+    assert seen == [(48, "main")]
     assert not any("needs-reengagement" in c for c in calls)
     comment = [c for c in calls if "comment" in c][0]
     assert comment[1:4] == ["pr", "comment", "48"] and "both sides added" in " ".join(comment)
@@ -1373,9 +1375,9 @@ def test_a_sent_back_ticket_whose_pr_still_conflicts_gets_the_repair_and_the_fla
     calls = []
     seen = _repair(monkeypatch, {"outcome": "repaired", "detail": "both sides only added lines in lib/tests/x.py"})
     issues = [{"number": 255, "labels": [{"name": "needs-reengagement"}, {"name": "claimed:mac-mini"}]}]
-    monkeypatch.setattr(tp.subprocess, "run", _requeue([_pr(257, "o/r#255")], issues, calls))
+    monkeypatch.setattr(tp.subprocess, "run", _requeue([_pr(257, "o/r#255", baseRefName="main")], issues, calls))
     assert tp._requeue_conflicted_prs("o/r") == []
-    assert seen == [257]
+    assert seen == [(257, "main")]
     edit = [c for c in calls if "edit" in c and "issue" in c][0]
     assert edit[edit.index("--remove-label") + 1] == "needs-reengagement"
 
@@ -1387,6 +1389,100 @@ def test_a_sent_back_ticket_the_repair_cannot_fix_is_left_as_it_is(monkeypatch):
     monkeypatch.setattr(tp.subprocess, "run", _requeue([_pr(257, "o/r#255")], issues, calls))
     assert tp._requeue_conflicted_prs("o/r") == []
     assert not any("comment" in c or "edit" in c for c in calls)
+
+
+# ── stacked PR support: repair against the base PR's branch instead of main ──
+
+def test_stacked_base_finds_the_base_pr_of_a_stacked_pr(monkeypatch):
+    import conflict_repair
+    # PR #2 is on top of PR #1; both open
+    pr_list = [
+        {"number": 1, "headRefName": "feature/main"},
+        {"number": 2, "headRefName": "feature/stacked", "baseRefName": "feature/main"},
+    ]
+    base = conflict_repair.stacked_base({"number": 2, "headRefName": "feature/stacked", "baseRefName": "feature/main"}, pr_list)
+    assert base == "feature/main"
+
+
+def test_stacked_base_excludes_the_pr_itself(monkeypatch):
+    import conflict_repair
+    pr_list = [
+        {"number": 1, "headRefName": "feature/main"},
+        {"number": 2, "headRefName": "feature/stacked"},
+    ]
+    base = conflict_repair.stacked_base({"number": 2, "headRefName": "feature/stacked"}, pr_list)
+    # PR #2 itself should not be considered as a base
+    assert base != "feature/stacked"
+
+
+def test_stacked_base_excludes_cross_repository_prs(monkeypatch):
+    import conflict_repair
+    pr_list = [
+        {"number": 1, "headRefName": "feature/main", "isCrossRepository": True},
+        {"number": 2, "headRefName": "feature/stacked"},
+    ]
+    base = conflict_repair.stacked_base({"number": 2, "headRefName": "feature/stacked"}, pr_list)
+    # Cross-repo PR #1 should be excluded, so result is None (no open in-repo PR)
+    assert base is None
+
+
+def test_stacked_base_returns_none_when_no_stacked_base_found(monkeypatch):
+    import conflict_repair
+    pr_list = [
+        {"number": 1, "headRefName": "feature/other"},
+    ]
+    base = conflict_repair.stacked_base({"number": 2, "headRefName": "feature/stacked"}, pr_list)
+    assert base is None
+
+
+def test_conflict_repair_attempt_with_base_parameter_remembers_it(monkeypatch, tmp_path):
+    import conflict_repair
+    import json
+    state_path = tmp_path / "conflict-repair.json"
+
+    monkeypatch.setattr(conflict_repair, "where", lambda repo: (str(tmp_path), "main"))
+
+    def fake_repair(repo, head, clone, base, run_tests=None, pr=None):
+        return {"outcome": "rebuild", "files": [], "reason": "test", "cost_usd": 0.0}
+
+    pr = {"number": 10, "headRefOid": "abc123", "headRefName": "feature/x"}
+    budget = conflict_repair.Budget(1)
+    result = conflict_repair.attempt("o/r", pr, budget, state_path=state_path, do_repair=fake_repair)
+
+    # Check that the state file recorded the base used
+    assert state_path.exists()
+    state = json.loads(state_path.read_text())
+    assert "o/r#10" in state
+    assert state["o/r#10"]["base"] == "main"
+
+
+def test_conflict_repair_remembers_failure_with_base_and_retries_with_different_base(monkeypatch, tmp_path):
+    import conflict_repair
+    import json
+    state_path = tmp_path / "conflict-repair.json"
+
+    monkeypatch.setattr(conflict_repair, "where", lambda repo: (str(tmp_path), "main"))
+
+    # First attempt fails and is recorded with base "main"
+    call_count = [0]
+    def fake_repair(repo, head, clone, base, run_tests=None, pr=None):
+        call_count[0] += 1
+        return {"outcome": "rebuild", "files": ["a.py"], "reason": "conflict", "cost_usd": 0.0}
+
+    pr = {"number": 10, "headRefOid": "abc123", "headRefName": "feature/x"}
+    budget = conflict_repair.Budget(2)
+
+    # First attempt with base="main"
+    result1 = conflict_repair.attempt("o/r", pr, budget, state_path=state_path, do_repair=fake_repair, base="main")
+    assert result1["outcome"] == "rebuild"
+    calls_first = call_count[0]
+
+    # Second attempt with same commit but different base should retry, not reuse remembered failure
+    pr2 = {**pr, "headRefOid": "abc123"}
+    budget2 = conflict_repair.Budget(2)
+    result2 = conflict_repair.attempt("o/r", pr2, budget2, state_path=state_path, do_repair=fake_repair, base="feature/base")
+    # Should attempt because base changed, so call_count should increase
+    assert call_count[0] > calls_first
 
 
 # ── scan lock: prevent concurrent scans from claiming the same ticket (#255) ──

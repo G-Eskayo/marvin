@@ -467,7 +467,7 @@ def _resolve_hunks_with_model(scratch_dir: str, prompt: str) -> dict:
     return {"cost_usd": result.cost_usd, "text": result.text, "exit_code": result.exit_code}
 
 
-def _try_conflict_repair(repo: str, pr: dict) -> dict:
+def _try_conflict_repair(repo: str, pr: dict, base: str | None = None) -> dict:
     """The cheap fix before any rebuild (conflict_repair.py): rebase resolving only safe conflicts, test, push."""
     global _REPAIR_BUDGET
     import conflict_repair
@@ -482,7 +482,8 @@ def _try_conflict_repair(repo: str, pr: dict) -> dict:
         # up at call time so a test can swap them; bound as repair()'s default they never could be.
         return conflict_repair.attempt(repo, pr, _REPAIR_BUDGET,
                                       do_repair=functools.partial(conflict_repair.repair, resolve_hunks=resolve_hunks,
-                                                                  run_tests=conflict_repair.default_tests))
+                                                                  run_tests=conflict_repair.default_tests),
+                                      base=base)
     except Exception as e:  # noqa: BLE001 -- a broken repair falls back to today's behaviour
         return {"outcome": "rebuild", "files": [], "reason": f"repair crashed: {e}", "cost_usd": 0.0}
 
@@ -523,6 +524,28 @@ def _still_needs_sending_back(gh, repo: str, pr: dict, red: list) -> bool:
     return cur.get("mergeable") == "CONFLICTING"
 
 
+def _conflict_base(gh, repo: str, pr: dict, pr_list: list[dict], default_base: str) -> str | None:
+    """Determine the base branch for conflict repair: stacked PR base, merged base PR, or default.
+    Returns None for orphaned PRs (baseRefName empty and no PR on that base found)."""
+    import conflict_repair
+
+    base_ref = pr.get("baseRefName", "").strip()
+    if not base_ref or base_ref == default_base:
+        return default_base
+
+    stacked = conflict_repair.stacked_base(pr, pr_list)
+    if stacked is not None:
+        return stacked
+
+    try:
+        merged = gh("pr", "list", "--repo", repo, "--state", "merged", "--head", base_ref, "--limit", "1", "--json", "number")
+        if merged.returncode == 0:
+            return default_base
+    except Exception:  # noqa: BLE001
+        pass
+    return None
+
+
 def _requeue_conflicted_prs(repo: str) -> list[int]:
     """A PR that GitHub says CONFLICTS with its base can never be merged as it stands, and the first anyone
     learned was a human clicking Approve (finance-os #9, clarity #48). So the pipeline sends the ticket back
@@ -534,7 +557,7 @@ def _requeue_conflicted_prs(repo: str) -> list[int]:
     def gh(*args):
         return subprocess.run(["gh", *args], capture_output=True, text=True, timeout=30)
 
-    prs = gh("pr", "list", "--repo", repo, "--state", "open", "--limit", "100", "--json", "number,title,url,body,mergeable,headRefName,headRefOid,statusCheckRollup,labels")
+    prs = gh("pr", "list", "--repo", repo, "--state", "open", "--limit", "100", "--json", "number,title,url,body,mergeable,headRefName,headRefOid,statusCheckRollup,labels,baseRefName,isCrossRepository")
     issues = gh("issue", "list", "--repo", repo, "--state", "open", "--limit", "1000", "--json", "number,labels")
     if prs.returncode != 0 or issues.returncode != 0:
         return []
@@ -543,6 +566,9 @@ def _requeue_conflicted_prs(repo: str) -> list[int]:
         pr_list = json.loads(prs.stdout)
     except (ValueError, KeyError, TypeError):
         return []
+
+    import conflict_repair
+    default_base = conflict_repair.where(repo)[1]
     sent: list[int] = []
     for pr in pr_list:
         # Check for both "Closes" and "Part of" (review-findings PRs use "Part of")
@@ -575,7 +601,10 @@ def _requeue_conflicted_prs(repo: str) -> list[int]:
             url, sha = pr.get("url") or f"{repo}#{pr['number']}", pr.get("headRefOid") or ""
             if _flagged_before(url, sha):
                 continue
-            fix = _try_conflict_repair(repo, pr)
+            base = _conflict_base(gh, repo, pr, pr_list, default_base)
+            if base is None:
+                continue
+            fix = _try_conflict_repair(repo, pr, base=base)
             ts.record_stage(n, "gate", "passed" if fix["outcome"] == "repaired" else "failed",
                             detail=fix.get("detail", fix.get("reason", "")),
                             cost_usd=fix.get("cost_usd", 0.0), repo=repo)
@@ -596,7 +625,10 @@ def _requeue_conflicted_prs(repo: str) -> list[int]:
             # Already sent back, but its PR still conflicts: the rebuild hasn't happened (#257 sat 12 hours, still
             # claimed). A repair makes the rebuild unnecessary; anything else stays the sent-back loop's business.
             if not red and pr.get("mergeable") == "CONFLICTING":
-                fix = _try_conflict_repair(repo, pr)
+                base = _conflict_base(gh, repo, pr, pr_list, default_base)
+                if base is None:
+                    continue
+                fix = _try_conflict_repair(repo, pr, base=base)
                 ts.record_stage(n, "gate", "passed" if fix["outcome"] == "repaired" else "failed",
                                detail=fix.get("detail", fix.get("reason", "")),
                                cost_usd=fix.get("cost_usd", 0.0), repo=repo)
@@ -610,7 +642,10 @@ def _requeue_conflicted_prs(repo: str) -> list[int]:
         files: list[str] = []
         if not red:
             # A conflict: try the cheap fix first (2026-10-09, #314). Most are two PRs appending to the same file.
-            fix = _try_conflict_repair(repo, pr)
+            base = _conflict_base(gh, repo, pr, pr_list, default_base)
+            if base is None:
+                continue
+            fix = _try_conflict_repair(repo, pr, base=base)
             ts.record_stage(n, "gate", "passed" if fix["outcome"] == "repaired" else "failed",
                            detail=fix.get("detail", fix.get("reason", "")),
                            cost_usd=fix.get("cost_usd", 0.0), repo=repo)

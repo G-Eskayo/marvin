@@ -66,6 +66,24 @@ def where(repo: str) -> tuple[str | None, str]:
         return None, "main"
 
 
+def stacked_base(pr: dict, open_prs: list[dict]) -> str | None:
+    """When a PR is stacked on top of another open PR, return that base PR's headRefName.
+    Returns None if PR is not stacked on any open in-repo PR, or if PR is cross-repository."""
+    pr_number = pr.get("number")
+    pr_base = pr.get("baseRefName")
+    if not pr_base or not pr_number:
+        return None
+
+    for other in open_prs:
+        if other.get("number") == pr_number:
+            continue
+        if other.get("isCrossRepository"):
+            continue
+        if other.get("headRefName") == pr_base:
+            return pr_base
+    return None
+
+
 def conflicted_files(clone: str, base: str, head: str) -> list[str]:
     """What conflicts, without touching anything (git merge-tree)."""
     try:
@@ -332,23 +350,30 @@ RESOLVER_VERSION = 2
 _MODEL_REASONS = ("model resolution verification failed", "rebase could not continue after model fix")
 
 
-def _remembered(prev: dict, sha: str) -> bool:
+def _remembered(prev: dict, sha: str, base: str | None = None) -> bool:
     if not sha or prev.get("failed_sha") != sha:
+        return False
+    recorded_base = prev.get("base")
+    if recorded_base is None:
+        recorded_base = "main"
+    if base is not None and recorded_base != base:
         return False
     return not (str(prev.get("reason", "")).startswith(_MODEL_REASONS) and prev.get("resolver") != RESOLVER_VERSION)
 
 
-def attempt(repo: str, pr: dict, budget: Budget, state_path: Path | None = None, do_repair=repair) -> dict:
+def attempt(repo: str, pr: dict, budget: Budget, state_path: Path | None = None, do_repair=repair, base: str | None = None) -> dict:
     """One PR: repair it if this commit hasn't already failed a repair and the scan has budget left.
     state_path is read at call time: bound as a default it pinned the real file, so tests could not move it."""
     state_path = STATE_PATH if state_path is None else state_path
-    clone, base = where(repo)
+    clone, default_base = where(repo)
+    if base is None:
+        base = default_base
     head, sha = pr.get("headRefName"), pr.get("headRefOid") or ""
     if not clone or not head:
         return {"outcome": "rebuild", "files": [], "reason": "no clone of this project here to repair it in", "cost_usd": 0.0}
     state = _load(state_path)
     key = f"{repo}#{pr.get('number')}"
-    if _remembered(state.get(key, {}), sha):
+    if _remembered(state.get(key, {}), sha, base):
         prev = state[key]
         return {"outcome": "rebuild", "files": prev.get("files", []), "reason": prev.get("reason", ""), "cost_usd": 0.0}
     if budget.left <= 0:
@@ -373,7 +398,7 @@ def attempt(repo: str, pr: dict, budget: Budget, state_path: Path | None = None,
         history = prev.get("history")
         history = [h for h in history if isinstance(h, str)] if isinstance(history, list) else []
         state[key] = {"failed_sha": sha, "files": res.get("files", []), "reason": reason[:500],
-                      "resolver": RESOLVER_VERSION, "at": at, "history": (history + [at])[-HISTORY_MAX:]}
+                      "resolver": RESOLVER_VERSION, "at": at, "history": (history + [at])[-HISTORY_MAX:], "base": base}
         _save(state, state_path)
     return res
 
