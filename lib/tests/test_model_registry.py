@@ -102,7 +102,7 @@ class TestModelMetadata:
         """Each model should have a valid runtime."""
         with TemporaryRegistry() as reg:
             models = reg.all().get("models", {})
-            valid_runtimes = {"ollama", "hf", "mlx", "flux"}
+            valid_runtimes = {"ollama", "hf", "mlx", "flux", "llama-server"}
 
             for model_name, model_data in models.items():
                 runtime = model_data.get("runtime")
@@ -608,7 +608,7 @@ class TestResolveOrRaise:
             "capabilities": {"my-cap": ["qwen2.5:7b"]}
         }
 
-        result = model_registry.resolve_or_raise("my-cap", reg=mock_reg, pulled_fn=mock_pulled)
+        result = model_registry.resolve_or_raise("my-cap", reg=mock_reg, pulled_fn=mock_pulled, machine_fn=lambda: "macbook-pro-1")
         assert result == "qwen2.5:7b"
 
     def test_resolve_or_raise_raises_when_model_not_available(self):
@@ -624,7 +624,7 @@ class TestResolveOrRaise:
         }
 
         with __import__("pytest").raises(model_registry.ModelUnavailableError) as exc_info:
-            model_registry.resolve_or_raise("my-cap", reg=mock_reg, pulled_fn=mock_pulled)
+            model_registry.resolve_or_raise("my-cap", reg=mock_reg, pulled_fn=mock_pulled, machine_fn=lambda: "macbook-pro-1")
 
         assert exc_info.value.capability == "my-cap"
 
@@ -641,7 +641,7 @@ class TestResolveOrRaise:
         }
 
         # This should succeed because qwen2.5:7b-instruct matches qwen2.5:7b
-        result = model_registry.resolve_or_raise("my-cap", reg=mock_reg, pulled_fn=mock_pulled)
+        result = model_registry.resolve_or_raise("my-cap", reg=mock_reg, pulled_fn=mock_pulled, machine_fn=lambda: "macbook-pro-1")
         assert result == "qwen2.5:7b"
 
     def test_resolve_or_raise_handles_unknown_capability(self):
@@ -654,7 +654,7 @@ class TestResolveOrRaise:
         }
 
         with __import__("pytest").raises(KeyError):
-            model_registry.resolve_or_raise("nonexistent-cap", reg=mock_reg, pulled_fn=lambda: [])
+            model_registry.resolve_or_raise("nonexistent-cap", reg=mock_reg, pulled_fn=lambda: [], machine_fn=lambda: "macbook-pro-1")
 
     def test_resolve_or_raise_handles_pulled_fn_returning_none(self):
         """resolve_or_raise should treat None from pulled_fn as 'couldn't check' (checked=False)."""
@@ -666,7 +666,7 @@ class TestResolveOrRaise:
         }
 
         with __import__("pytest").raises(model_registry.ModelUnavailableError) as exc_info:
-            model_registry.resolve_or_raise("my-cap", reg=mock_reg, pulled_fn=lambda: None)
+            model_registry.resolve_or_raise("my-cap", reg=mock_reg, pulled_fn=lambda: None, machine_fn=lambda: "macbook-pro-1")
 
         # The error should indicate we couldn't check, not that we confirmed missing
         assert exc_info.value.checked is False
@@ -682,7 +682,7 @@ class TestResolveOrRaise:
         }
 
         with __import__("pytest").raises(model_registry.ModelUnavailableError) as exc_info:
-            model_registry.resolve_or_raise("my-cap", reg=mock_reg, pulled_fn=lambda: [])
+            model_registry.resolve_or_raise("my-cap", reg=mock_reg, pulled_fn=lambda: [], machine_fn=lambda: "macbook-pro-1")
 
         # The error should indicate we checked and confirmed missing
         assert exc_info.value.checked is True
@@ -704,7 +704,7 @@ class TestResolveOrRaise:
             "capabilities": {"my-cap": ["qwen2.5:14b", "qwen2.5:7b", "qwen2.5:3b"]}
         }
 
-        result = model_registry.resolve_or_raise("my-cap", reg=mock_reg, pulled_fn=mock_pulled)
+        result = model_registry.resolve_or_raise("my-cap", reg=mock_reg, pulled_fn=mock_pulled, machine_fn=lambda: "macbook-pro-1")
         # Should return the first one in the capability list that's available
         assert result == "qwen2.5:14b"
 
@@ -722,8 +722,222 @@ class TestResolveOrRaise:
         }
 
         with patch('model_registry.ModelRegistry', return_value=mock_reg):
-            result = model_registry.resolve_or_raise("my-cap", pulled_fn=mock_pulled)
+            result = model_registry.resolve_or_raise("my-cap", pulled_fn=mock_pulled, machine_fn=lambda: "macbook-pro-1")
             assert result == "qwen2.5:7b"
+
+
+# ── Tests 19–25: model_param_b() function ────────────────────────────────
+
+class TestModelParamB:
+    """Test model_param_b() for parsing model size parameters."""
+
+    def test_model_param_b_ollama_format_lowercase(self):
+        """model_param_b should parse Ollama lowercase format (e.g., '7b')."""
+        assert model_registry.model_param_b("qwen2.5:7b") == 7.0
+        assert model_registry.model_param_b("qwen2.5:3b") == 3.0
+        assert model_registry.model_param_b("llama2:70b") == 70.0
+
+    def test_model_param_b_ollama_format_uppercase(self):
+        """model_param_b should parse Ollama uppercase format (e.g., '7B')."""
+        assert model_registry.model_param_b("qwen2.5:7B") == 7.0
+        assert model_registry.model_param_b("llama2:70B") == 70.0
+
+    def test_model_param_b_huggingface_format(self):
+        """model_param_b should parse HuggingFace-style hyphenated names."""
+        assert model_registry.model_param_b("Qwen2.5-7B-Instruct") == 7.0
+        assert model_registry.model_param_b("Meta-Llama-3.1-8B") == 8.0
+        assert model_registry.model_param_b("Qwen3.5-14B-Chat") == 14.0
+
+    def test_model_param_b_decimal_format(self):
+        """model_param_b should handle decimal parameters like 1.5B."""
+        assert model_registry.model_param_b("model:1.5b") == 1.5
+        assert model_registry.model_param_b("Model-2.7B-Instruct") == 2.7
+
+    def test_model_param_b_no_param_returns_none(self):
+        """model_param_b should return None for models without size params."""
+        assert model_registry.model_param_b("nomic-embed-text") is None
+        assert model_registry.model_param_b("specter2") is None
+        assert model_registry.model_param_b("model-without-size") is None
+
+    def test_model_param_b_empty_string_returns_none(self):
+        """model_param_b should handle empty input gracefully."""
+        assert model_registry.model_param_b("") is None
+
+    def test_model_param_b_malformed_params_returns_none(self):
+        """model_param_b should return None for malformed size specs."""
+        assert model_registry.model_param_b("qwen2.5:abc") is None
+        assert model_registry.model_param_b("model-xyz-b") is None
+
+
+# ── Tests 26–28: MiniPlacementRefusedError exception ───────────────────
+
+class TestMiniPlacementRefusedError:
+    """Test MiniPlacementRefusedError exception."""
+
+    def test_mini_placement_refused_error_stores_fields(self):
+        """MiniPlacementRefusedError should store capability, models, and machine."""
+        exc = model_registry.MiniPlacementRefusedError("my-cap", ["qwen2.5:7b"], ["qwen2.5:7b"], "mac-mini-1")
+        assert exc.capability == "my-cap"
+        assert exc.required_models == ["qwen2.5:7b"]
+        assert exc.refused_models == ["qwen2.5:7b"]
+        assert exc.machine == "mac-mini-1"
+
+    def test_mini_placement_refused_error_message_mentions_machine(self):
+        """Error message should mention the machine and location."""
+        exc = model_registry.MiniPlacementRefusedError("my-cap", ["qwen2.5:7b"], ["qwen2.5:7b"], "mac-mini-1")
+        msg = str(exc)
+        assert "mac-mini-1" in msg
+        assert "laptop or box" in msg
+        assert "qwen2.5:7b" in msg
+
+    def test_mini_placement_refused_error_is_model_unavailable_subclass(self):
+        """MiniPlacementRefusedError should be a subclass of ModelUnavailableError."""
+        exc = model_registry.MiniPlacementRefusedError("cap", ["m1"], ["m1"], "mac-mini-1")
+        assert isinstance(exc, model_registry.ModelUnavailableError)
+
+
+# ── Tests 29–32: resolve_or_raise() with machine placement constraints ────
+
+class TestResolveOrRaiseMiniPlacement:
+    """Test resolve_or_raise() placement constraints for mac-mini-1."""
+
+    def test_resolve_or_raise_accepts_7b_on_non_mini(self):
+        """resolve_or_raise should accept 7B+ Ollama models on non-mini machines."""
+        from unittest.mock import Mock
+        def mock_pulled():
+            return ["qwen2.5:7b"]
+
+        mock_reg = Mock()
+        mock_reg.get.return_value = {"runtime": "ollama"}
+        mock_reg._read.return_value = {
+            "models": {"qwen2.5:7b": {"runtime": "ollama"}},
+            "capabilities": {"my-cap": ["qwen2.5:7b"]}
+        }
+
+        # Should succeed on a non-mini machine
+        result = model_registry.resolve_or_raise(
+            "my-cap",
+            reg=mock_reg,
+            pulled_fn=mock_pulled,
+            machine_fn=lambda: "macbook-pro"
+        )
+        assert result == "qwen2.5:7b"
+
+    def test_resolve_or_raise_refuses_7b_on_mini(self):
+        """resolve_or_raise should refuse 7B+ Ollama models on mac-mini-1."""
+        from unittest.mock import Mock
+        def mock_pulled():
+            return ["qwen2.5:7b"]
+
+        mock_reg = Mock()
+        mock_reg.get.return_value = {"runtime": "ollama"}
+        mock_reg._read.return_value = {
+            "models": {"qwen2.5:7b": {"runtime": "ollama"}},
+            "capabilities": {"my-cap": ["qwen2.5:7b"]}
+        }
+
+        with __import__("pytest").raises(model_registry.MiniPlacementRefusedError) as exc_info:
+            model_registry.resolve_or_raise(
+                "my-cap",
+                reg=mock_reg,
+                pulled_fn=mock_pulled,
+                machine_fn=lambda: "mac-mini-1"
+            )
+        assert "qwen2.5:7b" in exc_info.value.refused_models
+
+    def test_resolve_or_raise_accepts_3b_on_mini(self):
+        """resolve_or_raise should accept <7B Ollama models on mac-mini-1."""
+        from unittest.mock import Mock
+        def mock_pulled():
+            return ["qwen2.5:3b"]
+
+        mock_reg = Mock()
+        mock_reg.get.return_value = {"runtime": "ollama"}
+        mock_reg._read.return_value = {
+            "models": {"qwen2.5:3b": {"runtime": "ollama"}},
+            "capabilities": {"my-cap": ["qwen2.5:3b"]}
+        }
+
+        result = model_registry.resolve_or_raise(
+            "my-cap",
+            reg=mock_reg,
+            pulled_fn=mock_pulled,
+            machine_fn=lambda: "mac-mini-1"
+        )
+        assert result == "qwen2.5:3b"
+
+    def test_resolve_or_raise_accepts_non_ollama_on_mini(self):
+        """resolve_or_raise should accept 7B+ non-Ollama models on mac-mini-1."""
+        from unittest.mock import Mock
+        def mock_pulled():
+            return ["Qwen2.5-7B-Instruct-Q4_K_M"]
+
+        mock_reg = Mock()
+        mock_reg.get.return_value = {"runtime": "llama-server"}
+        mock_reg._read.return_value = {
+            "models": {"Qwen2.5-7B-Instruct-Q4_K_M": {"runtime": "llama-server"}},
+            "capabilities": {"my-cap": ["Qwen2.5-7B-Instruct-Q4_K_M"]}
+        }
+
+        result = model_registry.resolve_or_raise(
+            "my-cap",
+            reg=mock_reg,
+            pulled_fn=mock_pulled,
+            machine_fn=lambda: "mac-mini-1"
+        )
+        assert result == "Qwen2.5-7B-Instruct-Q4_K_M"
+
+    def test_resolve_or_raise_prefers_smaller_model_when_7b_refused(self):
+        """resolve_or_raise should prefer smaller models when 7B+ refused on mini."""
+        from unittest.mock import Mock
+        def mock_pulled():
+            return ["qwen2.5:7b", "qwen2.5:3b"]
+
+        mock_reg = Mock()
+        def mock_get(name):
+            return {"runtime": "ollama"}
+        mock_reg.get = mock_get
+        mock_reg._read.return_value = {
+            "models": {
+                "qwen2.5:7b": {"runtime": "ollama"},
+                "qwen2.5:3b": {"runtime": "ollama"}
+            },
+            "capabilities": {"my-cap": ["qwen2.5:7b", "qwen2.5:3b"]}
+        }
+
+        result = model_registry.resolve_or_raise(
+            "my-cap",
+            reg=mock_reg,
+            pulled_fn=mock_pulled,
+            machine_fn=lambda: "mac-mini-1"
+        )
+        # Should skip qwen2.5:7b and use qwen2.5:3b
+        assert result == "qwen2.5:3b"
+
+    def test_resolve_or_raise_fails_open_when_machine_fn_raises(self):
+        """resolve_or_raise should fail open if machine_fn() raises (design test 12)."""
+        from unittest.mock import Mock
+        def mock_pulled():
+            return ["qwen2.5:7b"]
+
+        def machine_fn_error():
+            raise RuntimeError("machine-profile.json missing or corrupt")
+
+        mock_reg = Mock()
+        mock_reg.get.return_value = {"runtime": "ollama"}
+        mock_reg._read.return_value = {
+            "models": {"qwen2.5:7b": {"runtime": "ollama"}},
+            "capabilities": {"my-cap": ["qwen2.5:7b"]}
+        }
+
+        # Should succeed despite machine_fn raising (fail open)
+        result = model_registry.resolve_or_raise(
+            "my-cap",
+            reg=mock_reg,
+            pulled_fn=mock_pulled,
+            machine_fn=machine_fn_error
+        )
+        assert result == "qwen2.5:7b"
 
 
 if __name__ == "__main__":
