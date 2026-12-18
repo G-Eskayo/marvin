@@ -303,6 +303,7 @@ export default function MrDetail({ pr, onBack, onApproved, onDenied, onOpenDocs,
           repo={pr.repo}
           number={pr.number}
           decisions={pr.decisions}
+          prUrl={pr.url}
           refsFor={(q) => imageRefsFor(q.question, pr.images)}
           onSeeImage={(index) => showImage(GALLERY, index)}
           onSubmitted={(r) => onChanged?.(r)}

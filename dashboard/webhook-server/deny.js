@@ -33,7 +33,7 @@ export function formatFeedback(reasons = [], comment = '') {
 // a claimed:<machine_id> GitHub label, and this webhook doesn't know which
 // machine claimed a given ticket, so it removes whatever claimed:* labels
 // are actually present rather than guessing a machine id.
-async function releaseClaim(ticketNumber, exec, repo = REPO) {
+export async function releaseClaim(ticketNumber, exec, repo = REPO) {
   if (!ticketNumber) return
   const { stdout } = await exec('gh', ['issue', 'view', String(ticketNumber), '--repo', repo, '--json', 'labels'])
   const claimLabels = JSON.parse(stdout).labels.map((label) => label.name).filter((name) => name.startsWith('claimed:'))
@@ -46,7 +46,7 @@ async function releaseClaim(ticketNumber, exec, repo = REPO) {
 // lib/ticket_claim.py's _default_add_claim_label -- this label doesn't
 // exist on the repo yet since the pipeline that will consume it
 // (review/debug/improve) isn't built yet (ADR 0025).
-async function tagForReengagement(ticketNumber, exec, repo = REPO) {
+export async function tagForReengagement(ticketNumber, exec, repo = REPO) {
   if (!ticketNumber) return
   try {
     await exec('gh', ['issue', 'edit', String(ticketNumber), '--repo', repo, '--add-label', REENGAGEMENT_LABEL])
