@@ -36,7 +36,7 @@ import { mergeMachines, askReady, askForget } from './merge_failover.js'
 import { readPrefs } from './prefs.js'
 import { guardApprove } from './approve_guard.js'
 import { recordRefusal } from '../../webhook-server/refusal_log.js'
-import { sendBackForOptions } from './decisions_submit.js'
+import { sendBackForOptions, submitLabelledOption } from './decisions_submit.js'
 import { createLocalFirst, coalesce, createIssueReader, createRepoHeadCheck } from './local_first.js'
 import { createMrActions, denyNeedsConfirm } from './mr_actions.js'
 import { createInstanceHandlers } from './instance.js'
@@ -1285,6 +1285,13 @@ function registerMrReviewHandlers() {
     })
     if (result.sentBack) mrActions.denied({ url, ticketNumber, action: 'feedback' })
     return result
+  })
+
+  // Pick a labelled option: build a synthetic Decisions section with that option ticked, PATCH it, and record a comment.
+  ipcMain.handle('mr:pickLabelledOption', async (_event, { repo, number, optionId }) => {
+    assertActsHere()
+    // The URL is constructed from repo and number for the mergeable check; we don't have it yet
+    return submitLabelledOption({ repo, number, optionId }, { exec: execFileAsync })
   })
 
   // The way out of a wrongly shown "sent back": see clearSentBackLabel (refuses while a rework is running).

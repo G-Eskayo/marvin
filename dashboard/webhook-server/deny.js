@@ -2,6 +2,7 @@ import { execFile } from 'child_process'
 import { promisify } from 'util'
 
 import { repoFromPrUrl } from '../electron/main/mr_repos.js'
+import { recordStage } from './ticket_stages.js'
 
 const execFileAsync = promisify(execFile)
 const REPO = 'G-Eskayo/marvin'
@@ -67,6 +68,13 @@ export async function sendFeedback({ prUrl, ticketNumber, reasons, comment }, ex
   }
   await releaseClaim(ticketNumber, exec, repo)
   await tagForReengagement(ticketNumber, exec, repo)
+  if (ticketNumber) {
+    try {
+      recordStage(ticketNumber, 'gate', 'failed', feedback, { repo })
+    } catch {
+      // Fail soft: don't let stage recording stop the feedback
+    }
+  }
 }
 
 export async function dropEntirely({ prUrl, ticketNumber }, exec = execFileAsync) {

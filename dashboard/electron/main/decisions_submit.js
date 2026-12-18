@@ -1,7 +1,7 @@
 import { mkdtemp, writeFile, rm } from 'fs/promises'
 import { tmpdir } from 'os'
 import { join } from 'path'
-import { parseDecisions, applyAnswers, pendingDecisions, decisionsComment } from '../../webhook-server/decisions.js'
+import { parseDecisions, applyAnswers, pendingDecisions, decisionsComment, labelledOptions, appendDecisionsForOptions } from '../../webhook-server/decisions.js'
 import { isHeld } from '../../src/lib/hold_labels.js'
 
 // Submitting the owner's answers to a Decisions section (PR or ticket), from the dashboard. The description is the
@@ -112,14 +112,64 @@ export const OPTIONS_REQUEST = (reasons = []) =>
   '### other-id: Several allowed? (pick any) (optional)\n- [ ] ...\n### words: Anything to add? (text) (optional)\n```\n\n' +
   'Then the owner picks from buttons in the dashboard and Approve unlocks once the required ones are answered.'
 
+// Submit a pick from labelled options: re-derives them from the current body, validates the choice, builds a synthetic
+// Decisions block with that option ticked, and PATCHes it like submitDecisions does.
+export async function submitLabelledOption({ repo, number, optionId }, { exec, writeTemp = writeTempJson }) {
+  if (!REPO_RE.test(String(repo || ''))) throw new Error(`not a repository: ${repo}`)
+  const n = Number(number)
+  if (!Number.isInteger(n) || n <= 0) throw new Error(`not an issue or PR number: ${number}`)
+
+  const { stdout } = await exec('gh', ['api', `repos/${repo}/issues/${n}`])
+  const issue = JSON.parse(stdout)
+  const body = issue.body || ''
+  const labels = labelledOptions(body)
+  if (!labels || !labels[optionId]) throw new Error(`"${optionId}" is not a labelled option in this description (they may have changed: reload)`)
+
+  const updated = appendDecisionsForOptions(body, labels, optionId)
+  if (updated === body) return { ok: true, unchanged: true, body, etag: null, disagreed: false, commentUrl: null, commentError: null }
+
+  const tmp = await writeTemp({ body: updated })
+  let answer
+  try {
+    answer = parseIncluded((await exec('gh', ['api', '-X', 'PATCH', `repos/${repo}/issues/${n}`, '--input', tmp.file, '--include'])).stdout)
+  } finally {
+    await tmp.cleanup()
+  }
+  const stored = typeof answer.json?.body === 'string' ? answer.json.body : updated
+  const result = { ok: true, unchanged: false, body: stored, sent: updated, etag: answer.etag, disagreed: stored !== updated, commentUrl: null, commentError: null }
+
+  // Build a decision comment as the record
+  const out = { commentUrl: null, commentError: null }
+  if (!result.disagreed) {
+    const comment = `### Decisions from the owner\n\n- **Selected option** ${optionId}\n\n<details><summary>machine-readable</summary>\n\n\`\`\`marvin-decisions\n${JSON.stringify({ answers: { pick: { choices: [optionId] } } }, null, 2)}\n\`\`\`\n</details>`
+    try {
+      const commentResult = await exec('gh', ['api', `repos/${repo}/issues/${n}/comments`, '-f', `body=${comment}`, '--jq', '.html_url'])
+      out.commentUrl = String(commentResult.stdout).trim() || null
+    } catch (error) {
+      out.commentError = `answer saved in the description, but the record comment failed: ${String(error?.stderr || error?.message || error).split('\n')[0]}`
+    }
+  }
+
+  return { ...result, ...out }
+}
+
 // "Send back for options": a pipeline PR goes back to its ticket through the normal deny path with this reason; a
-// hand-made PR gets the same request as a comment.
+// hand-made PR gets the same request as a comment and is tagged for reengagement.
 export async function sendBackForOptions({ prUrl, ticketNumber, reasons }, { exec, deny }) {
   const comment = OPTIONS_REQUEST(reasons || [])
   if (ticketNumber) {
     await deny({ prUrl, ticketNumber, action: 'send_feedback', reasons: ['Design/requirements mismatch'], comment })
     return { sentBack: true, commented: true }
   }
+  // Ticketless PR: comment and tag for reengagement on the PR itself
+  const prUrlMatch = prUrl.match(/^https:\/\/github\.com\/([^/]+\/[^/]+)\/pull\/(\d+)$/)
+  if (!prUrlMatch) throw new Error(`invalid PR URL: ${prUrl}`)
+  const [, repo, number] = prUrlMatch
   await exec('gh', ['pr', 'comment', prUrl, '--body', comment])
+  try {
+    await exec('gh', ['pr', 'edit', number, '--repo', repo, '--add-label', 'needs-reengagement'])
+  } catch {
+    // Label may already exist or other error; the comment was posted, which is what matters.
+  }
   return { sentBack: false, commented: true }
 }

@@ -9,6 +9,57 @@ import { imageRefsFor } from '../lib/decision_refs.js'
 import Decisions from './Decisions.jsx'
 import IssueBodyView from './IssueBody.jsx'
 
+function LabelledOptionsPicker({ repo, number, options, onSubmitted }) {
+  const [chosen, setChosen] = useState(null)
+  const [status, setStatus] = useState({ state: 'idle' }) // idle | saving | error | saved
+
+  async function onSubmit(optionId) {
+    setStatus({ state: 'saving' })
+    try {
+      const r = await window.api.mr.pickLabelledOption({ repo, number, optionId })
+      if (r.ok) {
+        setStatus({ state: 'saved' })
+        setChosen(optionId)
+        onSubmitted?.(r)
+      } else {
+        setStatus({ state: 'error', message: r.error || 'Failed to save' })
+      }
+    } catch (err) {
+      setStatus({ state: 'error', message: String(err?.message || err).replace(/^Error invoking remote method '[^']+': (Error: )?/, '') })
+    }
+  }
+
+  const saving = status.state === 'saving'
+  const optionIds = Object.keys(options)
+
+  return (
+    <div className="rounded-lg border-2 border-sky-800 bg-sky-950/20 p-4">
+      <div className="mb-4">
+        <h4 className="font-mono text-sm font-semibold text-white">Pick an option</h4>
+        <p className="text-xs text-neutral-400">Select the option that best matches your choice.</p>
+      </div>
+      <div className="flex flex-wrap gap-3">
+        {optionIds.map((id) => (
+          <button
+            key={id}
+            onClick={() => onSubmit(id)}
+            disabled={saving}
+            className={`min-h-[44px] rounded-lg border-2 px-4 py-2 font-medium transition-transform active:scale-95 disabled:opacity-50 ${
+              chosen === id
+                ? 'border-emerald-500 bg-emerald-500/15 text-emerald-200'
+                : 'border-neutral-700 bg-neutral-900 text-neutral-200 hover:border-neutral-500'
+            }`}
+          >
+            {saving && chosen === id ? 'Saving…' : `Option ${id}`}
+          </button>
+        ))}
+      </div>
+      {status.state === 'error' && <p className="mt-3 text-sm text-red-400">Error: {status.message}</p>}
+      {status.state === 'saved' && <p className="mt-3 text-sm text-emerald-300">✓ Saved. The dashboard will reload.</p>}
+    </div>
+  )
+}
+
 // Full evidence-schema drill-down for one MR (G-Eskayo/marvin#72, ADR
 // 0024) plus its linked ticket/parent-PRD requirements, design, and
 // tasks -- fetched live via window.api.mr.ticketContext rather than
@@ -305,6 +356,18 @@ export default function MrDetail({ pr, onBack, onApproved, onDenied, onOpenDocs,
           decisions={pr.decisions}
           refsFor={(q) => imageRefsFor(q.question, pr.images)}
           onSeeImage={(index) => showImage(GALLERY, index)}
+          onSubmitted={(r) => onChanged?.(r)}
+        />
+        </div>
+      )}
+
+      {/* Labelled image options: same as Decisions but via a pick-one interface from images. */}
+      {pr.vague?.labelledOptions && !pr.readOnly && (
+        <div id={DECISIONS_ANCHOR} className="scroll-mt-4">
+        <LabelledOptionsPicker
+          repo={pr.repo}
+          number={pr.number}
+          options={pr.vague.labelledOptions}
           onSubmitted={(r) => onChanged?.(r)}
         />
         </div>

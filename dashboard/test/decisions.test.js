@@ -7,7 +7,8 @@ vi.mock('../webhook-server/rebase_status.js', () => ({ writeRebaseStatus: vi.fn(
 import { mergePr } from '../webhook-server/merge.js'
 import { describePrState } from '../src/lib/prState.js'
 import {
-  parseDecisions, pendingDecisions, summarizeDecisions, vagueness, applyAnswers, decisionsComment, isAnswered
+  parseDecisions, pendingDecisions, summarizeDecisions, vagueness, applyAnswers, decisionsComment, isAnswered,
+  labelledOptions, appendDecisionsForOptions
 } from '../webhook-server/decisions.js'
 import { assertDecisions } from '../webhook-server/decisions_gate.js'
 
@@ -304,5 +305,106 @@ describe('mergePr and the review card', () => {
   it('a stale DECISIONS_ refusal is not shown as an error once the state explains it', () => {
     const s = describePrState({ decisions: { present: true, questions: [], problems: [], pending: [] } }, { status: 'error', errorMessage: 'DECISIONS_PENDING at request: x' })
     expect(s.kind).not.toBe('error')
+  })
+})
+
+describe('labelledOptions: detect image+caption options', () => {
+  it('returns null when there is a real Decisions section', () => {
+    expect(labelledOptions(SEAL)).toBeNull()
+  })
+
+  it('returns null when fewer than 2 distinct "Option <id>" captions found', () => {
+    const one = 'Only ![Option A](url) here'
+    expect(labelledOptions(one)).toBeNull()
+    const noCaptions = '![](url1)\n![](url2)'
+    expect(labelledOptions(noCaptions)).toBeNull()
+  })
+
+  it('detects ≥2 distinct "Option <id>" captions and returns {id: url} map', () => {
+    const body = `Here are your choices:
+![Option A: Clap](https://example.com/a.png)
+![Option B: Bubble](https://example.com/b.png)
+![Option C: Slide](https://example.com/c.png)`
+    const result = labelledOptions(body)
+    expect(result).toEqual({ A: 'https://example.com/a.png', B: 'https://example.com/b.png', C: 'https://example.com/c.png' })
+  })
+
+  it('handles case-insensitive "option" and strips leading/trailing whitespace', () => {
+    const body = `![OPTION a: description](url1)\n![  option B: desc  ](url2)`
+    const result = labelledOptions(body)
+    expect(result).toEqual({ a: 'url1', B: 'url2' })
+  })
+
+  it('survives duplicate IDs: returns null', () => {
+    const body = `![Option A](url1)\n![Option A](url2)\n![Option B](url3)`
+    expect(labelledOptions(body)).toBeNull()
+  })
+
+  it('ignores captions inside code fences', () => {
+    const body = `\`\`\`
+![Option A](url1)
+![Option B](url2)
+\`\`\`
+![Option C](url3)
+![Option D](url4)`
+    const result = labelledOptions(body)
+    expect(result).toEqual({ C: 'url3', D: 'url4' })
+  })
+})
+
+describe('appendDecisionsForOptions: build synthetic Decisions block', () => {
+  it('creates a single-choice question from labelled options', () => {
+    const options = { A: 'url_a', B: 'url_b' }
+    const result = appendDecisionsForOptions('body text', options, null)
+    expect(result).toContain('## Decisions')
+    expect(result).toContain('<!-- marvin:decisions -->')
+    expect(result).toContain('- [ ] A')
+    expect(result).toContain('- [ ] B')
+    expect(result).not.toContain('- [x]')
+  })
+
+  it('ticks the chosen option when optionId is provided', () => {
+    const options = { X: 'url_x', Y: 'url_y', Z: 'url_z' }
+    const result = appendDecisionsForOptions('body', options, 'Y')
+    expect(result).toContain('- [ ] X')
+    expect(result).toContain('- [x] Y')
+    expect(result).toContain('- [ ] Z')
+  })
+
+  it('appends the block at the end of the body', () => {
+    const body = 'Some intro\n\n## Other section\nContent'
+    const result = appendDecisionsForOptions(body, { A: 'x', B: 'y' }, null)
+    expect(result).toContain('Some intro')
+    expect(result).toContain('## Other section')
+    const idx = result.indexOf('## Decisions')
+    const otherIdx = result.indexOf('## Other section')
+    expect(idx > otherIdx).toBe(true)
+  })
+
+  it('survives null body and empty options gracefully', () => {
+    expect(appendDecisionsForOptions(null, { A: 'x' }, null)).toBeTruthy()
+    expect(appendDecisionsForOptions('body', {}, null)).toBeTruthy() // edge case
+  })
+})
+
+describe('vagueness: include labelledOptions in return', () => {
+  it('returns null for a Decisions section', () => {
+    expect(vagueness(SEAL)).toBeNull()
+  })
+
+  it('returns reasons and labelledOptions when labelled options are detected', () => {
+    const body = `Here are your options:
+![Option A: First](url1)
+![Option B: Second](url2)`
+    const v = vagueness(body)
+    expect(v).not.toBeNull()
+    expect(v.labelledOptions).toEqual({ A: 'url1', B: 'url2' })
+    expect(v.reasons).toBeTruthy()
+  })
+
+  it('returns reasons alone when no decisions and no labelled options', () => {
+    const v = vagueness('## Choose\n- [ ] A, B or C')
+    expect(v.labelledOptions).toBeUndefined()
+    expect(v.reasons).toBeTruthy()
   })
 })

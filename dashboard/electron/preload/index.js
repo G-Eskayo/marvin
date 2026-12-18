@@ -37,6 +37,7 @@ contextBridge.exposeInMainWorld('api', {
     },
     clearSentBack: (url) => ipcRenderer.invoke('mr:clearSentBack', url),
     sendBackForOptions: (payload) => ipcRenderer.invoke('mr:sendBackForOptions', payload),
+    pickLabelledOption: (payload) => ipcRenderer.invoke('mr:pickLabelledOption', payload),
     deny: (payload) => ipcRenderer.invoke('mr:deny', payload),
     ticketContext: (ticketRef, repo) => ipcRenderer.invoke('mr:ticketContext', ticketRef, repo),
     // A PR description image as a data: URL, fetched by the main process (private repos need the credential).

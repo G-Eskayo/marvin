@@ -168,9 +168,44 @@ export function askingHeading(body) {
   return heading ? heading.trim() : null
 }
 
+// Detects ≥2 distinct "Option <id>" captions from markdown images, excluding those inside code fences.
+// Returns {id: url} map or null if no real Decisions section or fewer than 2 distinct options.
+export function labelledOptions(body) {
+  if (parseDecisions(body).present) return null
+  const lines = unfencedLines(body).filter((l) => l !== null)
+  const text = lines.join('\n')
+  const regex = /!\[([\s]*option[\s\w:,.;'-]*?)\]\(([^)]+)\)/gi
+  const options = {}
+  let match
+  while ((match = regex.exec(text)) !== null) {
+    const caption = match[1].trim()
+    const url = match[2].trim()
+    const idMatch = caption.match(/^option[\s]+([a-zA-Z0-9_-]+)/i)
+    if (!idMatch) continue
+    const id = idMatch[1]
+    if (options[id]) return null // duplicate ID
+    options[id] = url
+  }
+  return Object.keys(options).length >= 2 ? options : null
+}
+
+// Builds a synthetic single-choice Decisions section from labelled options. If optionId is provided, ticks it.
+// Pure and idempotent.
+export function appendDecisionsForOptions(body, options, optionId) {
+  const bodyStr = String(body || '').trim()
+  const optionIds = Object.keys(options)
+  if (optionIds.length === 0) return bodyStr ? `${bodyStr}\n\n## Decisions\n<!-- marvin:decisions -->` : '## Decisions\n<!-- marvin:decisions -->'
+  const lines = [`${bodyStr ? bodyStr + '\n' : ''}## Decisions`, '<!-- marvin:decisions -->', '### pick: Select an option', '']
+  for (const id of optionIds) {
+    const checked = id === optionId ? 'x' : ' '
+    lines.push(`- [${checked}] ${id}`)
+  }
+  return lines.join('\n')
+}
+
 // Does a description ask the owner to choose, in prose, without a decisions section? Deliberately narrow so ordinary
 // checklists ("## Acceptance criteria", "## Tests") never trip it: a heading that asks, a ticked-list item that is a
-// question, or an explicit "A, B or C" / "which option" ask.
+// question, or an explicit "A, B or C" / "which option" ask. Also detects labelled image options even without other asks.
 export function vagueness(body) {
   if (parseDecisions(body).present) return null
   const lines = unfencedLines(body).filter((l) => l !== null)
@@ -182,7 +217,12 @@ export function vagueness(body) {
   if (askItem) reasons.push(`"${askItem.trim().slice(0, 80)}" is a question in a checklist`)
   const phrase = text.match(/\b([A-Z]\s*,\s*[A-Z],?\s+or\s+[A-Z]|which (option|one)|pick one|choose (one|between))\b/i)
   if (phrase) reasons.push(`"${phrase[0]}" asks for a choice`)
-  return reasons.length ? { reasons } : null
+  const labels = labelledOptions(body)
+  if (labels) reasons.push('labelled image options are shown but not machine-readable')
+  if (!reasons.length) return null
+  const result = { reasons }
+  if (labels) result.labelledOptions = labels
+  return result
 }
 
 // Writes answers into the description: ticks exactly the chosen boxes and puts "> **Answer:**" / "> **Note:**" under

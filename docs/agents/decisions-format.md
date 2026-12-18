@@ -80,3 +80,9 @@ Code: `lib/owner_decisions.py` (`_fresh_status`, `pr_built_status`, `fetch_pr`),
 
 Code: `dashboard/webhook-server/decisions.js` (the one parser, pure; `decisions_cli.js` runs it for `lib/decisions_check.py`, the `bin/gh` rule), `decisions_gate.js` (merge-server check for open decisions),
 `dashboard/electron/main/decisions_submit.js` (submit), `dashboard/src/components/Decisions.jsx` (the form).
+
+## Labelled image options: an alternative to Decisions sections
+
+**New 2026-12:** when visual mockups or screenshots are clearer than prose, attach them as option captions instead of writing a Decisions section. The dashboard detects ≥2 distinct `![Option <id>: description](<url>)` captions, refuses (`DECISIONS_NOT_ASKABLE`), and shows *Too vague: needs options*. Convert them to a Decisions section: add `## Decisions` and `<!-- marvin:decisions -->`, write a question (e.g., `### pick: Which option?`), and list each option as `- [ ] <id>`. The owner then picks from buttons in the dashboard; the synthetic block records the answer the same way.
+
+This path is rarer: the owner can see images inline in the PR (e.g., screenshots of two animation directions), but the dashboard shows *Too vague* until they are restated as a question with options. If you have images, use them to clarify a written Decisions section, not to replace it.

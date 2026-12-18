@@ -345,7 +345,7 @@ export function ApproveDenyActions({ pr, onApproved, onDenied, inDetail = false 
     setOptionsAsk('working')
     try {
       await window.api.mr.sendBackForOptions({ url: pr.url, ticketNumber: pr.ticketNumber ?? pr.ticketRef ?? null, reasons: pr.vague?.reasons || pr.decisions?.problems || [] })
-      setOptionsAsk('done')
+      onApproved?.(null) // Reload: the PR state now reflects the sent-back status
     } catch (err) {
       setOptionsAsk({ failed: cleanIpcError(err) })
     }
@@ -419,8 +419,6 @@ export function ApproveDenyActions({ pr, onApproved, onDenied, inDetail = false 
           <div key={a.id} className="max-w-xs text-right text-xs">
             {optionsAsk === 'working' ? (
               <span className="text-neutral-500">Sending…</span>
-            ) : optionsAsk === 'done' ? (
-              <span className="text-emerald-400">Sent back: the author will restate the questions with options.</span>
             ) : (
               <button onClick={sendBackForOptions} className="rounded-md border border-sky-700 px-3 py-1 text-sm text-sky-300 hover:bg-sky-950">{a.label}</button>
             )}

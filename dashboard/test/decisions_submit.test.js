@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest'
-import { submitDecisions, sendBackForOptions, validateAnswers, OPTIONS_REQUEST } from '../electron/main/decisions_submit.js'
+import { submitDecisions, sendBackForOptions, submitLabelledOption, validateAnswers, OPTIONS_REQUEST } from '../electron/main/decisions_submit.js'
 import { parseDecisions } from '../webhook-server/decisions.js'
 
 const BODY = `Images above.
@@ -210,5 +210,44 @@ describe('submitDecisions: GitHub\'s answer to the write, and the record off the
     expect(state.labelEdits).toHaveLength(1) // moved to ready-for-agent while the comment is still held
     release()
     expect((await r.recorded).labelsChanged).toBe(true)
+  })
+})
+
+describe('submitLabelledOption', () => {
+  const labelledBody = `Here are your options:
+
+![Option A: First choice](https://example.com/a.png)
+![Option B: Second choice](https://example.com/b.png)
+![Option C: Third choice](https://example.com/c.png)
+`
+
+  it('detects labelled options, validates the choice, builds a synthetic Decisions block, and PATCHes it', async () => {
+    const { exec, state } = fakeGh({ body: labelledBody })
+    const r = await submitLabelledOption({ repo: 'o/r', number: 9, optionId: 'B' }, { exec })
+    expect(r.ok).toBe(true)
+    expect(state.patched).toContain('## Decisions')
+    expect(state.patched).toContain('- [ ] A')
+    expect(state.patched).toContain('- [x] B')
+    expect(state.patched).toContain('- [ ] C')
+    expect(state.comments[0]).toContain('Decisions from the owner')
+    expect(state.comments[0]).toContain('B')
+  })
+
+  it('refuses when the option ID is not found in the detected options', async () => {
+    const { exec } = fakeGh({ body: labelledBody })
+    await expect(submitLabelledOption({ repo: 'o/r', number: 9, optionId: 'X' }, { exec })).rejects.toThrow(/not a labelled option/)
+  })
+
+  it('refuses bad input: repo, number', async () => {
+    const { exec } = fakeGh()
+    await expect(submitLabelledOption({ repo: 'not a repo', number: 9, optionId: 'A' }, { exec })).rejects.toThrow(/not a repository/)
+    await expect(submitLabelledOption({ repo: 'o/r', number: -1, optionId: 'A' }, { exec })).rejects.toThrow(/not an issue or PR number/)
+  })
+
+  it('posts nothing when no labelled options are found', async () => {
+    const { exec, state } = fakeGh({ body: 'no images here' })
+    await expect(submitLabelledOption({ repo: 'o/r', number: 9, optionId: 'A' }, { exec })).rejects.toThrow(/not a labelled option/)
+    expect(state.patched).toBeNull()
+    expect(state.comments).toHaveLength(0)
   })
 })

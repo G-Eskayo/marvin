@@ -150,7 +150,7 @@ function parseDeviceSection(section) {
 }
 
 export function parseTicketRef(body, repo = null) {
-  const regex = /\b(?:Closes|Fixes|Resolves)\s+([\w.-]+\/[\w.-]+)?#(\d+)/gi
+  const regex = /\b(?:Closes|Fixes|Resolves|Part\s+of)\s+([\w.-]+\/[\w.-]+)?#(\d+)/gi
   let match
   while ((match = regex.exec(body)) !== null) {
     const capturedRepo = match[1]
@@ -247,7 +247,9 @@ export function sentBackKeys(repo, issues) {
 export function markSentBack(prs, keys) {
   return prs.map((p) => {
     const ticket = parseTicketRef(p.body || '')
-    return { ...p, repo: p.repo || MARVIN_REPO, sentBack: ticket !== null && keys.has(`${p.repo || MARVIN_REPO}#${ticket}`) }
+    const ticketSentBack = ticket !== null && keys.has(`${p.repo || MARVIN_REPO}#${ticket}`)
+    const prSentBack = (p.labels || []).some((l) => (typeof l === 'string' ? l : l.name) === 'needs-reengagement')
+    return { ...p, repo: p.repo || MARVIN_REPO, sentBack: ticketSentBack || prSentBack }
   })
 }
 
@@ -473,9 +475,24 @@ export async function denyMr({ prUrl, ticketNumber, action, reasons, comment }, 
 // ticket is claimed), where clearing it would race the rebuild.
 export async function clearSentBackLabel(prUrl, exec) {
   const repo = repoFromPrUrl(prUrl)
-  const { stdout: prOut } = await exec('gh', ['pr', 'view', prUrl, '--json', 'body'])
-  const ticket = parseTicketRef(JSON.parse(prOut).body || '')
-  if (!ticket || !repo) return { cleared: false, reason: 'This PR has no ticket to clear.' }
+  const { stdout: prOut } = await exec('gh', ['pr', 'view', prUrl, '--json', 'body,labels'])
+  const pr = JSON.parse(prOut)
+  const ticket = parseTicketRef(pr.body || '')
+
+  // Ticketless PR: clear the label directly from the PR
+  if (!ticket) {
+    if (!repo) return { cleared: false, reason: 'This PR has no ticket or repo to clear.' }
+    const prLabels = (pr.labels || []).map((l) => typeof l === 'string' ? l : l.name)
+    if (!prLabels.includes('needs-reengagement')) return { cleared: false, reason: 'This PR is not sent back (the label is already gone).' }
+    const prUrlMatch = prUrl.match(/^https:\/\/github\.com\/[^/]+\/[^/]+\/pull\/(\d+)$/)
+    if (!prUrlMatch) return { cleared: false, reason: 'Invalid PR URL.' }
+    const number = prUrlMatch[1]
+    await exec('gh', ['pr', 'edit', number, '--repo', repo, '--remove-label', 'needs-reengagement'])
+    return { cleared: true }
+  }
+
+  // Ticket-based PR: clear the label from the ticket
+  if (!repo) return { cleared: false, reason: 'This PR has no repo to clear.' }
   const { stdout: issueOut } = await exec('gh', ['issue', 'view', ticket, '--repo', repo, '--json', 'labels'])
   const labels = (JSON.parse(issueOut).labels || []).map((l) => l.name)
   if (!labels.includes('needs-reengagement')) return { cleared: false, reason: 'Its ticket is not sent back (the label is already gone).' }
