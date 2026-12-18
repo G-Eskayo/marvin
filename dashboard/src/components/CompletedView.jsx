@@ -91,7 +91,7 @@ export default function CompletedView({ repo, onSelect }) {
             {monthLabel(m.month)} · {m.items.length}
           </h3>
           {m.items.map((item) => (
-            <button key={item.number} onClick={() => onSelect(item)} className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left hover:bg-neutral-900">
+            <button key={item.number} onClick={() => onSelect(item)} data-return-anchor={`ticket:${repo}#${item.number}`} className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left hover:bg-neutral-900">
               <span className="w-12 shrink-0 font-mono text-xs text-neutral-500">#{item.number}</span>
               <span className="min-w-0 flex-1 truncate text-sm text-neutral-200">{item.title}</span>
               <span className="hidden shrink-0 gap-1 md:flex">

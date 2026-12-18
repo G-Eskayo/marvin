@@ -14,6 +14,7 @@ import { parseHumanTask } from '../lib/human_task.js'
 import { resolveItem, lifeStages, historyRows, barText, barWho, pinnedSha } from '../lib/workshop_item.js'
 import { projectIdOf } from '../lib/projects.js'
 import { clock } from './WorkshopTab.jsx'
+import { useBackControl } from './BackControl.jsx'
 
 // The Workshop's item page (#863, ADR 0080): one page per unit of work, a ticket and its PRs, whichever you came from.
 // It merges the board card's ticket drill-down and MR Review's PR detail, built to the approved mock-up (marvin-instance
@@ -175,6 +176,7 @@ function useRead(read, key, initial) {
 // target: { repo, pr?, ticket? } (workshop_item.itemTarget). feed: useWorkshopNow()'s value. `initial` seeds the reads
 // (the tests render one frame with no IPC).
 export default function WorkshopItem({ target, feed, onBack, onOpenItem, onOpenDocs, onOpenBoard, now = Date.now(), initial = {} }) {
+  useBackControl(onBack)
   const api = globalThis.window?.api
   const value = feed?.value ? { ...feed.value, events: feed.events } : null
   const item = useMemo(() => (value ? resolveItem(target, value, now) : null), [feed?.value, feed?.events, target.repo, target.pr, target.ticket])
