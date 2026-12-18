@@ -1,0 +1,256 @@
+<!doctype html>
+<!-- marvin#714 Health graph mock-up: code health visualization showing call patterns, failures, and recovery.
+     Mock-up for approval: the real dashboard is unchanged. Open straight from Finder.
+     Styles copy the dashboard's HealthDrilldown (Tailwind neutral, dark). -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Health graph mock-up (marvin#714)</title>
+<style>
+  :root { color-scheme: dark; font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", sans-serif; }
+  body { margin: 0; background: #0a0a0a; color: #e5e5e5; }
+  .page { padding: 24px; max-width: 1200px; }
+  .note { border: 1px dashed #525252; color: #a3a3a3; font-size: 11px; padding: 4px 8px; border-radius: 4px; display: inline-block; margin-bottom: 14px; }
+  .tabs { display: flex; gap: 4px; margin-bottom: 16px; }
+  .tab { padding: 4px 12px; font-size: 14px; border-radius: 4px; color: #737373; cursor: pointer; }
+  .tab.on { background: #262626; color: #fff; }
+  .summary { display: flex; gap: 12px; align-items: center; margin-bottom: 16px; flex-wrap: wrap; }
+  .pill { display: flex; align-items: center; gap: 8px; border-radius: 6px; border: 1px solid; padding: 6px 12px; font-size: 14px; font-weight: 500; }
+  .muted { color: #737373; font-size: 12px; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 12px; }
+  .card { display: flex; flex-direction: column; gap: 8px; border: 1px solid; border-radius: 8px; padding: 12px; text-align: left; min-width: 0; cursor: pointer; }
+  .card.context { opacity: 0.45; }
+  .card.new { outline: 1px dashed #7dd3fc; outline-offset: 2px; }
+  .head { display: flex; align-items: center; gap: 8px; }
+  .dot { width: 10px; height: 10px; border-radius: 99px; flex-shrink: 0; }
+  .icon { font-size: 16px; display: inline-block; min-width: 20px; }
+  .card h3 { margin: 0; font-size: 13px; font-weight: 500; color: #fff; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .card p { margin: 0; font-size: 12px; line-height: 1.4; color: #a3a3a3; }
+  .red { background: #450a0a; border-color: #7f1d1d; } .red .dot { background: #ef4444; } .red p, .red-t { color: #fca5a5; }
+  .yellow { background: #451a03; border-color: #78350f; } .yellow .dot { background: #f59e0b; } .yellow p, .yellow-t { color: #fcd34d; }
+  .green { background: #022c22; border-color: #064e3b; } .green .dot { background: #10b981; } .green p, .green-t { color: #6ee7b7; }
+  .unknown { background: #1f2937; border-color: #374151; } .unknown .dot { background: #9ca3af; } .unknown p, .unknown-t { color: #d1d5db; }
+  .asleep { background: #082f49; border-color: #0c4a6e; } .asleep .dot { background: #38bdf8; } .asleep p, .asleep-t { color: #7dd3fc; }
+  .unmonitored { background: #1f1f1f; border-color: #404040; } .unmonitored .dot { background: #737373; } .unmonitored p, .unmonitored-t { color: #9ca3af; }
+  .back { font-size: 14px; color: #a3a3a3; cursor: pointer; margin-bottom: 16px; }
+  h1, h2 { margin: 0 0 4px; font-family: ui-monospace, Menlo, monospace; font-size: 20px; color: #fff; }
+  h3 { margin: 8px 0 4px; font-size: 14px; font-weight: 600; color: #e5e5e5; }
+  .id { font-size: 12px; color: #737373; margin: 0 0 16px; }
+  .box { border: 1px solid #262626; background: #171717; border-radius: 8px; padding: 16px; margin-top: 16px; }
+  .box h4 { margin: 0 0 10px; font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: #737373; font-weight: 500; }
+  .data-source { font-size: 11px; color: #737373; margin-top: 12px; padding-top: 8px; border-top: 1px solid #262626; }
+  .data-source code { background: #262626; padding: 1px 4px; border-radius: 3px; }
+  .gap-warning { font-size: 11px; color: #fed7aa; background: #451a03; border: 1px solid #78350f; padding: 4px 8px; border-radius: 4px; margin-top: 8px; }
+  .drill-history { display: flex; gap: 4px; margin-bottom: 12px; flex-wrap: wrap; }
+  .drill-btn { padding: 4px 8px; font-size: 11px; border-radius: 4px; background: #262626; border: 1px solid #404040; color: #a3a3a3; cursor: pointer; }
+  .drill-btn.active { background: #1f40fb; color: #fff; border-color: #1f40fb; }
+  .empty-state { text-align: center; padding: 40px 20px; color: #737373; }
+  .empty-state p { margin: 8px 0; }
+  .row { display: grid; grid-template-columns: 10px 20px minmax(0, 1fr) auto auto; align-items: center; gap: 8px; padding: 6px 10px; border-radius: 6px; border: 1px solid; font-size: 12px; }
+  .row .row-id { color: #fff; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .row .row-state { color: #a3a3a3; } .row .row-when { color: #737373; font-variant-numeric: tabular-nums; }
+  .log, .tree-body { display: grid; gap: 4px; }
+  .tree-body { margin: 6px 0 12px 18px; padding-left: 10px; border-left: 1px solid #262626; }
+  .tree-module { margin-bottom: 8px; } .tree-head { font-family: ui-monospace, Menlo, monospace; font-size: 13px; color: #e5e5e5; margin: 6px 0; }
+  @media (max-width: 899px) { .row { grid-template-columns: 10px 20px minmax(0, 1fr); } .row .row-state, .row .row-when { grid-column: 3; } }
+  @media (max-width: 899px) {
+    .page { padding: 16px; }
+    .grid { grid-template-columns: 1fr; }
+  }
+</style>
+</head>
+<body>
+<div class="page" id="root"></div>
+<script type="module">
+import { FIXTURES } from './sample_data.js'
+import {
+  classifyNode,
+  getDrilldownLevel,
+  desaturateForStaleness,
+  isNarrowWidth,
+  getEmptyState,
+  detailNode,
+  failingStep,
+  groupByModule,
+  timelineBySeverity,
+  moduleCountsLine,
+  STATE_STYLE,
+  STATE_GROUP_LABEL,
+} from './health_graph_view.js'
+
+const q = new URLSearchParams(location.search)
+const drilldownLevelNum = parseInt(q.get('level') || '0')
+const fixtureId = q.get('fixture') || 'normal'
+
+const fixture = FIXTURES[fixtureId] || FIXTURES.normal
+const drilldownLevel = getDrilldownLevel(drilldownLevelNum)
+
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]))
+const now = Date.now()
+const width = window.innerWidth
+
+function stateCard(node, state) {
+  const style = STATE_STYLE[state.state]
+  const severity = style.severity
+  const isStale = state.state === 'stale'
+  const opacity = isStale ? desaturateForStaleness(node, now) : 1.0
+  const dataAttr = `data-node="${esc(node.id)}"`
+
+  return `<div class="card ${severity} new" ${dataAttr} style="opacity: ${opacity}">
+    <div class="head">
+      <span class="dot"></span>
+      <span class="icon">${esc(style.icon)}</span>
+      <h3>${esc(node.id)}</h3>
+    </div>
+    <p>${esc(style.label)}</p>
+    ${node.cause ? `<p class="muted">Cause: ${esc(node.cause)}</p>` : ''}
+  </div>`
+}
+
+function renderDrilldown() {
+  const levelName = drilldownLevel.name
+  if (levelName === 'whole-graph' || levelName === 'module-tree') return renderTree(levelName === 'module-tree')
+  const named = (st) => `<div class="empty-state"><p>${esc(st.message)}</p><p class="muted">${esc(st.detail)}</p></div>`
+  if (levelName === 'check-history') {
+    const pick = detailNode(fixture.nodes)
+    if (pick.empty) return named(pick.empty)
+    const node = pick.node
+    const style = STATE_STYLE[classifyNode(node, now).state]
+    return `<div class="box" style="margin-top: 0">
+      <h4>Check History: ${esc(node.id)}</h4>
+      <dl style="display: grid; grid-template-columns: max-content 1fr; gap: 10px 24px; font-size: 13px; margin: 0">
+        <dt>Current State</dt><dd class="${style.severity}-t">${esc(style.label)}</dd>
+        <dt>Last Checked</dt><dd>${node.checked_at ? new Date(node.checked_at).toLocaleString() : 'Unknown'}</dd>
+        <dt>Outcome</dt><dd>${node.outcome ? esc(node.outcome) : 'No outcome'}</dd>
+        <dt>Cause</dt><dd>${node.cause ? esc(node.cause) : 'No cause'}</dd>
+      </dl>
+    </div>`
+  }
+  if (levelName === 'failing-step') {
+    const pick = failingStep(fixture.nodes, now)
+    if (pick.empty) return named(pick.empty)
+    if (pick.none) return named(pick.none)
+    const node = pick.node
+    return `<div class="box" style="margin-top: 0">
+      <h4>Failing Step: ${esc(node.id)}</h4>
+      <ul style="list-style: none; padding: 0; margin: 0; font-size: 12px; display: grid; gap: 6px">
+        <li><span style="color: #f87171">✕</span> <span>Check failed: ${esc(node.outcome || 'unknown')}</span></li>
+        <li><span style="color: #9ca3af">→</span> <span>Cause: ${esc(node.cause || 'investigation needed')}</span></li>
+        <li><span style="color: #9ca3af">→</span> <span>Timestamp: ${node.checked_at ? new Date(node.checked_at).toLocaleString() : 'Unknown'}</span></li>
+      </ul>
+    </div>`
+  }
+}
+
+// One line per node: its mark, id, state and when.
+function nodeRow(node) {
+  const state = classifyNode(node, now)
+  const style = STATE_STYLE[state.state]
+  const when = node.checked_at ? new Date(node.checked_at).toLocaleTimeString() : 'never checked'
+  const opacity = state.state === 'stale' ? desaturateForStaleness(node, now) : 1.0
+  return `<div class="row ${style.severity}" data-node="${esc(node.id)}" style="opacity: ${opacity}">
+    <span class="dot"></span><span class="icon">${esc(style.icon)}</span>
+    <span class="row-id">${esc(node.id)}</span><span class="row-state">${esc(style.label)}${node.cause ? ` · ${esc(node.cause)}` : ''}</span>
+    <span class="row-when">${esc(when)}</span>
+  </div>`
+}
+
+// Direction B: tree by module. Level 0 shows one card per module with tier-based styling; level 1 opens each module.
+function renderTree(open) {
+  const modules = groupByModule(fixture.nodes, now)
+  if (!modules.length) { const e = getEmptyState(); return `<div class="empty-state"><p>${esc(e.message)}</p><p class="muted">${esc(e.detail)}</p></div>` }
+  if (!open) {
+    return '<div class="grid">' + modules.map((m) => {
+      const topTier = m.groups[0]?.severity || 'other'
+      const severityClass = topTier === 'other' ? 'unknown' : topTier
+      const summary = moduleCountsLine(m.groups)
+      return `<div class="card ${severityClass} new" data-module="${esc(m.module)}">
+        <div class="head"><span class="dot"></span><h3>${esc(m.module)}/</h3></div>
+        <p>${esc(summary)}</p>
+      </div>`
+    }).join('') + '</div>'
+  }
+  return modules.map((m) => {
+    const tierCounts = {}
+    for (const group of m.groups) {
+      const tier = group.severity
+      tierCounts[tier] = (tierCounts[tier] || 0) + group.nodes.length
+    }
+    const tierSummary = Object.entries(tierCounts).map(([t, c]) => `${c} ${STATE_GROUP_LABEL[t].toLowerCase()}`).join(' · ')
+    let html = `<div class="tree-module"><div class="tree-head">▾ ${esc(m.module)}/ <span class="muted">${tierSummary}</span></div>`
+    + `<div class="tree-body">`
+    for (const group of m.groups) {
+      if (group.nodes.length === 0) continue
+      html += `<div style="margin-bottom: 8px"><div style="font-size: 11px; color: #737373; margin-bottom: 4px; text-transform: uppercase; letter-spacing: .05em">${esc(STATE_GROUP_LABEL[group.severity])}</div>`
+      html += `<div style="display: grid; gap: 2px">${group.nodes.map(nodeRow).join('')}</div></div>`
+    }
+    return html + `</div></div>`
+  }).join('')
+}
+
+function renderDataSources() {
+  const realSources = {
+    'hook-stamp': '~/.agents/var/marvin.db (freshness record)',
+    'per-run-event-log': '~/.cache/graphify-rebuild.log (unstructured, build-ticket gap)',
+    'graphify-query-calls': 'lib/tool_usage.py filtered for `^graphify query` (new filter, build-ticket gap)',
+    'retrieval-eval': 'bench/RESULTS.md (rg hit@5 0.67 vs graphify 0.38)',
+  }
+
+  let html = '<div class="box"><h4>Data Sources</h4>'
+  html += '<ul style="list-style: none; padding: 0; margin: 0; font-size: 12px; display: grid; gap: 6px">'
+
+  Object.entries(realSources).forEach(([key, desc]) => {
+    const isGap = desc.includes('gap')
+    html += `<li style="${isGap ? 'color: #fed7aa' : 'color: #a3a3a3'}">`
+    html += `<span style="color: ${isGap ? '#f59e0b' : '#10b981'}">•</span> ${esc(key)}`
+    html += `<div style="margin-left: 16px; font-size: 11px; color: #737373; margin-top: 2px"><code>${esc(desc)}</code></div>`
+    html += `</li>`
+  })
+
+  html += '</ul>'
+
+  if (!fixture.nodes || fixture.nodes.length === 0 || !fixture.nodes[0].checked_at) {
+    html += '<div class="gap-warning">⚠ This fixture is missing checked_at/tolerance_ms: demonstrating "not enough data yet" state</div>'
+  }
+
+  html += '</div>'
+  return html
+}
+
+function render() {
+  let html = `
+    <div class="note">Mock-up · hierarchical tree view by module. Dashed outline = fixture state cards.</div>
+
+    <h2>Health Graph: Module Tree</h2>
+    <p class="id" style="margin-bottom: 20px; margin-top: -4px">Nodes grouped by module (file name prefix), sorted by health tier (failed > needs a look > fine > stale), newest first within tier.</p>
+
+    <h3>Fixture: ${esc(fixtureId)}</h3>
+    <div class="drill-history">
+      <button class="drill-btn ${drilldownLevelNum === 0 ? 'active' : ''}" onclick="location.search='?fixture=${esc(encodeURIComponent(fixtureId))}&level=0'">Module List</button>
+      <button class="drill-btn ${drilldownLevelNum === 1 ? 'active' : ''}" onclick="location.search='?fixture=${esc(encodeURIComponent(fixtureId))}&level=1'">Module Details</button>
+      <button class="drill-btn ${drilldownLevelNum === 2 ? 'active' : ''}" onclick="location.search='?fixture=${esc(encodeURIComponent(fixtureId))}&level=2'">Check History</button>
+      <button class="drill-btn ${drilldownLevelNum === 3 ? 'active' : ''}" onclick="location.search='?fixture=${esc(encodeURIComponent(fixtureId))}&level=3'">Failing Step</button>
+    </div>
+
+    ${renderDrilldown()}
+
+    ${renderDataSources()}
+
+    <div class="box">
+      <h4>Narrow Width (${width}px)</h4>
+      <p style="margin: 0; font-size: 12px; color: #a3a3a3">
+        Layout ${isNarrowWidth(width) ? 'adapts for width < 900px' : 'is at normal width'}.
+        Resize to test: grid switches to 1 column, text does not clip.
+      </p>
+    </div>
+  `
+
+  document.getElementById('root').innerHTML = html
+  window.__ready = true
+}
+
+render()
+</script>
+</body>
+</html>
