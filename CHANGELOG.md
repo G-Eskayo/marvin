@@ -1,5 +1,7 @@
 # Changelog
 
+- Act on owner decisions on PR #1790 ([#1795](https://github.com/G-Eskayo/marvin/pull/1795))
+
 - Main is red at 21b58fe: fix forward ([#1794](https://github.com/G-Eskayo/marvin/pull/1794))
 
 - Workshop lists page 10 at a time with a <<< segments 3/5 >>> pager on top (MARVIN style) ([#1768](https://github.com/G-Eskayo/marvin/pull/1768))
