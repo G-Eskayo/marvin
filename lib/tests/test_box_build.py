@@ -1029,11 +1029,10 @@ def test_podfile_basename_matching_works_correctly():
     assert reason is None, f"repo/podfiles/setup.py wrongly flagged, got: {reason}"
 
 
-def test_memory_disk_check_race_with_admission_lock():
+def test_memory_disk_check_race_with_admission_lock(tmp_path):
     """Fix: with BOX_MAX_SLOTS > 1, admission lock prevents overcommit race.
     When two box_vm calls race, they both pass memory/disk checks but only one starts."""
-    import tempfile
-    lock_dir = Path(tempfile.mkdtemp())
+    lock_dir = tmp_path
 
     # Simulate two concurrent box_vm calls competing for a slot with tight memory.
     # The first gets the slot and runs; the second should be refused if memory is exhausted.
@@ -1060,12 +1059,11 @@ def test_memory_disk_check_race_with_admission_lock():
         dc.BOX_MAX_SLOTS = orig_max_slots
 
 
-def test_second_vm_refused_memory_when_first_already_took_headroom():
+def test_second_vm_refused_memory_when_first_already_took_headroom(tmp_path):
     """Fix: second box_vm call is refused when memory is exhausted, not given a slot that fails mid-build.
     The admission lock serializes memory/disk checks, so both don't pass on stale reads.
     This is a simplified check that the slot locking mechanism works with 2 slots."""
-    import tempfile
-    lock_dir = Path(tempfile.mkdtemp())
+    lock_dir = tmp_path
 
     # Test that multiple slots can be acquired and released
     slot_1_info = bb._acquire_slot(lock_dir, 2)  # 2 slots total

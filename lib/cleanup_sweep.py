@@ -1046,7 +1046,7 @@ def _default_compress_transcripts() -> dict | None:
 
 def _write_log(stale: list[dict], worktrees: dict, simulators: dict | None = None,
                compressed: dict | None = None, aerials_freed: int = 0, pytest_temps: dict | None = None,
-               notes: list[str] | None = None) -> None:
+               notes: list[str] | None = None, leaked_temps: dict | None = None) -> None:
     timestamp = datetime.now(timezone.utc).isoformat()
     lines = [f"- {n}" for n in notes or []]
     lines += [
@@ -1073,6 +1073,12 @@ def _write_log(stale: list[dict], worktrees: dict, simulators: dict | None = Non
                      "(kept the newest and any in use)")
     elif str(pt.get("detail", "")).startswith(("kept all", "pytest temp trim failed")):
         lines.append(f"- pytest temp folders: {pt['detail']}")
+    lt = leaked_temps or {}
+    if lt.get("removed"):
+        lines.append(f"- Removed {len(lt['removed'])} old leaked temp folder(s): {lt.get('freed_bytes', 0) // 2**20} MiB "
+                     "(marvin tools, helpers, merge gate)")
+    elif str(lt.get("detail", "")).startswith(("kept all", "leaked temp trim failed")):
+        lines.append(f"- Leaked temp folders: {lt['detail']}")
     body = "\n".join(lines) + "\n" if lines else "Nothing to clean up: no stale claims, no resolved worktrees.\n"
     OUTPUT_PATH.parent.mkdir(parents=True, exist_ok=True)
     existing = OUTPUT_PATH.read_text() if OUTPUT_PATH.exists() else "# MR pipeline cleanup sweep\n\n"
@@ -1200,6 +1206,18 @@ TM_TIMEOUT_S = 600
 TM_SNAPSHOT_RE = re.compile(r"^com\.apple\.TimeMachine\.\S+$", re.M)  # never the com.apple.os.update-* ones
 TM_BACKUP_STAMP_RE = re.compile(r"(\d{4}-\d{2}-\d{2}-\d{6})\.backup/?\s*$")
 
+# Prefixes of known temp folders created by marvin and helpers (from actual mkdtemp and mkdtempSync call sites)
+KNOWN_TEMP_PREFIXES = {
+    "gh-feed-",
+    "gh-feed-w-",
+    "mrhist-",
+    "gate-",
+    "fake-real-home-",
+    "marvin-test-home-",
+    "marvin-pytest-",
+    "marvin-build-tmpdir-",
+}
+
 
 def _real_tmutil(*args: str) -> tuple[int, str]:
     r = subprocess.run(["tmutil", *args], capture_output=True, text=True, timeout=TM_TIMEOUT_S)
@@ -1212,6 +1230,75 @@ _tmutil = _real_tmutil  # the seam: conftest swaps in a stand-in so no test touc
 def _tm_count(run: Callable[..., tuple[int, str]]) -> int:
     rc, out = run("listlocalsnapshots", "/")
     return len(TM_SNAPSHOT_RE.findall(out)) if rc == 0 else 0
+
+
+OS_UPDATE_SNAPSHOT_RE = re.compile(r"^com\.apple\.os\.update-\S+$", re.M)
+
+
+def snapshot_counts(run: Callable[..., tuple[int, str]] | None = None) -> dict:
+    """Count Time Machine snapshots by type (time_machine and os_update).
+    Returns {"time_machine": N, "os_update": M}."""
+    run = run or _tmutil
+    rc, out = run("listlocalsnapshots", "/")
+    if rc != 0:
+        return {"time_machine": 0, "os_update": 0}
+    return {
+        "time_machine": len(TM_SNAPSHOT_RE.findall(out)),
+        "os_update": len(OS_UPDATE_SNAPSHOT_RE.findall(out)),
+    }
+
+
+def trim_leaked_temp_dirs(roots: list[Path] | None = None, open_paths: set[str] | None = None,
+                          now: float | None = None, min_age_s: float = PYTEST_TEMP_MIN_AGE_S) -> dict:
+    """Trim leaked temp directories with known prefixes from top-level entries of temp roots.
+    Reuses pytest trim logic (_open_paths, _tree_bytes, age-floor) but operates on
+    top-level entries with KNOWN_TEMP_PREFIXES, not nested under pytest-of-*.
+    Returns {"removed": [names], "kept": [{"name", "reason"}], "freed_bytes", "detail"}."""
+    roots = pytest_temp_roots() if roots is None else roots
+    now = time.time() if now is None else now
+    removed, kept, freed = [], [], 0
+    cands: list[tuple[Path, Path, float]] = []
+
+    for root in roots:
+        try:
+            entries = [d for d in root.iterdir()
+                      if any(d.name.startswith(p) for p in KNOWN_TEMP_PREFIXES)
+                      and not d.is_symlink() and d.is_dir()]
+        except OSError:
+            continue
+        for d in entries:
+            try:
+                t = _last_write(d)
+            except OSError:
+                continue
+            if now - t < min_age_s:
+                kept.append({"name": d.name, "reason": "written in the last hour"})
+            else:
+                cands.append((root, d, t))
+
+    if not cands:
+        return {"removed": [], "kept": kept, "freed_bytes": 0, "detail": "no old leaked temp folders"}
+
+    opened = _open_paths() if open_paths is None else open_paths
+    if opened is None:
+        return {"removed": [], "kept": kept + [{"name": d.name, "reason": "open files unknown"} for _, d, _ in cands],
+                "freed_bytes": 0, "detail": "kept all: could not list open files (lsof), so can't tell what is in use"}
+
+    for _root, d, _t in cands:
+        real = str(d.resolve())
+        if any(p == real or p.startswith(real + "/") for p in opened):
+            kept.append({"name": d.name, "reason": "a process has a file open inside it"})
+            continue
+        size = _tree_bytes(d)
+        shutil.rmtree(d, ignore_errors=True)
+        if d.exists():
+            kept.append({"name": d.name, "reason": "could not remove all of it"})
+            continue
+        removed.append(d.name)
+        freed += size
+
+    return {"removed": removed, "kept": kept, "freed_bytes": freed,
+            "detail": f"removed {len(removed)} leaked temp folder(s), {freed // 2**20} MiB"}
 
 
 def thin_local_snapshots(run: Callable[..., tuple[int, str]] | None = None, now: datetime | None = None) -> dict:
@@ -1463,6 +1550,11 @@ def run_daily_sweep(
         pytest_temps = {"removed": [], "freed_bytes": 0, "detail": f"pytest temp trim failed: {type(exc).__name__}"}
 
     try:
+        leaked_temps = trim_leaked_temp_dirs()
+    except Exception as exc:  # noqa: BLE001 -- never stops the sweep
+        leaked_temps = {"removed": [], "freed_bytes": 0, "detail": f"leaked temp trim failed: {type(exc).__name__}"}
+
+    try:
         tm = thin_local_snapshots()
     except Exception as exc:  # noqa: BLE001 -- never stops the sweep
         tm = {"ok": False, "before": 0, "detail": f"failed ({type(exc).__name__})"}
@@ -1479,7 +1571,7 @@ def run_daily_sweep(
         except Exception as exc:  # noqa: BLE001 -- a mover failure must not break the daily sweep
             notes.append(f"Clone mover failed: {type(exc).__name__}: {str(exc)[:200]}")
 
-    _write_log(stale, worktrees, simulators, compressed, aerials_freed, pytest_temps, notes)
+    _write_log(stale, worktrees, simulators, compressed, aerials_freed, pytest_temps, notes, leaked_temps)
     return {"stale_claims_released": len(stale), "worktrees_removed": len(worktrees["removed"]),
             "worktrees_for_review": len(worktrees["review"]), "simulators_removed": len(simulators["removed"])}
 

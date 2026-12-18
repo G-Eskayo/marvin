@@ -435,8 +435,19 @@ def run_daily_ledger() -> dict:
 
         now = datetime.now(timezone.utc)
         cold = cold_drive_or_none()
+
+        # Add snapshot counts if available
+        extra = {"home_breakdown": breakdown, "swap_used_kb": swap_used_kb(), **found}
+        try:
+            import cleanup_sweep
+            snap_counts = cleanup_sweep.snapshot_counts()
+            if snap_counts:
+                extra["snapshot_counts"] = snap_counts
+        except Exception:
+            pass  # Snapshot counting is optional
+
         append_entry(categories, free_kb, total_kb, device=None, now=now, path=LEDGER_PATH, not_measured=not_measured,
-                     cold_drive=cold, extra={"home_breakdown": breakdown, "swap_used_kb": swap_used_kb(), **found})
+                     cold_drive=cold, extra=extra)
 
         return {
             "timestamp": now.isoformat(),

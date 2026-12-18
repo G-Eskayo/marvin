@@ -37,6 +37,7 @@ def temp_root(
     name: str,
     drive: object | None = None,
     catalog: object | None = None,
+    mount: Path | None = None,
 ) -> Path:
     """Return a path for a temporary root (pytest_basetemp or build_tmpdir).
 
@@ -46,10 +47,17 @@ def temp_root(
     If the drive is unhealthy ("red" or unreachable), fall back to a fresh
     SSD temp directory, log the reason to stderr, and still record it.
 
+    When mount, drive, and catalog are all None, resolve real defaults:
+    - drive health from cold_drive.check()
+    - mount from cold_store.drive_root()
+    - catalog from locations.Catalog(locations.default_path(...))
+    Only log fallback reasons to stderr when a configured drive is actually unhealthy.
+
     Args:
         name: "pytest_basetemp" or "build_tmpdir"
-        drive: cold_store.Drive instance (mocked in tests)
-        catalog: locations.Catalog instance (mocked in tests)
+        drive: cold_store.Drive instance (mocked in tests); None to use real
+        catalog: locations.Catalog instance (mocked in tests); None to use real
+        mount: Path to mount for the cold drive (mocked in tests); None to use real
 
     Returns:
         Path to the temp root directory (exists on return)
@@ -71,19 +79,46 @@ def temp_root(
     # If not found in catalog, create a new one
     if path is None:
         status = "unknown"
-        if drive:
+        configured_drive_unhealthy = False
+
+        # Resolve real defaults if not provided (when all three are None)
+        if drive is None and mount is None and catalog is None:
+            try:
+                import cold_drive
+                import cold_store
+                import locations
+                drive = cold_drive.check()
+                status = drive
+                if status not in ("green", "yellow"):
+                    configured_drive_unhealthy = True
+                try:
+                    mount = cold_store.drive_root()
+                except Exception:
+                    mount = None
+                try:
+                    machine_id = None
+                    import machine_profile
+                    machine_id = machine_profile.registry_id()
+                    catalog = locations.Catalog(locations.default_path(machine_id))
+                except Exception:
+                    catalog = None
+            except Exception:
+                pass
+        elif drive is not None:
             status = drive.check()
 
-        if status in ("green", "yellow"):
+        if status in ("green", "yellow") and mount is not None:
             # Use the cold drive: create a directory on it
-            # For now, use a local temp; in a full implementation this would live on the cold drive
-            path = Path(tempfile.mkdtemp(prefix=f"marvin-{name}-"))
+            build_cache_dir = mount / "build-cache"
+            build_cache_dir.mkdir(parents=True, exist_ok=True)
+            path = Path(tempfile.mkdtemp(prefix=f"marvin-{name}-", dir=str(build_cache_dir)))
             tier = "hdd"
         else:
             # Fallback to local SSD temp
             path = Path(tempfile.mkdtemp(prefix=f"marvin-{name}-"))
             tier = "ssd"
-            if status not in ("green", "yellow"):
+            # Only log fallback reason when a configured drive is actually unhealthy
+            if configured_drive_unhealthy:
                 print(
                     f"[build_cache_root] {name}: cold drive {status}, falling back to local SSD at {path}",
                     file=sys.stderr,
@@ -110,3 +145,19 @@ def temp_root(
 
     TEMP_ROOTS[name] = path
     return path
+
+
+if __name__ == "__main__":
+    import argparse
+    parser = argparse.ArgumentParser(description="Get the temp root path for a given name")
+    parser.add_argument("command", choices=["root"], help="Command to run")
+    parser.add_argument("name", help="Temp root name (e.g., 'build_tmpdir')")
+    args = parser.parse_args()
+
+    if args.command == "root":
+        try:
+            path = temp_root(args.name)
+            print(str(path))
+        except Exception as e:
+            print(f"Error: {e}", file=sys.stderr)
+            sys.exit(1)

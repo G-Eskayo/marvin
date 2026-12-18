@@ -2173,10 +2173,21 @@ runs no merge or test of its own and its memory is normal).
   part of a worktree that goes to the drive: code comes back from GitHub, and uncommitted edits never leave the SSD.
 - **Build-cache temp roots** (marvin#1437, storage plan step 3): disposable temporary directories for pytest and builds
   (`pytest_basetemp`, `build_tmpdir`), created and managed via `lib/build_cache_root.temp_root()`. Each has
-  `kind="temp"` and `replacement_cost="disposable"`. Recorded in the location catalog with `size_raw=None` (size filled
-  in later by the cleanup sweep). When the cold drive is healthy ("green" or "yellow"), temp roots live there; when
-  unreachable or unhealthy ("red"), fall back to local SSD. Temp roots are wrapped in unique session names on each use
-  and cleaned up unconditionally on exit, so the build-cache directory itself may accumulate them until the next sweep.
+  `kind="temp"` and `replacement_cost="disposable"`. When `mount`, `drive`, and `catalog` are all None, the function
+  resolves real defaults: health from `cold_drive.check()`, mount from `cold_store.drive_root()`, and catalog from
+  `locations.Catalog(locations.default_path(...))`. Recorded in the location catalog with `size_raw=None` (size filled
+  in later by the cleanup sweep). When the cold drive is healthy ("green" or "yellow") and a mount is available, temp
+  roots live under `<mount>/build-cache`; when unreachable or unhealthy ("red"), fall back to local SSD. Fallback reasons
+  are only logged to stderr when a configured drive is actually unhealthy (not when no drive is configured). Temp roots
+  are wrapped in unique session names on each use and cleaned up unconditionally on exit. The merge gate (merge.js)
+  resolves the clone root via CLI `python3 lib/build_cache_root.py root build_tmpdir` for real placement (marvin#1437,
+  step 2 of 3).
+- **Leaked temp cleanup** (new, marvin#1437): The cleanup sweep now calls `trim_leaked_temp_dirs()` alongside
+  `trim_pytest_temps()`, removing old top-level temp folders with known prefixes (`gh-feed-`, `mrhist-`, `gate-`,
+  etc.) from `pytest_temp_roots()`. Uses the same age-floor and open-files checks as the pytest trim, never follows links.
+- **Snapshot counts in ledger** (new, marvin#1437): The daily disk ledger now records Time Machine snapshot counts via
+  `cleanup_sweep.snapshot_counts()`, which returns `{"time_machine": N, "os_update": M}` by parsing tmutil output. Added
+  to the ledger entry's `extra` field for forecasting and monitoring.
 - **Dev clones** (new, cleanup-sweep integration): idle developer clones in `~/Developer` can be moved to the cold drive
   via `move_dev_clones_to_cold()` in the daily cleanup sweep. A clone is marked for move if it has: no linked
   worktrees, no uncommitted/untracked work, no unpushed commits, and hasn't been accessed in 30+ days. Each moved clone

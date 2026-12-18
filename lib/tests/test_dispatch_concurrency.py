@@ -383,57 +383,42 @@ def test_partition_alive_handles_missing_pid():
     assert not alive and len(dead) == 2
 
 
-def test_read_task_records_globs_json_files_and_skips_malformed():
-    tmp = Path(__import__("tempfile").mkdtemp())
-    try:
-        (tmp / "task1.json").write_text('{"task_id": "t1", "pid": 123}')
-        (tmp / "task2.json").write_text('{"task_id": "t2", "pid": 456}')
-        (tmp / "broken.json").write_text('{not json}')
-        records = dc._read_task_records(tmp)
-        assert len(records) == 2
-        assert {r["task_id"] for r in records} == {"t1", "t2"}
-    finally:
-        import shutil
-        shutil.rmtree(tmp)
+def test_read_task_records_globs_json_files_and_skips_malformed(tmp_path):
+    (tmp_path / "task1.json").write_text('{"task_id": "t1", "pid": 123}')
+    (tmp_path / "task2.json").write_text('{"task_id": "t2", "pid": 456}')
+    (tmp_path / "broken.json").write_text('{not json}')
+    records = dc._read_task_records(tmp_path)
+    assert len(records) == 2
+    assert {r["task_id"] for r in records} == {"t1", "t2"}
 
 
-def test_reap_unlinks_dead_record_files():
-    tmp = Path(__import__("tempfile").mkdtemp())
-    try:
-        (tmp / "t1.json").write_text('{"task_id": "t1"}')
-        (tmp / "t2.json").write_text('{"task_id": "t2"}')
-        dead = [{"task_id": "t1"}, {"task_id": "t2"}]
-        dc._reap(dead, tmp)
-        assert not (tmp / "t1.json").exists()
-        assert not (tmp / "t2.json").exists()
-    finally:
-        import shutil
-        shutil.rmtree(tmp)
+def test_reap_unlinks_dead_record_files(tmp_path):
+    (tmp_path / "t1.json").write_text('{"task_id": "t1"}')
+    (tmp_path / "t2.json").write_text('{"task_id": "t2"}')
+    dead = [{"task_id": "t1"}, {"task_id": "t2"}]
+    dc._reap(dead, tmp_path)
+    assert not (tmp_path / "t1.json").exists()
+    assert not (tmp_path / "t2.json").exists()
 
 
-def test_slots_in_use_reads_and_reaps_dead_and_filters_by_machine():
-    tmp = Path(__import__("tempfile").mkdtemp())
-    try:
-        records = [
-            {"task_id": "a", "pid": 1, "machine": "m1"},
-            {"task_id": "b", "pid": 999999, "machine": "m1"},
-            {"task_id": "c", "pid": 1, "machine": "m2"},
-        ]
-        for r in records:
-            (tmp / f"{r['task_id']}.json").write_text(json.dumps(r))
+def test_slots_in_use_reads_and_reaps_dead_and_filters_by_machine(tmp_path):
+    records = [
+        {"task_id": "a", "pid": 1, "machine": "m1"},
+        {"task_id": "b", "pid": 999999, "machine": "m1"},
+        {"task_id": "c", "pid": 1, "machine": "m2"},
+    ]
+    for r in records:
+        (tmp_path / f"{r['task_id']}.json").write_text(json.dumps(r))
 
-        def fake_is_alive(pid):
-            return pid == 1
+    def fake_is_alive(pid):
+        return pid == 1
 
-        alive = dc.slots_in_use("m1", is_alive=fake_is_alive, tasks_dir=tmp)
-        assert [r["task_id"] for r in alive] == ["a"]
+    alive = dc.slots_in_use("m1", is_alive=fake_is_alive, tasks_dir=tmp_path)
+    assert [r["task_id"] for r in alive] == ["a"]
 
-        assert not (tmp / "b.json").exists()  # reaped
-        assert (tmp / "a.json").exists()
-        assert (tmp / "c.json").exists()  # filtered out, not reaped
-    finally:
-        import shutil
-        shutil.rmtree(tmp)
+    assert not (tmp_path / "b.json").exists()  # reaped
+    assert (tmp_path / "a.json").exists()
+    assert (tmp_path / "c.json").exists()  # filtered out, not reaped
 
 
 def test_refresh_dispatch_state_summary_busy_when_records_exist(tmp_path, monkeypatch):

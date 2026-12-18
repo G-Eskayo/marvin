@@ -451,3 +451,74 @@ def _isolate_conflict_measure(tmp_path_factory, monkeypatch):
     d = tmp_path_factory.mktemp("conflict-measure")
     monkeypatch.setattr(purpose_metrics, "CONFLICT_LOG", d / "open-prs-conflicting.jsonl")
     monkeypatch.setattr(purpose_metrics, "FEED_PATH", d / "github-feed.json")
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _temp_dir_leak_guard(tmp_path_factory):
+    """Session-scoped guard that snapshots real $TMPDIR/CS_DARWIN_USER_TEMP_DIR top-level entries
+    before the session, diffs after, excludes the session's own basetemp subtree, skips entirely
+    under an xdist worker, and fails loudly naming any new folder left behind."""
+    if hasattr(_temp_dir_leak_guard, "_worker_id"):
+        # Under xdist: skip the guard on worker nodes
+        return
+
+    import os
+    import tempfile
+    from pathlib import Path
+
+    # Snapshot real temp roots before the session
+    real_roots = set()
+    try:
+        tmpdir = Path(tempfile.gettempdir())
+        if tmpdir.exists():
+            real_roots.add(tmpdir)
+    except Exception:
+        pass
+
+    try:
+        darwin_temp = os.confstr("CS_DARWIN_USER_TEMP_DIR")
+        if darwin_temp:
+            real_roots.add(Path(darwin_temp))
+    except (ValueError, OSError, AttributeError):
+        pass
+
+    real_roots.add(Path("/tmp"))
+
+    before = {}
+    for root in real_roots:
+        if not root.exists():
+            continue
+        try:
+            before[str(root)] = set(e.name for e in root.iterdir())
+        except OSError:
+            pass
+
+    # Get the session's basetemp to exclude it
+    session_basetemp = str(tmp_path_factory.getbasetemp().resolve()).split("/")[0:7]  # Parent directories
+
+    yield  # Run the session
+
+    # Check for new entries after the session (excluding the session's own basetemp)
+    leaked = {}
+    for root, before_names in before.items():
+        root_path = Path(root)
+        if not root_path.exists():
+            continue
+        try:
+            after_names = set(e.name for e in root_path.iterdir())
+        except OSError:
+            continue
+
+        new_entries = after_names - before_names
+        # Filter out entries that are part of this session's basetemp
+        session_prefix = str(tmp_path_factory.getbasetemp().resolve()).split("/")[-2]
+        new_entries = {e for e in new_entries if not str(root_path / e).startswith(str(tmp_path_factory.getbasetemp().resolve()))}
+
+        if new_entries:
+            leaked[root] = sorted(new_entries)
+
+    if leaked:
+        msg = "New temp directories left behind after test session: "
+        for root, entries in leaked.items():
+            msg += f"\n  {root}: {', '.join(entries)}"
+        pytest.fail(msg)

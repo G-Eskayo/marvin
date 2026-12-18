@@ -188,8 +188,14 @@ def _default_executor(worktree_path: Path, ticket_ref: str, feedback: dict | Non
     build_tmpdir = None
     try:
         build_tmpdir = build_cache_root.temp_root("build_tmpdir", drive=None, catalog=None)
-    except Exception:
-        pass  # Fall back to whatever TMPDIR is already set
+    except (ValueError, OSError, ImportError) as exc:
+        # Only log once per process per name (cached in TEMP_ROOTS check at start of temp_root)
+        if exc.__class__.__name__ not in getattr(_default_executor, '_logged_exc_types', set()):
+            if not hasattr(_default_executor, '_logged_exc_types'):
+                _default_executor._logged_exc_types = set()
+            _default_executor._logged_exc_types.add(exc.__class__.__name__)
+            print(f"[sandbox_orchestration] could not set up build_tmpdir: {exc}", file=sys.stderr)
+        # Fall back to whatever TMPDIR is already set
 
     if env is None:
         env = dict(os.environ)

@@ -377,11 +377,27 @@ export const GATE_CLONE_MAX_AGE_MS = 2 * 60 * 60_000
 // A clone named for this process but not (yet) in `live` is being made by a concurrent run (mkdtemp has returned, the
 // add to `live` hasn't); younger than this, the sweep leaves it.
 const GATE_CLONE_BEING_MADE_MS = 60_000
-export const gateClones = { root: () => tmpdir(), live: new Set() }
+
+// Async resolver that shells out to Python CLI to get the build temp root (marvin#1437)
+async function resolveGateClonesRoot() {
+  try {
+    const { stdout } = await execFileAsync(VENV_PYTHON, ['lib/build_cache_root.py', 'root', 'build_tmpdir'], {
+      cwd: REPO_PATH,
+      timeout: 5_000,
+    })
+    return stdout.trim() || tmpdir()
+  } catch (err) {
+    console.warn(`[merge] could not resolve build temp root: ${err?.message || err}; falling back to tmpdir()`)
+    return tmpdir()
+  }
+}
+
+export const gateClones = { root: resolveGateClonesRoot, live: new Set() }
 const PID_IN_NAME = /^mr-(?:merge-gate|baseline)-(\d+)-/
 
 async function makeGateClone(prefix) {
-  const dir = await mkdtemp(path.join(gateClones.root(), `${prefix}${process.pid}-`))
+  const root = await gateClones.root()
+  const dir = await mkdtemp(path.join(root, `${prefix}${process.pid}-`))
   gateClones.live.add(dir)
   return dir
 }
@@ -418,7 +434,15 @@ export async function pidStartedAt(pid, exec = execFileAsync) {
 const START_CLOCK_SLACK_MS = 2_000
 
 // O(entries in the temp folder) plus one rm per stale clone. Never throws; never follows a link.
-export async function sweepGateClones({ root = gateClones.root(), live = gateClones.live, now = Date.now(), maxAgeMs = GATE_CLONE_MAX_AGE_MS, isAlive = pidAlive, startedAt = pidStartedAt, repoPath = REPO_PATH, exec = execFileAsync, log = console.log, label = 'sweep' } = {}) {
+export async function sweepGateClones({ root = null, live = gateClones.live, now = Date.now(), maxAgeMs = GATE_CLONE_MAX_AGE_MS, isAlive = pidAlive, startedAt = pidStartedAt, repoPath = REPO_PATH, exec = execFileAsync, log = console.log, label = 'sweep' } = {}) {
+  if (root === null) {
+    try {
+      root = await gateClones.root()
+    } catch (err) {
+      console.warn(`[merge] could not resolve gate clones root for sweep: ${err?.message || err}; using tmpdir()`)
+      root = tmpdir()
+    }
+  }
   const removed = [], kept = []
   let names = []
   try { names = await readdir(root) } catch { return { removed, kept } }
