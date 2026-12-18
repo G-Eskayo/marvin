@@ -7,6 +7,7 @@ import { detectMockups } from './mockups.js'
 import { prSummary } from './pr_summary.js'
 import { summarizeDecisions, vagueness } from '../../webhook-server/decisions.js'
 import { mergeOrder, enrichForOrder, mainStateFrom } from '../../webhook-server/merge_order.js'
+import { isRequest } from '../../webhook-server/decision_requests.js'
 
 // Reads open PRs and identifies which follow the MR pipeline's evidence
 // schema (G-Eskayo/marvin#72, ADR 0024) -- one fixed, structured PR body
@@ -233,6 +234,31 @@ export function parseEvidence(body) {
 // evidence table or a plain fallback card, but approve/deny only ever
 // needed the PR url (see approveMr/denyMr below), so both paths work for
 // either kind.
+// Extract the most recent decision-request marker comment from a ticket's comments.
+// If a later deny/feedback was posted, it overrides the earlier decision request.
+function decisionRequestFromTicket(ticket) {
+  if (!ticket || !Array.isArray(ticket.comments)) return null
+  let latestRequestMarker = null
+  let latestRequestTime = null
+  for (const comment of ticket.comments) {
+    if (comment?.body && isRequest(comment.body)) {
+      const commentTime = comment.createdAt ? new Date(comment.createdAt).getTime() : 0
+      if (!latestRequestTime || commentTime > latestRequestTime) {
+        latestRequestMarker = { commentId: comment.id, questionsRequested: extractQuestionsFromMarker(comment.body) }
+        latestRequestTime = commentTime
+      }
+    }
+  }
+  return latestRequestMarker
+}
+
+// Extract the requested questions from a marker comment body.
+function extractQuestionsFromMarker(body) {
+  const match = body.match(/Requested decisions:\s*(.+?)(?:\.|$)/i)
+  if (!match) return []
+  return match[1].split(',').map((q) => q.trim()).filter(Boolean)
+}
+
 // "repo#number" for every OPEN ticket in `issues` that was sent back for rework (label `needs-reengagement`).
 export function sentBackKeys(repo, issues) {
   const keys = new Set()
@@ -242,12 +268,35 @@ export function sentBackKeys(repo, issues) {
   return keys
 }
 
+// "repo#number" for every OPEN ticket in `issues` that was sent back with a decision request (not a full deny).
+export function decisionRequestKeys(repo, issues) {
+  const keys = new Set()
+  for (const i of issues || []) {
+    if (i && i.state === 'OPEN' && (i.labels || []).some((l) => l.name === 'needs-reengagement')) {
+      const decReq = decisionRequestFromTicket(i)
+      if (decReq) keys.add(`${repo}#${i.number}`)
+    }
+  }
+  return keys
+}
+
 // Each PR marked with whether its ticket was sent back for rework, which is what merge order (pr_order.js) needs to skip
 // it. Shared by the review list and the check run on the Approve click, so the two can never disagree (marvin #209).
 export function markSentBack(prs, keys) {
   return prs.map((p) => {
     const ticket = parseTicketRef(p.body || '')
-    return { ...p, repo: p.repo || MARVIN_REPO, sentBack: ticket !== null && keys.has(`${p.repo || MARVIN_REPO}#${ticket}`) }
+    return { ...p, repo: p.repo || MARVIN_REPO, sentBack: ticket !== null && keys.has(`${p.repo || MARVIN_REPO}#${ticket}`), decisionRequest: null }
+  })
+}
+
+// Mark PRs with decisionRequest state when their ticket was sent back with a decision request (not a full deny).
+export function markDecisionRequests(prs, decReqKeys) {
+  return prs.map((p) => {
+    const ticket = parseTicketRef(p.body || '')
+    if (ticket !== null && decReqKeys.has(`${p.repo || MARVIN_REPO}#${ticket}`)) {
+      return { ...p, sentBack: false, decisionRequest: true }
+    }
+    return p
   })
 }
 
@@ -330,6 +379,7 @@ export async function listPipelinePrs(listOpenPrs, { canMerge = canMergeFromDash
   //  - shadow: auto-merge's shadow verdicts by PR url (#341), from the Mini's merge server
   //  - closedKeys: tickets already closed: a PR still open for one is probably a duplicate (#326)
   //  - queue: the merge queue, for each PR's line (marvin#231)
+  //  - decisionRequestKeys: tickets with decision requests (not full denies), identified by marker comments
   const orFallback = async (ask, fallback) => {
     if (!ask) return fallback
     try {
@@ -338,20 +388,37 @@ export async function listPipelinePrs(listOpenPrs, { canMerge = canMergeFromDash
       return fallback
     }
   }
-  const [rebased, sentBackKeys, shadowReport, closedKeys, queue] = await Promise.all([
+  // Compute decision request keys from issues for each repo.
+  const getDecisionRequestKeys = async () => {
+    const keys = new Set()
+    if (!issuesFor || typeof issuesFor !== 'function') return keys
+    for (const repo of repos) {
+      try {
+        const issues = await Promise.resolve(issuesFor(repo)) || []
+        const repoKeys = decisionRequestKeys(repo, issues)
+        for (const key of repoKeys) keys.add(key)
+      } catch {
+        // Best effort: skip this repo
+      }
+    }
+    return keys
+  }
+
+  const [rebased, sentBackKeys, shadowReport, closedKeys, queue, decisionReqKeys] = await Promise.all([
     orFallback(rebaseStatus, {}),
     orFallback(sentBackTickets && (() => sentBackTickets(repos)), new Set()),
     orFallback(autoMergeShadow, {}),
     orFallback(closedTickets && (() => closedTickets(repos)), new Set()),
-    orFallback(mergeQueue, null)
+    orFallback(mergeQueue, null),
+    getDecisionRequestKeys()
   ])
   const shadow = shadowReport?.prs || {}
   // Where each sent-back ticket's rework stands (running, queued at position N, paused and why, held, needs a person):
   // asked only when something was sent back. Without it the card still says it was sent back.
   const rework = reworkStatus && sentBackKeys.size ? await orFallback(reworkStatus, {}) : {}
   // Each PR with the facts that decide whether it can be waited on (sent back for rework; conflicts), so merge order skips the
-  // ones that cannot merge as they stand.
-  const withState = markBlocked(markSentBack(prs, sentBackKeys), uiPathsFor)
+  // ones that cannot merge as they stand. First mark sent-back status, then override with decision-request status if present.
+  const withState = markBlocked(markDecisionRequests(markSentBack(prs, sentBackKeys), decisionReqKeys), uiPathsFor)
   // The merge queue's line for each PR (marvin#231). Best effort, like the rebase results.
   let lines = {}
   if (mergeQueue) {
@@ -401,7 +468,9 @@ export async function listPipelinePrs(listOpenPrs, { canMerge = canMergeFromDash
       mergeQueue: lines[pr.url] || null,
       hasSchema,
       // The ticket was sent back for rework (marvin #129): approving would merge work that was just rejected.
-      sentBack: ticketRef !== null && sentBackKeys.has(`${pr.repo || MARVIN_REPO}#${ticketRef}`),
+      // Note: decisionRequest overrides sentBack when present (a decision request is a type of sent-back state).
+      sentBack: (ticketRef !== null && sentBackKeys.has(`${pr.repo || MARVIN_REPO}#${ticketRef}`)) && !decisionReqKeys.has(`${pr.repo || MARVIN_REPO}#${ticketRef}`),
+      decisionRequest: ticketRef !== null && decisionReqKeys.has(`${pr.repo || MARVIN_REPO}#${ticketRef}`) ? true : null,
       ticketRef,
       ticketClosed: ticketRef !== null && closedKeys.has(`${pr.repo || MARVIN_REPO}#${ticketRef}`),
       rework: ticketRef !== null && sentBackKeys.has(`${pr.repo || MARVIN_REPO}#${ticketRef}`) ? rework[`${pr.repo || MARVIN_REPO}#${ticketRef}`] || null : null,
