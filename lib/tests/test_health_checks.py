@@ -2087,3 +2087,30 @@ def test_box_lane_health_check_shows_red_while_lane_rests(tmp_path, monkeypatch)
     result = hc.check_box_build_lane()
     assert result["severity"] == "red"
     assert rest_reason in result["detail"]
+
+
+# ── Regression test for model registry update (marvin#1793) ────────────────
+
+def test_check_consistency_passes_after_qwen2p5_7b_refactor():
+    """check_consistency should pass after moving qwen2.5:7b from Mini to box (marvin#1793).
+
+    This regression test ensures the registry remains consistent after replacing
+    the Mini's ollama qwen2.5:7b entry with a box-based llama-server entry.
+    """
+    result = mr.check_consistency()
+    # No hard errors after the refactor
+    assert len(result.get("hard_errors", [])) == 0, \
+        f"Registry has hard errors: {result['hard_errors']}"
+
+
+def test_capability_points_to_registered_model_after_refactor():
+    """Each capability should point to registered models after the refactor."""
+    registry = mr.ModelRegistry()
+    data = registry.all()
+    models = data.get("models", {})
+    capabilities = data.get("capabilities", {})
+
+    for cap_name, model_list in capabilities.items():
+        for model_name in model_list:
+            assert model_name in models, \
+                f"Capability '{cap_name}' references unregistered model '{model_name}'"
