@@ -212,3 +212,42 @@ describe('submitDecisions: GitHub\'s answer to the write, and the record off the
     expect((await r.recorded).labelsChanged).toBe(true)
   })
 })
+
+describe('submitLabelledOption', () => {
+  it('converts a picked option into a Decisions section and submits it', async () => {
+    const { submitLabelledOption } = await import('../electron/main/decisions_submit.js')
+    const optionBody = `Design options:
+
+![Option design_a: Design A](https://example.com/a.png)
+![Option design_b: Design B](https://example.com/b.png)`
+    const { exec, state } = fakeGh({ body: optionBody })
+    const r = await submitLabelledOption({ repo: 'o/r', number: 9, optionId: 'design_b' }, { exec })
+    expect(r.ok).toBe(true)
+    expect(state.patched).toContain('## Decisions')
+    expect(state.patched).toContain('### choice: Which option?')
+    expect(state.patched).toContain('- [ ] Design A')
+    expect(state.patched).toContain('- [x] Design B')
+    expect(state.comments[0]).toContain('Decisions from the owner')
+    expect(state.comments[0]).toContain('Design B')
+  })
+
+  it('refuses when labelled options are not found', async () => {
+    const { submitLabelledOption } = await import('../electron/main/decisions_submit.js')
+    const { exec } = fakeGh({ body: 'No options here' })
+    await expect(submitLabelledOption({ repo: 'o/r', number: 9, optionId: 'x' }, { exec })).rejects.toThrow(/no labelled options/)
+  })
+
+  it('refuses an invalid optionId', async () => {
+    const { submitLabelledOption } = await import('../electron/main/decisions_submit.js')
+    const optionBody = `![Option x: First](u1.png)\n![Option y: Second](u2.png)`
+    const { exec } = fakeGh({ body: optionBody })
+    await expect(submitLabelledOption({ repo: 'o/r', number: 9, optionId: 'z' }, { exec })).rejects.toThrow(/not an option/)
+  })
+
+  it('validates repo and number format', async () => {
+    const { submitLabelledOption } = await import('../electron/main/decisions_submit.js')
+    const { exec } = fakeGh()
+    await expect(submitLabelledOption({ repo: 'invalid', number: 9, optionId: 'x' }, { exec })).rejects.toThrow(/not a repository/)
+    await expect(submitLabelledOption({ repo: 'o/r', number: -1, optionId: 'x' }, { exec })).rejects.toThrow(/not an issue or PR number/)
+  })
+})

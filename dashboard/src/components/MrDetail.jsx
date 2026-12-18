@@ -310,6 +310,35 @@ export default function MrDetail({ pr, onBack, onApproved, onDenied, onOpenDocs,
         </div>
       )}
 
+      {/* Labelled options (images with Option alt text): render as a synthetic single-choice decision. */}
+      {pr.vague?.labelledOptions && pr.vague.labelledOptions.length >= 2 && !pr.readOnly && (
+        <div id={DECISIONS_ANCHOR} className="scroll-mt-4">
+        <Decisions
+          key={JSON.stringify(pr.vague.labelledOptions.map((o) => o.id))}
+          repo={pr.repo}
+          number={pr.number}
+          decisions={{
+            present: true,
+            questions: [{
+              id: 'choice',
+              question: 'Which option?',
+              kind: 'single',
+              required: true,
+              options: pr.vague.labelledOptions.map((o) => ({ label: o.label, checked: false })),
+              answer: null,
+              note: null
+            }],
+            problems: [],
+            pending: ['choice']
+          }}
+          refsFor={() => []}
+          onSeeImage={() => {}}
+          onSubmitted={(r) => onChanged?.(r)}
+          submit={(payload) => window.api.mr.pickLabelledOption({ repo: payload.repo, number: payload.number, optionId: pr.vague.labelledOptions[payload.answers.choice.choices[0] ? pr.vague.labelledOptions.findIndex((o) => o.label === payload.answers.choice.choices[0]) : 0]?.id })}
+        />
+        </div>
+      )}
+
       {prEvents.length > 0 && (
         <Section title="Pipeline">
           <StageStrip events={prEvents} />

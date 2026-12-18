@@ -112,6 +112,52 @@ export const OPTIONS_REQUEST = (reasons = []) =>
   '### other-id: Several allowed? (pick any) (optional)\n- [ ] ...\n### words: Anything to add? (text) (optional)\n```\n\n' +
   'Then the owner picks from buttons in the dashboard and Approve unlocks once the required ones are answered.'
 
+// Submit a chosen labelled option by appending it as a Decisions section, then post a record comment.
+export async function submitLabelledOption({ repo, number, optionId }, { exec, writeTemp = writeTempJson }) {
+  if (!REPO_RE.test(String(repo || ''))) throw new Error(`not a repository: ${repo}`)
+  const n = Number(number)
+  if (!Number.isInteger(n) || n <= 0) throw new Error(`not an issue or PR number: ${number}`)
+
+  const { labelledOptions, appendDecisionsForOptions } = await import('../../webhook-server/decisions.js')
+  const { stdout } = await exec('gh', ['api', `repos/${repo}/issues/${n}`])
+  const issue = JSON.parse(stdout)
+  const body = issue.body || ''
+  const opts = labelledOptions(body)
+  if (!opts || !Array.isArray(opts) || opts.length < 2) throw new Error('no labelled options found in this description (it may have changed: reload)')
+  if (!opts.some((o) => o.id === optionId)) throw new Error(`"${optionId}" is not an option in this description (reload: the options changed)`)
+
+  const updated = appendDecisionsForOptions(body, opts, optionId)
+  if (updated === body) throw new Error('no changes were made (this should not happen)')
+
+  const tmp = await writeTemp({ body: updated })
+  let answer
+  try {
+    answer = parseIncluded((await exec('gh', ['api', '-X', 'PATCH', `repos/${repo}/issues/${n}`, '--input', tmp.file, '--include'])).stdout)
+  } finally {
+    await tmp.cleanup()
+  }
+
+  const stored = typeof answer.json?.body === 'string' ? answer.json.body : updated
+  const result = { ok: true, body: stored, sent: updated, etag: answer.etag, disagreed: stored !== updated, commentUrl: null, commentError: null }
+
+  // Post the record comment, fail-soft (non-blocking like recordAnswers does)
+  if (!result.disagreed) {
+    try {
+      const { parseDecisions, decisionsComment } = await import('../../webhook-server/decisions.js')
+      const parsed = parseDecisions(stored)
+      const choiceQ = parsed.questions.find((q) => q.id === 'choice')
+      if (choiceQ) {
+        const answers = { choice: { choices: choiceQ.options.filter((o) => o.checked).map((o) => o.label) } }
+        const url = (await exec('gh', ['api', `repos/${repo}/issues/${n}/comments`, '-f', `body=${decisionsComment(parsed, answers)}`, '--jq', '.html_url'])).stdout
+        result.commentUrl = String(url).trim() || null
+      }
+    } catch (error) {
+      result.commentError = `option saved in the description, but the record comment failed: ${String(error?.stderr || error?.message || error).split('\n')[0]}`
+    }
+  }
+  return result
+}
+
 // "Send back for options": a pipeline PR goes back to its ticket through the normal deny path with this reason; a
 // hand-made PR gets the same request as a comment.
 export async function sendBackForOptions({ prUrl, ticketNumber, reasons }, { exec, deny }) {

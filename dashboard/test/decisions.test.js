@@ -306,3 +306,140 @@ describe('mergePr and the review card', () => {
     expect(s.kind).not.toBe('error')
   })
 })
+
+describe('labelledOptions: detecting option images from markdown alt text', () => {
+  it('detects Option <id> patterns from markdown image alt text', () => {
+    const { labelledOptions } = require('../webhook-server/decisions.js')
+    const body = `# PR Description
+
+## Some section
+![Option a: First choice](https://example.com/a.png)
+![Option b: Second choice](https://example.com/b.png)`
+    const opts = labelledOptions(body)
+    expect(opts).toHaveLength(2)
+    expect(opts[0]).toEqual({ id: 'a', label: 'First choice' })
+    expect(opts[1]).toEqual({ id: 'b', label: 'Second choice' })
+  })
+
+  it('handles whitespace and punctuation variations in alt text', () => {
+    const { labelledOptions } = require('../webhook-server/decisions.js')
+    const body = `![Option x  : Label A](u1.png)
+![  Option y: Label B  ](u2.png)
+![Option z: Label C.](u3.png)`
+    const opts = labelledOptions(body)
+    expect(opts).toHaveLength(3)
+    expect(opts.map((o) => [o.id, o.label])).toEqual([['x', 'Label A'], ['y', 'Label B'], ['z', 'Label C']])
+  })
+
+  it('ignores non-matching image alt text', () => {
+    const { labelledOptions } = require('../webhook-server/decisions.js')
+    const body = `![Screenshot](https://example.com/s.png)
+![Test image](https://example.com/t.png)
+![Option valid1: Real one](https://example.com/valid1.png)
+![Option valid2: Another real one](https://example.com/valid2.png)`
+    const opts = labelledOptions(body)
+    expect(opts).toHaveLength(2)
+    expect(opts[0].id).toBe('valid1')
+    expect(opts[1].id).toBe('valid2')
+  })
+
+  it('requires at least 2 options to return them (not 1 or 0)', () => {
+    const { labelledOptions } = require('../webhook-server/decisions.js')
+    expect(labelledOptions('![Option x: One](u.png)')).toEqual([])
+    expect(labelledOptions('no images here')).toEqual([])
+  })
+
+  it('returns null when a real Decisions section is present (decisions take precedence)', () => {
+    const { labelledOptions } = require('../webhook-server/decisions.js')
+    const body = `<!-- marvin:decisions -->
+### a: Real decision
+- [ ] x
+- [ ] y
+
+![Option backup: Not used](u.png)
+![Option fallback: Not used](u.png)`
+    expect(labelledOptions(body)).toBeNull()
+  })
+
+  it('filters out images inside code fences', () => {
+    const { labelledOptions } = require('../webhook-server/decisions.js')
+    const body = `\`\`\`
+![Option ignored: In code](u.png)
+![Option not_seen: Fenced](u.png)
+\`\`\`
+![Option real1: First](u1.png)
+![Option real2: Second](u2.png)`
+    const opts = labelledOptions(body)
+    expect(opts).toHaveLength(2)
+    expect(opts.map((o) => o.id)).toEqual(['real1', 'real2'])
+  })
+
+  it('survives null/non-string bodies', () => {
+    const { labelledOptions } = require('../webhook-server/decisions.js')
+    expect(labelledOptions(null)).toEqual([])
+    expect(labelledOptions(undefined)).toEqual([])
+    expect(labelledOptions(123)).toEqual([])
+  })
+})
+
+describe('vagueness with labelledOptions', () => {
+  it('returns null when labelled options are present (they provide answers)', () => {
+    const { vagueness } = require('../webhook-server/decisions.js')
+    const body = `## Choose which design
+
+![Option a: Design A](u1.png)
+![Option b: Design B](u2.png)`
+    expect(vagueness(body)).toBeNull()
+  })
+
+  it('still flags prose asks when labelled options are not present', () => {
+    const { vagueness } = require('../webhook-server/decisions.js')
+    expect(vagueness('## Choose\n- [ ] A or B?')).not.toBeNull()
+  })
+
+  it('returns null when a Decisions section exists (even if labelled options also exist)', () => {
+    const { vagueness } = require('../webhook-server/decisions.js')
+    const body = `<!-- marvin:decisions -->
+### decision1: Real?
+- [ ] x
+- [ ] y
+
+![Option ignored: Not used](u.png)
+![Option alsoignored: Not used](u.png)`
+    expect(vagueness(body)).toBeNull()
+  })
+})
+
+describe('appendDecisionsForOptions: synthetic Decisions block from options', () => {
+  it('builds a Decisions section from labelled options', () => {
+    const { appendDecisionsForOptions } = require('../webhook-server/decisions.js')
+    const body = 'Some intro\n\n![Option a: First](u1.png)\n![Option b: Second](u2.png)'
+    const updated = appendDecisionsForOptions(body, [{ id: 'a', label: 'First' }, { id: 'b', label: 'Second' }], 'a')
+    expect(updated).toContain('## Decisions')
+    expect(updated).toContain('<!-- marvin:decisions -->')
+    expect(updated).toContain('### choice: Which option?')
+    expect(updated).toContain('- [x] First')
+    expect(updated).toContain('- [ ] Second')
+  })
+
+  it('appends the Decisions block after the body', () => {
+    const { appendDecisionsForOptions } = require('../webhook-server/decisions.js')
+    const body = 'Intro text'
+    const updated = appendDecisionsForOptions(body, [{ id: 'a', label: 'A' }, { id: 'b', label: 'B' }], 'b')
+    expect(updated.startsWith('Intro text')).toBe(true)
+    expect(updated.includes('## Decisions')).toBe(true)
+    const lines = updated.split('\n')
+    const introEnd = lines.findIndex((l) => l === 'Intro text')
+    const decisionsStart = lines.findIndex((l) => l.includes('## Decisions'))
+    expect(decisionsStart).toBeGreaterThan(introEnd)
+  })
+
+  it('ticks the chosen option only', () => {
+    const { appendDecisionsForOptions, parseDecisions } = require('../webhook-server/decisions.js')
+    const opts = [{ id: 'x', label: 'X' }, { id: 'y', label: 'Y' }, { id: 'z', label: 'Z' }]
+    const body = appendDecisionsForOptions('', opts, 'y')
+    const parsed = parseDecisions(body)
+    const choiceQ = parsed.questions.find((q) => q.id === 'choice')
+    expect(choiceQ.options.filter((o) => o.checked).map((o) => o.label)).toEqual(['Y'])
+  })
+})

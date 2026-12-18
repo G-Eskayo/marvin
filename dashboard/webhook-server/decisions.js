@@ -170,9 +170,11 @@ export function askingHeading(body) {
 
 // Does a description ask the owner to choose, in prose, without a decisions section? Deliberately narrow so ordinary
 // checklists ("## Acceptance criteria", "## Tests") never trip it: a heading that asks, a ticked-list item that is a
-// question, or an explicit "A, B or C" / "which option" ask.
+// question, or an explicit "A, B or C" / "which option" ask. Returns null if a Decisions section or labelled options exist.
 export function vagueness(body) {
   if (parseDecisions(body).present) return null
+  const opts = labelledOptions(body)
+  if (opts !== null && opts.length > 0) return null // labelled options provide choices
   const lines = unfencedLines(body).filter((l) => l !== null)
   const text = lines.join('\n')
   const reasons = []
@@ -182,7 +184,7 @@ export function vagueness(body) {
   if (askItem) reasons.push(`"${askItem.trim().slice(0, 80)}" is a question in a checklist`)
   const phrase = text.match(/\b([A-Z]\s*,\s*[A-Z],?\s+or\s+[A-Z]|which (option|one)|pick one|choose (one|between))\b/i)
   if (phrase) reasons.push(`"${phrase[0]}" asks for a choice`)
-  return reasons.length ? { reasons } : null
+  return reasons.length ? { reasons, labelledOptions: opts } : null
 }
 
 // Writes answers into the description: ticks exactly the chosen boxes and puts "> **Answer:**" / "> **Note:**" under
@@ -247,4 +249,35 @@ export function decisionsComment(parsed, answers) {
   }
   const json = JSON.stringify({ answers }, null, 2)
   return `### Decisions from the owner\n\n${rows.join('\n')}\n\n<details><summary>machine-readable</summary>\n\n\`\`\`marvin-decisions\n${json}\n\`\`\`\n</details>`
+}
+
+// Detects markdown images with alt text matching "Option <id>: label" pattern. Returns null if a real Decisions section
+// is present (decisions take precedence), or [] if fewer than 2 options are found.
+export function labelledOptions(body) {
+  if (!body || typeof body !== 'string') return []
+  const parsed = parseDecisions(body)
+  if (parsed.present) return null // Decisions section exists; options are not needed
+  const lines = unfencedLines(body).filter((l) => l !== null)
+  const optionRe = /^!\[\s*Option\s+([a-z0-9_-]+)\s*:\s*(.+?)\s*\]\(/i
+  const options = []
+  for (const line of lines) {
+    const m = line.match(optionRe)
+    if (m) {
+      const id = m[1].toLowerCase()
+      const label = m[2].replace(/\s*\.$/, '').trim() // remove trailing dot if present
+      if (id && label) options.push({ id, label })
+    }
+  }
+  return options.length >= 2 ? options : []
+}
+
+// Builds a synthetic Decisions block from labelled options, with the chosen one ticked. Appends to the body.
+export function appendDecisionsForOptions(body, options, chosenId) {
+  if (!Array.isArray(options) || options.length < 1) throw new Error('need at least one option')
+  const optionLines = options.map((o) => {
+    const isChosen = o.id === chosenId
+    return `- [${isChosen ? 'x' : ' '}] ${o.label}`
+  }).join('\n')
+  const block = `## Decisions\n<!-- marvin:decisions -->\n### choice: Which option?\n${optionLines}`
+  return `${body}${body.trim() ? '\n\n' : ''}${block}`
 }

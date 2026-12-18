@@ -43,6 +43,26 @@ Put every question the owner must answer in one **Decisions** section:
   - `(optional)`: not required for approval.
 - Don't answer the questions yourself, and don't pre-tick a box unless it records an answer the owner already gave.
 
+## Alternative: labelled options (images as choices)
+
+When a question is visual (the owner picks between designs, screenshots, or layouts), you can offer the choices as
+markdown images instead of a Decisions section. Use the alt text `Option <id>: label` for each choice image, with at
+least 2:
+
+```markdown
+## Which design do you prefer?
+
+![Option design_a: Design A](https://example.com/design_a.png)
+![Option design_b: Design B](https://example.com/design_b.png)
+```
+
+The dashboard detects these and renders them as a single-choice decision form. The owner picks one and the system
+converts it to a Decisions section with the choice recorded. Gate coverage is identical to explicit Decisions sections
+(same merge-time checks, same re-engagement rules). No explicit Decisions section is needed.
+
+Labelled options are ignored if a real Decisions section is present (Decisions sections take precedence). And prose
+asks without either labelled options or a Decisions section are still refused as too vague.
+
 ## How it's answered
 
 In the dashboard's PR detail (or ticket page), the section shows as big option buttons, a note box per question and

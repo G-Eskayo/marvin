@@ -1287,6 +1287,12 @@ function registerMrReviewHandlers() {
     return result
   })
 
+  // Pick a labelled option: build synthetic Decisions section and submit it like a decisions answer.
+  ipcMain.handle('mr:pickLabelledOption', async (_event, { repo, number, optionId }) => {
+    assertActsHere()
+    return mrActions.submitLabelledOption({ repo, number, optionId })
+  })
+
   // The way out of a wrongly shown "sent back": see clearSentBackLabel (refuses while a rework is running).
   ipcMain.handle('mr:clearSentBack', async (_event, url) => {
     assertActsHere()

@@ -2,12 +2,13 @@ import { execFile } from 'child_process'
 import { promisify } from 'util'
 
 import { repoFromPrUrl } from '../electron/main/mr_repos.js'
+import { recordStage } from './ticket_stages.js'
 
 const execFileAsync = promisify(execFile)
 const REPO = 'G-Eskayo/marvin'
 // The PR's own URL says which project it belongs to; marvin only if it can't be read.
 const repoOf = (prUrl) => repoFromPrUrl(prUrl) || REPO
-const REENGAGEMENT_LABEL = 'needs-reengagement'
+export const REENGAGEMENT_LABEL = 'needs-reengagement'
 
 function assertGithubPrUrl(prUrl) {
   if (typeof prUrl !== 'string' || !prUrl.startsWith('https://github.com/')) {
@@ -67,6 +68,15 @@ export async function sendFeedback({ prUrl, ticketNumber, reasons, comment }, ex
   }
   await releaseClaim(ticketNumber, exec, repo)
   await tagForReengagement(ticketNumber, exec, repo)
+  // Record the gate failure for the ticket, fail-soft (try/catch)
+  if (ticketNumber) {
+    try {
+      recordStage(ticketNumber, 'gate', 'failed', feedback, { repo })
+    } catch (error) {
+      // Log but don't throw: the main feedback operations succeeded
+      console.error(`Failed to record stage for ticket ${ticketNumber}: ${error?.message || error}`)
+    }
+  }
 }
 
 export async function dropEntirely({ prUrl, ticketNumber }, exec = execFileAsync) {

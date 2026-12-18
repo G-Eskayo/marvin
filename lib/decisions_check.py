@@ -88,6 +88,9 @@ def refusal(body: str, node: str | None | bool = True, cli: Path = CLI, say=lamb
         return (f"DECISIONS_UNPARSED: the <!-- marvin:decisions --> block doesn't parse: {'; '.join(r['problems'])}. "
                 f"The dashboard can't show it as questions. Fix it as {FORMAT_DOC} shows.")
     if not r["present"] and r["heading"]:
+        # If there are labelled options, they can be used for the choice instead of a Decisions section
+        if r.get("labelledOptions"):
+            return None
         return (f'DECISIONS_NOT_ASKABLE: "{r["heading"]}" asks the owner to choose, but there is no '
                 f"<!-- marvin:decisions --> block, so the dashboard shows no questions and he is asked nothing. "
                 f"Put the marker under the heading, each question as \"### some-id: question\" and its options as "

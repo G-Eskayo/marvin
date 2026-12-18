@@ -1,4 +1,4 @@
-import { submitDecisions } from './decisions_submit.js'
+import { submitDecisions, submitLabelledOption } from './decisions_submit.js'
 import { decisionsDisagreement } from './local_first.js'
 import { repoFromPrUrl } from './mr_repos.js'
 
@@ -93,6 +93,20 @@ export function createMrActions({ state, exec, localFirst, listOpenPrs, card, he
       if (!repo || !t) return
       const ver = localFirst.setTicketLabel(repo, t, NEEDS_REWORK, false)
       quiet(localFirst.confirmLabel(repo, t, { ver, label: NEEDS_REWORK, present: false, url }))
+    },
+
+    // Labelled option picked: convert to Decisions section and submit like a decisions answer.
+    async submitLabelledOption({ repo, number, optionId }) {
+      return localFirst.serialize(`${repo}#${Number(number)}`, async () => {
+        const result = await submitLabelledOption({ repo, number, optionId }, { exec })
+        if (result.commentUrl) say('decisions:recorded', { repo, number: Number(number), commentUrl: result.commentUrl })
+        if (result.commentError) say('mr:corrected', { repo, number: Number(number), url: `https://github.com/${repo}/pull/${Number(number)}`, message: result.commentError })
+        const ver = localFirst.setPrBody(repo, number, result.body)
+        quiet(localFirst.confirmBody(repo, number, { ver, etag: result.etag, body: result.body }))
+        let pr = null
+        try { pr = await card(`https://github.com/${repo}/pull/${Number(number)}`) } catch { pr = null }
+        return { ...result, pr }
+      })
     }
   }
 }

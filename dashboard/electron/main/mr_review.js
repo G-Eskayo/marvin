@@ -150,7 +150,7 @@ function parseDeviceSection(section) {
 }
 
 export function parseTicketRef(body, repo = null) {
-  const regex = /\b(?:Closes|Fixes|Resolves)\s+([\w.-]+\/[\w.-]+)?#(\d+)/gi
+  const regex = /\b(?:Closes|Fixes|Resolves|Part\s+of)\s+([\w.-]+\/[\w.-]+)?#(\d+)/gi
   let match
   while ((match = regex.exec(body)) !== null) {
     const capturedRepo = match[1]
@@ -242,12 +242,14 @@ export function sentBackKeys(repo, issues) {
   return keys
 }
 
-// Each PR marked with whether its ticket was sent back for rework, which is what merge order (pr_order.js) needs to skip
-// it. Shared by the review list and the check run on the Approve click, so the two can never disagree (marvin #209).
+// Each PR marked with whether its ticket was sent back for rework, or the PR itself carries needs-reengagement.
+// Shared by the review list and the check run on the Approve click, so the two can never disagree (marvin #209).
 export function markSentBack(prs, keys) {
   return prs.map((p) => {
     const ticket = parseTicketRef(p.body || '')
-    return { ...p, repo: p.repo || MARVIN_REPO, sentBack: ticket !== null && keys.has(`${p.repo || MARVIN_REPO}#${ticket}`) }
+    const hasNeedsReengagement = (p.labels || []).some((l) => (typeof l === 'string' ? l : l.name) === 'needs-reengagement')
+    const sentBackByTicket = ticket !== null && keys.has(`${p.repo || MARVIN_REPO}#${ticket}`)
+    return { ...p, repo: p.repo || MARVIN_REPO, sentBack: sentBackByTicket || hasNeedsReengagement }
   })
 }
 
