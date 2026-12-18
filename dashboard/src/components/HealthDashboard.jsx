@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import AccountsPanel from './AccountsPanel.jsx'
 import ReachRow from './ReachRow.jsx'
 import LoopsPanel from './LoopsPanel.jsx'
@@ -12,6 +12,8 @@ import DeviceColumns from './DeviceColumns.jsx'
 import { healthFocus } from '../lib/boot_view.js'
 import { verdictAge, sourceLineCopy, staleBannerCopy, noDataLineCopy } from '../lib/vitals_verdict.js'
 import { STALE_AFTER_MS, stalenessOpacity } from '../lib/staleness.js'
+import { useReturnFlash } from './ReturnFlash.jsx'
+import { nextReturnFlash } from '../lib/return_flash.js'
 
 const SEVERITY_COLOR = {
   red: { bg: 'bg-red-950', border: 'border-red-900', dot: 'bg-red-500', text: 'text-red-300' },
@@ -45,6 +47,7 @@ function CheckCard({ check, onClick }) {
     <button
       onClick={onClick}
       data-check-id={check.id}
+      data-return-anchor={`check:${check.id}`}
       style={{ opacity }}
       className={`flex min-w-0 flex-col gap-2 rounded-lg border ${colors.border} ${colors.bg} p-4 text-left transition-opacity hover:opacity-100`}
     >
@@ -155,27 +158,23 @@ export default function HealthDashboard({ nav, onOpenTicket = null, onOpenMr = n
   const [selected, setSelected] = useState(null)
   const [refreshing, setRefreshing] = useState(false)
   const [view, setView] = useState('checks')
-  const [focus, setFocus] = useState(null) // { id, at }: the check to scroll to and flash once (#433)
   // Each view (checks, agents…) keeps its place; a check opens at its top and Back returns to it (#755).
   useScrollPlace('health-view', selected ? `check:${selected.id}` : view)
   const scrollArea = useScrollAreaControl()
+  const bootFocusId = healthFocus(nav)
+  // Return flash applies when the grid is mounted and ready to display the anchor
+  const { ref: flashContainerRef } = useReturnFlash(!selected ? view : null)
   // A click on the header's working indicator lands on the agents list.
   useEffect(() => {
     if (nav?.tab === 'health' && nav.view) setView(nav.view)
     // The boot's summary lines land on the exact check behind them (#433): Checks view, scrolled to it, one flash.
-    const id = healthFocus(nav)
-    if (id) { setView('checks'); setFocus({ id, at: nav.at }) }
-  }, [nav?.at])
-  useEffect(() => {
-    if (!focus || !status || view !== 'checks') return
-    const card = document.querySelector(`[data-check-id="${CSS.escape(focus.id)}"]`)
-    if (card) {
-      scrollArea?.cancelRestore()
-      card.scrollIntoView({ block: 'center', behavior: 'smooth' })
-      card.animate([{ boxShadow: '0 0 0 2px #ff6a1f, 0 0 22px #ff6a1f99' }, { boxShadow: '0 0 0 2px #ff6a1f, 0 0 22px #ff6a1f99', offset: 0.35 }, { boxShadow: '0 0 0 0 transparent' }], { duration: 1600, easing: 'ease-out' })
+    if (bootFocusId) {
+      setView('checks')
+      // Cancel scroll restore to avoid conflicts with the flash's scrollIntoView
+      scrollArea?.cancelRestore?.()
+      nextReturnFlash(`check:${bootFocusId}`)
     }
-    setFocus(null)
-  }, [focus, status, view])
+  }, [bootFocusId, status])
   const [agents, setAgents] = useState(null)
   const [readiness, setReadiness] = useState(null)
   const [profiles, setProfiles] = useState(null)
@@ -322,9 +321,9 @@ export default function HealthDashboard({ nav, onOpenTicket = null, onOpenMr = n
           </p>
         </div>
       ) : (
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+        <div ref={flashContainerRef} className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
           {status.checks.map((check) => (
-            <CheckCard key={check.id} check={check} onClick={() => setSelected(check)} />
+            <CheckCard key={check.id} check={check} onClick={() => { nextReturnFlash(`check:${check.id}`); setSelected(check) }} />
           ))}
           {cov?.unmonitored_jobs.map((name) => (
             <UnmonitoredCard key={name} jobName={name} onClick={() => {}} />

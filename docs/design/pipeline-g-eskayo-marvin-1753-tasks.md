@@ -1,0 +1,14 @@
+1. `dashboard/src/lib/back_control.js` — `isBackEvent(e)`, `shouldTriggerBack(e, { modalOpen })`; tests first.
+2. `dashboard/src/lib/modal_guard.js` — `markModalOpen()`/`isModalOpen()`; tests first.
+3. `dashboard/src/lib/return_flash.js` — `nextReturnFlash`, `applyReturnFlash`, `flashElement`; tests first (including the content-mutation and 500-row timing cases).
+4. `dashboard/src/components/BackControl.jsx` — `useBackControl(onBack)`, using (1)+(2).
+5. `dashboard/src/components/ReturnFlash.jsx` — `useReturnFlash(openKey)`, using (3).
+6. `ImageViewer.jsx` — wire `markModalOpen()`/cleanup into its existing mount effect.
+7. `HealthDashboard.jsx` — refactor its existing #433 flash to call the shared `flashElement`; add `data-return-anchor={`check:${check.id}`}` to `CheckCard`; call `useReturnFlash(openKey)` next to its existing `useScrollPlace`; add `useBackControl(onBack)` inside `HealthDrilldown.jsx`.
+8. `MetricsScorecard.jsx` — add `data-return-anchor={`subsystem:${subsystem}`}` to `SubsystemCard`; call `useReturnFlash(openKey)`; add `useBackControl(onBack)` inside `SubsystemDrilldown.jsx`.
+9. `ProjectBoard.jsx` — add `data-return-anchor={`ticket:${repo}#${card.number}`}` to `Card`, the held-card button, the archive button, and `CompletedView`'s row button; call `useReturnFlash(openKey)` next to the existing `useScrollPlace('activity-board', ...)`; add `useBackControl(onBack)` inside `TicketDrilldown`.
+10. `MrReview.jsx` — add `data-return-anchor={`pr:${pr.key}`}` to `PrCard`; call `useReturnFlash(openKey)` in `OpenPrs` and in the outer `MrReview` (merged/history branch); add `useBackControl(onBack)` inside `MrDetail.jsx`.
+11. `MrHistory.jsx` — add `data-return-anchor={`merged:${row.url}`}` to `HistoryRow`.
+12. `WorkshopTab.jsx` — add `data-return-anchor={targetKey({ repo: item.repo, pr: item.type === 'pr' ? item.number : undefined, ticket: item.type === 'ticket' ? item.number : undefined })}` to `Row`; call `useReturnFlash(target ? targetKey(target) : null)` in the default export; have `WorkshopItem.jsx` build its existing `useScrollPlace` segment via `targetKey(target)` instead of its inline template string (same value); add `useBackControl(onBack)` inside `WorkshopItem.jsx`.
+13. Markup-level tests confirming `data-return-anchor` values and unchanged Back-button text/classes for all five (new files where no component test exists yet: `project_board.test.jsx`, `health_dashboard_return.test.jsx`, `metrics_scorecard.test.jsx`; extend `workshop_now.test.jsx`, `mr_review.test.js`).
+14. Record a screen capture of the highlight on at least one drill-down (AC3) and attach it via `marvin-show` before this is ready to merge.

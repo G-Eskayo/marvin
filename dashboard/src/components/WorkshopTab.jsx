@@ -9,6 +9,9 @@ import { helperFor, helperNames } from '../lib/mr_groups.js'
 import { FetchBanner, CorrectionNotice, AutoMergeBanner, ParitySummary, ApproveDenyActions, verdictGlyph } from './MrReview.jsx'
 import ActivityBanner from './ActivityBanner.jsx'
 import Pager from './Pager.jsx'
+import { useReturnFlash } from './ReturnFlash.jsx'
+import { useBackControl } from './BackControl.jsx'
+import { nextReturnFlash } from '../lib/return_flash.js'
 
 // Workshop (ADR 0080, #862): the merge of Activity and MR Review. Only its Now view is built; Projects, Shipped and
 // Proposals point at today's screens until #864. Built to the approved mock-up (marvin-instance
@@ -213,23 +216,25 @@ function Row({ item, section, onOpen, reload, now, projects = [], helperTabs = [
   const verdict = item.type === 'pr' && item.pr ? verdictGlyph(item.pr) : null
   const isPrRow = item.type === 'pr' && item.pr
   const Wrapper = isPrRow ? 'div' : 'button'
+  const anchor = targetKey({ repo: item.repo, pr: item.type === 'pr' ? item.number : undefined, ticket: item.type === 'ticket' ? item.number : undefined })
   const wrapperProps = isPrRow ? {
     role: 'button',
     tabIndex: 0,
-    onClick: () => onOpen(item),
+    onClick: () => { nextReturnFlash(anchor); onOpen(item) },
     onKeyDown: (e) => {
       if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) {
         e.preventDefault()
+        nextReturnFlash(anchor)
         onOpen(item)
       }
     }
   } : {
-    onClick: () => onOpen(item)
+    onClick: () => { nextReturnFlash(anchor); onOpen(item) }
   }
 
   return (
     <div>
-      <Wrapper {...wrapperProps} data-testid="now-row" data-section={section} data-key={item.key}
+      <Wrapper {...wrapperProps} data-testid="now-row" data-section={section} data-key={item.key} data-return-anchor={targetKey({ repo: item.repo, pr: item.type === 'pr' ? item.number : undefined, ticket: item.type === 'ticket' ? item.number : undefined })}
         className={`flex w-full min-w-0 flex-col gap-2 px-4 py-3 text-left hover:bg-white/[0.03] lg:flex-row lg:items-center lg:gap-0 ${isPrRow ? 'cursor-pointer' : ''}`}>
         <span className={`shrink-0 text-sm font-semibold lg:w-[164px] ${VERB_TONE[section]}`}>{leftLabel(item, section, now)}</span>
         <span className="flex w-full min-w-0 flex-1 items-center gap-4 lg:w-auto">
@@ -294,6 +299,7 @@ export function WorkshopNow({ feed, onOpen, onOpenMr, onOpenTicket, now = Date.n
   const matchCountRef = useRef(null)
   // The time of the previous visit, read once per mount and before this visit is recorded (review finding, PR #1593).
   const [looked] = useState(() => lastLookedSession(store))
+  const { ref: flashContainerRef } = useReturnFlash('workshop-now')
 
   // Record this visit once the list is on screen (never on the Loading render), at the time it was first shown.
   const hasData = !!(feed.now || feed.value)
@@ -358,7 +364,7 @@ export function WorkshopNow({ feed, onOpen, onOpenMr, onOpenTicket, now = Date.n
   const waitingOpen = sectionState.waiting ? !sectionState.waiting.collapsed : false
 
   return (
-    <div className="flex flex-col gap-4 p-6">
+    <div ref={flashContainerRef} className="flex flex-col gap-4 p-6">
       <ActivityBanner ids={ACTIVITY_BANNER_IDS} />
       <AutoMergeBanner report={feed.value?.amReport} />
       <FetchBanner status={feed.value?.prStatus} />
