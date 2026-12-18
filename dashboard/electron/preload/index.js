@@ -13,6 +13,7 @@ contextBridge.exposeInMainWorld('api', {
   },
   decisions: {
     submit: (payload) => ipcRenderer.invoke('decisions:submit', payload),
+    answerLabelledOptions: (payload) => ipcRenderer.invoke('decisions:answerLabelledOptions', payload),
     // The record comment landing after a submit already shown (local-first). callback({repo, number, commentUrl, ...}).
     onRecorded: (callback) => {
       const listener = (_e, rec) => callback(rec)

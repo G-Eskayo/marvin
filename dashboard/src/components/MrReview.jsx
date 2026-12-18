@@ -237,6 +237,7 @@ export function ApproveDenyActions({ pr, onApproved, onDenied, inDetail = false 
   const [showDenyModal, setShowDenyModal] = useState(false)
   const [clearing, setClearing] = useState(null) // null | 'confirm' | 'working' | 'done' | { failed }
   const [optionsAsk, setOptionsAsk] = useState(null) // null | 'working' | 'done' | { failed }
+  const [labelledAnswer, setLabelledAnswer] = useState(null) // null | 'picking' | 'working' | 'done' | { failed }
   const [progress, setProgress] = useState(null) // the merge's stages (marvin#568)
   const [mergedAt, setMergedAt] = useState(null) // when GitHub confirmed it (the merged line inside an MR, #838)
   const [machine, setMachine] = useState(null) // the Mac an approval waits on for memory (marvin#940)
@@ -362,6 +363,17 @@ export function ApproveDenyActions({ pr, onApproved, onDenied, inDetail = false 
     }
   }
 
+  async function answerLabelledOption(choice) {
+    setLabelledAnswer('working')
+    try {
+      await window.api.decisions.answerLabelledOptions({ repo: pr.repo, number: pr.number, choice })
+      setLabelledAnswer('done')
+      onApproved?.(null) // refresh: Decisions are now answered
+    } catch (err) {
+      setLabelledAnswer({ failed: cleanIpcError(err) })
+    }
+  }
+
   return (
     <div className="ml-auto flex shrink-0 flex-col items-end gap-1" data-state={view.kind}>
       {view.approve !== 'hidden' || view.deny !== 'hidden' ? (
@@ -425,6 +437,26 @@ export function ApproveDenyActions({ pr, onApproved, onDenied, inDetail = false 
               <button onClick={sendBackForOptions} className="rounded-md border border-sky-700 px-3 py-1 text-sm text-sky-300 hover:bg-sky-950">{a.label}</button>
             )}
             {optionsAsk && optionsAsk.failed && <p className="mt-1 text-amber-400">{optionsAsk.failed}</p>}
+          </div>
+        ) : a.id === 'answerLabelledOptions' ? (
+          <div key={a.id} className="max-w-xs text-right text-xs">
+            {labelledAnswer === 'working' ? (
+              <span className="text-neutral-500">Submitting…</span>
+            ) : labelledAnswer === 'done' ? (
+              <span className="text-emerald-400">Submitted: waiting for Approve.</span>
+            ) : labelledAnswer === 'picking' ? (
+              <div className="flex flex-wrap justify-end gap-1">
+                {pr.labelledOptions?.map((opt) => (
+                  <button key={opt.letter} onClick={() => answerLabelledOption(opt.letter)} className="rounded-md border border-emerald-700 px-2 py-0.5 text-xs text-emerald-300 hover:bg-emerald-950">
+                    {opt.letter}
+                  </button>
+                ))}
+                <button onClick={() => setLabelledAnswer(null)} className="text-neutral-500 hover:underline">Cancel</button>
+              </div>
+            ) : (
+              <button onClick={() => setLabelledAnswer('picking')} className="rounded-md border border-emerald-700 px-3 py-1 text-sm text-emerald-300 hover:bg-emerald-950">{a.label}</button>
+            )}
+            {labelledAnswer && labelledAnswer.failed && <p className="mt-1 text-amber-400">{labelledAnswer.failed}</p>}
           </div>
         ) : null
       )}

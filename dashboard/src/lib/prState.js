@@ -71,6 +71,15 @@ function describeState(pr, { status = 'idle', errorMessage = null, progress = fa
     return base('interrupted', 'blocked', 'The merge was interrupted', errorMessage || 'The merge was interrupted when the webhook restarted. Approve again.', 'enabled', 'enabled')
   }
 
+  // Sent back because it was asking without options (ticketless PRs get the label; ticketed ones go through deny/reengagement)
+  if (pr.labels?.includes('sent-back-for-options')) {
+    return base('sent-back-for-options', 'blocked', 'Waiting for options',
+      'This PR was sent back because it asked you to choose without giving you options. ' +
+      'Once the author restates the questions as a Decisions section (docs/agents/decisions-format.md in marvin), ' +
+      'you will see buttons to pick from here.',
+      'hidden', 'hidden')
+  }
+
   if (pr.sentBack) {
     if (pr.rework?.state === 'held') {
       return base('sent-back', 'blocked', 'On hold: this feedback waits for a person',
@@ -121,6 +130,16 @@ function describeState(pr, { status = 'idle', errorMessage = null, progress = fa
     return base('checks-failed', 'blocked', 'GitHub checks failed',
       `${ci.failing.join(', ')}. It is sent back for rework automatically, so there is nothing to approve.`, 'hidden', 'hidden',
       { checkProgress: hasRuns })
+  }
+
+  // Captioned-image fallback: PR offers Option A, B, C... without a Decisions section. Owner picks one, dashboard
+  // synthesizes the Decisions block, and merge unlocks.
+  if (pr.labelledOptions?.length) {
+    const opts = pr.labelledOptions.map(o => o.letter).join(', ')
+    return base('labelled-options', 'wait', 'Answer the labeled options',
+      `The PR offers options as captioned images (${opts}). Pick your choice below and Approve becomes available once answered.`,
+      'disabled', 'enabled',
+      { actions: [{ id: 'answerLabelledOptions', label: 'Answer the labeled options' }] })
   }
 
   // The owner's hard rule (marvin #374): a change to how the app looks is approved only with images to look at.

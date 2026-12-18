@@ -1,5 +1,5 @@
-import { hasEvidenceSchema, parseTicketRef } from './mr_review.js'
-import { ticketLinked } from './ticket_refs.js'
+import { hasEvidenceSchema } from './mr_review.js'
+import { prTicketRefs } from './ticket_refs.js'
 import { latestRevisit } from '../../src/lib/revisit.js'
 import { isHeld } from '../../src/lib/hold_labels.js'
 import { dependencyRefs, openDependencies } from '../../src/lib/ticket_dependencies.js'
@@ -215,8 +215,8 @@ export function summarizeBoard(board) {
 export function buildCompleted({ issues, prs = [] }) {
   const prFor = new Map()
   for (const p of prs) {
-    const n = parseTicketRef(p.body || '')
-    if (n && !prFor.has(Number(n))) prFor.set(Number(n), { number: p.number, title: p.title, url: p.url, mergedAt: p.mergedAt || null })
+    const closing = prTicketRefs(p.body || '', p.repo).find(r => r.relation === 'closes')
+    if (closing && !prFor.has(Number(closing.number))) prFor.set(Number(closing.number), { number: p.number, title: p.title, url: p.url, mergedAt: p.mergedAt || null })
   }
   const items = issues
     .filter((i) => i.state === 'CLOSED')

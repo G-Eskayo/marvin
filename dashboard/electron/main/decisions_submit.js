@@ -1,7 +1,7 @@
 import { mkdtemp, writeFile, rm } from 'fs/promises'
 import { tmpdir } from 'os'
 import { join } from 'path'
-import { parseDecisions, applyAnswers, pendingDecisions, decisionsComment } from '../../webhook-server/decisions.js'
+import { parseDecisions, applyAnswers, pendingDecisions, decisionsComment, labelledOptions, DECISIONS_MARKER } from '../../webhook-server/decisions.js'
 import { isHeld } from '../../src/lib/hold_labels.js'
 
 // Submitting the owner's answers to a Decisions section (PR or ticket), from the dashboard. The description is the
@@ -112,14 +112,90 @@ export const OPTIONS_REQUEST = (reasons = []) =>
   '### other-id: Several allowed? (pick any) (optional)\n- [ ] ...\n### words: Anything to add? (text) (optional)\n```\n\n' +
   'Then the owner picks from buttons in the dashboard and Approve unlocks once the required ones are answered.'
 
+const sentBackRequests = new Set()
+const labelledOptionRequests = new Set()
+
 // "Send back for options": a pipeline PR goes back to its ticket through the normal deny path with this reason; a
-// hand-made PR gets the same request as a comment.
+// hand-made PR gets the same request as a comment and label.
 export async function sendBackForOptions({ prUrl, ticketNumber, reasons }, { exec, deny }) {
-  const comment = OPTIONS_REQUEST(reasons || [])
-  if (ticketNumber) {
-    await deny({ prUrl, ticketNumber, action: 'send_feedback', reasons: ['Design/requirements mismatch'], comment })
-    return { sentBack: true, commented: true }
+  if (sentBackRequests.has(prUrl)) throw new Error('send-back request already in flight for this PR')
+  sentBackRequests.add(prUrl)
+  try {
+    const comment = OPTIONS_REQUEST(reasons || [])
+    if (ticketNumber) {
+      await deny({ prUrl, ticketNumber, action: 'send_feedback', reasons: ['Design/requirements mismatch'], comment })
+      return { sentBack: true, commented: true }
+    }
+
+    // Check if already sent back (label present)
+    const { stdout: prOut } = await exec('gh', ['pr', 'view', prUrl, '--json', 'labels'])
+    const hasLabel = (JSON.parse(prOut).labels || []).some((l) => l.name === 'sent-back-for-options')
+    if (hasLabel) throw new Error('this PR has already been sent back for options')
+
+    // Add label and comment to ticketless PR
+    await Promise.all([
+      exec('gh', ['pr', 'edit', prUrl, '--add-label', 'sent-back-for-options']),
+      exec('gh', ['pr', 'comment', prUrl, '--body', comment])
+    ])
+    return { sentBack: false, commented: true }
+  } finally {
+    sentBackRequests.delete(prUrl)
   }
-  await exec('gh', ['pr', 'comment', prUrl, '--body', comment])
-  return { sentBack: false, commented: true }
+}
+
+// Owner picks one of the labelled options (Option A, Option B, etc.). Synthesizes a Decisions block
+// from the captions, writes it to the description, and submits it.
+export async function answerLabelledOptions({ repo, number, choice }, { exec }) {
+  const key = `${repo}#${number}`
+  if (labelledOptionRequests.has(key)) throw new Error('labelled-options request already in flight')
+  labelledOptionRequests.add(key)
+  try {
+    if (!REPO_RE.test(String(repo || ''))) throw new Error(`not a repository: ${repo}`)
+    if (!choice || !/^[A-Z]$/i.test(choice)) throw new Error(`invalid choice: ${choice}`)
+    const choiceUpper = choice.toUpperCase()
+
+    const { stdout } = await exec('gh', ['api', `repos/${repo}/issues/${number}`])
+    const issue = JSON.parse(stdout)
+    const body = issue.body || ''
+    const opts = labelledOptions(body)
+    if (!opts.length) throw new Error('this PR has no labelled options (the format may have changed: reload)')
+    const chosen = opts.find(o => o.letter === choiceUpper)
+    if (!chosen) throw new Error(`"${choiceUpper}" is not one of the available options (${opts.map(o => o.letter).join(', ')})`)
+
+    // Synthesize a Decisions block with the choice ticked
+    const optionsLines = opts.map((o) => {
+      const checked = o.letter === choiceUpper ? 'x' : ' '
+      return `- [${checked}] ${o.letter}: ${o.caption}`
+    }).join('\n')
+    const questionsBlock = `### options: Which option?\n${optionsLines}`
+    const decisionsBlock = `## Decisions\n${DECISIONS_MARKER}\n${questionsBlock}`
+
+    // Insert the Decisions block at the end of the body (or replace if one exists)
+    const parsed = parseDecisions(body)
+    let updated
+    if (parsed.present) {
+      // Replace the existing Decisions section
+      const start = body.indexOf(DECISIONS_MARKER)
+      const decStart = body.lastIndexOf('## Decisions', start)
+      let decEnd = body.indexOf('\n##', start + DECISIONS_MARKER.length)
+      if (decEnd === -1) decEnd = body.length
+      updated = body.slice(0, decStart) + decisionsBlock + body.slice(decEnd)
+    } else {
+      // Append to the end
+      updated = body.trimRight() + '\n\n' + decisionsBlock
+    }
+
+    // Write the updated body first, then submit it as a decision
+    const tmp = await writeTempJson({ body: updated })
+    try {
+      await exec('gh', ['api', '-X', 'PATCH', `repos/${repo}/issues/${number}`, '--input', tmp.file])
+    } finally {
+      await tmp.cleanup()
+    }
+
+    // Now submit the decision with the owner's choice
+    return submitDecisions({ repo, number, answers: { options: { choices: [choiceUpper] } } }, { exec, writeTemp: writeTempJson, background: false })
+  } finally {
+    labelledOptionRequests.delete(key)
+  }
 }

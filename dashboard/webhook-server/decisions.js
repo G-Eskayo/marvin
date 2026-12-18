@@ -248,3 +248,22 @@ export function decisionsComment(parsed, answers) {
   const json = JSON.stringify({ answers }, null, 2)
   return `### Decisions from the owner\n\n${rows.join('\n')}\n\n<details><summary>machine-readable</summary>\n\n\`\`\`marvin-decisions\n${json}\n\`\`\`\n</details>`
 }
+
+// Lines with images captioned "Option A:", "Option B:", etc. — the fallback format when Decisions
+// sections aren't used. Returns [{ letter, caption }, ...] for each found, or [] if a Decisions
+// block already exists or none found. Used to offer pick-one buttons in the dashboard.
+export function labelledOptions(body) {
+  const parsed = parseDecisions(body)
+  if (parsed.present) return []
+
+  const lines = unfencedLines(body).filter((l) => l !== null)
+  const options = []
+  const regex = /^\s*!\[[^\]]*\]\([^)]+\)\s*[-–—]\s*Option\s+([A-Za-z]):\s*(.+?)\s*$/
+  for (const line of lines) {
+    const m = line.match(regex)
+    if (m) {
+      options.push({ letter: m[1].toUpperCase(), caption: m[2].trim() })
+    }
+  }
+  return options
+}

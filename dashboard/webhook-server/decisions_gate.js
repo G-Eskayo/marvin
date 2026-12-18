@@ -1,8 +1,8 @@
 import { MergeFailure, refusal } from './failure.js'
-import { summarizeDecisions, vagueness } from './decisions.js'
+import { summarizeDecisions, vagueness, labelledOptions } from './decisions.js'
 
 // The merge server refuses a PR whose own description still has open required decisions, or that asks for a choice in
-// prose with nowhere to answer it. Fails closed, like the image check: a refused Approve costs a click.
+// prose with nowhere to answer it, or offers captioned images as options without a Decisions section. Fails closed, like the image check: a refused Approve costs a click.
 export async function assertDecisions(prUrl, exec) {
   let body
   try {
@@ -28,5 +28,11 @@ export async function assertDecisions(prUrl, exec) {
     throw new MergeFailure(refusal('DECISIONS_UNSTRUCTURED', 'request',
       `this PR asks you to choose something but gives no options to answer (${vague.reasons[0]})`,
       'Send it back for options: the author restates the questions as a Decisions section (docs/agents/decisions-format.md). The PR was not changed.'))
+  }
+  const opts = labelledOptions(body)
+  if (opts.length) {
+    throw new MergeFailure(refusal('DECISIONS_UNSTRUCTURED', 'request',
+      `this PR offers captioned images as options (${opts.map(o => o.letter).join(', ')}) but no Decisions section`,
+      'Convert the captions to a Decisions section (docs/agents/decisions-format.md) and answer there. The PR was not changed.'))
   }
 }

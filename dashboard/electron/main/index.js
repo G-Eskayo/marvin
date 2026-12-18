@@ -36,7 +36,7 @@ import { mergeMachines, askReady, askForget } from './merge_failover.js'
 import { readPrefs } from './prefs.js'
 import { guardApprove } from './approve_guard.js'
 import { recordRefusal } from '../../webhook-server/refusal_log.js'
-import { sendBackForOptions } from './decisions_submit.js'
+import { sendBackForOptions, answerLabelledOptions } from './decisions_submit.js'
 import { createLocalFirst, coalesce, createIssueReader, createRepoHeadCheck } from './local_first.js'
 import { createMrActions, denyNeedsConfirm } from './mr_actions.js'
 import { createInstanceHandlers } from './instance.js'
@@ -1284,6 +1284,12 @@ function registerMrReviewHandlers() {
       deny: (payload) => denyMr(payload, MR_DENY_WEBHOOK_URL, postJson)
     })
     if (result.sentBack) mrActions.denied({ url, ticketNumber, action: 'feedback' })
+    return result
+  })
+
+  // Owner picks one of the labelled options (Option A, Option B, etc.). Synthesizes a Decisions block and submits it.
+  ipcMain.handle('decisions:answerLabelledOptions', async (_event, { repo, number, choice }) => {
+    const result = await answerLabelledOptions({ repo, number, choice }, { exec: execFileAsync })
     return result
   })
 

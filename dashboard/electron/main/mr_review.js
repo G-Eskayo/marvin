@@ -5,8 +5,9 @@ import { uiFiles, hasImage, unpinnedImages } from '../../webhook-server/ui_evide
 import { parsePrImages } from './pr_images.js'
 import { detectMockups } from './mockups.js'
 import { prSummary } from './pr_summary.js'
-import { summarizeDecisions, vagueness } from '../../webhook-server/decisions.js'
+import { summarizeDecisions, vagueness, labelledOptions } from '../../webhook-server/decisions.js'
 import { mergeOrder, enrichForOrder, mainStateFrom } from '../../webhook-server/merge_order.js'
+import { prTicketRefs } from './ticket_refs.js'
 
 // Reads open PRs and identifies which follow the MR pipeline's evidence
 // schema (G-Eskayo/marvin#72, ADR 0024) -- one fixed, structured PR body
@@ -150,27 +151,13 @@ function parseDeviceSection(section) {
 }
 
 export function parseTicketRef(body, repo = null) {
-  const regex = /\b(?:Closes|Fixes|Resolves)\s+([\w.-]+\/[\w.-]+)?#(\d+)/gi
-  let match
-  while ((match = regex.exec(body)) !== null) {
-    const capturedRepo = match[1]
-    const ticketNum = match[2]
-    if (repo === null) {
-      // No repo filter: return first match
-      return ticketNum
-    }
-    // Repo filter provided: check if this match's repo matches (case-insensitive)
-    if (!capturedRepo) {
-      // Bare #N form: matches any repo filter (no explicit repo in the reference)
-      return ticketNum
-    }
-    // Check if captured repo matches supplied repo (case-insensitive)
-    if (capturedRepo.toLowerCase() === repo.toLowerCase()) {
-      return ticketNum
-    }
-    // Otherwise continue looping to find a matching repo
-  }
-  return null
+  const refs = prTicketRefs(body, repo)
+  if (!refs.length) return null
+
+  // Closes wins; if none, first in text order
+  const closes = refs.find(r => r.relation === 'closes')
+  if (closes) return String(closes.number)
+  return refs.length ? String(refs[0].number) : null
 }
 
 function parseParentRef(body) {
@@ -385,6 +372,8 @@ export async function listPipelinePrs(listOpenPrs, { canMerge = canMergeFromDash
       // answer (2026-10-09): either one holds Approve until it is answered or restated.
       decisions: summarizeDecisions(pr.body || ''),
       vague: vagueness(pr.body || ''),
+      // Captioned-image fallback format: images marked "Option A:", "Option B:" etc. when Decisions section not used.
+      labelledOptions: labelledOptions(pr.body || ''),
       // Every image in the description (mock-ups, screenshots, frame strips), for the detail view's gallery.
       images: parsePrImages(pr.body || '', { repo: pr.repo || MARVIN_REPO, headRef: pr.headRefName }),
       // The PR's own branch: repo-relative images in its description resolve there.

@@ -43,10 +43,28 @@ Put every question the owner must answer in one **Decisions** section:
   - `(optional)`: not required for approval.
 - Don't answer the questions yourself, and don't pre-tick a box unless it records an answer the owner already gave.
 
+## Captioned images: fallback for quick visual choices (no Decisions section)
+
+When the question is purely visual and can be answered by picking one of several images, describe each as a caption
+instead of a Decisions section. The dashboard will detect it and offer pick-one buttons. Captions must follow this
+exact pattern:
+
+```markdown
+![sketch 1](url) – Option A: Rounded corners
+![sketch 2](url) – Option B: Sharp edges
+```
+
+Format: `![alt](url) – Option <letter>: <caption>`, each on its own line. The letter must be A–Z (uppercase or
+lowercase). The caption is the question. When the owner picks (say) A, the dashboard synthesizes a Decisions block
+into the description, posts it as an answer, and the merge proceeds as if it were a normal Decision.
+
+The merge server refuses (`DECISIONS_UNSTRUCTURED`) if captioned images exist but no Decisions section. For anything
+but quick visual picks, use a proper Decisions section: it handles multiple questions, notes, and text answers.
+
 ## How it's answered
 
-In the dashboard's PR detail (or ticket page), the section shows as big option buttons, a note box per question and
-text boxes for `(text)` questions. **Submit decisions** writes the answers into the description itself:
+In the dashboard's PR detail (or ticket page), a Decisions section shows as big option buttons, a note box per
+question and text boxes for `(text)` questions. **Submit decisions** writes the answers into the description itself:
 
 - the chosen boxes are ticked (`- [x]`)
 - `> **Answer:** ...` goes under a `(text)` question and `> **Note:** ...` under any question with a note
