@@ -7,7 +7,7 @@ vi.mock('../webhook-server/rebase_status.js', () => ({ writeRebaseStatus: vi.fn(
 import { mergePr } from '../webhook-server/merge.js'
 import { describePrState } from '../src/lib/prState.js'
 import {
-  parseDecisions, pendingDecisions, summarizeDecisions, vagueness, applyAnswers, decisionsComment, isAnswered
+  parseDecisions, pendingDecisions, summarizeDecisions, vagueness, applyAnswers, decisionsComment, isAnswered, detectOptionCaptions
 } from '../webhook-server/decisions.js'
 import { assertDecisions } from '../webhook-server/decisions_gate.js'
 
@@ -260,6 +260,62 @@ describe('assertDecisions (merge server)', () => {
   it('fails closed when GitHub cannot be asked', async () => {
     await expect(assertDecisions(PR, vi.fn().mockRejectedValue(new Error('boom')))).rejects.toMatchObject({ payload: { code: 'DECISIONS_UNCHECKED' } })
     await expect(assertDecisions(PR, vi.fn().mockResolvedValue({ stdout: 'not json' }))).rejects.toMatchObject({ payload: { code: 'DECISIONS_UNCHECKED' } })
+  })
+})
+
+describe('detectOptionCaptions', () => {
+  it('returns null when fewer than 2 distinct option labels are found (test 16)', () => {
+    const images = [{ caption: 'Option A' }]
+    expect(detectOptionCaptions(images)).toBeNull()
+  })
+
+  it('returns null when images array is empty (test 17)', () => {
+    expect(detectOptionCaptions([])).toBeNull()
+    expect(detectOptionCaptions(null)).toBeNull()
+  })
+
+  it('synthesizes a Decisions section from 2+ distinct "Option <label>" captions (test 18, 19)', () => {
+    const images = [
+      { caption: 'Option A: First choice' },
+      { caption: 'Option B: Second choice' },
+      { caption: 'Option A: First choice (another image)' } // duplicate label
+    ]
+    const result = detectOptionCaptions(images)
+    expect(result.present).toBe(false)
+    expect(result.synthesized).toBe(true)
+    expect(result.questions).toHaveLength(1)
+    expect(result.questions[0].id).toBe('option')
+    expect(result.questions[0].kind).toBe('single')
+    expect(result.questions[0].required).toBe(true)
+    expect(result.questions[0].options).toEqual([
+      { label: 'A', checked: false },
+      { label: 'B', checked: false }
+    ])
+    expect(result.pending).toEqual(['option'])
+  })
+
+  it('handles "Option X" captions with various formats (test 23)', () => {
+    const images = [
+      { caption: 'Option Left' },
+      { caption: 'Option Right' },
+      { caption: 'Plain caption' }
+    ]
+    const result = detectOptionCaptions(images)
+    expect(result?.questions[0].options).toEqual([
+      { label: 'Left', checked: false },
+      { label: 'Right', checked: false }
+    ])
+  })
+
+  it('ignores non-matching captions (test 24)', () => {
+    const images = [
+      { caption: 'Plain image' },
+      { caption: 'Another plain one' },
+      { caption: 'Option A'},
+      { caption: 'Option B' }
+    ]
+    const result = detectOptionCaptions(images)
+    expect(result?.questions[0].options.length).toBe(2)
   })
 })
 

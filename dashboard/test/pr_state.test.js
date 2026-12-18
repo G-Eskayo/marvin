@@ -127,7 +127,7 @@ describe('clearSentBackLabel: the way out when the label is wrong', () => {
     const calls = []
     const exec = async (cmd, args) => {
       calls.push(args)
-      if (args[0] === 'pr' && args.includes('body')) return { stdout: JSON.stringify({ body: 'Closes G-Eskayo/clarity-captions#27\n\nstuff' }) }
+      if (args[0] === 'pr' && args[1] === 'view') return { stdout: JSON.stringify({ body: 'Closes G-Eskayo/clarity-captions#27\n\nstuff', labels: [] }) }
       if (args[0] === 'issue' && args[1] === 'view') return { stdout: JSON.stringify({ labels: labels.map((name) => ({ name })) }) }
       return { stdout: '' }
     }

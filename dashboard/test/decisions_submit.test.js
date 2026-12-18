@@ -18,8 +18,8 @@ const BODY = `Images above.
 `
 
 // A fake gh: answers the issue read, records PATCH bodies (read from the --input file) and comments.
-function fakeGh({ body = BODY, labels = [], pullRequest = true, failPatch = false, failComment = false, patchAnswer = null, commentGate = null } = {}) {
-  const state = { patched: null, comments: [], labelEdits: [] }
+function fakeGh({ body = BODY, labels = [], pullRequest = true, failPatch = false, failComment = false, patchAnswer = null, commentGate = null, ticketLabels = [] } = {}) {
+  const state = { patched: null, comments: [], labelEdits: [], prLabels: new Set(labels), ticketLabels: new Set(ticketLabels) }
   const exec = vi.fn(async (cmd, args) => {
     if (args[0] === 'api' && args[1] === '-X' && args[2] === 'PATCH') {
       if (failPatch) throw Object.assign(new Error('Command failed'), { stderr: 'HTTP 502' })
@@ -35,9 +35,23 @@ function fakeGh({ body = BODY, labels = [], pullRequest = true, failPatch = fals
       return { stdout: 'https://github.com/o/r/pull/9#issuecomment-1\n' }
     }
     if (args[0] === 'api') {
-      return { stdout: JSON.stringify({ body, labels: labels.map((name) => ({ name })), ...(pullRequest ? { pull_request: {} } : {}) }) }
+      return { stdout: JSON.stringify({ body, labels: Array.from(state.prLabels).map((name) => ({ name })), ...(pullRequest ? { pull_request: {} } : {}) }) }
+    }
+    if (args[0] === 'pr' && args[1] === 'view') {
+      return { stdout: JSON.stringify({ body, labels: Array.from(state.prLabels).map((name) => ({ name })) }) }
+    }
+    if (args[0] === 'issue' && args[1] === 'view') {
+      return { stdout: JSON.stringify({ labels: Array.from(state.ticketLabels).map((name) => ({ name })) }) }
     }
     if (args[0] === 'issue' && args[1] === 'edit') { state.labelEdits.push(args); return { stdout: '' } }
+    if (args[0] === 'pr' && args[1] === 'edit') {
+      const addIdx = args.indexOf('--add-label')
+      const removeIdx = args.indexOf('--remove-label')
+      if (addIdx !== -1) state.prLabels.add(args[addIdx + 1])
+      if (removeIdx !== -1) state.prLabels.delete(args[removeIdx + 1])
+      state.labelEdits.push(args)
+      return { stdout: '' }
+    }
     if (args[0] === 'pr' && args[1] === 'comment') { state.comments.push(args[args.indexOf('--body') + 1]); return { stdout: '' } }
     throw new Error(`unexpected gh ${args.join(' ')}`)
   })
@@ -134,11 +148,29 @@ describe('sendBackForOptions', () => {
     await expect(sendBackForOptions({ prUrl: 'https://github.com/o/r/pull/9', ticketNumber: 12, reasons: [] }, { exec: vi.fn(), deny })).rejects.toThrow('webhook unavailable')
   })
 
-  it('a hand-made PR gets the request as a comment', async () => {
+  it('a hand-made PR gets the request as a comment and the label is added (test 8, 13)', async () => {
     const { exec, state } = fakeGh()
     const r = await sendBackForOptions({ prUrl: 'https://github.com/o/r/pull/9', ticketNumber: null, reasons: [] }, { exec, deny: vi.fn() })
-    expect(r).toEqual({ sentBack: false, commented: true })
+    expect(r.sentBack).toBe(true)
+    expect(r.commented).toBe(true)
     expect(state.comments[0]).toBe(OPTIONS_REQUEST([]))
+    expect(state.prLabels.has('needs-reengagement')).toBe(true)
+  })
+
+  it('ticketless PR refuses repeat send-back when label is already present (test 9)', async () => {
+    const { exec } = fakeGh({ labels: ['needs-reengagement'] })
+    const r = await sendBackForOptions({ prUrl: 'https://github.com/o/r/pull/9', ticketNumber: null, reasons: [] }, { exec, deny: vi.fn() })
+    expect(r.sentBack).toBe(false)
+    expect(r.reason).toMatch(/already has the needs-reengagement label/)
+  })
+
+  it('ticketed PR refuses repeat send-back when ticket label is already present (test 5, 6)', async () => {
+    const deny = vi.fn().mockResolvedValue({ ok: true })
+    const { exec } = fakeGh({ ticketLabels: ['needs-reengagement'] })
+    const r = await sendBackForOptions({ prUrl: 'https://github.com/o/r/pull/9', ticketNumber: 12, reasons: [] }, { exec, deny })
+    expect(r.sentBack).toBe(false)
+    expect(r.reason).toMatch(/already has the needs-reengagement label/)
+    expect(deny).not.toHaveBeenCalled()
   })
 })
 

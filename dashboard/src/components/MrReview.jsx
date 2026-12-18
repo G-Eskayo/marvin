@@ -346,6 +346,7 @@ export function ApproveDenyActions({ pr, onApproved, onDenied, inDetail = false 
     try {
       await window.api.mr.sendBackForOptions({ url: pr.url, ticketNumber: pr.ticketNumber ?? pr.ticketRef ?? null, reasons: pr.vague?.reasons || pr.decisions?.problems || [] })
       setOptionsAsk('done')
+      onApproved?.(null) // refresh the list to show the updated state
     } catch (err) {
       setOptionsAsk({ failed: cleanIpcError(err) })
     }

@@ -78,8 +78,12 @@ function describeState(pr, { status = 'idle', errorMessage = null, progress = fa
         'hidden', 'hidden',
         { rework: pr.rework || null })
     }
+    // For ticketless PRs (no ticket reference), don't mention "this same PR will be updated"
+    const detail = pr.ticketRef
+      ? "This PR's ticket was rejected, and a reworked version will update this same PR, so there is nothing to approve."
+      : 'This PR was sent back for rework, so there is nothing to approve until the author updates it.'
     return base('sent-back', 'blocked', 'Sent back for rework',
-      "This PR's ticket was rejected, and a reworked version will update this same PR, so there is nothing to approve.",
+      detail,
       'hidden', 'hidden',
       { rework: pr.rework || null, actions: [{ id: 'clearSentBack', label: 'The rework is already in? Clear the sent-back label' }] })
   }

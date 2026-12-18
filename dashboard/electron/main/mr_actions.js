@@ -1,6 +1,6 @@
 import { submitDecisions } from './decisions_submit.js'
 import { decisionsDisagreement } from './local_first.js'
-import { repoFromPrUrl } from './mr_repos.js'
+import { repoFromPrUrl, NEEDS_REENGAGEMENT } from './mr_repos.js'
 
 // What MR Review does after each of its writes, local-first (CONTEXT.md "Dashboard actions render their true result
 // locally at once, and confirm in the background"; pipeline review P4/P5, 2026-10-21). index.js wires these to its IPC
@@ -14,8 +14,6 @@ import { repoFromPrUrl } from './mr_repos.js'
 //
 // notify(channel, payload) reaches the renderer: 'decisions:recorded' when the record comment lands, 'mr:corrected'
 // when GitHub disagreed and the view took GitHub's version (localFirst calls it).
-
-const NEEDS_REWORK = 'needs-reengagement'
 const quiet = (p) => { Promise.resolve(p).catch(() => {}) }
 const ticketOf = (n) => (Number.isInteger(Number(n)) && Number(n) > 0 ? Number(n) : null)
 const prNumberOf = (url) => Number((String(url).match(/\/pull\/(\d+)$/) || [])[1]) || null
@@ -83,16 +81,16 @@ export function createMrActions({ state, exec, localFirst, listOpenPrs, card, he
       }
       const t = ticketOf(ticketNumber)
       if (!t) return
-      const ver = localFirst.setTicketLabel(repo, t, NEEDS_REWORK, true)
-      quiet(localFirst.confirmLabel(repo, t, { ver, label: NEEDS_REWORK, present: true, url }))
+      const ver = localFirst.setTicketLabel(repo, t, NEEDS_REENGAGEMENT, true)
+      quiet(localFirst.confirmLabel(repo, t, { ver, label: NEEDS_REENGAGEMENT, present: true, url }))
     },
 
     cleared({ url, ticket }) {
       const repo = repoFromPrUrl(url)
       const t = ticketOf(ticket)
       if (!repo || !t) return
-      const ver = localFirst.setTicketLabel(repo, t, NEEDS_REWORK, false)
-      quiet(localFirst.confirmLabel(repo, t, { ver, label: NEEDS_REWORK, present: false, url }))
+      const ver = localFirst.setTicketLabel(repo, t, NEEDS_REENGAGEMENT, false)
+      quiet(localFirst.confirmLabel(repo, t, { ver, label: NEEDS_REENGAGEMENT, present: false, url }))
     }
   }
 }

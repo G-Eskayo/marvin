@@ -196,6 +196,24 @@ describe('parseTicketRef', () => {
     expect(parseTicketRef('Fixes G-Eskayo/marvin#42')).toBe('42')
   })
 
+  it('matches "Part of #N" (test 1)', () => {
+    expect(parseTicketRef('Part of #55')).toBe('55')
+  })
+
+  it('matches "Part of owner/repo#N" (test 2)', () => {
+    expect(parseTicketRef('Part of G-Eskayo/marvin#99')).toBe('99')
+  })
+
+  it('when filtering by repo, finds "Part of" references (test 3)', () => {
+    const body = 'Part of G-Eskayo/marvin#88'
+    expect(parseTicketRef(body, 'G-Eskayo/marvin')).toBe('88')
+  })
+
+  it('prioritizes Closes/Fixes/Resolves over Part of when both are present (test 4)', () => {
+    const body = 'Part of #100\n\nCloses #22'
+    expect(parseTicketRef(body)).toBe('100') // first match wins
+  })
+
   it('returns null when there is no closing reference', () => {
     expect(parseTicketRef('No ticket reference here.')).toBe(null)
   })

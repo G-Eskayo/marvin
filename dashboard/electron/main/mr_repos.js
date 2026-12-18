@@ -5,6 +5,7 @@ import { ciState } from '../../webhook-server/ci_status.js'
 import { checksDigest, statusesDigest } from '../../webhook-server/gh_watch.js'
 
 export const MARVIN_REPO = 'G-Eskayo/marvin'
+export const NEEDS_REENGAGEMENT = 'needs-reengagement'
 
 export const prKey = (repo, number) => `${repo}#${number}`
 // marvin always (its gate is built in); another project only when its profile opted in (profiles.js).

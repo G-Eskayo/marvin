@@ -5,7 +5,7 @@ import { uiFiles, hasImage, unpinnedImages } from '../../webhook-server/ui_evide
 import { parsePrImages } from './pr_images.js'
 import { detectMockups } from './mockups.js'
 import { prSummary } from './pr_summary.js'
-import { summarizeDecisions, vagueness } from '../../webhook-server/decisions.js'
+import { summarizeDecisions, vagueness, detectOptionCaptions } from '../../webhook-server/decisions.js'
 import { mergeOrder, enrichForOrder, mainStateFrom } from '../../webhook-server/merge_order.js'
 
 // Reads open PRs and identifies which follow the MR pipeline's evidence
@@ -150,7 +150,7 @@ function parseDeviceSection(section) {
 }
 
 export function parseTicketRef(body, repo = null) {
-  const regex = /\b(?:Closes|Fixes|Resolves)\s+([\w.-]+\/[\w.-]+)?#(\d+)/gi
+  const regex = /\b(?:Closes|Fixes|Resolves|Part of)\s+([\w.-]+\/[\w.-]+)?#(\d+)/gi
   let match
   while ((match = regex.exec(body)) !== null) {
     const capturedRepo = match[1]
@@ -244,10 +244,13 @@ export function sentBackKeys(repo, issues) {
 
 // Each PR marked with whether its ticket was sent back for rework, which is what merge order (pr_order.js) needs to skip
 // it. Shared by the review list and the check run on the Approve click, so the two can never disagree (marvin #209).
+// Also detects ticketless PRs that carry the needs-reengagement label directly.
 export function markSentBack(prs, keys) {
   return prs.map((p) => {
     const ticket = parseTicketRef(p.body || '')
-    return { ...p, repo: p.repo || MARVIN_REPO, sentBack: ticket !== null && keys.has(`${p.repo || MARVIN_REPO}#${ticket}`) }
+    const hasTicketSentBack = ticket !== null && keys.has(`${p.repo || MARVIN_REPO}#${ticket}`)
+    const hasDirectLabel = (p.labels || []).some((l) => (typeof l === 'string' ? l : l?.name) === 'needs-reengagement')
+    return { ...p, repo: p.repo || MARVIN_REPO, sentBack: hasTicketSentBack || hasDirectLabel }
   })
 }
 
@@ -361,6 +364,9 @@ export async function listPipelinePrs(listOpenPrs, { canMerge = canMergeFromDash
     const ticketRef = parseTicketRef(pr.body || '', pr.repo || MARVIN_REPO)
     const hasSchema = hasEvidenceSchema(pr.body)
     const evidence = hasSchema ? parseEvidence(pr.body) : null
+    const images = parsePrImages(pr.body || '', { repo: pr.repo || MARVIN_REPO, headRef: pr.headRefName })
+    const decisions = summarizeDecisions(pr.body || '')
+    const optionPick = !decisions?.present && images.length > 0 ? detectOptionCaptions(images) : null
     return {
       number: pr.number,
       title: pr.title,
@@ -383,10 +389,11 @@ export async function listPipelinePrs(listOpenPrs, { canMerge = canMergeFromDash
       needsImages: needsImages(pr, uiPathsFor),
       // Choices the PR asks the owner to make (its Decisions section), and whether it asks in prose with nowhere to
       // answer (2026-10-09): either one holds Approve until it is answered or restated.
-      decisions: summarizeDecisions(pr.body || ''),
+      decisions,
+      optionPick,
       vague: vagueness(pr.body || ''),
       // Every image in the description (mock-ups, screenshots, frame strips), for the detail view's gallery.
-      images: parsePrImages(pr.body || '', { repo: pr.repo || MARVIN_REPO, headRef: pr.headRefName }),
+      images,
       // The PR's own branch: repo-relative images in its description resolve there.
       headRef: pr.headRefName || null,
       // Its head commit: a mock-up is read at exactly this commit (marvin#938), so a later push or a deleted branch
@@ -470,12 +477,25 @@ export async function denyMr({ prUrl, ticketNumber, action, reasons, comment }, 
 
 // The way out when a PR is shown as "sent back" but should not be (the label was applied by a mistake or the rework
 // already landed). Removes `needs-reengagement` from the PR's own ticket, unless a rework is actually running (the
-// ticket is claimed), where clearing it would race the rebuild.
+// ticket is claimed), where clearing it would race the rebuild. For ticketless PRs, removes the label directly.
 export async function clearSentBackLabel(prUrl, exec) {
   const repo = repoFromPrUrl(prUrl)
-  const { stdout: prOut } = await exec('gh', ['pr', 'view', prUrl, '--json', 'body'])
-  const ticket = parseTicketRef(JSON.parse(prOut).body || '')
+  const { stdout: prOut } = await exec('gh', ['pr', 'view', prUrl, '--json', 'body,labels'])
+  const pr = JSON.parse(prOut)
+  const ticket = parseTicketRef(pr.body || '')
+
+  // Check if the PR itself has the label (ticketless case)
+  const prLabels = (pr.labels || []).map((l) => l.name)
+  const hasDirectLabel = prLabels.includes('needs-reengagement')
+
+  if (!ticket && hasDirectLabel) {
+    // Ticketless PR with the label: remove it directly
+    await exec('gh', ['pr', 'edit', prUrl, '--remove-label', 'needs-reengagement'])
+    return { cleared: true }
+  }
+
   if (!ticket || !repo) return { cleared: false, reason: 'This PR has no ticket to clear.' }
+
   const { stdout: issueOut } = await exec('gh', ['issue', 'view', ticket, '--repo', repo, '--json', 'labels'])
   const labels = (JSON.parse(issueOut).labels || []).map((l) => l.name)
   if (!labels.includes('needs-reengagement')) return { cleared: false, reason: 'Its ticket is not sent back (the label is already gone).' }

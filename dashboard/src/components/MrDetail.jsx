@@ -310,6 +310,22 @@ export default function MrDetail({ pr, onBack, onApproved, onDenied, onOpenDocs,
         </div>
       )}
 
+      {/* Synthesized decisions from option captions when no structured Decisions section exists. */}
+      {!pr.decisions?.present && pr.optionPick && !pr.readOnly && (
+        <div id={DECISIONS_ANCHOR} className="scroll-mt-4">
+          <div className="mb-2 text-xs text-neutral-500">Built from the screenshot captions above</div>
+          <Decisions
+            key={JSON.stringify(pr.optionPick.questions.map((q) => [q.id, q.question, q.options.map((o) => o.label)]))}
+            repo={pr.repo}
+            number={pr.number}
+            decisions={pr.optionPick}
+            refsFor={(q) => imageRefsFor(q.question, pr.images)}
+            onSeeImage={(index) => showImage(GALLERY, index)}
+            onSubmitted={(r) => onChanged?.(r)}
+          />
+        </div>
+      )}
+
       {prEvents.length > 0 && (
         <Section title="Pipeline">
           <StageStrip events={prEvents} />

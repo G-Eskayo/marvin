@@ -248,3 +248,51 @@ export function decisionsComment(parsed, answers) {
   const json = JSON.stringify({ answers }, null, 2)
   return `### Decisions from the owner\n\n${rows.join('\n')}\n\n<details><summary>machine-readable</summary>\n\n\`\`\`marvin-decisions\n${json}\n\`\`\`\n</details>`
 }
+
+// Detects image captions matching "Option <label>" pattern and synthesizes a Decisions section from them.
+// Returns null if fewer than 2 distinct option labels are found, or a Decisions-shaped object if 2+.
+export function detectOptionCaptions(images) {
+  if (!Array.isArray(images) || images.length === 0) return null
+
+  const optionRe = /^Option\s+([A-Za-z0-9]+)(?:\s*[:–-]|$)/i
+  const optionsByLabel = new Map()
+
+  for (const img of images) {
+    const caption = String(img.caption || '')
+    const m = caption.match(optionRe)
+    if (m) {
+      const label = m[1].trim()
+      if (!optionsByLabel.has(label)) {
+        optionsByLabel.set(label, [])
+      }
+      optionsByLabel.get(label).push(img)
+    }
+  }
+
+  // Need at least 2 distinct labels to form a meaningful choice
+  if (optionsByLabel.size < 2) return null
+
+  // Synthesize a Decisions section: single-choice question with the found options
+  const options = Array.from(optionsByLabel.keys()).map((label) => ({
+    label,
+    checked: false
+  }))
+
+  const question = {
+    id: 'option',
+    question: 'Which option?',
+    kind: 'single',
+    required: true,
+    options,
+    answer: null,
+    note: null
+  }
+
+  return {
+    present: false, // synthesized, not in the body
+    synthesized: true,
+    questions: [question],
+    problems: [],
+    pending: ['option']
+  }
+}

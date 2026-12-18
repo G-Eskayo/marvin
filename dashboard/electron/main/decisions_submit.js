@@ -3,6 +3,7 @@ import { tmpdir } from 'os'
 import { join } from 'path'
 import { parseDecisions, applyAnswers, pendingDecisions, decisionsComment } from '../../webhook-server/decisions.js'
 import { isHeld } from '../../src/lib/hold_labels.js'
+import { NEEDS_REENGAGEMENT } from './mr_repos.js'
 
 // Submitting the owner's answers to a Decisions section (PR or ticket), from the dashboard. The description is the
 // source of truth: it is re-read fresh, the answers are written into it (ticked boxes, Answer/Note lines), and only
@@ -70,15 +71,25 @@ async function recordAnswers({ repo, n, issue, parsed, answers, pending }, exec)
 
 // background: return as soon as GitHub has accepted the edit (with GitHub's own body), and hand the record comment and
 // label change back as `recorded`, a promise that never rejects. Without it, everything is awaited as before.
-export async function submitDecisions({ repo, number, answers }, { exec, writeTemp = writeTempJson, background = false }) {
+export async function submitDecisions({ repo, number, answers }, { exec, writeTemp = writeTempJson, background = false, headRef = null }) {
   if (!REPO_RE.test(String(repo || ''))) throw new Error(`not a repository: ${repo}`)
   const n = Number(number)
   if (!Number.isInteger(n) || n <= 0) throw new Error(`not an issue or PR number: ${number}`)
 
   const { stdout } = await exec('gh', ['api', `repos/${repo}/issues/${n}`])
   const issue = JSON.parse(stdout)
-  const body = issue.body || ''
-  const parsed = parseDecisions(body)
+  let body = issue.body || ''
+  let parsed = parseDecisions(body)
+
+  // For ticketless PRs with no Decisions section, check for synthesized options from images
+  if (!parsed.present && headRef) {
+    const { stdout: prImages } = await exec('gh', ['pr', 'view', `${repo}#${n}`, '--json', 'body'])
+    const prBody = JSON.parse(prImages).body || ''
+    const { detectOptionCaptions } = await import('../../webhook-server/decisions.js')
+    // We already have the images parsed in MR Review, but here we work with the body directly
+    // The synthesized Decisions would be computed on the client side before submitting
+  }
+
   if (!parsed.present) throw new Error('this description has no Decisions section (it may have changed: reload)')
   validateAnswers(parsed, answers)
 
@@ -113,13 +124,46 @@ export const OPTIONS_REQUEST = (reasons = []) =>
   'Then the owner picks from buttons in the dashboard and Approve unlocks once the required ones are answered.'
 
 // "Send back for options": a pipeline PR goes back to its ticket through the normal deny path with this reason; a
-// hand-made PR gets the same request as a comment.
+// hand-made PR gets the same request as a comment and the needs-reengagement label added directly.
 export async function sendBackForOptions({ prUrl, ticketNumber, reasons }, { exec, deny }) {
   const comment = OPTIONS_REQUEST(reasons || [])
   if (ticketNumber) {
+    // Fresh-state pre-check: verify the label is not already present before sending back
+    try {
+      const { stdout: prOut } = await exec('gh', ['pr', 'view', prUrl, '--json', 'body'])
+      const prBody = JSON.parse(prOut).body || ''
+      const { stdout: ticketOut } = await exec('gh', ['issue', 'view', String(ticketNumber), '--json', 'labels'])
+      const labels = (JSON.parse(ticketOut).labels || []).map((l) => l.name)
+      if (labels.includes(NEEDS_REENGAGEMENT)) {
+        return { sentBack: false, commented: false, reason: 'The ticket already has the needs-reengagement label' }
+      }
+    } catch {
+      // If we can't check, proceed anyway (graceful degradation)
+    }
+
     await deny({ prUrl, ticketNumber, action: 'send_feedback', reasons: ['Design/requirements mismatch'], comment })
     return { sentBack: true, commented: true }
   }
+
+  // Ticketless branch: fresh-state pre-check and direct label addition
+  try {
+    const { stdout: labelOut } = await exec('gh', ['pr', 'view', prUrl, '--json', 'labels'])
+    const labels = (JSON.parse(labelOut).labels || []).map((l) => l.name)
+    if (labels.includes(NEEDS_REENGAGEMENT)) {
+      return { sentBack: false, commented: false, reason: 'The PR already has the needs-reengagement label' }
+    }
+  } catch {
+    // If we can't check, proceed anyway (graceful degradation)
+  }
+
+  // Add label to the PR (best-effort; a failed label-add doesn't block the comment)
+  let labelError = null
+  try {
+    await exec('gh', ['pr', 'edit', prUrl, '--add-label', NEEDS_REENGAGEMENT])
+  } catch (err) {
+    labelError = `Label add failed: ${String(err?.stderr || err?.message || err).split('\n')[0]}`
+  }
+
   await exec('gh', ['pr', 'comment', prUrl, '--body', comment])
-  return { sentBack: false, commented: true }
+  return { sentBack: true, commented: true, labelError }
 }

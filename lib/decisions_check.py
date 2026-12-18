@@ -93,6 +93,10 @@ def refusal(body: str, node: str | None | bool = True, cli: Path = CLI, say=lamb
                 f"Put the marker under the heading, each question as \"### some-id: question\" and its options as "
                 f"\"- [ ] option\" lines ({FORMAT_DOC}). A heading that only reports (\"## Decisions recorded\") "
                 f"isn't an ask.")
+    if not r["present"] and r.get("optionsWithoutDecisions"):
+        return (f"DECISIONS_OPTIONS_UNASKABLE: the description shows options in image captions (\"Option A\", \"Option B\", ...) "
+                f"but no <!-- marvin:decisions --> block, so the owner can't answer them in the dashboard. "
+                f"Add a Decisions section under a \"## Decisions\" heading, with each option as a \"- [ ] option\" line ({FORMAT_DOC}).")
     return None
 
 
