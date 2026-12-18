@@ -25,6 +25,7 @@ def parse_stream(stdout: str) -> dict:
             continue
 
     tool_uses = []
+    bash_commands = []
     result_event: dict = {}
     model_used = None
     for ev in events:
@@ -34,6 +35,14 @@ def parse_stream(stdout: str) -> dict:
             for block in ev.get("message", {}).get("content", []):
                 if block.get("type") == "tool_use":
                     tool_uses.append(block.get("name"))
+                    # Capture Bash command if this is a Bash tool_use
+                    if block.get("name") == "Bash":
+                        try:
+                            cmd = block.get("input", {}).get("command")
+                            if cmd:
+                                bash_commands.append(cmd)
+                        except (AttributeError, TypeError):
+                            pass
         elif ev.get("type") == "result":
             result_event = ev
 
@@ -59,6 +68,7 @@ def parse_stream(stdout: str) -> dict:
         # turn/tool efficiency
         "tool_calls": len(tool_uses),
         "tools_used": tool_uses,
+        "bash_commands": bash_commands,
     }
 
 
