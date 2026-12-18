@@ -15,7 +15,7 @@ import { repoFromPrUrl } from './mr_repos.js'
 // notify(channel, payload) reaches the renderer: 'decisions:recorded' when the record comment lands, 'mr:corrected'
 // when GitHub disagreed and the view took GitHub's version (localFirst calls it).
 
-const NEEDS_REWORK = 'needs-reengagement'
+export const NEEDS_REWORK = 'needs-reengagement'
 const quiet = (p) => { Promise.resolve(p).catch(() => {}) }
 const ticketOf = (n) => (Number.isInteger(Number(n)) && Number(n) > 0 ? Number(n) : null)
 const prNumberOf = (url) => Number((String(url).match(/\/pull\/(\d+)$/) || [])[1]) || null
@@ -26,9 +26,9 @@ export function createMrActions({ state, exec, localFirst, listOpenPrs, card, he
   return {
     // Decisions answered from the dashboard: one GET, the PATCH, then the answer is on screen (from GitHub's reply to
     // the PATCH). The record comment and any label move continue in the background and report through notify.
-    async submitDecisions({ repo, number, answers }) {
+    async submitDecisions({ repo, number, answers, decisions }) {
       return localFirst.serialize(`${repo}#${Number(number)}`, async () => {
-        const { recorded, sent, ...result } = await submitDecisions({ repo, number, answers }, { exec, background: true })
+        const { recorded, sent, ...result } = await submitDecisions({ repo, number, answers, decisions }, { exec, background: true })
         quiet(recorded?.then((rec) => say('decisions:recorded', { repo, number: Number(number), ...rec })))
         if (result.unchanged) return result
         const ver = localFirst.setPrBody(repo, number, result.body)

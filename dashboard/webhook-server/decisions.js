@@ -248,3 +248,43 @@ export function decisionsComment(parsed, answers) {
   const json = JSON.stringify({ answers }, null, 2)
   return `### Decisions from the owner\n\n${rows.join('\n')}\n\n<details><summary>machine-readable</summary>\n\n\`\`\`marvin-decisions\n${json}\n\`\`\`\n</details>`
 }
+
+// Detect "Option A", "Option B", etc. captions in images and synthesize a Decisions object.
+// Images from parsePrImages with captions matching /Option\s+(\S+)/i are grouped;
+// if ≥2 distinct labels found, returns {present: false, synthesized: true, questions: [...]}.
+// Otherwise returns null.
+export function detectOptionCaptions(images) {
+  if (!Array.isArray(images) || images.length === 0) return null
+
+  const optionMap = new Map()
+  for (const img of images) {
+    const caption = String(img.caption || '').trim()
+    const m = caption.match(/Option\s+(\S+)/i)
+    if (!m) continue
+    const label = m[1]
+    if (!optionMap.has(label)) optionMap.set(label, [])
+    optionMap.get(label).push(img)
+  }
+
+  if (optionMap.size < 2) return null
+
+  const options = Array.from(optionMap.keys()).sort().map((label) => ({
+    label,
+    checked: false
+  }))
+
+  return {
+    present: false,
+    synthesized: true,
+    questions: [{
+      id: 'option-pick',
+      question: 'Which option?',
+      kind: 'single',
+      required: true,
+      options,
+      answer: null,
+      note: null
+    }],
+    problems: []
+  }
+}

@@ -1273,7 +1273,7 @@ function registerMrReviewHandlers() {
   // recorded as a comment. See decisions_submit.js.
   // Returns as soon as GitHub accepted the edit, with the PR card as it now stands (Approve unlocks from it); the record
   // comment follows as 'decisions:recorded'.
-  ipcMain.handle('decisions:submit', (_event, { repo, number, answers }) => mrActions.submitDecisions({ repo, number, answers }))
+  ipcMain.handle('decisions:submit', (_event, { repo, number, answers, decisions }) => mrActions.submitDecisions({ repo, number, answers, decisions }))
 
   // "Too vague: needs options": ask the author to restate the questions as a Decisions section.
   ipcMain.handle('mr:sendBackForOptions', async (_event, { url, ticketNumber, reasons }) => {

@@ -38,7 +38,9 @@ function fakeGh({ body = BODY, labels = [], pullRequest = true, failPatch = fals
       return { stdout: JSON.stringify({ body, labels: labels.map((name) => ({ name })), ...(pullRequest ? { pull_request: {} } : {}) }) }
     }
     if (args[0] === 'issue' && args[1] === 'edit') { state.labelEdits.push(args); return { stdout: '' } }
+    if (args[0] === 'pr' && args[1] === 'view') { return { stdout: JSON.stringify({ labels: labels.map((name) => ({ name })) }) } }
     if (args[0] === 'pr' && args[1] === 'comment') { state.comments.push(args[args.indexOf('--body') + 1]); return { stdout: '' } }
+    if (args[0] === 'pr' && args[1] === 'edit') { state.labelEdits.push(args); return { stdout: '' } }
     throw new Error(`unexpected gh ${args.join(' ')}`)
   })
   return { exec, state }
@@ -134,11 +136,13 @@ describe('sendBackForOptions', () => {
     await expect(sendBackForOptions({ prUrl: 'https://github.com/o/r/pull/9', ticketNumber: 12, reasons: [] }, { exec: vi.fn(), deny })).rejects.toThrow('webhook unavailable')
   })
 
-  it('a hand-made PR gets the request as a comment', async () => {
+  it('a hand-made PR gets the request as a comment and the sent-back label', async () => {
     const { exec, state } = fakeGh()
     const r = await sendBackForOptions({ prUrl: 'https://github.com/o/r/pull/9', ticketNumber: null, reasons: [] }, { exec, deny: vi.fn() })
-    expect(r).toEqual({ sentBack: false, commented: true })
+    expect(r.sentBack).toBe(true)
+    expect(r.commented).toBe(true)
     expect(state.comments[0]).toBe(OPTIONS_REQUEST([]))
+    expect(state.labelEdits.some((args) => args[0] === 'pr' && args[1] === 'edit' && args.includes('--add-label'))).toBe(true)
   })
 })
 

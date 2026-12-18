@@ -3,6 +3,7 @@ import { tmpdir } from 'os'
 import { join } from 'path'
 import { parseDecisions, applyAnswers, pendingDecisions, decisionsComment } from '../../webhook-server/decisions.js'
 import { isHeld } from '../../src/lib/hold_labels.js'
+import { NEEDS_REWORK } from './mr_actions.js'
 
 // Submitting the owner's answers to a Decisions section (PR or ticket), from the dashboard. The description is the
 // source of truth: it is re-read fresh, the answers are written into it (ticked boxes, Answer/Note lines), and only
@@ -70,15 +71,30 @@ async function recordAnswers({ repo, n, issue, parsed, answers, pending }, exec)
 
 // background: return as soon as GitHub has accepted the edit (with GitHub's own body), and hand the record comment and
 // label change back as `recorded`, a promise that never rejects. Without it, everything is awaited as before.
-export async function submitDecisions({ repo, number, answers }, { exec, writeTemp = writeTempJson, background = false }) {
+export async function submitDecisions({ repo, number, answers, decisions }, { exec, writeTemp = writeTempJson, background = false }) {
   if (!REPO_RE.test(String(repo || ''))) throw new Error(`not a repository: ${repo}`)
   const n = Number(number)
   if (!Number.isInteger(n) || n <= 0) throw new Error(`not an issue or PR number: ${number}`)
 
   const { stdout } = await exec('gh', ['api', `repos/${repo}/issues/${n}`])
   const issue = JSON.parse(stdout)
-  const body = issue.body || ''
-  const parsed = parseDecisions(body)
+  let body = issue.body || ''
+  let parsed = parseDecisions(body)
+
+  // If no Decisions section but decisions has synthesized options, create the section
+  if (!parsed.present && decisions?.synthesized && decisions?.questions?.length) {
+    const syntheticSection = '\n\n## Decisions\n<!-- marvin:decisions -->\n' +
+      decisions.questions.map((q) => {
+        const opts = q.options.map((o) => {
+          const isChosen = answers[q.id]?.choices?.includes(o.label)
+          return `- [${isChosen ? 'x' : ' '}] ${o.label}`
+        }).join('\n')
+        return `### ${q.id}: ${q.question}\n${opts}`
+      }).join('\n')
+    body = body + syntheticSection
+    parsed = parseDecisions(body)
+  }
+
   if (!parsed.present) throw new Error('this description has no Decisions section (it may have changed: reload)')
   validateAnswers(parsed, answers)
 
@@ -113,13 +129,41 @@ export const OPTIONS_REQUEST = (reasons = []) =>
   'Then the owner picks from buttons in the dashboard and Approve unlocks once the required ones are answered.'
 
 // "Send back for options": a pipeline PR goes back to its ticket through the normal deny path with this reason; a
-// hand-made PR gets the same request as a comment.
+// hand-made PR gets the same request as a comment and the needs-reengagement label.
 export async function sendBackForOptions({ prUrl, ticketNumber, reasons }, { exec, deny }) {
   const comment = OPTIONS_REQUEST(reasons || [])
   if (ticketNumber) {
+    // Check if the ticket already has the label to avoid repeat send-back
+    const repo = prUrl.split('/')[3] + '/' + prUrl.split('/')[4]
+    try {
+      const { stdout } = await exec('gh', ['issue', 'view', ticketNumber, '--repo', repo, '--json', 'labels'])
+      const labels = (JSON.parse(stdout).labels || []).map((l) => typeof l === 'string' ? l : l.name)
+      if (labels.includes(NEEDS_REWORK)) {
+        return { sentBack: true, commented: true, alreadySentBack: true }
+      }
+    } catch {
+      // If we can't read the label, proceed anyway (fail open)
+    }
     await deny({ prUrl, ticketNumber, action: 'send_feedback', reasons: ['Design/requirements mismatch'], comment })
     return { sentBack: true, commented: true }
   }
+
+  // Ticketless PR: add the label directly (best-effort, label failure doesn't block the comment)
+  const labelError = await (async () => {
+    try {
+      // Check if already labeled
+      const { stdout } = await exec('gh', ['pr', 'view', prUrl, '--json', 'labels'])
+      const labels = (JSON.parse(stdout).labels || []).map((l) => typeof l === 'string' ? l : l.name)
+      if (labels.includes(NEEDS_REWORK)) {
+        return null
+      }
+      await exec('gh', ['pr', 'edit', prUrl, '--add-label', NEEDS_REWORK])
+      return null
+    } catch (e) {
+      return String(e?.stderr || e?.message || e)
+    }
+  })()
+
   await exec('gh', ['pr', 'comment', prUrl, '--body', comment])
-  return { sentBack: false, commented: true }
+  return { sentBack: true, commented: true, labelError }
 }

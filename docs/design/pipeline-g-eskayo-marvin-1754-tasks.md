@@ -1,0 +1,14 @@
+1. Extend `parseTicketRef` (`dashboard/electron/main/mr_review.js`) to also match `Part of` alongside `Closes|Fixes|Resolves`, with its tests.
+2. `MrReview.jsx`: call the existing refresh callback (same one `clearSentBack` uses) after a successful `sendBackForOptions()`, so the state change is visible at once instead of waiting for the next poll/remount.
+3. Extract the `needs-reengagement` label name into one shared constant (currently duplicated in `mr_actions.js`); add a fresh-state pre-check (re-read labels via `gh`) to `sendBackForOptions` (`decisions_submit.js`) for both the ticketed and ticketless branches, refusing a repeat send-back when the label is already present.
+4. Ticketless branch of `sendBackForOptions`: add `needs-reengagement` directly to the PR (best-effort; a failed label-add doesn't block the comment, and is reported), return `sentBack: true`.
+5. `mr_review.js`: extend `markSentBack`/the `listPipelinePrs` mapping so a ticketless PR carrying its own `needs-reengagement` label counts as `sentBack`, alongside the existing ticket-keyed path.
+6. `prState.js`: give the `sent-back` card ticketless-aware copy (no "a reworked version will update this PR" claim when there's no ticket to rebuild it).
+7. Extend `clearSentBackLabel` (`mr_review.js`) to also clear the label directly from a ticketless PR.
+8. Add `detectOptionCaptions(images)` (pure) to `dashboard/webhook-server/decisions.js`: groups image captions matching `Option <label>` (≥2 distinct labels) into a Decisions-shaped `{present:false, synthesized:true, questions:[...]}` object.
+9. Wire it into `listPipelinePrs` (`mr_review.js`) as `pr.optionPick`, computed from the already-parsed `pr.images`, only when `!decisions.present`.
+10. `MrDetail.jsx`: render the existing `<Decisions>` component against `pr.optionPick` when `!pr.decisions?.present && pr.optionPick`, with card copy explaining it's built from the screenshots above.
+11. Extend `submitDecisions` (`decisions_submit.js`) to accept an optional `headRef`; when the body has no Decisions section but `detectOptionCaptions` finds options, synthesize the section into the body (via `applyAnswers` after appending it) before proceeding through the existing PATCH + `decisionsComment` flow. Thread `headRef` through the `decisions:submit` IPC handler and preload bridge.
+12. `decisions_cli.js`: add `optionsWithoutDecisions` to its JSON output using the same `detectOptionCaptions` + `parsePrImages(body, {})`.
+13. `lib/decisions_check.py`: add a new refusal branch/code (`DECISIONS_OPTIONS_UNASKABLE`) for `optionsWithoutDecisions` without a Decisions block, pointing at the format doc; respects the existing `MARVIN_DECISIONS_OK` override.
+14. Run the full test list above plus existing suites (`decisions_submit.test.js`'s "hand-made PR gets the request as a comment" test will need its expected return value updated to match the new, no-longer-silent behaviour).

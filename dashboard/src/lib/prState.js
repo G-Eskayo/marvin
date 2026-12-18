@@ -78,8 +78,12 @@ function describeState(pr, { status = 'idle', errorMessage = null, progress = fa
         'hidden', 'hidden',
         { rework: pr.rework || null })
     }
+    const hasTicket = pr.ticketRef || pr.ticketNumber
+    const detail = hasTicket
+      ? "This PR's ticket was rejected, and a reworked version will update this same PR, so there is nothing to approve."
+      : "This PR was sent back for revision. Update it here when ready, then clear the sent-back label to approve."
     return base('sent-back', 'blocked', 'Sent back for rework',
-      "This PR's ticket was rejected, and a reworked version will update this same PR, so there is nothing to approve.",
+      detail,
       'hidden', 'hidden',
       { rework: pr.rework || null, actions: [{ id: 'clearSentBack', label: 'The rework is already in? Clear the sent-back label' }] })
   }

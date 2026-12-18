@@ -16,7 +16,7 @@ describe('describePrState: one headline, only the buttons that make sense', () =
   })
 
   it('SENT BACK wins over everything else, so "nothing to approve" is never next to "approve once checks finish"', () => {
-    const s = state({ sentBack: true, checks: { state: 'pending', failing: [], pending: ['App builds'] }, conflicts: true })
+    const s = state({ sentBack: true, ticketRef: '143', checks: { state: 'pending', failing: [], pending: ['App builds'] }, conflicts: true })
     expect(s.kind).toBe('sent-back')
     expect(s.approve).toBe('hidden')
     expect(s.detail).toMatch(/nothing to approve/i)
@@ -192,7 +192,7 @@ describe('a sent-back PR says where its rework stands', () => {
   })
 
   it('without a status it still says it is sent back, and admits it does not know where the rework is', () => {
-    const s = describePrState({ ...ready, sentBack: true }, { status: 'idle', errorMessage: null })
+    const s = describePrState({ ...ready, sentBack: true, ticketRef: '143' }, { status: 'idle', errorMessage: null })
     expect(s.rework).toBeNull()
     expect(s.detail).toMatch(/nothing to approve/i)
   })

@@ -5,8 +5,9 @@ import { uiFiles, hasImage, unpinnedImages } from '../../webhook-server/ui_evide
 import { parsePrImages } from './pr_images.js'
 import { detectMockups } from './mockups.js'
 import { prSummary } from './pr_summary.js'
-import { summarizeDecisions, vagueness } from '../../webhook-server/decisions.js'
+import { summarizeDecisions, vagueness, detectOptionCaptions } from '../../webhook-server/decisions.js'
 import { mergeOrder, enrichForOrder, mainStateFrom } from '../../webhook-server/merge_order.js'
+import { NEEDS_REWORK } from './mr_actions.js'
 
 // Reads open PRs and identifies which follow the MR pipeline's evidence
 // schema (G-Eskayo/marvin#72, ADR 0024) -- one fixed, structured PR body
@@ -150,7 +151,7 @@ function parseDeviceSection(section) {
 }
 
 export function parseTicketRef(body, repo = null) {
-  const regex = /\b(?:Closes|Fixes|Resolves)\s+([\w.-]+\/[\w.-]+)?#(\d+)/gi
+  const regex = /\b(?:Closes|Fixes|Resolves|Part of)\s+([\w.-]+\/[\w.-]+)?#(\d+)/gi
   let match
   while ((match = regex.exec(body)) !== null) {
     const capturedRepo = match[1]
@@ -237,7 +238,7 @@ export function parseEvidence(body) {
 export function sentBackKeys(repo, issues) {
   const keys = new Set()
   for (const i of issues || []) {
-    if (i && i.state === 'OPEN' && (i.labels || []).some((l) => l.name === 'needs-reengagement')) keys.add(`${repo}#${i.number}`)
+    if (i && i.state === 'OPEN' && (i.labels || []).some((l) => l.name === NEEDS_REWORK)) keys.add(`${repo}#${i.number}`)
   }
   return keys
 }
@@ -247,7 +248,16 @@ export function sentBackKeys(repo, issues) {
 export function markSentBack(prs, keys) {
   return prs.map((p) => {
     const ticket = parseTicketRef(p.body || '')
-    return { ...p, repo: p.repo || MARVIN_REPO, sentBack: ticket !== null && keys.has(`${p.repo || MARVIN_REPO}#${ticket}`) }
+    const repo = p.repo || MARVIN_REPO
+    let sentBack = ticket !== null && keys.has(`${repo}#${ticket}`)
+
+    // Also check if a ticketless PR has the needs-reengagement label
+    if (!sentBack && !ticket) {
+      const labels = (p.labels || []).map((l) => typeof l === 'string' ? l : l.name)
+      sentBack = labels.includes(NEEDS_REWORK)
+    }
+
+    return { ...p, repo, sentBack }
   })
 }
 
@@ -361,6 +371,9 @@ export async function listPipelinePrs(listOpenPrs, { canMerge = canMergeFromDash
     const ticketRef = parseTicketRef(pr.body || '', pr.repo || MARVIN_REPO)
     const hasSchema = hasEvidenceSchema(pr.body)
     const evidence = hasSchema ? parseEvidence(pr.body) : null
+    const images = parsePrImages(pr.body || '', { repo: pr.repo || MARVIN_REPO, headRef: pr.headRefName })
+    const decisions = summarizeDecisions(pr.body || '')
+    const optionPick = !decisions?.present ? detectOptionCaptions(images) : null
     return {
       number: pr.number,
       title: pr.title,
@@ -383,10 +396,12 @@ export async function listPipelinePrs(listOpenPrs, { canMerge = canMergeFromDash
       needsImages: needsImages(pr, uiPathsFor),
       // Choices the PR asks the owner to make (its Decisions section), and whether it asks in prose with nowhere to
       // answer (2026-10-09): either one holds Approve until it is answered or restated.
-      decisions: summarizeDecisions(pr.body || ''),
+      decisions,
       vague: vagueness(pr.body || ''),
       // Every image in the description (mock-ups, screenshots, frame strips), for the detail view's gallery.
-      images: parsePrImages(pr.body || '', { repo: pr.repo || MARVIN_REPO, headRef: pr.headRefName }),
+      images,
+      // Options synthesized from image captions when no Decisions section is present.
+      optionPick,
       // The PR's own branch: repo-relative images in its description resolve there.
       headRef: pr.headRefName || null,
       // Its head commit: a mock-up is read at exactly this commit (marvin#938), so a later push or a deleted branch
@@ -474,14 +489,33 @@ export async function denyMr({ prUrl, ticketNumber, action, reasons, comment }, 
 export async function clearSentBackLabel(prUrl, exec) {
   const repo = repoFromPrUrl(prUrl)
   const { stdout: prOut } = await exec('gh', ['pr', 'view', prUrl, '--json', 'body'])
-  const ticket = parseTicketRef(JSON.parse(prOut).body || '')
-  if (!ticket || !repo) return { cleared: false, reason: 'This PR has no ticket to clear.' }
+  const pr = JSON.parse(prOut)
+  const ticket = parseTicketRef(pr.body || '')
+
+  if (!ticket) {
+    // Ticketless PR: check if it has the needs-reengagement label
+    if (!repo) return { cleared: false, reason: 'This PR has no ticket to clear.' }
+    try {
+      const { stdout: labelsOut } = await exec('gh', ['pr', 'view', prUrl, '--json', 'labels'])
+      const prLabels = JSON.parse(labelsOut)
+      const labels = (prLabels.labels || []).map((l) => typeof l === 'string' ? l : l.name)
+      if (labels.includes(NEEDS_REWORK)) {
+        await exec('gh', ['pr', 'edit', prUrl, '--remove-label', NEEDS_REWORK])
+        return { cleared: true, ticketless: true }
+      }
+    } catch {
+      // If we can't read labels, treat as no label
+    }
+    return { cleared: false, reason: 'This PR has no ticket to clear.' }
+  }
+
+  if (!repo) return { cleared: false, reason: 'This PR has no ticket to clear.' }
   const { stdout: issueOut } = await exec('gh', ['issue', 'view', ticket, '--repo', repo, '--json', 'labels'])
   const labels = (JSON.parse(issueOut).labels || []).map((l) => l.name)
-  if (!labels.includes('needs-reengagement')) return { cleared: false, reason: 'Its ticket is not sent back (the label is already gone).' }
+  if (!labels.includes(NEEDS_REWORK)) return { cleared: false, reason: 'Its ticket is not sent back (the label is already gone).' }
   const claim = labels.find((l) => l.startsWith('claimed:'))
   if (claim) return { cleared: false, reason: `A rework is running (claimed by ${claim.slice('claimed:'.length)}). Wait for it to finish.` }
-  await exec('gh', ['issue', 'edit', ticket, '--repo', repo, '--remove-label', 'needs-reengagement'])
+  await exec('gh', ['issue', 'edit', ticket, '--repo', repo, '--remove-label', NEEDS_REWORK])
   await exec('gh', ['issue', 'comment', ticket, '--repo', repo, '--body',
     `The "sent back" label was cleared from the dashboard: this PR (${prUrl}) is judged fine as it stands, so it can be reviewed and merged.`])
   return { cleared: true, ticket: Number(ticket) }
