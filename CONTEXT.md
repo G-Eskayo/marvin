@@ -2166,6 +2166,13 @@ runs no merge or test of its own and its memory is normal).
   target beside the cold host. `cold_store.Drive` packs an item as **one tar.zst** (zstd -3), reads it back and
   checks every file's sha256, and only then deletes the original (**copy → verify → delete**). Only the venv Python
   touches the drive (macOS refuses /bin/sh there). `marvin-cold drive move-worktrees | scrub | reconcile | restore`.
+- **Cold offload** (marvin#1789, `marvin-cold drive offload [--dry-run]`, `lib/cold_offload.py`, also in the daily
+  sweep): the disk users the worktree mover doesn't reach. **Hand-made worktrees** (an interactive session's
+  `git worktree add` one level under ~/Developer) go through the same mover with the "done" rule and are removed
+  even with no build output; a dirty one is kept, never backed up. Idle git-ignored **build output** (`.build`,
+  `DerivedData`, `node_modules`) there is deleted (disposable). Idle shut-down **simulators** are erased only when the
+  disk is short (costly). Results: `~/.claude/logs/offload-status.json`, the ledger's `offloaded_kb`, the Health card
+  "Finished worktrees moved to the cold drive".
 - **Location catalog**: one record per stored item saying where its real copy is (`lib/locations.py`): SQLite at
   `~/.claude/storage/locations.<device>.sqlite`, with the drive's own copy at `<drive>/.marvin/locations.sqlite`, so a
   lost catalog is rebuilt from the drive.

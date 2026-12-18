@@ -39,6 +39,7 @@ Usage: marvin-cold park PATH [--name NAME]       (again on a parked folder: park
        marvin-cold ensure PATH|NAME [--part SUB] --then-park -- COMMAND [ARGS...]  (fetch, run, park again)
        marvin-cold list            (alias: where) what is parked, sizes, free space on every machine
        marvin-cold drive move-worktrees [--dry-run] [--policy done|parked|finished] [--keep NAME]
+       marvin-cold drive offload [--dry-run]   (hand-made worktrees, idle build output, idle simulators; marvin#1789)
        marvin-cold drive scrub | reconcile | list | restore ID
 """
 from __future__ import annotations
@@ -1330,6 +1331,9 @@ def main(argv: list[str] | None = None) -> int:
     mc = dsub.add_parser("move-clones", help="pack idle dev clones onto the drive")
     mc.add_argument("--dry-run", action="store_true", help="list what would move, move nothing")
     mc.add_argument("--keep", action="append", default=[], help="a clone folder name never to move (repeatable)")
+    of = dsub.add_parser("offload", help="hand-made worktrees in ~/Developer to the drive; delete idle build output; "
+                                         "erase idle simulators when the disk is short (marvin#1789)")
+    of.add_argument("--dry-run", action="store_true", help="list what it would do, change nothing")
     dsub.add_parser("scrub", help="re-read every archive on the drive and check its checksum")
     dsub.add_parser("reconcile", help="catalog against drive: rebuild, clean temp files, mark missing, list orphans")
     rs = dsub.add_parser("restore", help="unpack an item back where it came from")
@@ -1381,7 +1385,27 @@ def main(argv: list[str] | None = None) -> int:
     return OK
 
 
+def _offload_main(a) -> int:
+    """Runs without the drive too: then only the worktree part is skipped (a dry run still lists it)."""
+    sys.path.insert(0, str(HERE))
+    import cold_offload
+    try:
+        drive = default_drive()
+    except ColdError as err:
+        print(f"(cold drive: {err})")
+        drive = None
+    run = cold_offload.run_offload if a.dry_run else cold_offload.run_offload_locked
+    out = run(dry_run=a.dry_run, drive=drive)
+    if out is None:
+        print("the daily cleanup sweep is running; nothing was done", file=sys.stderr)
+        return BUSY
+    cold_offload.print_result(out)
+    return OK
+
+
 def _drive_main(a) -> int:
+    if a.dcmd == "offload":
+        return _offload_main(a)
     try:
         drive = default_drive()
         if a.dcmd == "move-worktrees":

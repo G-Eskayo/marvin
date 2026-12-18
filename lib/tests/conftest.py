@@ -79,6 +79,16 @@ def _no_real_disk_housekeeping(request, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_real_offload(request, monkeypatch):
+    # cleanup_sweep.run_daily_sweep runs cold_offload.run_offload (marvin#1789), which deletes build output and erases
+    # simulators on whatever machine runs it; only its own tests call it, with temp folders and fakes.
+    if request.module.__name__.rsplit(".", 1)[-1] == "test_cold_offload":
+        return
+    import cold_offload
+    monkeypatch.setattr(cold_offload, "run_offload", lambda *a, **k: {})
+
+
+@pytest.fixture(autouse=True)
 def _no_real_cold_drive(monkeypatch):
     # The instance's config/cold-drive.json names the real external drive (marvin#1420): with it, the health sweep and
     # the disk ledger would run diskutil and write a probe file on whatever Mac runs the tests. Tests pass their own

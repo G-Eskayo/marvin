@@ -185,29 +185,36 @@ def _list_root(root: Path, cwds: set[str]) -> list[dict]:
     for entry in sorted(root.iterdir()):
         if not entry.is_dir():
             continue
-        branch = _git(entry, "branch", "--show-current")
-        common = _git(entry, "rev-parse", "--path-format=absolute", "--git-common-dir")
-        if common.returncode != 0:
-            if (entry / ".git").exists():
-                out.append({"path": entry, "broken": True})
-            continue
-        if branch.returncode != 0 or not branch.stdout.strip():
-            continue
-        clone = Path(common.stdout.strip()).parent
-        url = _git(clone, "remote", "get-url", "origin").stdout.strip()
-        match = GITHUB_REPO_RE.search(url)
-        ahead = _git(entry, "rev-list", "--count", "origin/main..HEAD").stdout.strip()
-        out.append({
-            "path": entry,
-            "branch": branch.stdout.strip(),
-            "clone": clone,
-            "repo": match.group(1) if match else None,
-            "ahead": int(ahead) if ahead.isdigit() else None,
-            "dirty": bool(_git(entry, "status", "--porcelain").stdout.strip()),
-            "age_hours": (time.time() - entry.stat().st_mtime) / 3600,
-            "in_use": _in_use(entry, cwds),
-        })
+        wt = describe_worktree(entry, cwds)
+        if wt is not None:
+            out.append(wt)
     return out
+
+
+def describe_worktree(entry: Path, cwds: set[str]) -> dict | None:
+    """One worktree's dict for the movers (path, branch, clone, repo, ahead, dirty, age_hours, in_use); {"path",
+    "broken": True} for a folder with a .git that git doesn't recognize; None for one that isn't git or has no branch
+    (detached HEAD). Shared by the pipeline listing and the hand-made worktree listing (cold_offload, marvin#1789)."""
+    branch = _git(entry, "branch", "--show-current")
+    common = _git(entry, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    if common.returncode != 0:
+        return {"path": entry, "broken": True} if (entry / ".git").exists() else None
+    if branch.returncode != 0 or not branch.stdout.strip():
+        return None
+    clone = Path(common.stdout.strip()).parent
+    url = _git(clone, "remote", "get-url", "origin").stdout.strip()
+    match = GITHUB_REPO_RE.search(url)
+    ahead = _git(entry, "rev-list", "--count", "origin/main..HEAD").stdout.strip()
+    return {
+        "path": entry,
+        "branch": branch.stdout.strip(),
+        "clone": clone,
+        "repo": match.group(1) if match else None,
+        "ahead": int(ahead) if ahead.isdigit() else None,
+        "dirty": bool(_git(entry, "status", "--porcelain").stdout.strip()),
+        "age_hours": (time.time() - entry.stat().st_mtime) / 3600,
+        "in_use": _in_use(entry, cwds),
+    }
 
 
 def _default_pr_state(repo: str, branch: str) -> str | None:
@@ -782,13 +789,19 @@ def move_worktrees_to_cold(
     min_move_bytes: int = MIN_MOVE_BYTES,
     only: set[str] | frozenset | None = None,
     backup: Callable[[dict], str | None] | None = None,
+    item_prefix: str = "worktree",
+    remove_done_without_output: bool = False,
 ) -> dict:
     """Pack each finished worktree's leftovers onto the cold drive (cold_store.Drive: copy -> verify -> delete).
     The same worktree listing, PR lookup and claim check as sweep_worktrees; a GitHub failure keeps the worktree.
     Stops at the first drive-level failure (unplugged, full): every later move would fail the same way.
     `only` (paths): look at just these worktrees (a run retiring its own). Policy "finished" asks GitHub nothing; a
     worktree with edits or commits not on GitHub is backed up there first (`backup`, default backup_worktree) and
-    kept if that fails, then its ignored output is packed (any size) and the worktree removed."""
+    kept if that fails, then its ignored output is packed (any size) and the worktree removed.
+    A listing may set "keep_reason" on a worktree to keep it (hand-made worktrees: locked, detached, lsof failed).
+    remove_done_without_output: a "done" worktree with little or no ignored output is still removed (its output, if
+    any, packed first), for hand-made worktrees (marvin#1789) where the worktree itself is the space to free.
+    item_prefix names the catalog record ("hand-worktree" for those)."""
     import cold_store
     backup = backup or backup_worktree
     only_resolved = None if only is None else {str(Path(p).resolve()) for p in only}
@@ -808,6 +821,9 @@ def move_worktrees_to_cold(
             continue
         if wt.get("broken"):
             keep(wt, "no git record; not touched")
+            continue
+        if wt.get("keep_reason"):
+            keep(wt, wt["keep_reason"])
             continue
         if path.name in protected:
             keep(wt, "kept on purpose")
@@ -830,11 +846,11 @@ def move_worktrees_to_cold(
             keep(wt, reason)
             continue
         rels = _ignored_paths(path)
-        finished = mode == "finished"
+        finished = mode == "finished" or (mode == "done" and remove_done_without_output)
         if not rels and not finished:
             keep(wt, f"{reason}, but nothing to move (no build output)")
             continue
-        item = f"worktree:{repo}#{number}" if number is not None else f"worktree:{repo}:{path.name}"
+        item = f"{item_prefix}:{repo}#{number}" if number is not None else f"{item_prefix}:{repo}:{path.name}"
         size = sum(_tree_bytes(path / r) if (path / r).is_dir() and not (path / r).is_symlink()
                    else os.lstat(path / r).st_size for r in rels)
         if size < min_move_bytes and not finished:
@@ -844,7 +860,7 @@ def move_worktrees_to_cold(
             out["would_move"].append({"name": path.name, "path": str(path), "bytes": size, "reason": reason,
                                       "mode": mode})
             continue
-        if finished and (wt.get("dirty") or _unpushed(path)):
+        if mode == "finished" and (wt.get("dirty") or _unpushed(path)):  # a "done" one is clean and pushed
             ref, backup_reason = backup(wt)
             if ref is None:
                 keep(wt, f"{reason}, but its leftover edits couldn't be backed up to GitHub ({backup_reason}), so it stays")
@@ -1478,6 +1494,11 @@ def run_daily_sweep(
             run_clone_mover()
         except Exception as exc:  # noqa: BLE001 -- a mover failure must not break the daily sweep
             notes.append(f"Clone mover failed: {type(exc).__name__}: {str(exc)[:200]}")
+        try:
+            import cold_offload  # hand-made worktrees, idle build output, idle simulators (marvin#1789)
+            cold_offload.run_offload()
+        except Exception as exc:  # noqa: BLE001 -- an offload failure must not break the daily sweep
+            notes.append(f"Cold offload failed: {type(exc).__name__}: {str(exc)[:200]}")
 
     _write_log(stale, worktrees, simulators, compressed, aerials_freed, pytest_temps, notes)
     return {"stale_claims_released": len(stale), "worktrees_removed": len(worktrees["removed"]),
