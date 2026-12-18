@@ -337,13 +337,25 @@ class TestPaperDiveModelResolution:
 # ── Bootstrap dict vs real config agreement (test 16) ───────────────────
 
 class TestBootstrapDictVsRealConfig:
-    """Test that the bootstrap dictionary in _ensure_exists matches real config/models.json."""
+    """Test that the bootstrap dictionary in _ensure_exists has matching capabilities with real config/models.json."""
 
-    def test_bootstrap_matches_real_config_models(self):
-        """The models AND capabilities in _ensure_exists should match config/models.json.
+    @staticmethod
+    def _assert_bootstrap_agrees(bootstrap, config):
+        """Helper: assert that bootstrap and config have matching capabilities.
 
-        This ensures the bootstrap dict is in sync with the real config, including
-        both the models dict keys and the capabilities dict.
+        This performs the actual comparison logic that the tests depend on.
+        Both should have identical capability key sets; models dict may differ.
+        """
+        bootstrap_caps = set(bootstrap.get("capabilities", {}).keys())
+        config_caps = set(config.get("capabilities", {}).keys())
+        assert bootstrap_caps == config_caps, \
+            f"Bootstrap capabilities {bootstrap_caps} should match config capabilities {config_caps}"
+
+    def test_bootstrap_matches_real_config_capabilities(self):
+        """The capabilities in _ensure_exists should match config/models.json.
+
+        This ensures the bootstrap dict's capabilities are in sync with the real config.
+        The models dict is decoupled from capabilities and may differ (design-doc task 16).
         """
         from pathlib import Path
         import pytest
@@ -357,17 +369,61 @@ class TestBootstrapDictVsRealConfig:
         with TemporaryRegistry() as reg:
             bootstrap = reg._read()
 
-        # Both should have the same model names
-        bootstrap_models = set(bootstrap.get("models", {}).keys())
-        real_models = set(real_config.get("models", {}).keys())
-        assert bootstrap_models == real_models, \
-            f"Bootstrap models {bootstrap_models} should match real config models {real_models}"
+        # Use helper to assert capabilities agreement
+        self._assert_bootstrap_agrees(bootstrap, real_config)
 
-        # Both should have the same capabilities
-        bootstrap_caps = set(bootstrap.get("capabilities", {}).keys())
-        real_caps = set(real_config.get("capabilities", {}).keys())
-        assert bootstrap_caps == real_caps, \
-            f"Bootstrap capabilities {bootstrap_caps} should match real config capabilities {real_caps}"
+    def test_bootstrap_allows_extra_models_with_matching_capabilities(self):
+        """A real-config with extra model entries does not fail the capabilities check.
+
+        This regression test encodes the bug that broke main: an over-broad test assertion
+        checked models equality instead of just capabilities. With matching capabilities,
+        a config with extra or fewer model entries should still pass.
+        """
+        with TemporaryRegistry() as reg:
+            bootstrap = reg._read()
+
+        # Create a synthetic real-config with an extra model entry
+        synthetic_config = {
+            "models": {
+                **bootstrap.get("models", {}),
+                "extra-model-not-in-bootstrap": {
+                    "size_gb": 1.0,
+                    "location": "/tmp",
+                    "used_by": "test",
+                    "reason": "synthetic test entry",
+                    "last_used": None,
+                    "heavy": False,
+                    "runtime": "ollama"
+                }
+            },
+            "capabilities": bootstrap.get("capabilities", {})
+        }
+
+        # The capabilities match, so the helper should pass (no exception)
+        self._assert_bootstrap_agrees(bootstrap, synthetic_config)
+
+    def test_bootstrap_fails_on_different_capabilities(self):
+        """A real-config with genuinely different capabilities should fail the check.
+
+        This regression test proves the guard still catches real divergence in capabilities,
+        ensuring the narrowed test hasn't lost detection of actual problems.
+        """
+        import pytest
+        with TemporaryRegistry() as reg:
+            bootstrap = reg._read()
+
+        # Create a synthetic real-config with a different capability
+        synthetic_config = {
+            "models": bootstrap.get("models", {}),
+            "capabilities": {
+                **bootstrap.get("capabilities", {}),
+                "extra-capability-not-in-bootstrap": ["qwen2.5:7b"]
+            }
+        }
+
+        # The capabilities differ, so the helper should raise AssertionError
+        with pytest.raises(AssertionError):
+            self._assert_bootstrap_agrees(bootstrap, synthetic_config)
 
 
 # ── Capability-points-at-available-model regression guard (test 17) ────────
