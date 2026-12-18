@@ -1,0 +1,6 @@
+1. Decide `ollama-scope` and `registry-fix` (Decisions above) — these determine whether any code is written at all.
+2. If `registry-fix` says fix inline: one-line sync of `lib/model_registry.py`'s bootstrap dict to add `Qwen2.5-7B-Instruct-Q4_K_M` (or whatever `config/models.json` currently lists), as its own commit, not mixed into the cold-offload diff.
+3. Rebase PR #1791's branch (`ticket/1789-cold-offload`) onto current `main` and push, so CI reruns past the fixed registry test — do not reopen or recreate its existing work.
+4. If `ollama-scope` says code is still needed: add `OLLAMA_MODELS` cold-volume relocation to `lib/cold_offload.py` (or a sibling function reusing `cold_store.Drive`), write the 7 tests above first, then the implementation, then wire it into the same dry-run/real-run CLI path and Health card category count PR #1791 already built.
+5. Re-run `marvin-cold drive offload --dry-run` then the real run on mac-mini-1, recording `df` free space before/after (never `du`), and confirm the Health disk card's counts match.
+6. Get PR #1791 (updated) through the merge gate; do not hand-merge past a red main.

@@ -153,6 +153,15 @@ class ModelRegistry:
                         "heavy": False,
                         "runtime": "hf",
                     },
+                    "Qwen2.5-7B-Instruct-Q4_K_M": {
+                        "size_gb": 4.7,
+                        "location": "mac-mini-2012:~/llm/models",
+                        "used_by": "box-research (HomePod root research, marvin#651)",
+                        "reason": "local research reader on the box: extracts quoted findings from fetched pages, CPU-only llama-server",
+                        "last_used": None,
+                        "heavy": True,
+                        "runtime": "llama-server",
+                    },
                     "llama-3.2-3b-mlx-4bit": {
                         "size_gb": 1.9,
                         "location": "~/.cache/huggingface",
