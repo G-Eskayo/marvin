@@ -22,8 +22,10 @@ const QUESTION_RE = /^###\s+([^\s:]+)\s*:\s*(.+?)\s*$/
 const OPTION_RE = /^\s*[-*]\s+\[( |x|X)\]\s+(.+?)\s*$/
 const ANSWER_RE = /^>\s*\*\*Answer:\*\*\s?(.*)$/
 const NOTE_RE = /^>\s*\*\*Note:\*\*\s?(.*)$/
+const REQUESTED_RE = /^>\s*\*\*Requested:\*\*\s*yes\s*$/i
 const ID_RE = /^[a-z0-9][a-z0-9_-]*$/
 const FLAG_RE = /\s*\((pick any|text|optional)\)\s*$/i
+const isRequestText = (line) => REQUESTED_RE.test(line)
 
 // Lines with fenced code blanked out, so an example of the format inside ``` is never read as a real section.
 function unfencedLines(body) {
@@ -84,7 +86,7 @@ export function parseDecisions(body) {
       if (questions.some((x) => x.id === id)) problems.push(`question id "${id}" is used twice`)
       q = {
         id, question: f.question, kind: f.text ? 'text' : f.multi ? 'multi' : 'single',
-        required: !f.optional, options: [], answer: null, note: null, line: i
+        required: !f.optional, options: [], answer: null, note: null, requested: false, line: i
       }
       questions.push(q)
       continue
@@ -96,6 +98,8 @@ export function parseDecisions(body) {
     if (a) { q.answer = a[1].trim() || null; continue }
     const n = line.match(NOTE_RE)
     if (n) { q.note = n[1].trim() || null; continue }
+    const req = isRequestText(line)
+    if (req) { q.requested = true; continue }
   }
   for (const x of questions) {
     if (x.kind !== 'text' && x.options.length < 2) problems.push(`"${x.id}" offers ${x.options.length} option(s): a choice needs at least two`)
@@ -109,6 +113,16 @@ export function isAnswered(q) {
   if (q.kind === 'text') return !!(q.answer && q.answer.trim())
   const n = q.options.filter((o) => o.checked).length
   return q.kind === 'single' ? n === 1 : n >= 1
+}
+
+// Questions marked as requests (asking for follow-up work) in the submitted answers
+export function requestsFromAnswers(parsed, answers) {
+  const requests = []
+  for (const q of parsed.questions || []) {
+    const a = answers?.[q.id]
+    if (a?.requested) requests.push({ id: q.id, description: q.question })
+  }
+  return requests
 }
 
 // Required questions still open, by id.
@@ -186,7 +200,7 @@ export function vagueness(body) {
 }
 
 // Writes answers into the description: ticks exactly the chosen boxes and puts "> **Answer:**" / "> **Note:**" under
-// each question, replacing earlier ones. answers: { id: { choices: [labels], text, note } }. Questions not in answers
+// each question, replacing earlier ones. answers: { id: { choices: [labels], text, note, requested } }. Questions not in answers
 // are left as they are. Pure and idempotent.
 export function applyAnswers(body, answers) {
   const src = String(body || '')
@@ -196,7 +210,7 @@ export function applyAnswers(body, answers) {
   if (!range) throw new Error('this description has no decisions section')
   const out = raw.slice(0, range[0])
   let current = null
-  let pendingInsert = null // answer/note lines to write after the current question's options
+  let pendingInsert = null // answer/note/requested lines to write after the current question's options
   const flush = () => { if (pendingInsert) { out.push(...pendingInsert); pendingInsert = null } }
   for (let i = range[0]; i < range[1]; i++) {
     const line = lines[i]
@@ -211,6 +225,7 @@ export function applyAnswers(body, answers) {
         if (current.text && current.a.text != null && String(current.a.text).trim()) extra.push(`> **Answer:** ${oneLine(current.a.text)}`)
         if (!current.text && current.a.note != null && String(current.a.note).trim()) extra.push(`> **Note:** ${oneLine(current.a.note)}`)
         if (current.text && current.a.note != null && String(current.a.note).trim()) extra.push(`> **Note:** ${oneLine(current.a.note)}`)
+        if (current.a.requested) extra.push('> **Requested:** yes')
         pendingInsert = extra
         if (current.text) flush()
       }
@@ -224,7 +239,7 @@ export function applyAnswers(body, answers) {
         out.push(raw[i].replace(/\[( |x|X)\]/, chosen ? '[x]' : '[ ]'))
         continue
       }
-      if (ANSWER_RE.test(line) || NOTE_RE.test(line)) continue // replaced by the new ones
+      if (ANSWER_RE.test(line) || NOTE_RE.test(line) || REQUESTED_RE.test(line)) continue // replaced by the new ones
       if (line.trim() === '' && pendingInsert && current.sawOption) { flush(); out.push(raw[i]); continue }
     }
     out.push(raw[i])

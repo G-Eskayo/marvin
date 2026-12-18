@@ -229,6 +229,21 @@ describe('parseTicketRef', () => {
     const body = 'Closes G-Eskayo/clarity-captions#35\n\nCloses G-Eskayo/seal#40'
     expect(parseTicketRef(body, 'G-Eskayo/marvin')).toBe(null)
   })
+
+  it('matches "Part of #N" in addition to Closes/Fixes/Resolves', () => {
+    expect(parseTicketRef('Part of #11')).toBe('11')
+    expect(parseTicketRef('Part of G-Eskayo/marvin#42')).toBe('42')
+  })
+
+  it('when a repo filter is given, finds "Part of" references for that repo', () => {
+    const body = 'Part of G-Eskayo/clarity-captions#35\n\nPart of G-Eskayo/marvin#42'
+    expect(parseTicketRef(body, 'G-Eskayo/marvin')).toBe('42')
+  })
+
+  it('when a repo filter is given, finds bare "Part of #N" references', () => {
+    const body = 'Part of G-Eskayo/clarity-captions#35\n\nPart of #42'
+    expect(parseTicketRef(body, 'G-Eskayo/marvin')).toBe('42')
+  })
 })
 
 describe('listPipelinePrs', () => {

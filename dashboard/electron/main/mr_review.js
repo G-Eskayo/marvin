@@ -150,7 +150,7 @@ function parseDeviceSection(section) {
 }
 
 export function parseTicketRef(body, repo = null) {
-  const regex = /\b(?:Closes|Fixes|Resolves)\s+([\w.-]+\/[\w.-]+)?#(\d+)/gi
+  const regex = /\b(?:Closes|Fixes|Resolves|Part of)\s+([\w.-]+\/[\w.-]+)?#(\d+)/gi
   let match
   while ((match = regex.exec(body)) !== null) {
     const capturedRepo = match[1]

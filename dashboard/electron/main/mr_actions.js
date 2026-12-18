@@ -29,7 +29,14 @@ export function createMrActions({ state, exec, localFirst, listOpenPrs, card, he
     async submitDecisions({ repo, number, answers }) {
       return localFirst.serialize(`${repo}#${Number(number)}`, async () => {
         const { recorded, sent, ...result } = await submitDecisions({ repo, number, answers }, { exec, background: true })
-        quiet(recorded?.then((rec) => say('decisions:recorded', { repo, number: Number(number), ...rec })))
+        quiet(recorded?.then((rec) => {
+          say('decisions:recorded', { repo, number: Number(number), ...rec })
+          // If a rework was queued with a ticket number, tag it locally
+          if (rec?.rework?.ticketNumber) {
+            const ticketVer = localFirst.setTicketLabel(repo, rec.rework.ticketNumber, NEEDS_REWORK, true)
+            quiet(localFirst.confirmLabel(repo, rec.rework.ticketNumber, { ver: ticketVer, label: NEEDS_REWORK, present: true, url: `https://github.com/${repo}/pull/${Number(number)}` }))
+          }
+        }))
         if (result.unchanged) return result
         const ver = localFirst.setPrBody(repo, number, result.body)
         if (result.disagreed) {

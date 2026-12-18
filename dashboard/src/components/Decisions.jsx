@@ -10,7 +10,8 @@ export function initialDraft(questions) {
   return Object.fromEntries((questions || []).map((q) => [q.id, {
     choices: q.options.filter((o) => o.checked).map((o) => o.label),
     text: q.answer || '',
-    note: q.note || ''
+    note: q.note || '',
+    requested: q.requested || false
   }]))
 }
 
@@ -31,9 +32,13 @@ export function changedAnswers(questions, draft) {
   for (const q of questions || []) {
     const a = draft[q.id] || {}
     const b = start[q.id]
-    const same = (a.text || '') === b.text && (a.note || '') === b.note &&
+    const same = (a.text || '') === b.text && (a.note || '') === b.note && (a.requested || false) === (b.requested || false) &&
       [...(a.choices || [])].sort().join('\u0000') === [...b.choices].sort().join('\u0000')
-    if (!same) out[q.id] = q.kind === 'text' ? { text: a.text || '', note: a.note || '' } : { choices: a.choices || [], note: a.note || '' }
+    if (!same) {
+      const ans = q.kind === 'text' ? { text: a.text || '', note: a.note || '' } : { choices: a.choices || [], note: a.note || '' }
+      if (a.requested) ans.requested = true
+      out[q.id] = ans
+    }
   }
   return out
 }
@@ -112,6 +117,17 @@ function Question({ q, d, onChange, readOnly, refs = [], onSeeImage }) {
       ) : !readOnly && (
         <button type="button" onClick={() => setShowNote(true)} className="mt-2 text-xs text-neutral-400 hover:text-neutral-200">+ Add a note</button>
       ))}
+      {!readOnly && answered && (
+        <label className="mt-3 flex items-center gap-2">
+          <input
+            type="checkbox"
+            checked={d.requested || false}
+            onChange={(e) => onChange({ ...d, requested: e.target.checked })}
+            className="rounded border-neutral-700 bg-neutral-900 text-emerald-500 cursor-pointer"
+          />
+          <span className="text-sm text-neutral-300">Build an example if needed</span>
+        </label>
+      )}
     </fieldset>
   )
 }

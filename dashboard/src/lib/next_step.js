@@ -187,6 +187,7 @@ export function prStep(pr, ctx = {}) {
     if (n) return step('owner', `Answer ${n} decision${n === 1 ? '' : 's'}`, 'yours')
     if (mq?.unbuilt) return mine('Building your answers', 'build')
   }
+  if (kind === 'decision-request') return live ? mine('Building your examples', 'build') : owed('Examples queued', 'Building your examples', 'build')
   if (kind === 'sent-back') return live ? mine('Being fixed', 'build') : owed('Sent back', 'Sent back', 'build')
   if (kind === 'ticket-closed') return step('owner', 'Close it', 'yours')
   if (kind === 'conflict') {

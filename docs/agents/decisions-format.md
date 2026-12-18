@@ -42,6 +42,7 @@ Put every question the owner must answer in one **Decisions** section:
   - `(text)`: a written answer, with no options.
   - `(optional)`: not required for approval.
 - Don't answer the questions yourself, and don't pre-tick a box unless it records an answer the owner already gave.
+- When a question asks for MARVIN to build something (not just to choose), check the **Build an example if needed** box when you answer. The dashboard will queue the work. The resulting examples show up in the same PR. `> **Requested:** yes` marks a request in the description.
 
 ## How it's answered
 

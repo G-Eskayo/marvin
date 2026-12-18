@@ -107,7 +107,7 @@ export const LIFE = [
 ]
 
 const isLook = (pr) => !!(pr?.mockups?.length) || /^mock-?up\b/i.test(pr?.title || '')
-const BUILD_VERBS = new Set(['Building your answers', 'Being fixed', 'Sent back', 'Fixing a conflict', 'Building', 'No movement', 'Build failed', 'Rework', 'Act on your answers'])
+const BUILD_VERBS = new Set(['Building your answers', 'Building your examples', 'Being fixed', 'Sent back', 'Fixing a conflict', 'Building', 'No movement', 'Build failed', 'Rework', 'Act on your answers'])
 
 // Which stage is lit now. `merged` (a PR read from history) and a closed ticket count as Shipped: Shipped is where
 // MR Review's Merged list goes (plan "Projects and Shipped") until the ship step (I4) reports where it is live.

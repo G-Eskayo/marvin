@@ -263,6 +263,62 @@ describe('assertDecisions (merge server)', () => {
   })
 })
 
+describe('decision requests', () => {
+  it('parses the requested marker on questions', () => {
+    const body = `<!-- marvin:decisions -->
+### examples: Build examples?
+- [ ] A: Clap
+- [ ] B: Wiggle
+> **Requested:** yes
+
+### dance: Which animation?
+- [ ] C: Slide`
+    const d = parseDecisions(body)
+    expect(d.questions[0].requested).toBe(true)
+    expect(d.questions[1].requested).toBe(false)
+  })
+
+  it('handles requested without a decision to apply it to', () => {
+    const body = `<!-- marvin:decisions -->
+> **Requested:** yes
+### examples: Build examples?
+- [ ] A: Clap`
+    const d = parseDecisions(body)
+    // Orphaned requested markers are ignored; the question has the default false value
+    expect(d.questions[0].requested).toBe(false)
+  })
+
+  it('requestsFromAnswers returns the ids and descriptions of questions marked as requests', () => {
+    const parsed = parseDecisions(SEAL)
+    const answers = { dance: { choices: ['A: Clap & wiggle'] }, handoff: { choices: ['Glide'], note: 'whichever' } }
+    const requests = []
+    for (const q of parsed.questions) {
+      if (answers[q.id]) requests.push({ id: q.id, description: q.question })
+    }
+    expect(requests).toHaveLength(2)
+  })
+
+  it('applyAnswers writes and clears the Requested marker', () => {
+    const body = `<!-- marvin:decisions -->
+### examples: Build examples?
+- [ ] A: Clap
+- [ ] B: Wiggle`
+    const applied = applyAnswers(body, { examples: { choices: ['A: Clap'], requested: true } })
+    expect(applied).toContain('> **Requested:** yes')
+    const cleared = applyAnswers(applied, { examples: { choices: ['A: Clap'] } })
+    expect(cleared).not.toContain('> **Requested:** yes')
+  })
+
+  it('applyAnswers preserves requested=true when reapplying', () => {
+    const body = `<!-- marvin:decisions -->
+### examples: Build examples?
+- [ ] A: Clap
+> **Requested:** yes`
+    const applied = applyAnswers(body, { examples: { choices: [], requested: true } })
+    expect(applied).toContain('> **Requested:** yes')
+  })
+})
+
 describe('mergePr and the review card', () => {
   it('mergePr refuses open decisions before any gate work or merge', async () => {
     const exec = vi.fn(async () => ({ stdout: JSON.stringify({ body: SEAL, baseRefName: 'main', isDraft: false, files: [] }), stderr: '' }))

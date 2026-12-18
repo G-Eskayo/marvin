@@ -1,7 +1,9 @@
 import { mkdtemp, writeFile, rm } from 'fs/promises'
 import { tmpdir } from 'os'
 import { join } from 'path'
-import { parseDecisions, applyAnswers, pendingDecisions, decisionsComment } from '../../webhook-server/decisions.js'
+import { parseDecisions, applyAnswers, pendingDecisions, decisionsComment, requestsFromAnswers } from '../../webhook-server/decisions.js'
+import { parseTicketRef } from './mr_review.js'
+import { tagForReengagement, releaseClaim } from '../../webhook-server/deny.js'
 import { isHeld } from '../../src/lib/hold_labels.js'
 
 // Submitting the owner's answers to a Decisions section (PR or ticket), from the dashboard. The description is the
@@ -49,10 +51,34 @@ export function parseIncluded(stdout) {
   try { return { etag, json: JSON.parse(rest) } } catch { return { etag, json: null } }
 }
 
-// The record of the answers (a comment) and, for a ticket that was waiting on them, its move to ready-for-agent. The two
-// are independent, so they run side by side; neither failing undoes the answers.
-async function recordAnswers({ repo, n, issue, parsed, answers, pending }, exec) {
-  const out = { commentUrl: null, commentError: null, labelsChanged: false }
+// When questions are marked as requests, queue rework. Posts a brief to the ticket + PR if one resolves,
+// or PR-only if not. Tags needs-reengagement on the ticket (if it exists).
+async function queueDecisionRework({ repo, n, issue, requests }, exec) {
+  if (!requests.length) return { reworkQueued: false }
+
+  const prUrl = `https://github.com/${repo}/pull/${n}`
+  const ticketRef = parseTicketRef(issue.body || '', repo)
+
+  const brief = `Your examples are ready. The dashboard is queueing them for MARVIN to build.`
+  const maxLength = 500
+  const truncated = brief.length > maxLength ? brief.slice(0, maxLength - 3) + '...' : brief
+
+  try {
+    if (ticketRef) {
+      await exec('gh', ['issue', 'comment', String(ticketRef), '--repo', repo, '--body', truncated])
+      await tagForReengagement(Number(ticketRef), exec, repo)
+    }
+    await exec('gh', ['pr', 'comment', prUrl, '--body', truncated])
+    return { reworkQueued: true, ticketNumber: ticketRef || null }
+  } catch (err) {
+    return { reworkQueued: false, error: String(err?.message || err).split('\n')[0] }
+  }
+}
+
+// The record of the answers (a comment), any label move for a ticket waiting on them, and queuing rework if requested.
+// All three are independent, so they run side by side; neither failing undoes the answers.
+async function recordAnswers({ repo, n, issue, parsed, answers, pending, requests }, exec) {
+  const out = { commentUrl: null, commentError: null, labelsChanged: false, rework: null }
   const comment = exec('gh', ['api', `repos/${repo}/issues/${n}/comments`, '-f', `body=${decisionsComment(parsed, answers)}`, '--jq', '.html_url'])
     .then(({ stdout: url }) => { out.commentUrl = String(url).trim() || null })
     .catch((error) => { out.commentError = `answers saved in the description, but the record comment failed: ${String(error?.stderr || error?.message || error).split('\n')[0]}` })
@@ -64,7 +90,13 @@ async function recordAnswers({ repo, n, issue, parsed, answers, pending }, exec)
       .then(() => { out.labelsChanged = true })
       .catch((error) => { out.labelError = `answers saved, but moving the ticket to ready-for-agent failed: ${String(error?.stderr || error?.message || error).split('\n')[0]}` })
     : null
-  await Promise.all([comment, move])
+  // Queue rework if any questions were marked as requests
+  const rework = requests.length > 0
+    ? queueDecisionRework({ repo, n, issue, requests }, exec)
+      .then((result) => { out.rework = result })
+      .catch((error) => { out.reworkError = `queuing rework failed: ${String(error?.stderr || error?.message || error).split('\n')[0]}` })
+    : null
+  await Promise.all([comment, move, rework])
   return out
 }
 
@@ -94,12 +126,13 @@ export async function submitDecisions({ repo, number, answers }, { exec, writeTe
   }
   const stored = typeof answer.json?.body === 'string' ? answer.json.body : updated
   const pending = pendingDecisions(parseDecisions(stored))
-  const result = { ok: true, unchanged: false, pending, body: stored, sent: updated, etag: answer.etag, disagreed: stored !== updated, commentUrl: null, commentError: null, labelsChanged: false }
+  const requests = requestsFromAnswers(parsed, answers)
+  const result = { ok: true, unchanged: false, pending, body: stored, sent: updated, etag: answer.etag, disagreed: stored !== updated, commentUrl: null, commentError: null, labelsChanged: false, rework: null }
 
   // GitHub kept something other than what was sent: no comment may claim answers the description does not hold.
   const recorded = result.disagreed
-    ? Promise.resolve({ commentUrl: null, commentError: null, labelsChanged: false, skipped: 'GitHub did not store the answers as sent' })
-    : recordAnswers({ repo, n, issue, parsed, answers, pending }, exec)
+    ? Promise.resolve({ commentUrl: null, commentError: null, labelsChanged: false, rework: null, skipped: 'GitHub did not store the answers as sent' })
+    : recordAnswers({ repo, n, issue, parsed, answers, pending, requests }, exec)
   if (background) return { ...result, recorded }
   return { ...result, ...(await recorded) }
 }

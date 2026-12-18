@@ -11,6 +11,10 @@
 // it is stale as soon as the state changes, so it is never shown as an error.
 const MIRRORED_REFUSALS = /^(SENT_BACK|CI_PENDING|CI_FAILED|WRONG_BASE|NO_UI_EVIDENCE|IMAGES_UNPINNED|DECISIONS_PENDING|DECISIONS_UNSTRUCTURED)\b/
 
+function hasDecisionRequest(pr) {
+  return (pr.decisions?.questions || []).some((q) => q.requested)
+}
+
 // The owner's answer on #767 (marvin#848): a draft offers no Approve until it's marked ready for review. A merge
 // already under way (merging, saved, merged) is shown as it is.
 const DRAFT_KEEPS = new Set(['merging', 'queued', 'merged'])
@@ -72,6 +76,12 @@ function describeState(pr, { status = 'idle', errorMessage = null, progress = fa
   }
 
   if (pr.sentBack) {
+    if (hasDecisionRequest(pr)) {
+      return base('decision-request', 'blocked', 'Building your examples',
+        "The dashboard queued MARVIN to build the examples you requested. It updates this same PR, so there is nothing to approve.",
+        'hidden', 'hidden',
+        { rework: pr.rework || null })
+    }
     if (pr.rework?.state === 'held') {
       return base('sent-back', 'blocked', 'On hold: this feedback waits for a person',
         pr.rework.detail || 'The ticket is on hold. The pipeline will not rebuild it until the hold is lifted.',
@@ -210,6 +220,9 @@ function describeState(pr, { status = 'idle', errorMessage = null, progress = fa
     ? `Auto-merge (shadow): would merge${am.score != null ? ` (tests caught ${am.score}% of planted bugs)` : ''}`
     : `Auto-merge (shadow): would wait for you: ${(am.reasons || [])[0] || 'see the rules'}`
   const notes = [ci.state === 'passing' ? 'GitHub checks passed' : null, rb?.state === 'clean' ? `still merges cleanly onto ${main} after #${rb.after} merged` : null, amNote].filter(Boolean)
+  if (!pr.sentBack && hasDecisionRequest(pr)) {
+    notes.push('Your examples are ready')
+  }
   return base('ready', 'ready', 'Ready to merge', null, 'enabled', 'enabled', { note: notes.length ? notes.join(' · ') : null })
 }
 
