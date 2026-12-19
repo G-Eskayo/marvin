@@ -1,5 +1,7 @@
 # Changelog
 
+- Build and test temp folders never use the cold drive: temp_root() always writes to the Mini's internal disk ([#1802](https://github.com/G-Eskayo/marvin/pull/1802))
+
 - Mini: memory pressure fills the disk with swap (Docker's 8 GB VM + Ollama's 5 GB model on 16 GB) ([#1790](https://github.com/G-Eskayo/marvin/pull/1790))
 
 - Cold drive: also move hand-made worktrees, build output, idle simulators and Ollama models off the Mini's internal disk ([#1791](https://github.com/G-Eskayo/marvin/pull/1791))
