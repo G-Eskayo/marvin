@@ -423,6 +423,20 @@ def _mock_disposable_basetemp(request, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_real_cold_drive(monkeypatch):
+    # marvin#1801: build temp folders go on the cold drive when it's usable. No test may run diskutil or write the
+    # real cold volume: the default drive here is one that isn't connected. Tests pass a fake drive of their own.
+    import build_cache_root
+
+    class _NoDrive:
+        root = None
+
+        def check(self):
+            return "absent"
+    monkeypatch.setattr(build_cache_root, "default_drive", _NoDrive)
+
+
+@pytest.fixture(autouse=True)
 def _no_real_alerts(tmp_path_factory, monkeypatch):
     # The one alert path (mr_notification._fire, #1123) shows a real banner, pings the real dashboard and writes the
     # real ~/.claude/logs/jobs/alerts.json. No test may do any of that: channels are inert and run logs go to tmp.

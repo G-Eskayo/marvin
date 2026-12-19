@@ -50,7 +50,6 @@ import shutil
 import subprocess
 import sys
 import time
-import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable
@@ -339,35 +338,16 @@ def pytest_temp_roots() -> list[Path]:
 
 @contextlib.contextmanager
 def disposable_basetemp():
-    """A context manager that yields pytest CLI args [\"--basetemp\", path] for a fresh, non-colliding basetemp,
-    and unconditionally removes the path on exit. The path is created via build_cache_root.temp_root() when available,
-    or falls back to the real pytest-of-<user> owner dir otherwise."""
+    """Yields pytest CLI args ["--basetemp", path] for a fresh basetemp of its own, and removes it on exit, also on an
+    exception. It lives in pytest-of-<user> under this Mac's temp root (on the SSD: build_cache_root says why it isn't
+    on the cold drive), so a run killed before its cleanup is still trimmed by the daily sweep."""
     import build_cache_root
-    owner_dir = None
-    path = None
-    try:
-        # Try to use the build_cache_root temp root (which falls back to SSD if cold drive is unavailable)
-        try:
-            path = build_cache_root.temp_root("pytest_basetemp", drive=None, catalog=None)
-            # The path is already created and cached, but add a unique suffix for this session
-            hex_suffix = uuid.uuid4().hex[:8]
-            session_path = path / f"marvin-pytest-{hex_suffix}"
-            session_path.mkdir(parents=True, exist_ok=True)
-            path = session_path
-        except Exception:
-            # Fallback: use the standard pytest temp root if build_cache_root fails
-            roots = pytest_temp_roots()
-            if not roots:
-                raise OSError("No temp root available")
-            owner_dir = roots[0] / f"pytest-of-{os.getenv('USER', 'user')}"
-            owner_dir.mkdir(parents=True, exist_ok=True)
-            hex_suffix = uuid.uuid4().hex[:8]
-            path = owner_dir / f"marvin-pytest-{hex_suffix}"
-            path.mkdir(parents=True, exist_ok=True)
+    roots = pytest_temp_roots()
+    if not roots:
+        raise OSError("No temp root available")
+    owner_dir = roots[0] / f"pytest-of-{os.getenv('USER', 'user')}"
+    with build_cache_root.scratch("pytest_basetemp", ssd_base=owner_dir) as path:
         yield ["--basetemp", str(path)]
-    finally:
-        if path and path.exists():
-            shutil.rmtree(path, ignore_errors=True)
 
 
 def _open_paths() -> set[str] | None:
