@@ -1,5 +1,7 @@
 # Changelog
 
+- Pipeline skips tickets that an open PR merely mentions (Seal Speak looked stuck) ([#1800](https://github.com/G-Eskayo/marvin/pull/1800))
+
 - Approve on a code PR with a decision-aid page took the mock-up path and failed on a missing label ([#1797](https://github.com/G-Eskayo/marvin/pull/1797))
 
 - Act on owner decisions on PR #1790 ([#1795](https://github.com/G-Eskayo/marvin/pull/1795))
