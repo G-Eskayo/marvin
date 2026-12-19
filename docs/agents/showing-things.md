@@ -32,6 +32,8 @@ marvin-show <url>                           any web address, drawn in the window
 - The dashboard not running: it is started. If it can't be reached, say so and give the outbox path; don't fall back
   to a file card.
 - Put the command in your reply too (`marvin show <path>`), so Gil can run it again.
+- An email for Gil to send is not shown here: open it in Apple Mail with `marvin-mail-draft`, which never sends
+  (see `email-drafts.md`).
 
 ## Enforced, not only remembered
 
