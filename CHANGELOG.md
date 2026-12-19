@@ -1,5 +1,7 @@
 # Changelog
 
+- Mini: memory pressure fills the disk with swap (Docker's 8 GB VM + Ollama's 5 GB model on 16 GB) ([#1790](https://github.com/G-Eskayo/marvin/pull/1790))
+
 - Cold drive: also move hand-made worktrees, build output, idle simulators and Ollama models off the Mini's internal disk ([#1791](https://github.com/G-Eskayo/marvin/pull/1791))
 
 - Pipeline skips tickets that an open PR merely mentions (Seal Speak looked stuck) ([#1800](https://github.com/G-Eskayo/marvin/pull/1800))
