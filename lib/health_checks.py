@@ -952,6 +952,49 @@ def check_seal_beta_ingest(status_path: Path | None = None, installed: bool | No
     return _result(cid, label, "green", base, tolerance_s=SEAL_BETA_STALE_MINUTES * 60)
 
 
+SEAL_GPU_POOL_STATUS_PATH = Path("/Volumes/MARVIN-Cold/cache/seal-engines/gpu-pool/status.json")
+SEAL_GPU_POOL_SWEEP_S = 1800  # com.marvin.seal-gpu-pool StartInterval
+
+
+def check_seal_gpu_pool(status_path: Path | None = None, now: datetime | None = None) -> list[dict] | None:
+    """Seal Speak's free-GPU training jobs (clarity-captions #339, scripts/engine-eval/gpu_pool). Its sweep writes
+    status.json with one row per job (already judged: red when a job stopped without finishing or ran without the
+    GPU it needs) and the quota left per source. Not shown on machines where the pool has never run."""
+    path = Path(status_path or SEAL_GPU_POOL_STATUS_PATH)
+    if not path.exists():
+        return None
+    now = now or _now()
+    tol = 2 * SEAL_GPU_POOL_SWEEP_S
+    try:
+        d = json.loads(path.read_text())
+        at = datetime.fromisoformat(d["generated_at"])
+        jobs = list(d.get("jobs") or [])
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        return [_result("seal:gpu-pool", "Seal GPU jobs", "yellow", f"status file unreadable: {e}")]
+    rows = []
+    age_s = (now - at).total_seconds()
+    stale = age_s > tol
+    gpu = ((d.get("sources") or {}).get("kaggle") or {}).get("gpu") or {}
+    if not d.get("ok", True):
+        rows.append(_result("seal:gpu-quota", "Seal GPU quota", "yellow", f"couldn't read quota: {d.get('error')}"))
+    elif gpu:
+        rows.append(_result("seal:gpu-quota", "Seal GPU quota", "green",
+                            f"Kaggle GPU: {gpu.get('remaining_h')} h of {gpu.get('total_h')} h left this week, "
+                            f"refreshes {str(gpu.get('refresh_at', ''))[:10]}", value=gpu.get("remaining_h"),
+                            tolerance_s=tol))
+    for j in jobs:
+        sev = j.get("severity") if j.get("severity") in ("green", "yellow", "red") else "yellow"
+        detail = j.get("detail") or ""
+        if stale and not j.get("finished"):
+            sev = "red" if sev == "red" else "yellow"
+            detail = f"no sweep for {age_s / 3600:.1f} h (it runs every 30 min); last seen: {detail}"
+        if j.get("last_checkpoint_age_min") is not None and not j.get("finished"):
+            detail += f"; last checkpoint step {j.get('last_checkpoint_step')}, {j['last_checkpoint_age_min']:.0f} min old"
+        rows.append(_result(f"seal:gpu-job:{j.get('name')}", f"Seal GPU job {j.get('name')} ({j.get('source')})",
+                            sev, detail, tolerance_s=tol))
+    return rows
+
+
 GITHUB_BUDGET_YELLOW_BELOW = 0.20   # fraction of the hourly allowance
 GITHUB_BUDGET_RED_BELOW = 0.05
 
@@ -2445,6 +2488,7 @@ def default_checks(reach: dict[str, str] | None = None, reach_results: list[dict
         ("features:coverage", "Features shown correctly on all surfaces", check_features_coverage, CHECK_BUDGET_S),
         ("site:published", "The site is published", check_site_published, CHECK_BUDGET_S),
         ("seal:beta-ingest", "Seal Speak beta reports are picked up", check_seal_beta_ingest, CHECK_BUDGET_S),
+        ("seal:gpu-pool", "Seal GPU jobs", check_seal_gpu_pool, CHECK_BUDGET_S),
         ("brief:builder", "Morning brief builder", check_brief_builder, CHECK_BUDGET_S),
         ("merge:service", "Merge service reachable", check_merge_service, CROSS_MACHINE_BUDGET_S),
         ("merge:server-version", "Webhook server code currency", check_merge_server_version, CROSS_MACHINE_BUDGET_S),
