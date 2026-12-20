@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, mkdirSync, writeFileSync } from 'fs'
 import { execFileSync } from 'child_process'
 import { tmpdir } from 'os'
 import path from 'path'
-import { resolveLocalClone, listLocalTree, readLocalFile, localFileStates } from '../electron/main/docs_local.js'
+import { resolveLocalClone, listLocalTree, readLocalFile, localFileStates, docWatchTargets } from '../electron/main/docs_local.js'
 import * as inst from '../electron/main/instance.js'
 import { fileURLToPath } from 'url'
 
@@ -212,4 +212,50 @@ describe('docs_local uses the instance owner, not a hardcoded value', () => {
         expect(await resolveLocalClone('proj', { candidateDirs: [dirOld, dirAlt] })).toBe(dirAlt)
       })
     }))
+})
+
+describe('docWatchTargets', () => {
+  it('returns four watch targets for a project dir', () => {
+    const dir = '/home/user/projects/marvin'
+    const targets = docWatchTargets(dir)
+    expect(targets).toHaveLength(4)
+  })
+
+  it('targets root dir for CONTEXT.md and README.md', () => {
+    const dir = '/home/user/projects/marvin'
+    const targets = docWatchTargets(dir)
+    const root = targets[0]
+    expect(root.dir).toBe(dir)
+    expect(root.match('CONTEXT.md')).toBe(true)
+    expect(root.match('README.md')).toBe(true)
+    expect(root.match('docs')).toBe(false)
+    expect(root.match('other.md')).toBe(false)
+    expect(root.recursive).toBeUndefined()
+  })
+
+  it('targets docs dir recursively for .md files', () => {
+    const dir = '/home/user/projects/marvin'
+    const targets = docWatchTargets(dir)
+    const docs = targets[1]
+    expect(docs.dir).toBe(path.join(dir, 'docs'))
+    expect(docs.recursive).toBe(true)
+    expect(docs.match('adr.md')).toBe(true)
+    expect(docs.match('adr/0001.md')).toBe(true)
+    expect(docs.match('adr.txt')).toBe(false)
+  })
+
+  it('targets .git/refs/heads and .git/refs/remotes/origin for all files', () => {
+    const dir = '/home/user/projects/marvin'
+    const targets = docWatchTargets(dir)
+    const heads = targets[2]
+    const remotes = targets[3]
+    expect(heads.dir).toBe(path.join(dir, '.git', 'refs', 'heads'))
+    expect(heads.match('main')).toBe(true)
+    expect(heads.match('feature')).toBe(true)
+    expect(heads.recursive).toBeUndefined()
+    expect(remotes.dir).toBe(path.join(dir, '.git', 'refs', 'remotes', 'origin'))
+    expect(remotes.match('HEAD')).toBe(true)
+    expect(remotes.match('main')).toBe(true)
+    expect(remotes.recursive).toBeUndefined()
+  })
 })

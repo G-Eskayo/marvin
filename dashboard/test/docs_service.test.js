@@ -163,6 +163,12 @@ describe('localDocs and index sources', () => {
     withDir(async (dir) => {
       expect(svc(catalog(rec({ localPaths: [dir] }))).localDirs()).toEqual([dir])
     }))
+
+  it('localDirs skips non-existent paths', async () =>
+    withDir(async (dir) => {
+      const svc1 = svc(catalog(rec({ localPaths: [dir, '/nonexistent/path'] })))
+      expect(svc1.localDirs()).toEqual([dir])
+    }))
 })
 
 // #565: a GitHub-only project reads its saved copy on every click; only opening it sends one conditional request.

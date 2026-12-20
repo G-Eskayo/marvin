@@ -22,6 +22,7 @@ import { createSafetyReviews } from './safety_reviews.js'
 import { buildBootData, createBootGate } from './boot_data.js'
 import { readOnboardingPlans } from './onboarding.js'
 import { readCachedRepos } from './docs.js'
+import { docWatchTargets } from './docs_local.js'
 import { createPortfolio } from './portfolio.js'
 import { createPortfolioProxy, portfolioHost } from './portfolio_remote.js'
 import { listTicketActivity, getTicketTimeline } from './activity.js'
@@ -815,16 +816,15 @@ function registerDocsHandlers() {
   // master doc. Never `.git/index`: `git status` rewrites it, which would feed a refresh loop.
   const watchedDirs = new Set()
   function watchSources() {
-    const watch = (dir, match) => {
+    const watch = (dir, match, recursive = false) => {
       if (watchedDirs.has(`${dir}|${match}`)) return
       watchedDirs.add(`${dir}|${match}`)
-      triggerHub.watchFiles('docs', [{ dir, match: typeof match === 'function' ? match : (n) => n === match }])
+      triggerHub.watchFiles('docs', [{ dir, match: typeof match === 'function' ? match : (n) => n === match, recursive }])
     }
     for (const dir of docsService.localDirs()) {
-      watch(dir, (n) => n === 'CONTEXT.md' || n === 'README.md')
-      watch(join(dir, 'docs', 'adr'), (n) => n.endsWith('.md'))
-      watch(join(dir, '.git', 'refs', 'heads'), () => true)
-      watch(join(dir, '.git', 'refs', 'remotes', 'origin'), () => true)
+      for (const target of docWatchTargets(dir)) {
+        watch(target.dir, target.match, target.recursive)
+      }
     }
     watch(CATALOG_DIR, (n) => /^projects\..+\.json$/.test(n) || n === 'overrides.json')
     watch(dirname(MASTER_DOC_PATH), '_WHERE-THINGS-ARE.md')

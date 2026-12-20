@@ -113,3 +113,27 @@ export async function localFileStates(dir) {
   }
   return states
 }
+
+// Watch targets for one project directory: root, docs, git refs.
+// Each target has { dir, match, recursive? } for watchFiles.
+export function docWatchTargets(dir) {
+  return [
+    {
+      dir,
+      match: (n) => n === 'CONTEXT.md' || n === 'README.md'
+    },
+    {
+      dir: path.join(dir, 'docs'),
+      match: (n) => n.endsWith('.md'),
+      recursive: true
+    },
+    {
+      dir: path.join(dir, '.git', 'refs', 'heads'),
+      match: () => true
+    },
+    {
+      dir: path.join(dir, '.git', 'refs', 'remotes', 'origin'),
+      match: () => true
+    }
+  ]
+}
