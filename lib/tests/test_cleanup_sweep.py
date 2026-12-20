@@ -1152,6 +1152,66 @@ def test_clear_rebuildable_is_ok_when_every_trim_ran(log_path, lock_path):
     assert cs.clear_rebuildable()["ok"] is True
 
 
+def test_clear_rebuildable_calls_thin_backed_up_snapshots_and_folds_its_freed_bytes(log_path, lock_path, monkeypatch):
+    import disk_triggers
+    d = _aerials(2)  # 2 videos: trim keeps newest, frees 1 video = 1 * 2**20
+    calls = []
+    monkeypatch.setattr(disk_triggers, "thin_backed_up_snapshots", lambda: calls.append(1) or {"freed_bytes": 3 * 2**20})
+    r = cs.clear_rebuildable()
+    assert calls == [1]
+    assert r["freed_bytes"] == (1 + 3) * 2**20
+    assert "aerial videos 1 MiB" in r["detail"]
+    assert "Time Machine snapshots 3 MiB" in r["detail"]
+
+
+def test_clear_rebuildable_guards_snapshots_freed_bytes_against_non_int_bool_or_negative(log_path, lock_path, monkeypatch):
+    import disk_triggers
+    for answer in (None, "x", {"freed_bytes": "lots"}, {"freed_bytes": -5}, {"freed_bytes": True}):
+        monkeypatch.setattr(disk_triggers, "thin_backed_up_snapshots", lambda a=answer: a)
+        assert cs.clear_rebuildable()["freed_bytes"] == 0
+
+
+def test_clear_rebuildable_survives_a_broken_snapshot_trim_and_still_clears_videos(log_path, lock_path, monkeypatch):
+    import disk_triggers
+    d = _aerials(2)
+    monkeypatch.setattr(disk_triggers, "thin_backed_up_snapshots", lambda: 1 / 0)
+    r = cs.clear_rebuildable()
+    assert [p.name for p in d.iterdir()] == ["v1.mov"]
+    assert r["changed"] is True and "snapshots failed" in r["detail"]
+
+
+def test_clear_rebuildable_detail_includes_time_machine_snapshots_mib(log_path, lock_path, monkeypatch):
+    import disk_triggers
+    monkeypatch.setattr(disk_triggers, "thin_backed_up_snapshots", lambda: {"freed_bytes": 2 * 2**20})
+    r = cs.clear_rebuildable()
+    assert "Time Machine snapshots 2 MiB" in r["detail"]
+
+
+def test_clear_rebuildable_is_not_ok_when_snapshots_trim_fails(log_path, lock_path, monkeypatch):
+    import disk_triggers
+    monkeypatch.setattr(disk_triggers, "thin_backed_up_snapshots", lambda: {}["missing"])
+    r = cs.clear_rebuildable()
+    assert r["ok"] is False and "snapshots failed: KeyError" in r["detail"]
+
+
+@pytest.mark.real_reclaim_parts
+def test_clear_rebuildable_end_to_end_with_fake_tmutil(log_path, lock_path, monkeypatch):
+    from test_disk_triggers import _tmutil
+    import disk_triggers
+    d = _aerials(2)  # 2 videos: 1 freed
+    run, calls = _tmutil()
+    # Mock the thin_backed_up_snapshots to call the fake tmutil (mocked to free 8 GiB for 3 deleted snapshots)
+    def mock_thin():
+        return disk_triggers.thin_backed_up_snapshots(run=run, which=lambda n: "/usr/bin/tmutil", free=iter([20 * 2**30, 12 * 2**30]).__next__)
+    monkeypatch.setattr(disk_triggers, "thin_backed_up_snapshots", mock_thin)
+    r = cs.clear_rebuildable()
+    # Expect: 1 MiB from aerials + 8 GiB from snapshots
+    assert r["changed"] is True
+    assert "Time Machine snapshots" in r["detail"]
+    assert "aerial videos 1 MiB" in r["detail"]
+    assert "caches" in r["detail"]
+
+
 def test_the_backup_commit_runs_no_git_hooks_at_all(tmp_path):
     # --no-verify skips pre-commit, not post-commit: marvin's post-commit hook started a background graphify/brain-map
     # rebuild inside the worktree, and the cold mover then refused it as "in use" (2026-12-01, ten worktrees).

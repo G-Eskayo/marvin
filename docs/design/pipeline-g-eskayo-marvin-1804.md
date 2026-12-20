@@ -1,0 +1,38 @@
+Now I have everything I need to write the plan.
+
+## North-star fit
+
+**Reuses:** `disk_triggers.thin_backed_up_snapshots()` (`lib/disk_triggers.py:120`, marvin#1520) — it already deletes exactly the local Time Machine snapshots a finished drive backup covers, never touches anything newer or the drive itself, and measures what it actually freed via `disk_triggers.free_bytes()` (`os.statvfs`, the df-equivalent already used by `cold_offload.py` and `disk_triggers.preflight()`). `lib/tests/conftest.py:392`'s `_no_real_snapshots_or_attempts` fixture already anticipates this exact wiring ("preflight, helper_tab and **health first aid** all call it"), so this closes a gap the codebase was already built to expect, not a new mechanism. The call site is `cleanup_sweep.clear_rebuildable()` (`lib/cleanup_sweep.py:1508`) — the function registered as `purpose_metrics.FIRST_AID["disk-clear-rebuildable"]` (`lib/purpose_metrics.py:845`), which is the one and only "disk first-aid step" both the merge gate (`dashboard/webhook-server/merge.js:503`) and the health check's warn-line reaction (`health_checks.react_to_low_disk`, `lib/health_checks.py:2517`) already call by that name. Fixing it here fixes both triggers without touching JS or health_checks.py.
+
+**Simplest sufficient approach:** add one more trim (already built, already tested, already df-measured) to the existing three-trim routine, following the exact pattern its own `aerials`/`caches` steps use (try/except inside the same single-flight lock, folded into the same `freed`/`detail`/log). No new module, no new first-aid step name, no change to the gating that already gives AC2 ("never runs when free space is fine") for free — both callers already run this step only when below the merge gate's floor or a measured yellow/red `disk:space`.
+
+**Resource cost:** cheap and bounded — a few extra `tmutil` subprocess calls (listlocalsnapshotdates, latestbackup, deletelocalsnapshots per covered date), only when the step already runs (i.e., already under disk pressure). `disk_triggers.reclaim()` also calls `thin_backed_up_snapshots()` directly as a separate step; when `reclaim()` runs (only below the 5 GB absolute floor, via `preflight()`), the new call inside `clear_rebuildable()` means it runs twice in that one rare path. It's idempotent (the second pass finds nothing left to delete) so it's correct, just a few redundant cheap subprocess calls in an already-rare case — not worth the bigger diff of restructuring `reclaim()`'s part list and its already-passing tests to dedupe.
+
+**Phone-OS direction:** indirect — keeps the Mac mini's disk self-healing so pipeline work (which the phone will eventually dispatch to) doesn't stall on a disk refusal.
+
+**More capable, not more passive:** yes — this is pure infrastructure self-repair; no behavior change the user has to supervise, and the log (`mr-pipeline-sweep.md`) keeps saying plainly what ran and what it freed.
+
+## Tests to write first
+
+The ticket has no "How we'll try to break it" section, so these are derived from the ticket's own acceptance criteria plus the standard misuse list, matching the fake-tmutil style already used in `test_disk_triggers.py` and `test_thin_tm_snapshots.py`:
+
+1. **Happy path, folds in:** `clear_rebuildable()` with a fake `thin_backed_up_snapshots` returning `freed_bytes > 0` → total `freed_bytes` includes it, `detail` says `"Time Machine snapshots N MiB"`, and the log line in `mr-pipeline-sweep.md` mentions it (mirrors `test_clear_rebuildable_runs_only_the_sweeps_own_trims_and_logs_what_it_freed`).
+2. **End-to-end with a fake tmutil (AC3):** a new `@pytest.mark.real_reclaim_parts` test that drives `clear_rebuildable()` all the way down to a fake `tmutil` (fake `subprocess.run` + `shutil.which` + a scripted `free_bytes` sequence, same shape as `test_disk_triggers.py`'s `_tmutil()` helper) — asserts only snapshot dates at or before the latest finished backup are deleted, the reported freed bytes equal the fake's before/after delta (not a file-size guess), and no command ever targets the backup volume itself (AC2a).
+3. **No finished backup readable → nothing deleted:** fake tmutil with `latestbackup` failing/unparseable → `thin_backed_up_snapshots` contributes 0, `clear_rebuildable` still succeeds and still runs the other trims.
+4. **Broken dependency:** `thin_backed_up_snapshots` raises → `clear_rebuildable()` still clears aerial videos and caches, `ok` is `False`, detail contains `"snapshots failed"` (mirrors `test_clear_rebuildable_survives_a_broken_cache_trim...`).
+5. **Malformed/garbled answer:** `thin_backed_up_snapshots` returns `None`, a bare string, `{"freed_bytes": "lots"}`, `{"freed_bytes": -5}`, and `{"freed_bytes": True}` (the bool-is-an-int trap the existing cache-answer test already guards against) → contributes 0, never crashes.
+6. **tmutil missing / hangs / refuses one delete:** already covered end-to-end by reusing `thin_backed_up_snapshots`'s own suite (`test_no_tmutil_on_this_machine_is_a_quiet_no_op`, `test_a_refused_delete_is_reported_and_the_rest_still_tried`) — no duplicate needed, but add one assertion in test 2 that a `deletelocalsnapshots` refusal doesn't stop `clear_rebuildable`'s other trims.
+7. **Concurrency / stale lock:** extend `test_clear_rebuildable_waits_for_nobody_when_the_sweep_is_running` to assert `thin_backed_up_snapshots` is never invoked while another sweep holds the lock.
+8. **Clock/dating edge case:** a backup dated in the future, or a snapshot list with only `com.apple.os.update-*` entries — already covered by `thin_backed_up_snapshots`'s own tests; rely on them rather than re-test the same logic from `clear_rebuildable` (verify reuse, don't re-derive).
+9. **Nothing due:** repeat of the existing "nothing to clear" test confirms it still reports `freed_bytes == 0` and logs nothing when the (stubbed, by default in every other test) snapshot step also has nothing to do.
+
+No test touches a real Mac's snapshots: `conftest.py`'s existing `_no_real_snapshots_or_attempts` autouse fixture keeps every test except the explicitly marked ones on the stub, exactly as it already does for `disk_triggers.reclaim()`'s own tests.
+
+## Task List
+
+1. In `lib/cleanup_sweep.py`, add a third trim step inside `clear_rebuildable()`'s locked block: lazily `import disk_triggers`, call `disk_triggers.thin_backed_up_snapshots()`, guard its `freed_bytes` the same way the cache step already guards `disk_trim`'s answer (reject non-`int`, bool, or negative), and append a `"snapshots failed: …"` note on exception.
+2. Fold the new `snapshots` byte count into `freed`, extend the `detail` string to add `"Time Machine snapshots {mib} MiB"`, and update the function's docstring to mention the new trim and marvin#1804.
+3. Update `CONTEXT.md:1725`'s "First aid before a disk refusal" decision line to say `clear_rebuildable` also thins local Time Machine snapshots the latest drive backup already covers (`disk_triggers.thin_backed_up_snapshots`), never the backups themselves.
+4. Add the new/extended tests in `lib/tests/test_cleanup_sweep.py` listed above (items 1, 4, 5, 7, 9) near the existing `clear_rebuildable` tests.
+5. Add the new end-to-end fake-tmutil test (item 2) nearby, marked `@pytest.mark.real_reclaim_parts`, reusing the `_tmutil()`-style fake from `test_disk_triggers.py`.
+6. Run `lib/tests/test_cleanup_sweep.py`, `lib/tests/test_disk_triggers.py`, `lib/tests/test_health_checks.py`, and `lib/tests/test_incident_ladder.py` to confirm the existing stubbed tests are unaffected and the new ones pass.

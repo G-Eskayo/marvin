@@ -1,0 +1,6 @@
+1. In `lib/cleanup_sweep.py`, add a third trim step inside `clear_rebuildable()`'s locked block: lazily `import disk_triggers`, call `disk_triggers.thin_backed_up_snapshots()`, guard its `freed_bytes` the same way the cache step already guards `disk_trim`'s answer (reject non-`int`, bool, or negative), and append a `"snapshots failed: …"` note on exception.
+2. Fold the new `snapshots` byte count into `freed`, extend the `detail` string to add `"Time Machine snapshots {mib} MiB"`, and update the function's docstring to mention the new trim and marvin#1804.
+3. Update `CONTEXT.md:1725`'s "First aid before a disk refusal" decision line to say `clear_rebuildable` also thins local Time Machine snapshots the latest drive backup already covers (`disk_triggers.thin_backed_up_snapshots`), never the backups themselves.
+4. Add the new/extended tests in `lib/tests/test_cleanup_sweep.py` listed above (items 1, 4, 5, 7, 9) near the existing `clear_rebuildable` tests.
+5. Add the new end-to-end fake-tmutil test (item 2) nearby, marked `@pytest.mark.real_reclaim_parts`, reusing the `_tmutil()`-style fake from `test_disk_triggers.py`.
+6. Run `lib/tests/test_cleanup_sweep.py`, `lib/tests/test_disk_triggers.py`, `lib/tests/test_health_checks.py`, and `lib/tests/test_incident_ladder.py` to confirm the existing stubbed tests are unaffected and the new ones pass.
