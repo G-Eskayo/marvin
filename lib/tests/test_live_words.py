@@ -151,10 +151,12 @@ def test_words_show_while_speaking_and_end_as_what_was_sent(talking):
     assert shown[-1] == ("sent", "show me the brief", "", "")
 
 
-def test_a_line_that_did_not_reach_the_chat_is_not_called_sent(talking):
-    sat, _ = satellite(reply=mt.LINES["busy"])
+@pytest.mark.parametrize("reply, state, note", [
+    (mt.LINES["busy"], "held", ""), (mt.LINES["failed"], "over", mt.LINES["failed"])])
+def test_a_line_that_did_not_reach_the_chat_is_not_called_sent(talking, reply, state, note):
+    sat, _ = satellite(reply=reply)
     shown, _ = said(sat, silence(400, amp=40), tone(1000, 6000), silence(2500, amp=40))
-    assert shown[-1][0] == "over" and shown[-1][3] == mt.LINES["busy"]
+    assert shown[-1][0] == state and shown[-1][3] == note
 
 
 def test_outside_talk_mode_nothing_is_shown_or_read_twice(talking):

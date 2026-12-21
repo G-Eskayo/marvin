@@ -85,6 +85,12 @@ def _find(cid: str) -> dict | None:
                 None)
 
 
+def ready(cid: str, find: Callable[[str], dict | None] = _find) -> bool | None:
+    """Whether the chat is waiting for its owner right now; None when it's gone. Cheap, and logs nothing."""
+    chat = find(cid)
+    return None if chat is None else unsafe(chat) is None
+
+
 def send(cid: str, text, find: Callable[[str], dict | None] = _find,
          wezterm_for: Callable[[dict], "wezterm_cli.Wezterm"] = lambda c: wezterm_cli.Wezterm(socket=c.get("socket") or None),
          log: Callable[[dict], None] = _append_log, note: str = NOTE) -> dict:

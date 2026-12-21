@@ -33,10 +33,11 @@ STATES = {
     "waiting": "… Waiting for you to go on",
     "sending": "→ Sending",
     "sent": "✓ Sent to the chat",
+    "held": "✓ Kept. It goes to the chat as soon as it's free",
     "missed": "✕ Didn't catch that",
     "over": "✓ Done",
 }
-OVER = {"sent", "missed", "over"}
+OVER = {"sent", "held", "missed", "over"}
 
 
 def _same(a: str, b: str) -> bool:

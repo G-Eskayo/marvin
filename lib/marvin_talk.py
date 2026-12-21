@@ -34,8 +34,8 @@ STOP = re.compile(r"^(please )?(stop|end|turn off|exit|leave) (talk mode|talking
 LINES = {
     "sent": "On it.",
     "off": "Okay. Talk mode is off.",
-    "busy": "I'm still working on the last thing.",
-    "prompt": "There's a question on the screen that needs you at the keyboard.",
+    "busy": "I'm still working, but I've got that. You're next.",
+    "prompt": "There's a question on the screen that needs you at the keyboard. I'll pass that on after.",
     "gone": "That chat has closed, so talk mode is off.",
     "failed": "I couldn't get that into the chat.",
 }
@@ -101,10 +101,60 @@ def _send(chat: str, text: str) -> dict:
     return chat_send.send(chat, text, note=NOTE)
 
 
+def _ready(chat: str) -> bool | None:
+    import chat_send
+    return chat_send.ready(chat)
+
+
+class Held:
+    """What was said while the chat was busy, in memory, until the chat can take it: in order, as one message."""
+
+    def __init__(self, send, ready, path: Path, every_s: float = 2.0, patience_s: float = 6 * 3600):
+        self._send, self._ready, self._path = send, ready, path
+        self._every, self._patience = every_s, patience_s
+        self._lines: dict[str, list[str]] = {}
+        self._tasks: dict[str, object] = {}
+
+    def lines(self, chat: str) -> list[str]:
+        return self._lines.get(chat, [])
+
+    def keep(self, chat: str, text: str) -> None:
+        import asyncio
+        self._lines.setdefault(chat, []).append(text)
+        if chat not in self._tasks:
+            self._tasks[chat] = asyncio.create_task(self._deliver(chat))
+
+    async def _deliver(self, chat: str) -> None:
+        """Looks at the chat's state only while something is held; it ends with the last line delivered."""
+        import asyncio
+        give_up = time.monotonic() + self._patience
+        try:
+            while self._lines.get(chat) and time.monotonic() < give_up:
+                await asyncio.sleep(self._every)
+                free = await asyncio.to_thread(self._ready, chat)
+                if free is None:
+                    return   # the chat has closed
+                if not free:
+                    continue
+                now = list(self._lines[chat])
+                did = outcome(await asyncio.to_thread(self._send, chat, "\n".join(now)))
+                if did == "sent":
+                    del self._lines[chat][:len(now)]
+                    if current(self._path) == chat:
+                        tie(chat, self._path)
+                elif did not in ("busy", "prompt"):
+                    return
+        finally:
+            self._lines.pop(chat, None)
+            self._tasks.pop(chat, None)
+
+
 def talking(ask: Callable[[str], AsyncIterator[str]], ready: Callable[[str], Awaitable[bool]] | None,
-            send: Callable[[str, str], dict] = _send, path: Path = STATE):
+            send: Callable[[str, str], dict] = _send, path: Path = STATE,
+            free: Callable[[str], bool | None] = _ready, every_s: float = 2.0):
     """Wraps a Dot's brain: while talk mode is on, what it hears goes to the chat instead."""
     import asyncio
+    held = Held(send, free, path, every_s)
 
     async def routed(text: str) -> AsyncIterator[str]:
         chat = current(path)
@@ -116,12 +166,17 @@ def talking(ask: Callable[[str], AsyncIterator[str]], ready: Callable[[str], Awa
             async for sentence in ask(text):
                 yield sentence
             return
-        did = outcome(await asyncio.to_thread(send, chat, text))
-        if did == "gone":
+        # Something already waiting goes first, so this joins it rather than overtaking it.
+        did = "busy" if held.lines(chat) else outcome(await asyncio.to_thread(send, chat, text))
+        if did in ("busy", "prompt"):
+            held.keep(chat, text)
+            tie(chat, path)
+        elif did == "gone":
             off(path)
         elif did == "sent":
             tie(chat, path)
         yield LINES[did]
+    routed.held = held
     return routed
 
 

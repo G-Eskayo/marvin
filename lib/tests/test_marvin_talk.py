@@ -199,3 +199,58 @@ def test_say_is_refused_unless_talk_mode_is_on():
             urllib.request.urlopen(urllib.request.Request(url, data=body, headers={"Content-Type": kind}), timeout=5)
     srv.shutdown()
     assert mt._say("Hi.", False, "http://127.0.0.1:9/say")["ok"] is False
+
+
+# ── Said while the chat was busy ─────────────────────────────────────────────
+
+BUSY = {"ok": False, "why": "the chat is working, so it isn't waiting for you"}
+
+
+def while_busy(st, lines, chat_states, sends):
+    """Says each line to a busy chat, then lets the held ones through. Returns what was spoken and what was sent."""
+    mt.tie("c1", st)
+    sent, states, results = [], list(chat_states), list(sends)
+
+    def send(chat, text):
+        sent.append(text)
+        return results.pop(0) if results else {"ok": True}
+
+    async def brain(t):
+        yield "brain"
+
+    async def go():
+        ask = mt.talking(brain, None, send, st, free=lambda c: states.pop(0) if states else True, every_s=0.001)
+        said = [[s async for s in ask(line)] for line in lines]
+        waiting = [t for t in asyncio.all_tasks() if t is not asyncio.current_task()]
+        if waiting:
+            await asyncio.wait(waiting, timeout=5)
+        return said, ask.held.lines("c1")
+    said, left = asyncio.run(go())
+    return said, sent, left
+
+
+def test_what_is_said_while_busy_is_kept_and_sent_once_in_order(st):
+    said, sent, left = while_busy(st, ["where are we with Kaggle", "and the GPU"], [False, False], [BUSY])
+    assert said == [[mt.LINES["busy"]]] * 2
+    assert sent == ["where are we with Kaggle", "where are we with Kaggle\nand the GPU"] and left == []
+
+
+def test_a_chat_that_gets_busy_again_just_before_delivery_loses_nothing(st):
+    _, sent, left = while_busy(st, ["hello"], [], [BUSY, BUSY])
+    assert sent == ["hello"] * 3 and left == []
+
+
+def test_a_question_on_screen_holds_it_too(st):
+    said, sent, _ = while_busy(st, ["yes do it"], [False], [{"ok": False, "why": "a permission or question prompt is on the chat's screen"}])
+    assert said == [[mt.LINES["prompt"]]] and sent[-1] == "yes do it"
+
+
+def test_a_chat_that_closed_stops_the_waiting(st):
+    _, sent, left = while_busy(st, ["hello"], [None], [BUSY])
+    assert sent == ["hello"] and left == []
+
+
+def test_ready_says_gone_busy_or_free():
+    assert chat_send.ready("x", find=lambda c: None) is None
+    assert chat_send.ready("x", find=lambda c: {**CHAT, "state": "working"}) is False
+    assert chat_send.ready("x", find=lambda c: CHAT) is True

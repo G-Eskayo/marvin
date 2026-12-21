@@ -801,8 +801,9 @@ class Satellite:
             reply.end()
         if turn.get("live"):
             sent = ans.speech == marvin_talk.LINES["sent"]
-            self.live.put("missed" if ans.failure else "sent" if sent else "over", ans.heard,
-                          note="" if ans.failure or sent else ans.speech)
+            held = ans.speech in (marvin_talk.LINES["busy"], marvin_talk.LINES["prompt"])
+            self.live.put("missed" if ans.failure else "sent" if sent else "held" if held else "over", ans.heard,
+                          note="" if ans.failure or sent or held else ans.speech)
         if not ans.spoke:
             for event, data in silent_events(ans.heard):
                 self._send(event, data)
