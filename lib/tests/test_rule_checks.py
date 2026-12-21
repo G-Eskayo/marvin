@@ -363,6 +363,50 @@ def test_untouched_old_sleep_is_grandfathered_and_a_new_one_is_caught(repo, tmp_
     assert "lib/tests/test_x.py:8: bare time.sleep()" in report and "test_x.py:4:" not in report
 
 
+# ── a merge: only what neither side already had is new ──────────────────────
+
+def _conflicted_merge(repo, main_adds: dict, resolution: str) -> None:
+    """A branch and main both change README.md; main also adds `main_adds`. Left mid-merge with README resolved."""
+    _git(repo, "checkout", "-q", "-b", "work")
+    _stage(repo, "README.md", "branch\n")
+    _git(repo, "commit", "-q", "--no-verify", "-m", "branch side")
+    _git(repo, "checkout", "-q", "main")
+    _stage(repo, "README.md", "main\n")
+    for rel, text in main_adds.items():
+        _stage(repo, rel, text)
+    _git(repo, "commit", "-q", "--no-verify", "-m", "main side")
+    _git(repo, "checkout", "-q", "work")
+    assert _git(repo, "merge", "main").returncode != 0      # a real conflict: git stops, so the hook runs on commit
+    _stage(repo, "README.md", resolution)
+
+
+def test_a_merge_is_not_blamed_for_sleeps_main_already_had(repo, tmp_path):
+    _conflicted_merge(repo, {"lib/tests/test_mains.py": BARE}, "branch\nmain\n")
+    assert _pre(repo, tmp_path) == (True, "rules pass")
+
+
+def test_a_sleep_written_while_resolving_a_merge_is_still_caught(repo, tmp_path):
+    _conflicted_merge(repo, {"lib/tests/test_mains.py": BARE}, "branch\nmain\n")
+    _stage(repo, "lib/tests/test_mains.py", BARE + "\n\ndef test_y():\n    time.sleep(1)\n")
+    _stage(repo, "lib/tests/test_mine.py", BARE)
+    ok, report = _pre(repo, tmp_path)
+    assert not ok
+    assert "test_mains.py:8:" in report and "test_mine.py:4:" in report and "test_mains.py:4:" not in report
+
+
+def test_a_merge_never_loosens_the_secret_scan(repo, tmp_path):
+    _conflicted_merge(repo, {"notes.txt": KEY + "\n"}, "branch\nmain\n")
+    ok, report = _pre(repo, tmp_path)
+    assert not ok and "secret: notes.txt:1" in report
+
+
+def test_an_unreadable_merge_head_judges_every_line(repo, tmp_path):
+    _stage(repo, "lib/tests/test_new.py", BARE)
+    (repo / ".git" / "MERGE_HEAD").write_text("0" * 40 + "\nnot a commit\n")
+    ok, report = _pre(repo, tmp_path)
+    assert not ok and "test_new.py:4:" in report
+
+
 def test_pre_commit_judges_the_staged_file_not_the_working_tree(repo, tmp_path):
     """A partly staged file: the commit holds the sleep at line 4 even though the working copy moved and removed it."""
     _stage(repo, "lib/tests/test_p.py", BARE)
