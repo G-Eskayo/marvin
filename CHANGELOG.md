@@ -1,5 +1,7 @@
 # Changelog
 
+- Main red: re-run failed checks once before blocking; a pass on re-run is a flaky test, not red main ([#1720](https://github.com/G-Eskayo/marvin/pull/1720))
+
 - Voice: talk to the open MARVIN chat through the Dot, with the terminal as the display ([#1835](https://github.com/G-Eskayo/marvin/pull/1835))
 
 - Voice: the Dot speaks at the first sentence, in a fast local voice ([#1822](https://github.com/G-Eskayo/marvin/pull/1822))
