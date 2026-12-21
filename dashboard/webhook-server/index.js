@@ -32,6 +32,7 @@ import { listHelpers } from './chat_helpers.js'
 import { startChangeWatch, createGithubProbe, startCheckWatch, createCheckProbe } from './gh_watch.js'
 import { createGithubFeedWriter } from './github_feed_writer.js'
 import { gateCooldownUntil } from '../electron/main/github_state.js'
+import { createOwnerDecisionsWatch } from './decisions_github_watch.js'
 import { readRegistry } from '../electron/main/boards.js'
 import { execFile } from 'child_process'
 import { promisify } from 'util'
@@ -561,6 +562,8 @@ function queuedPendingHeads() {
   return heads
 }
 
+let ownerDecisionsWatch = null   // marvin#1205: Decisions ticked on GitHub
+
 // marvin#1731: set at startup (below), read by onRepoChanged. Module scope, so a change reported before or after
 // startup reads null or the real one: as consts inside the startup callback they were "not defined" here, and every
 // GitHub change crashed the merge server (2026-12-04 to 2026-12-12).
@@ -581,6 +584,7 @@ function onRepoChanged(repo) {
   githubFeed?.refresh(repo)
   if (rebuildCheck(repo)) console.log(`[rebuild-check] started for ${repo}`) // #443: any merge path updates the app
   if (webhookRestartCheck()) console.log(`[webhook-restart-check] started`)
+  ownerDecisionsWatch?.onRepoChange(repo).catch((err) => { console.warn(`[decisions-watch] error on ${repo}:`, err?.message || err) })
   // marvin#231: a PR updated, a ticket labelled, main's CI opening or closing its main-red ticket: the queue looks
   // again (answers first, so a just-built PR is seen built).
   refreshFacts().finally(() => mergeQueue.kick(repo).catch(() => {}))
@@ -593,6 +597,7 @@ function onRepoChanged(repo) {
 server.listen(PORT, () => {
   console.log(`MR-approval webhook listening on http://localhost:${PORT}/approve`)
   console.log(`GitHub credential source: ${ghTokenSource}`)
+  ownerDecisionsWatch = createOwnerDecisionsWatch({ exec: execAsync, skip: () => Date.now() < gateCooldownUntil() })
 
   // A merge that was running when the last process died is over: say so now (log + one event to an open dashboard
   // here), instead of its card reading "Merging…" until the 45-minute limit. It is automatically resumed in the queue
