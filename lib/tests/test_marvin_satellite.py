@@ -263,6 +263,15 @@ def test_ready_check_is_false_when_in_doubt(endpoint, status, body, want):
 
 # ── Satellite turn flow with a fake ESPHome client ─────────────────────────
 
+@pytest.fixture(autouse=True)
+def talk_mode(monkeypatch):
+    """Off unless a test ties a chat; never this machine's real talk mode."""
+    def set_to(chat):
+        monkeypatch.setattr(ms.marvin_talk, "current", lambda *a, **k: chat)
+    set_to(None)
+    return set_to
+
+
 class FakeClient:
     def __init__(self):
         self.events = []
@@ -556,3 +565,125 @@ def test_config_can_turn_the_wake_word_off_per_device(tmp_path):
     p.write_text(json.dumps({"wake_word": True, "devices": [{"name": "Kitchen", "port": 16002, "wake_word": False}]}))
     cfg = ms.load_config(p)
     assert cfg["wake_word"] is True and cfg["devices"][0]["wake_word"] is False
+
+
+# ── Waiting for the rest of a thought ───────────────────────────────────────
+
+
+@pytest.mark.parametrize("text", [
+    "Remind me to call the bank because...", "I want to see the brief and", "So,", "I was thinking that we could.",
+    "Change the", "It should be more, um.", "What I want is—", "If", "Can you look at my"])
+def test_a_line_that_stops_mid_thought_sounds_unfinished(text):
+    assert ms.sounds_unfinished(text)
+
+
+@pytest.mark.parametrize("text", [
+    "What time is it?", "Turn that on.", "What is it for?", "Who are you going with?", "Yes.", "Stop.", "", "...",
+    "Go to the next one.", "Thank you so much."])
+def test_a_finished_line_does_not(text):
+    assert not ms.sounds_unfinished(text)
+
+
+def quiet_needed(sat, *lead):
+    """How much quiet, in ms, ends the turn after `lead`."""
+    async def go():
+        await sat.handle_start("c", 0, None, None)
+        turn = sat._turn
+        for c in chunks(b"".join(lead) + silence(6000, amp=40), size=640):
+            await sat.handle_audio(c, None)
+            while turn["draft"] and not turn["draft"].done():
+                await asyncio.wait([turn["draft"]])
+            if turn["closed"]:
+                return round(turn["ep"].quiet_ms)
+    return asyncio.run(go())
+
+
+@pytest.mark.parametrize("chat, text, wait", [
+    (None, "what time is it", 800), (None, "remind me to", 2000),
+    ("abc", "I want it to feel natural.", 1800), ("abc", "and then I want the", 3000)])
+def test_how_long_it_waits_after_a_pause(talk_mode, chat, text, wait):
+    pytest.importorskip("aioesphomeapi")
+    talk_mode(chat)
+    sat, _ = satellite(stt_text=text)
+    got = quiet_needed(sat, silence(400, amp=40), tone(1000, 6000))
+    assert wait <= got <= wait + 60
+
+
+def test_an_instant_question_is_still_answered_at_once_in_talk_mode(talk_mode):
+    pytest.importorskip("aioesphomeapi")
+    talk_mode("abc")
+
+    async def ready(text):
+        return True
+    sat, _ = satellite(ready=ready)
+    assert quiet_needed(sat, silence(400, amp=40), tone(1000, 6000)) < 400
+
+
+def test_a_long_wait_does_not_outlive_the_unfinished_part(talk_mode):
+    pytest.importorskip("aioesphomeapi")
+    sat, calls = satellite()
+    said = ["remind me to", "remind me to call the bank."]
+
+    async def stt(wav):
+        return said.pop(0)
+    sat.stt = stt
+    got = quiet_needed(sat, silence(400, amp=40), tone(600, 6000), silence(1500, amp=40), tone(600, 6000))
+    assert 800 <= got <= 860 and calls["ask"] == ["remind me to call the bank."]
+
+
+def test_a_slow_transcription_does_not_cut_off_an_unfinished_thought(talk_mode):
+    pytest.importorskip("aioesphomeapi")
+    sat, calls = satellite()
+
+    async def go():
+        gate = asyncio.Event()
+
+        async def stt(wav):
+            await gate.wait()
+            return "remind me to"
+        sat.stt = stt
+        await sat.handle_start("c", 0, None, None)
+        turn = sat._turn
+        for c in chunks(silence(400, amp=40) + tone(600, 6000) + silence(1000, amp=40)):
+            await sat.handle_audio(c, None)
+            if turn["draft"]:
+                await asyncio.wait([turn["draft"]], timeout=0)   # lets it start; it's held at the gate
+        assert not turn["closed"]
+        gate.set()
+        await turn["draft"]
+        for c in chunks(silence(500, amp=40)):
+            await sat.handle_audio(c, None)
+        assert not turn["closed"]
+    asyncio.run(go())
+
+
+def test_a_transcription_that_hangs_still_ends_the_turn(talk_mode):
+    pytest.importorskip("aioesphomeapi")
+    sat, _ = satellite()
+
+    async def go():
+        gate = asyncio.Event()
+
+        async def stt(wav):
+            await gate.wait()
+            return "what time is it"
+        sat.stt = stt
+        await sat.handle_start("c", 0, None, None)
+        turn = sat._turn
+        asyncio.get_running_loop().call_later(0.2, gate.set)
+        for c in chunks(silence(400, amp=40) + tone(600, 6000) + silence(ms.DRAFT_LIMIT_MS + 200, amp=40)):
+            await sat.handle_audio(c, None)
+        assert turn["closed"] and turn["ep"].quiet_ms < ms.DRAFT_LIMIT_MS + 100
+    asyncio.run(go())
+
+
+@pytest.mark.parametrize("chat, cap", [(None, 12000), ("abc", 60000)])
+def test_talk_mode_allows_a_minute(talk_mode, chat, cap):
+    pytest.importorskip("aioesphomeapi")
+    talk_mode(chat)
+    sat, _ = satellite()
+
+    async def go():
+        await sat.handle_start("c", 0, None, None)
+        assert sat._turn["ep"].max_ms == cap
+    asyncio.run(go())
