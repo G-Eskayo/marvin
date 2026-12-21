@@ -1,5 +1,7 @@
 # Changelog
 
+- Setup steps that each machine records as done (a migrations runner) ([#1641](https://github.com/G-Eskayo/marvin/pull/1641))
+
 - Main red: re-run failed checks once before blocking; a pass on re-run is a flaky test, not red main ([#1720](https://github.com/G-Eskayo/marvin/pull/1720))
 
 - Voice: talk to the open MARVIN chat through the Dot, with the terminal as the display ([#1835](https://github.com/G-Eskayo/marvin/pull/1835))
