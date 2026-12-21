@@ -5,6 +5,7 @@ import path from 'path'
 import { createMergeQueue, createQueueStore, outcomeFor, HOLD_RETRY_MS } from '../webhook-server/merge_queue.js'
 import { enrichForOrder, mainStateFrom } from '../webhook-server/merge_order.js'
 import { unbuiltFrom, createUnbuiltCache } from '../webhook-server/merge_facts.js'
+import { waitUntil } from './support/wait_until.js'
 
 // marvin#231: the queue runner against a small fake GitHub that behaves like the real one: a merge closes the PR, and
 // the post-merge step moves PRs stacked on it onto main (post_merge_rebase.js does that for real). Real store on disk.
@@ -594,7 +595,7 @@ describe('a conflict held too long is told once (#1183)', () => {
     expect(commented).toEqual([url(7)])
     const bad = createConflictTeller({ clock: () => 0, notify: () => {}, comment: async () => { throw new Error('gh: HTTP 502') }, log: (m) => logged.push(m) })
     bad(REPO, { number: 8, url: url(8) }, { since: 0 })
-    await new Promise((r) => setTimeout(r, 0))
+    await waitUntil(() => logged.some((m) => m.includes('#8')))
     expect(logged.some((m) => m.includes('#8') && m.includes('HTTP 502'))).toBe(true)
   })
 
