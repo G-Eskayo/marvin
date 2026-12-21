@@ -38,6 +38,41 @@ def pane(window, tab, pane_id, tab_title="", title="zsh"):
     return {"window_id": window, "tab_id": tab, "pane_id": pane_id, "tab_title": tab_title, "title": title}
 
 
+# A test that reaches a real window launch (`open -a WezTerm`, or wezterm_cli's own `start` on Linux) opens a window
+# on this machine. One without its own mocks did, under a mutant that broke the disk refusal: two WezTerm windows
+# from a shadow-mutation run were still open on the Mac mini two days later. Every test here fails loudly instead;
+# a test that wants a launch replaces subprocess.run or _wezterm itself, as before. Other commands run as normal.
+_REAL_RUN = subprocess.run
+
+
+class RealWindowLaunch(AssertionError):
+    pass
+
+
+@pytest.fixture(autouse=True)
+def _never_open_a_real_window(monkeypatch):
+    def guarded(cmd, *a, **k):
+        if isinstance(cmd, (list, tuple)) and cmd and str(cmd[0]) == "open":
+            raise RealWindowLaunch(f"a test tried to open a real window: {cmd[:4]}")
+        return _REAL_RUN(cmd, *a, **k)
+    monkeypatch.setattr(ht.subprocess, "run", guarded)
+    monkeypatch.setattr(ht.wezterm_cli.Wezterm, "start",
+                        lambda self, *a, **k: (_ for _ in ()).throw(RealWindowLaunch("a test tried to start real WezTerm")))
+
+
+def test_the_window_guard_stops_a_launch_that_got_past_its_checks(monkeypatch):
+    """What a mutant that breaks the disk or memory refusal does: launch() runs on with no window to reuse."""
+    monkeypatch.setenv("HELPER_TAB_SKIP_DISK_CHECK", "1")
+    monkeypatch.setattr(ht, "_list_panes", lambda: [])
+    monkeypatch.setattr(ht.host_os, "os_name", lambda: "macos")
+    with pytest.raises(RealWindowLaunch):
+        ht.launch("G", "w", ["true"], "/tmp")
+    monkeypatch.setattr(ht.host_os, "os_name", lambda: "linux")
+    monkeypatch.setattr(ht.host_os, "graphical_session_env", lambda: {"DISPLAY": ":0"})
+    with pytest.raises(RealWindowLaunch):
+        ht.launch("G", "w", ["true"], "/tmp")
+
+
 # ── tab_title ────────────────────────────────────────────────────────────────
 
 def test_title_names_group_and_work():
@@ -320,6 +355,95 @@ def test_a_broken_catalog_never_stops_a_helper(monkeypatch):
     monkeypatch.setattr(ht, "launch", lambda group, *a, **k: seen.append(group) or 0)
     assert ht.main(["--group", "clarity-captions", "--title", "#60", "--", "true"]) == 0
     assert seen == ["clarity-captions"]
+
+
+def test_launch_uses_open_a_wezterm_on_macos_when_no_window(monkeypatch, tmp_path):
+    """When no window is open on macOS, use the existing 'open -a WezTerm' approach."""
+    import disk_triggers
+    import memory_guard
+    monkeypatch.setattr(disk_triggers, "preflight", lambda what, **k: {"ok": True, "message": ""})
+    monkeypatch.setattr(memory_guard, "guard", lambda *a, **k: {"ok": True, "queued": False, "message": ""})
+    monkeypatch.setattr(ht.host_os, "os_name", lambda: "macos")
+    opened = []
+    monkeypatch.setattr(ht.subprocess, "run", lambda cmd, **k: opened.append(cmd) or subprocess.CompletedProcess(cmd, 0))
+    monkeypatch.setattr(ht, "_list_panes", lambda: None)
+    monkeypatch.setattr(ht, "_wezterm", lambda: mock.MagicMock(spec=ht.wezterm_cli.Wezterm, set_tab_title=mock.MagicMock()))
+    ht.launch("G", "w", ["echo", "hi"], "/tmp")
+    assert any("open" in str(c) and "-a" in str(c) and "WezTerm" in str(c) for c in opened)
+
+
+def test_launch_fails_on_linux_when_no_graphical_session(monkeypatch, tmp_path, capsys):
+    """When no window is open on Linux and no graphical session is available, fail with a clear error."""
+    import disk_triggers
+    import memory_guard
+    monkeypatch.setattr(disk_triggers, "preflight", lambda what, **k: {"ok": True, "message": ""})
+    monkeypatch.setattr(memory_guard, "guard", lambda *a, **k: {"ok": True, "queued": False, "message": ""})
+    monkeypatch.setattr(ht.host_os, "os_name", lambda: "linux")
+    monkeypatch.setattr(ht.host_os, "graphical_session_env", lambda pattern="xfce4-session": {})
+    monkeypatch.setattr(ht, "_list_panes", lambda: None)
+    result = ht.launch("G", "w", ["echo", "hi"], "/tmp")
+    assert result == ht.NO_GRAPHICAL_SESSION_RC
+    captured = capsys.readouterr()
+    assert "no graphical session" in captured.err
+
+
+def test_launch_on_linux_uses_wezterm_start_with_graphical_session_env(monkeypatch):
+    """When no window is open on Linux and a graphical session exists, use _wezterm().start() with env."""
+    import disk_triggers
+    import memory_guard
+    monkeypatch.setattr(disk_triggers, "preflight", lambda what, **k: {"ok": True, "message": ""})
+    monkeypatch.setattr(memory_guard, "guard", lambda *a, **k: {"ok": True, "queued": False, "message": ""})
+    monkeypatch.setattr(ht.host_os, "os_name", lambda: "linux")
+    session_env = {"DISPLAY": ":0", "HOME": "/home/u", "PATH": "/usr/bin"}
+    monkeypatch.setattr(ht.host_os, "graphical_session_env", lambda pattern="xfce4-session": session_env)
+    started_with_env = []
+    mock_wezterm = mock.MagicMock()
+    mock_wezterm.start = lambda cwd, argv, env=None: started_with_env.append(env)
+    monkeypatch.setattr(ht, "_wezterm", lambda: mock_wezterm)
+    monkeypatch.setattr(ht, "_list_panes", lambda: None)
+    # Mock set_tab_title to avoid issues
+    mock_wezterm.set_tab_title = mock.MagicMock()
+    monkeypatch.setattr(ht, "_list_panes", lambda: [])  # Empty list to trigger wait loop
+    # Mock the pane polling loop
+    monkeypatch.setattr(ht.time, "sleep", lambda s: None)
+    # Need to mock the second _list_panes call to return new pane
+    pane_calls = [[], [pane(1, 1, 1)]]
+    pane_index = [0]
+    def side_effect(*a, **k):
+        result = pane_calls[pane_index[0]]
+        pane_index[0] = min(pane_index[0] + 1, len(pane_calls) - 1)
+        return result
+    monkeypatch.setattr(ht, "_list_panes", side_effect)
+    result = ht.launch("G", "w", ["echo", "hi"], "/tmp")
+    assert result == 0
+    assert started_with_env[0] is not None
+    assert started_with_env[0].get("DISPLAY") == ":0"
+
+
+def test_no_graphical_session_has_its_own_exit_code_4(monkeypatch, capsys):
+    """bin/helper-tab callers tell the refusals apart by exit code: no display is 4, not memory's 3 or the disk's."""
+    monkeypatch.setenv("HELPER_TAB_SKIP_DISK_CHECK", "1")
+    monkeypatch.setattr(ht, "_list_panes", lambda: [])
+    monkeypatch.setattr(ht.host_os, "os_name", lambda: "linux")
+    monkeypatch.setattr(ht.host_os, "graphical_session_env", lambda: {})
+    assert ht.launch("G", "w", ["true"], "/tmp") == 4
+    assert len({4, ht.MEMORY_REFUSED_RC, ht.DISK_REFUSED_RC}) == 3
+    assert "no graphical session" in capsys.readouterr().err
+
+
+def test_a_failed_open_of_wezterm_on_macos_raises_instead_of_waiting_for_a_window(monkeypatch):
+    monkeypatch.setenv("HELPER_TAB_SKIP_DISK_CHECK", "1")
+    monkeypatch.setattr(ht, "_list_panes", lambda: [])
+    monkeypatch.setattr(ht.host_os, "os_name", lambda: "macos")
+    monkeypatch.setattr(ht.time, "sleep", lambda s: pytest.fail("waited for a window that never opened"))
+
+    def failing_open(cmd, check=False, **k):
+        if check:
+            raise subprocess.CalledProcessError(1, cmd)
+        return subprocess.CompletedProcess(cmd, 1)
+    monkeypatch.setattr(ht.subprocess, "run", failing_open)
+    with pytest.raises(subprocess.CalledProcessError):
+        ht.launch("G", "w", ["true"], "/tmp")
 
 
 # ── env var stripping (marvin#1209): strip CLAUDE_CODE_* by default, --keep-claude-env to preserve ─────────────
