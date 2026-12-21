@@ -164,7 +164,7 @@ class Answer:
 
 SttFn = Callable[[bytes], Awaitable[str]]        # 16 kHz mono WAV bytes -> text
 AskFn = Callable[[str], AsyncIterator[str]]      # text -> the reply, a sentence at a time
-SayFn = Callable[[str], Awaitable[bytes]]        # a sentence -> 48 kHz mono 16-bit PCM
+SayFn = Callable[[str], AsyncIterator[bytes]]    # a sentence -> 48 kHz mono 16-bit PCM, as it is made
 
 SENTENCE_END = re.compile(r"(?<=[.!?])\s+(?=[A-Z])")
 
@@ -187,14 +187,12 @@ async def speak_turn(pcm: bytes, *, heard_speech: bool, stt: SttFn, ask: AskFn, 
                 continue
             said.append(sentence)
             try:
-                sound = await say(sentence)
+                async for sound in say(sentence):
+                    timings.setdefault("firstSoundMs", since())
+                    spoke = True
+                    out(heard, sentence, sound)
             except Exception as err:  # noqa: BLE001 - lose a sentence, not the reply
                 log.error("text to speech failed: %s", err)
-                continue
-            if sound:
-                timings.setdefault("firstSoundMs", since())
-                spoke = True
-                out(heard, sentence, sound)
 
     if not heard_speech:
         heard, failure = "", "no_speech"
@@ -445,25 +443,46 @@ class Voice:
         self.url, self.mac_voice, self.keep, self.fallback = url, mac_voice, keep, fallback
         self._made: dict[str, bytes] = {}
 
-    async def __call__(self, text: str) -> bytes:
+    async def __call__(self, text: str) -> AsyncIterator[bytes]:
         if text in self._made:
-            return self._made[text]
+            yield self._made[text]
+            return
         if self.url:
-            try:
-                sound = await asyncio.to_thread(self._own, text)
+            made: list[bytes] = []
+            loop, got = asyncio.get_running_loop(), asyncio.Queue()
+            put = lambda item: loop.call_soon_threadsafe(got.put_nowait, item)  # noqa: E731
+            loop.run_in_executor(None, self._own, text, put)
+            while isinstance(item := await got.get(), bytes):
+                made.append(item)
+                yield item
+            if item is None and made:
                 if len(text) <= 80:
-                    self._made[text] = sound
+                    self._made[text] = b"".join(made)
                     while len(self._made) > self.keep:
                         self._made.pop(next(iter(self._made)))
-                return sound
-            except Exception as err:  # noqa: BLE001
-                log.warning("own voice unavailable, using the Mac's: %s", err)
-        return await asyncio.to_thread(self.fallback, text, self.mac_voice)
+                return
+            if made:   # cut off partway: starting over in another voice would be worse than a short line
+                log.warning("own voice stopped mid-line: %s", item)
+                return
+            log.warning("own voice unavailable, using the Mac's: %s", item)
+        yield await asyncio.to_thread(self.fallback, text, self.mac_voice)
 
-    def _own(self, text: str) -> bytes:
+    def _own(self, text: str, put: Callable[[bytes | Exception | None], None]) -> None:
+        """Whole samples as they arrive, then None, or the error."""
         req = urllib.request.Request(self.url, data=json.dumps({"text": text}).encode(),
                                      headers={"Content-Type": "application/json"}, method="POST")
-        return urllib.request.urlopen(req, timeout=15).read()
+        try:
+            with urllib.request.urlopen(req, timeout=15) as resp:
+                odd = b""
+                while part := resp.read1(65536):
+                    part = odd + part
+                    cut = len(part) & ~1
+                    odd = part[cut:]
+                    if cut:
+                        put(part[:cut])
+            put(None)
+        except Exception as err:  # noqa: BLE001
+            put(err)
 
 
 class Reply:
@@ -674,7 +693,8 @@ class Satellite:
         async with self._speaking:
             reply = self.replies.new()
             for sentence in SENTENCE_END.split(text):
-                reply.add(await self.say(sentence))
+                async for sound in self.say(sentence):
+                    reply.add(sound)
             reply.end()
             if listen:
                 self._listen_until = time.monotonic() + 90   # the controller opens the mic when the speech ends

@@ -120,7 +120,7 @@ def fakes(stt_text="what time is it", reply="It's four o'clock.", stt_exc=None, 
         calls["say"].append(text)
         if say_exc:
             raise say_exc
-        return text.encode()
+        yield text.encode()
 
     return calls, dict(stt=stt, ask=ask, say=say)
 
@@ -464,10 +464,40 @@ def test_a_reply_can_be_fetched_while_it_is_being_made_and_again_after():
 
 def test_voice_falls_back_to_the_mac_and_remembers_short_lines(endpoint):
     down = ms.Voice("http://127.0.0.1:9/speak", "Samantha", fallback=lambda t, v: f"{v}:{t}".encode())
-    assert run(down("Hi.")) == b"Samantha:Hi." and down._made == {}   # the Mac's version isn't kept
-    _Handler.responses = [(200, b"PCM")]
+    said = lambda v: run(joined(v("Hi.")))  # noqa: E731
+    assert said(down) == b"Samantha:Hi." and down._made == {}   # the Mac's version isn't kept
+    _Handler.responses = [(200, b"PCMx")]
     own = ms.Voice(endpoint)
-    assert run(own("Hi.")) == b"PCM" and run(own("Hi.")) == b"PCM" and len(_Handler.seen) == 1
+    assert said(own) == b"PCMx" and said(own) == b"PCMx" and len(_Handler.seen) == 1
+    _Handler.responses = [(500, b"x"), (200, b"")]
+    broken = ms.Voice(endpoint, fallback=lambda t, v: b"mac!")
+    assert said(broken) == b"mac!" and said(broken) == b"mac!"   # refused, then empty
+
+
+async def joined(parts):
+    return b"".join([p async for p in parts])
+
+
+def test_a_line_starts_playing_before_it_is_finished_and_samples_stay_whole():
+    import socket
+    srv = socket.create_server(("127.0.0.1", 0))
+    go_on = threading.Event()
+
+    def serve():
+        c, _ = srv.accept()
+        c.recv(65536)
+        c.sendall(b"HTTP/1.0 200 OK\r\n\r\nabc")   # one and a half samples
+        go_on.wait(5)
+        c.sendall(b"d")
+        c.close()
+    threading.Thread(target=serve, daemon=True).start()
+
+    async def go():
+        parts = ms.Voice(f"http://127.0.0.1:{srv.getsockname()[1]}/speak")("Hi.")
+        first = await anext(parts)
+        go_on.set()
+        return first, [p async for p in parts]
+    assert run(go()) == (b"ab", [b"cd"])
 
 
 def test_config_file_overrides_defaults(tmp_path):

@@ -144,7 +144,7 @@ class Replies:
 
 def satellite(ok=True):
     async def say(t):
-        return t.encode()
+        yield t.encode()
 
     async def stt(w):
         return "yes"
