@@ -561,12 +561,13 @@ function queuedPendingHeads() {
   return heads
 }
 
+let ownerDecisionsWatch = null   // marvin#1205: Decisions ticked on GitHub
+
 // marvin#1731: set at startup (below), read by onRepoChanged. Module scope, so a change reported before or after
 // startup reads null or the real one: as consts inside the startup callback they were "not defined" here, and every
 // GitHub change crashed the merge server (2026-12-04 to 2026-12-12).
 let githubFeed = null
 let supportSync = () => {}
-let ownerDecisionsWatch = null   // marvin#1205: Decisions ticked on GitHub
 
 // Extracted handler for repository changes (GitHub webhook or gh-watch): refreshes facts, kicks merge queue, notifies dashboards.
 // Shared by /github-webhook, /github-webhook-relay, and gh_watch's change-detector (the ETag backstop).
@@ -580,10 +581,10 @@ function onRepoChanged(repo) {
   githubFeed?.refresh(repo)
   if (rebuildCheck(repo)) console.log(`[rebuild-check] started for ${repo}`) // #443: any merge path updates the app
   if (webhookRestartCheck()) console.log(`[webhook-restart-check] started`)
+  ownerDecisionsWatch?.onRepoChange(repo).catch((err) => { console.warn(`[decisions-watch] error on ${repo}:`, err?.message || err) })
   // marvin#231: a PR updated, a ticket labelled, main's CI opening or closing its main-red ticket: the queue looks
   // again (answers first, so a just-built PR is seen built).
   refreshFacts().finally(() => mergeQueue.kick(repo).catch(() => {}))
-  ownerDecisionsWatch?.onRepoChange(repo).catch((err) => { console.warn(`[decisions-watch] error on ${repo}:`, err?.message || err) })
   forwardRefreshPing(DASHBOARD_REFRESH_URL, (url) => postJson(url, { topics: ['activity', 'mr'], source: `github:${repo}` }))
   forwardRefreshPing(MOBILE_REFRESH_URL, postJson)
 }
@@ -591,6 +592,7 @@ function onRepoChanged(repo) {
 server.listen(PORT, () => {
   console.log(`MR-approval webhook listening on http://localhost:${PORT}/approve`)
   console.log(`GitHub credential source: ${ghTokenSource}`)
+  ownerDecisionsWatch = createOwnerDecisionsWatch({ exec: execAsync, skip: () => Date.now() < gateCooldownUntil() })
 
   // A merge that was running when the last process died is over: say so now (log + one event to an open dashboard
   // here), instead of its card reading "Merging…" until the 45-minute limit. It is automatically resumed in the queue
@@ -645,7 +647,6 @@ server.listen(PORT, () => {
       skip: () => Date.now() < gateCooldownUntil()
     })
   }
-  ownerDecisionsWatch = createOwnerDecisionsWatch({ exec: execAsync, skip: () => Date.now() < gateCooldownUntil() })
   startChangeWatch({
     onTick: (answered) => githubFeed?.alive(answered),
     getRepos: () => [...new Set([...readRegistry().map((b) => b.repo), ...supportRepos()])],
