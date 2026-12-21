@@ -16,13 +16,16 @@ import {
   groupByModule,
   timelineBySeverity,
   moduleCountsLine,
+  failuresByCause,
+  sayAgo,
+  when,
   STATE,
   SEVERITY,
   STATE_STYLE,
   STATE_GROUP_ORDER,
   STATE_GROUP_LABEL,
 } from '../../docs/design/714-health-graph/health_graph_view.js'
-import { FIXTURES } from '../../docs/design/714-health-graph/sample_data.js'
+import { FIXTURES, NOW } from '../../docs/design/714-health-graph/sample_data.js'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..')
 const MOCK = path.join(ROOT, 'docs', 'design', '714-health-graph')
@@ -143,7 +146,7 @@ describe('health_graph_view', () => {
 
     it('hundreds-of-nodes: every node accounted for, none dropped or duplicated', () => {
       const nodes = FIXTURES['hundreds-of-nodes'].nodes
-      const result = groupByModule(nodes)
+      const result = groupByModule(nodes, NOW)
 
       // Collect all node IDs and count total nodes
       const foundNodeIds = new Set()
@@ -168,8 +171,40 @@ describe('health_graph_view', () => {
         expect(foundNodeIds.has(node.id)).toBe(true)
       }
 
-      expect(result.length).toBeGreaterThan(0)
+      // A busy day is only a test of the layout if it's spread out and mixed.
+      expect(nodes.length).toBe(150)
+      expect(result.length).toBe(14)
+      expect(new Set(result.map((m) => m.groups[0].severity))).toEqual(new Set(['red', 'yellow', 'green', 'other']))
     })
+
+    it('an unreadable date never upsets the order or passes for fresh', () => {
+      const nodes = ['not a date', new Date(NOW - 1000).toISOString(), null, new Date(NOW - 5000).toISOString()]
+        .map((checked_at, i) => ({ id: `m-${i}`, called: true, outcome: 'success', checked_at }))
+      expect(timelineBySeverity(nodes, NOW)[0].nodes.map((n) => n.id)).toEqual(['m-1', 'm-3', 'm-0', 'm-2'])
+      expect(when({ checked_at: 'not a date' })).toBe(-Infinity)
+      expect(classifyNode({ ...nodes[0], tolerance_ms: 1000 }, NOW).state).toBe(STATE.STALE)
+    })
+  })
+
+  describe('repeat failures and times, in words', () => {
+    it('the same cause is one line with a count, most often first', () => {
+      const rebuild = FIXTURES.normal.nodes.find((n) => n.id === 'graph-rebuild')
+      expect(failuresByCause(rebuild.runs).map((c) => [c.cause, c.times])).toEqual([['Ran out of time', 3], ['Disk was full', 1]])
+      expect(failuresByCause([{ result: 'failed' }, null, { result: 'success' }])).toEqual([{ cause: 'Unknown reason', step: null, times: 1, last: null }])
+      expect(failuresByCause(null)).toEqual([])
+    })
+
+    it.each([[0, 'just now'], [1, '1 minute ago'], [59, '59 minutes ago'], [60, '1 hour ago'], [2880, '2 days ago'], [-5, 'just now']])('%i minutes is "%s"', (m, want) => {
+      expect(sayAgo(new Date(NOW - m * 60000).toISOString(), NOW)).toBe(want)
+    })
+
+    it('no date is "never"', () => expect([sayAgo(null, NOW), sayAgo('x', NOW)]).toEqual(['never', 'never']))
+  })
+
+  describe('the page', () => {
+    const page = readFileSync(path.join(MOCK, 'index.html'), 'utf8')
+    it('has no script in its markup, so nothing in the address can run', () => expect(page).not.toMatch(/\son[a-z]+=/i))
+    it('shows no file paths or notes for developers', () => expect(page.split('<body>')[1]).not.toMatch(/~\/|\.py|\.db|fixture state|Resize|Fixture:/))
   })
 
   // Test 11-14: Module counts line
@@ -182,6 +217,10 @@ describe('health_graph_view', () => {
       ]
       const line = moduleCountsLine(groups)
       expect(line).toBe('2 failed · 1 needs a look · 14 fine')
+    })
+
+    it('two or more "need" a look', () => {
+      expect(moduleCountsLine([{ severity: 'yellow', nodes: [{ id: 'a' }, { id: 'b' }] }])).toBe('2 need a look')
     })
 
     it('a group with zero failures never includes the word "failed"', () => {
@@ -287,7 +326,7 @@ describe('health_graph_view', () => {
       const pairs = new Set()
       Object.values(STATE_STYLE).forEach(style => {
         const pair = `${style.shape}:${style.icon}`
-        expect(pairs.has(pair)).toBe(false, `Duplicate shape:icon pair: ${pair}`)
+        expect(pairs.has(pair), `Duplicate shape:icon pair: ${pair}`).toBe(false)
         pairs.add(pair)
       })
       expect(pairs.size).toBe(Object.keys(STATE_STYLE).length)

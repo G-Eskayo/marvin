@@ -28,18 +28,24 @@ export const STATE_GROUP_LABEL = {
   red: 'Failed',
   yellow: 'Needs a look',
   green: 'Fine',
-  other: 'Other',
+  other: 'Not reporting',
 }
 
 // Shape + icon pairs for colour-blind safety: each state has a unique visual signature
 // independent of colour, so no two states collapse to the same mark.
 export const STATE_STYLE = {
-  [STATE.CALLED_EXPECTED]: { severity: SEVERITY.GREEN, shape: 'circle', icon: '✓', label: 'Called (expected)' },
-  [STATE.CALLED_UNEXPECTED]: { severity: SEVERITY.YELLOW, shape: 'diamond', icon: '⚠', label: 'Called (unexpected)' },
-  [STATE.MISSED]: { severity: SEVERITY.YELLOW, shape: 'square', icon: '◯', label: 'Missed' },
+  [STATE.CALLED_EXPECTED]: { severity: SEVERITY.GREEN, shape: 'circle', icon: '✓', label: 'Ran when it should' },
+  [STATE.CALLED_UNEXPECTED]: { severity: SEVERITY.YELLOW, shape: 'diamond', icon: '⚠', label: 'Ran when it shouldn\'t have' },
+  [STATE.MISSED]: { severity: SEVERITY.YELLOW, shape: 'square', icon: '◯', label: 'Should have run, didn\'t' },
   [STATE.FAILED]: { severity: SEVERITY.RED, shape: 'circle', icon: '✕', label: 'Failed' },
-  [STATE.UNMONITORED]: { severity: SEVERITY.UNMONITORED, shape: 'square', icon: '—', label: 'Unmonitored' },
-  [STATE.STALE]: { severity: SEVERITY.UNKNOWN, shape: 'circle', icon: '?', label: 'Stale (data gap)' },
+  [STATE.UNMONITORED]: { severity: SEVERITY.UNMONITORED, shape: 'square', icon: '—', label: 'Not watched yet' },
+  [STATE.STALE]: { severity: SEVERITY.UNKNOWN, shape: 'circle', icon: '?', label: 'No word for too long' },
+}
+
+// When a node was last seen, in ms; -Infinity with no date or an unreadable one, so sorting never meets NaN.
+export function when(node) {
+  const t = Date.parse(node?.checked_at ?? '')
+  return Number.isFinite(t) ? t : -Infinity
 }
 
 // Classify a single node based on its data: timestamp staleness, trigger presence, outcome.
@@ -47,8 +53,9 @@ export const STATE_STYLE = {
 export function classifyNode(node, now = Date.now()) {
   if (!node) return { state: STATE.UNMONITORED, severity: SEVERITY.UNMONITORED }
 
-  const { called, trigger, outcome, checked_at, tolerance_ms } = node
-  const staleness_ms = now - (checked_at ? new Date(checked_at).getTime() : 0)
+  const { called, trigger, outcome, tolerance_ms } = node
+  const seen = when(node)      // a missing or unreadable date counts as never seen, so it can't pass for fresh
+  const staleness_ms = now - (seen === -Infinity ? 0 : seen)
   const isStale = tolerance_ms && staleness_ms > tolerance_ms
 
   if (isStale) return { state: STATE.STALE, severity: SEVERITY.UNKNOWN }
@@ -92,7 +99,7 @@ export function getDrilldownLevel(currentLevel = 0) {
 // Stale node desaturation: apply staleness gradient per CONTEXT.md "Staleness gradient" rule.
 // Only desaturate if actually stale (staleness_ms > tolerance_ms).
 export function desaturateForStaleness(node, now = Date.now()) {
-  if (!node || !node.checked_at || !node.tolerance_ms) return 1.0
+  if (!node || when(node) === -Infinity || !node.tolerance_ms) return 1.0
 
   const staleness_ms = now - new Date(node.checked_at).getTime()
   const tolerance_ms = node.tolerance_ms
@@ -154,17 +161,15 @@ export function timelineBySeverity(nodes, now = Date.now()) {
     const sev = classifyNode(n, now).severity
     groups[STATE_GROUP_ORDER.includes(sev) ? sev : 'other'].push(n)
   }
-  const t = (n) => (n.checked_at ? Date.parse(n.checked_at) : -Infinity)
-  return STATE_GROUP_ORDER.filter((k) => groups[k].length).map((severity) => ({ severity, nodes: [...groups[severity]].sort((a, b) => t(b) - t(a)) }))
+  return STATE_GROUP_ORDER.filter((k) => groups[k].length).map((severity) => ({ severity, nodes: [...groups[severity]].sort((a, b) => (when(a) === when(b) ? 0 : when(b) - when(a))) }))
 }
 
-// Direction B: a tree by module. The module is the id before its first dash (graphify-query → graphify), the nearest
-// stand-in for a file in fixtures that carry none. Modules sort by tier (Failed > Needs look > Fine > Stale/unmonitored),
+// Direction B: a tree by module: the check's own `module`, else its id before the first dash (graphify-query → graphify). Modules sort by tier (Failed > Needs look > Fine > Stale/unmonitored),
 // then by newest failure timestamp within tier, then by module name. Groups returned sorted by same tier order.
 export function groupByModule(nodes, now = Date.now()) {
   const byModule = new Map()
   for (const n of nodes || []) {
-    const module = String(n.id ?? '').split('-')[0] || '(no id)'
+    const module = n.module || String(n.id ?? '').split('-')[0] || '(no id)'
     if (!byModule.has(module)) byModule.set(module, [])
     byModule.get(module).push(n)
   }
@@ -183,8 +188,8 @@ export function groupByModule(nodes, now = Date.now()) {
     if (aTier !== bTier) return aTier - bTier
 
     // Newest first within same tier
-    const aNewest = a.groups[0]?.nodes?.[0]?.checked_at ? Date.parse(a.groups[0].nodes[0].checked_at) : -Infinity
-    const bNewest = b.groups[0]?.nodes?.[0]?.checked_at ? Date.parse(b.groups[0].nodes[0].checked_at) : -Infinity
+    const aNewest = when(a.groups[0]?.nodes[0])
+    const bNewest = when(b.groups[0]?.nodes[0])
     if (aNewest !== bNewest) return bNewest - aNewest
 
     // Then by name
@@ -208,10 +213,35 @@ export function moduleCountsLine(groups) {
   const parts = []
   for (const severity of STATE_GROUP_ORDER) {
     if (counts[severity]) {
-      const label = STATE_GROUP_LABEL[severity].toLowerCase()
+      const label = severity === 'yellow' && counts.yellow > 1 ? 'need a look' : STATE_GROUP_LABEL[severity].toLowerCase()
       parts.push(`${counts[severity]} ${label}`)
     }
   }
 
   return parts.length > 0 ? parts.join(' · ') : getEmptyState().message
+}
+
+// Failures of one check grouped by why, most often first: [{ cause, step, times, last }]. "Ran out of time, 3 times" is
+// one line, not three.
+export function failuresByCause(runs) {
+  const by = new Map()
+  for (const r of runs || []) {
+    if (r?.result !== 'failed') continue
+    const cause = r.cause || 'Unknown reason'
+    const g = by.get(cause) || { cause, step: r.step || null, times: 0, last: r.at || null }
+    g.times += 1
+    by.set(cause, g)
+  }
+  return [...by.values()].sort((a, b) => b.times - a.times || a.cause.localeCompare(b.cause))
+}
+
+// "12 minutes ago", for a person.
+export function sayAgo(iso, now = Date.now()) {
+  const t = Date.parse(iso ?? '')
+  if (!Number.isFinite(t)) return 'never'
+  const m = Math.max(0, Math.round((now - t) / 60000))
+  const say = (n, unit) => `${n} ${unit}${n === 1 ? '' : 's'} ago`
+  if (m < 1) return 'just now'
+  if (m < 60) return say(m, 'minute')
+  return m < 1440 ? say(Math.round(m / 60), 'hour') : say(Math.round(m / 1440), 'day')
 }

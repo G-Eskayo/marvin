@@ -1,255 +1,116 @@
 <!doctype html>
-<!-- marvin#714 Health graph mock-up: code health visualization showing call patterns, failures, and recovery.
-     Mock-up for approval: the real dashboard is unchanged. Open straight from Finder.
-     Styles copy the dashboard's HealthDrilldown (Tailwind neutral, dark). -->
+<!-- marvin#714 Health graph mock-up: modules, their checks, and why a check failed. For approval; the real dashboard is
+     unchanged. Chrome won't load its two modules from a file:// page: serve the folder, or run shoot.mjs, which also
+     writes a one-file copy that opens from Finder. -->
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Health graph mock-up (marvin#714)</title>
+<title>Health graph</title>
 <style>
   :root { color-scheme: dark; font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", sans-serif; }
-  body { margin: 0; background: #0a0a0a; color: #e5e5e5; }
-  .page { padding: 24px; max-width: 1200px; }
-  .note { border: 1px dashed #525252; color: #a3a3a3; font-size: 11px; padding: 4px 8px; border-radius: 4px; display: inline-block; margin-bottom: 14px; }
-  .tabs { display: flex; gap: 4px; margin-bottom: 16px; }
-  .tab { padding: 4px 12px; font-size: 14px; border-radius: 4px; color: #737373; cursor: pointer; }
-  .tab.on { background: #262626; color: #fff; }
-  .summary { display: flex; gap: 12px; align-items: center; margin-bottom: 16px; flex-wrap: wrap; }
-  .pill { display: flex; align-items: center; gap: 8px; border-radius: 6px; border: 1px solid; padding: 6px 12px; font-size: 14px; font-weight: 500; }
-  .muted { color: #737373; font-size: 12px; }
-  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 12px; }
-  .card { display: flex; flex-direction: column; gap: 8px; border: 1px solid; border-radius: 8px; padding: 12px; text-align: left; min-width: 0; cursor: pointer; }
-  .card.context { opacity: 0.45; }
-  .card.new { outline: 1px dashed #7dd3fc; outline-offset: 2px; }
-  .head { display: flex; align-items: center; gap: 8px; }
-  .dot { width: 10px; height: 10px; border-radius: 99px; flex-shrink: 0; }
-  .icon { font-size: 16px; display: inline-block; min-width: 20px; }
-  .card h3 { margin: 0; font-size: 13px; font-weight: 500; color: #fff; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .card p { margin: 0; font-size: 12px; line-height: 1.4; color: #a3a3a3; }
-  .red { background: #450a0a; border-color: #7f1d1d; } .red .dot { background: #ef4444; } .red p, .red-t { color: #fca5a5; }
-  .yellow { background: #451a03; border-color: #78350f; } .yellow .dot { background: #f59e0b; } .yellow p, .yellow-t { color: #fcd34d; }
-  .green { background: #022c22; border-color: #064e3b; } .green .dot { background: #10b981; } .green p, .green-t { color: #6ee7b7; }
-  .unknown { background: #1f2937; border-color: #374151; } .unknown .dot { background: #9ca3af; } .unknown p, .unknown-t { color: #d1d5db; }
-  .asleep { background: #082f49; border-color: #0c4a6e; } .asleep .dot { background: #38bdf8; } .asleep p, .asleep-t { color: #7dd3fc; }
-  .unmonitored { background: #1f1f1f; border-color: #404040; } .unmonitored .dot { background: #737373; } .unmonitored p, .unmonitored-t { color: #9ca3af; }
-  .back { font-size: 14px; color: #a3a3a3; cursor: pointer; margin-bottom: 16px; }
-  h1, h2 { margin: 0 0 4px; font-family: ui-monospace, Menlo, monospace; font-size: 20px; color: #fff; }
-  h3 { margin: 8px 0 4px; font-size: 14px; font-weight: 600; color: #e5e5e5; }
-  .id { font-size: 12px; color: #737373; margin: 0 0 16px; }
-  .box { border: 1px solid #262626; background: #171717; border-radius: 8px; padding: 16px; margin-top: 16px; }
-  .box h4 { margin: 0 0 10px; font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: #737373; font-weight: 500; }
-  .data-source { font-size: 11px; color: #737373; margin-top: 12px; padding-top: 8px; border-top: 1px solid #262626; }
-  .data-source code { background: #262626; padding: 1px 4px; border-radius: 3px; }
-  .gap-warning { font-size: 11px; color: #fed7aa; background: #451a03; border: 1px solid #78350f; padding: 4px 8px; border-radius: 4px; margin-top: 8px; }
-  .drill-history { display: flex; gap: 4px; margin-bottom: 12px; flex-wrap: wrap; }
-  .drill-btn { padding: 4px 8px; font-size: 11px; border-radius: 4px; background: #262626; border: 1px solid #404040; color: #a3a3a3; cursor: pointer; }
-  .drill-btn.active { background: #1f40fb; color: #fff; border-color: #1f40fb; }
-  .empty-state { text-align: center; padding: 40px 20px; color: #737373; }
-  .empty-state p { margin: 8px 0; }
-  .row { display: grid; grid-template-columns: 10px 20px minmax(0, 1fr) auto auto; align-items: center; gap: 8px; padding: 6px 10px; border-radius: 6px; border: 1px solid; font-size: 12px; }
-  .row .row-id { color: #fff; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .row .row-state { color: #a3a3a3; } .row .row-when { color: #737373; font-variant-numeric: tabular-nums; }
-  .log, .tree-body { display: grid; gap: 4px; }
-  .tree-body { margin: 6px 0 12px 18px; padding-left: 10px; border-left: 1px solid #262626; }
-  .tree-module { margin-bottom: 8px; } .tree-head { font-family: ui-monospace, Menlo, monospace; font-size: 13px; color: #e5e5e5; margin: 6px 0; }
-  @media (max-width: 899px) { .row { grid-template-columns: 10px 20px minmax(0, 1fr); } .row .row-state, .row .row-when { grid-column: 3; } }
-  @media (max-width: 899px) {
-    .page { padding: 16px; }
-    .grid { grid-template-columns: 1fr; }
-  }
+  * { box-sizing: border-box; min-width: 0; }
+  body { margin: 0; background: #0a0a0a; color: #e5e5e5; font-size: 15px; line-height: 1.45; }
+  main { padding: 24px; max-width: 1200px; margin: auto; }
+  h1 { font-size: 24px; margin: 0; } h2 { font-size: 17px; margin: 0; }
+  header { display: flex; flex-wrap: wrap; gap: 12px 24px; align-items: center; justify-content: space-between; }
+  .sum { margin: 4px 0 0; color: #b5b5b5; }
+  .days { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; color: #a3a3a3; font-size: 13px; }
+  button { font: inherit; color: inherit; background: none; border: 0; text-align: left; cursor: pointer; }
+  button:focus-visible { outline: 2px solid #7dd3fc; outline-offset: 2px; }
+  .day { padding: 5px 10px; border-radius: 6px; } .day[aria-pressed=true] { background: #2b2b2b; color: #fff; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: 12px; margin-top: 20px; grid-auto-flow: dense; }
+  .card { border: 1px solid; border-radius: 10px; padding: 14px; width: 100%; }
+  .card .name { display: flex; gap: 8px; font-weight: 600; font-size: 16px; color: #fff; }
+  .card .count { margin-top: 4px; font-size: 14px; }
+  .card[aria-expanded=true] { box-shadow: 0 0 0 2px #7dd3fc; }
+  .mark { width: 18px; flex: none; text-align: center; font-weight: 700; }
+  .red { background: #3a0c0c; border-color: #8f2a2a; } .red .mark, .red .count, .red-t { color: #fca5a5; }
+  .yellow { background: #33200a; border-color: #85571a; } .yellow .mark, .yellow .count, .yellow-t { color: #fcd34d; }
+  .green { background: #0b211a; border-color: #1c5a45; } .green .mark, .green .count, .green-t { color: #6ee7b7; }
+  .other { background: #1c1f24; border-color: #434a55; } .other .mark, .other .count, .other-t { color: #c3c9d4; }
+  .open { grid-column: 1 / -1; background: #141414; border: 1px solid #333; border-radius: 10px; padding: 18px; }
+  .open h3 { font-size: 14px; margin: 16px 0 6px; } .open h3:first-of-type { margin-top: 10px; }
+  .row { display: grid; grid-template-columns: 18px minmax(0, 2fr) minmax(0, 2fr) 120px; gap: 10px; width: 100%; padding: 9px 12px; border-width: 1px; border-style: solid; border-radius: 8px; margin-top: 5px; }
+  .row .what { color: #fff; font-weight: 500; } .row .ago { color: #b5b5b5; text-align: right; }
+  .detail { margin: 6px 0 12px 14px; padding: 4px 0 4px 18px; border-left: 2px solid #7dd3fc; }
+  .steps { display: flex; flex-wrap: wrap; gap: 6px; list-style: none; padding: 0; margin: 8px 0 14px; }
+  .steps li { border: 1px solid #434343; border-radius: 6px; padding: 5px 10px; font-size: 14px; }
+  .steps .ok { color: #6ee7b7; } .steps .bad { background: #3a0c0c; border-color: #8f2a2a; color: #fca5a5; font-weight: 600; } .steps .not { color: #9a9a9a; border-style: dashed; }
+  .detail p { margin: 4px 0; } .detail h4 { font-size: 14px; margin: 14px 0 4px; }
+  .runs { list-style: none; padding: 0; margin: 0; display: grid; gap: 2px; color: #cfcfcf; font-size: 14px; }
+  .empty { text-align: center; padding: 60px 20px; color: #b5b5b5; }
+  .sample { margin-top: 24px; font-size: 13px; color: #a3a3a3; }
+  @media (max-width: 899px) { main { padding: 16px; } .row { grid-template-columns: 18px minmax(0, 1fr); } .row .why, .row .ago { grid-column: 2; text-align: left; } }
+  @media (max-width: 560px) { .grid { grid-template-columns: 1fr; } }
 </style>
 </head>
 <body>
-<div class="page" id="root"></div>
+<main id="root"></main>
 <script type="module">
-import { FIXTURES } from './sample_data.js'
-import {
-  classifyNode,
-  getDrilldownLevel,
-  desaturateForStaleness,
-  isNarrowWidth,
-  getEmptyState,
-  detailNode,
-  failingStep,
-  groupByModule,
-  timelineBySeverity,
-  moduleCountsLine,
-  STATE_STYLE,
-  STATE_GROUP_LABEL,
-} from './health_graph_view.js'
+import { FIXTURES, NOW } from './sample_data.js'
+import { classifyNode, groupByModule, timelineBySeverity, moduleCountsLine, getEmptyState, failuresByCause, sayAgo,
+  STATE_STYLE, STATE_GROUP_LABEL } from './health_graph_view.js'
 
 const q = new URLSearchParams(location.search)
-const drilldownLevelNum = parseInt(q.get('level') || '0')
-const fixtureId = q.get('fixture') || 'normal'
+const known = (k) => (Object.hasOwn(FIXTURES, k ?? '') ? k : 'normal')
+const at = { day: known(q.get('fixture')), module: q.get('module'), check: q.get('check') }
+const MARK = { red: '✕', yellow: '!', green: '✓', other: '?' }
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]))
 
-const fixture = FIXTURES[fixtureId] || FIXTURES.normal
-const drilldownLevel = getDrilldownLevel(drilldownLevelNum)
-
-const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]))
-const now = Date.now()
-const width = window.innerWidth
-
-function stateCard(node, state) {
-  const style = STATE_STYLE[state.state]
-  const severity = style.severity
-  const isStale = state.state === 'stale'
-  const opacity = isStale ? desaturateForStaleness(node, now) : 1.0
-  const dataAttr = `data-node="${esc(node.id)}"`
-
-  return `<div class="card ${severity} new" ${dataAttr} style="opacity: ${opacity}">
-    <div class="head">
-      <span class="dot"></span>
-      <span class="icon">${esc(style.icon)}</span>
-      <h3>${esc(node.id)}</h3>
-    </div>
-    <p>${esc(style.label)}</p>
-    ${node.cause ? `<p class="muted">Cause: ${esc(node.cause)}</p>` : ''}
-  </div>`
+function why(node) {
+  const label = STATE_STYLE[classifyNode(node, NOW).state].label
+  const top = failuresByCause(node.runs)[0]
+  if (node.outcome === 'failed' && top) return `${node.cause || top.cause}${top.times > 1 && top.cause === node.cause ? `, ${top.times} times` : ''}`
+  return node.called === false && node.trigger ? `Didn't run after ${node.trigger}` : label
 }
 
-function renderDrilldown() {
-  const levelName = drilldownLevel.name
-  if (levelName === 'whole-graph' || levelName === 'module-tree') return renderTree(levelName === 'module-tree')
-  const named = (st) => `<div class="empty-state"><p>${esc(st.message)}</p><p class="muted">${esc(st.detail)}</p></div>`
-  if (levelName === 'check-history') {
-    const pick = detailNode(fixture.nodes)
-    if (pick.empty) return named(pick.empty)
-    const node = pick.node
-    const style = STATE_STYLE[classifyNode(node, now).state]
-    return `<div class="box" style="margin-top: 0">
-      <h4>Check History: ${esc(node.id)}</h4>
-      <dl style="display: grid; grid-template-columns: max-content 1fr; gap: 10px 24px; font-size: 13px; margin: 0">
-        <dt>Current State</dt><dd class="${style.severity}-t">${esc(style.label)}</dd>
-        <dt>Last Checked</dt><dd>${node.checked_at ? new Date(node.checked_at).toLocaleString() : 'Unknown'}</dd>
-        <dt>Outcome</dt><dd>${node.outcome ? esc(node.outcome) : 'No outcome'}</dd>
-        <dt>Cause</dt><dd>${node.cause ? esc(node.cause) : 'No cause'}</dd>
-      </dl>
-    </div>`
-  }
-  if (levelName === 'failing-step') {
-    const pick = failingStep(fixture.nodes, now)
-    if (pick.empty) return named(pick.empty)
-    if (pick.none) return named(pick.none)
-    const node = pick.node
-    return `<div class="box" style="margin-top: 0">
-      <h4>Failing Step: ${esc(node.id)}</h4>
-      <ul style="list-style: none; padding: 0; margin: 0; font-size: 12px; display: grid; gap: 6px">
-        <li><span style="color: #f87171">✕</span> <span>Check failed: ${esc(node.outcome || 'unknown')}</span></li>
-        <li><span style="color: #9ca3af">→</span> <span>Cause: ${esc(node.cause || 'investigation needed')}</span></li>
-        <li><span style="color: #9ca3af">→</span> <span>Timestamp: ${node.checked_at ? new Date(node.checked_at).toLocaleString() : 'Unknown'}</span></li>
-      </ul>
-    </div>`
-  }
+function detail(node) {
+  const runs = node.runs || []
+  const failed = node.outcome === 'failed' ? runs[0] : null
+  const stuck = failed && node.steps ? node.steps.indexOf(failed.step) : -1
+  const steps = stuck >= 0 ? `<h4>Where it stopped</h4><ol class="steps">${node.steps.map((s, i) => `<li class="${i < stuck ? 'ok' : i === stuck ? 'bad' : 'not'}">${i < stuck ? '✓' : i === stuck ? '✕' : ''} ${esc(s)}${i > stuck ? ' (not reached)' : ''}</li>`).join('')}</ol>` : ''
+  const causes = failuresByCause(runs)
+  const repeats = causes.length ? `<h4>Why it has failed</h4>${causes.map((c) => `<p><b class="red-t">${esc(c.cause)}</b>, ${c.times === 1 ? 'once' : `${c.times} times`}${c.step ? `, at “${esc(c.step)}”` : ''}</p>`).join('')}` : ''
+  const list = runs.length ? `<h4>Latest runs</h4><ul class="runs">${runs.map((r) => `<li><span class="${r.result === 'failed' ? 'red-t' : 'green-t'}">${r.result === 'failed' ? '✕ Failed' : '✓ Worked'}</span> ${esc(sayAgo(r.at, NOW))}, started by ${esc(r.by)}</li>`).join('')}</ul>` : '<p>It has never run.</p>'
+  return `<div class="detail">${steps}${repeats}${list}</div>`
 }
 
-// One line per node: its mark, id, state and when.
-function nodeRow(node) {
-  const state = classifyNode(node, now)
-  const style = STATE_STYLE[state.state]
-  const when = node.checked_at ? new Date(node.checked_at).toLocaleTimeString() : 'never checked'
-  const opacity = state.state === 'stale' ? desaturateForStaleness(node, now) : 1.0
-  return `<div class="row ${style.severity}" data-node="${esc(node.id)}" style="opacity: ${opacity}">
-    <span class="dot"></span><span class="icon">${esc(style.icon)}</span>
-    <span class="row-id">${esc(node.id)}</span><span class="row-state">${esc(style.label)}${node.cause ? ` · ${esc(node.cause)}` : ''}</span>
-    <span class="row-when">${esc(when)}</span>
-  </div>`
+const row = (n, tier) => {
+  const on = at.check === n.id
+  return `<button class="row ${tier}" data-check="${esc(n.id)}" aria-expanded="${on}"><span class="mark">${MARK[tier]}</span><span class="what">${esc(n.title || n.id)}</span><span class="why ${tier}-t">${esc(why(n))}</span><span class="ago">${esc(sayAgo(n.runs?.[0]?.at, NOW))}</span></button>${on ? detail(n) : ''}`
 }
 
-// Direction B: tree by module. Level 0 shows one card per module with tier-based styling; level 1 opens each module.
-function renderTree(open) {
-  const modules = groupByModule(fixture.nodes, now)
-  if (!modules.length) { const e = getEmptyState(); return `<div class="empty-state"><p>${esc(e.message)}</p><p class="muted">${esc(e.detail)}</p></div>` }
-  if (!open) {
-    return '<div class="grid">' + modules.map((m) => {
-      const topTier = m.groups[0]?.severity || 'other'
-      const severityClass = topTier === 'other' ? 'unknown' : topTier
-      const summary = moduleCountsLine(m.groups)
-      return `<div class="card ${severityClass} new" data-module="${esc(m.module)}">
-        <div class="head"><span class="dot"></span><h3>${esc(m.module)}/</h3></div>
-        <p>${esc(summary)}</p>
-      </div>`
-    }).join('') + '</div>'
-  }
-  return modules.map((m) => {
-    const tierCounts = {}
-    for (const group of m.groups) {
-      const tier = group.severity
-      tierCounts[tier] = (tierCounts[tier] || 0) + group.nodes.length
-    }
-    const tierSummary = Object.entries(tierCounts).map(([t, c]) => `${c} ${STATE_GROUP_LABEL[t].toLowerCase()}`).join(' · ')
-    let html = `<div class="tree-module"><div class="tree-head">▾ ${esc(m.module)}/ <span class="muted">${tierSummary}</span></div>`
-    + `<div class="tree-body">`
-    for (const group of m.groups) {
-      if (group.nodes.length === 0) continue
-      html += `<div style="margin-bottom: 8px"><div style="font-size: 11px; color: #737373; margin-bottom: 4px; text-transform: uppercase; letter-spacing: .05em">${esc(STATE_GROUP_LABEL[group.severity])}</div>`
-      html += `<div style="display: grid; gap: 2px">${group.nodes.map(nodeRow).join('')}</div></div>`
-    }
-    return html + `</div></div>`
-  }).join('')
-}
-
-function renderDataSources() {
-  const realSources = {
-    'hook-stamp': '~/.agents/var/marvin.db (freshness record)',
-    'per-run-event-log': '~/.cache/graphify-rebuild.log (unstructured, build-ticket gap)',
-    'graphify-query-calls': 'lib/tool_usage.py filtered for `^graphify query` (new filter, build-ticket gap)',
-    'retrieval-eval': 'bench/RESULTS.md (rg hit@5 0.67 vs graphify 0.38)',
-  }
-
-  let html = '<div class="box"><h4>Data Sources</h4>'
-  html += '<ul style="list-style: none; padding: 0; margin: 0; font-size: 12px; display: grid; gap: 6px">'
-
-  Object.entries(realSources).forEach(([key, desc]) => {
-    const isGap = desc.includes('gap')
-    html += `<li style="${isGap ? 'color: #fed7aa' : 'color: #a3a3a3'}">`
-    html += `<span style="color: ${isGap ? '#f59e0b' : '#10b981'}">•</span> ${esc(key)}`
-    html += `<div style="margin-left: 16px; font-size: 11px; color: #737373; margin-top: 2px"><code>${esc(desc)}</code></div>`
-    html += `</li>`
-  })
-
-  html += '</ul>'
-
-  if (!fixture.nodes || fixture.nodes.length === 0 || !fixture.nodes[0].checked_at) {
-    html += '<div class="gap-warning">⚠ This fixture is missing checked_at/tolerance_ms: demonstrating "not enough data yet" state</div>'
-  }
-
-  html += '</div>'
-  return html
+const card = (m) => {
+  const tier = m.groups[0]?.severity || 'other'
+  const on = at.module === m.module
+  const open = on ? `<section class="open"><h2>${esc(m.module)}</h2>${m.groups.map((g) => `<h3 class="${g.severity}-t">${STATE_GROUP_LABEL[g.severity]}</h3>${g.nodes.map((n) => row(n, g.severity)).join('')}`).join('')}</section>` : ''
+  return `<button class="card ${tier}" data-module="${esc(m.module)}" aria-expanded="${on}"><span class="name"><span class="mark">${MARK[tier]}</span>${esc(m.module)}</span><div class="count">${esc(moduleCountsLine(m.groups))}</div></button>${open}`
 }
 
 function render() {
-  let html = `
-    <div class="note">Mock-up · hierarchical tree view by module. Dashed outline = fixture state cards.</div>
-
-    <h2>Health Graph: Module Tree</h2>
-    <p class="id" style="margin-bottom: 20px; margin-top: -4px">Nodes grouped by module (file name prefix), sorted by health tier (failed > needs a look > fine > stale), newest first within tier.</p>
-
-    <h3>Fixture: ${esc(fixtureId)}</h3>
-    <div class="drill-history">
-      <button class="drill-btn ${drilldownLevelNum === 0 ? 'active' : ''}" onclick="location.search='?fixture=${esc(encodeURIComponent(fixtureId))}&level=0'">Module List</button>
-      <button class="drill-btn ${drilldownLevelNum === 1 ? 'active' : ''}" onclick="location.search='?fixture=${esc(encodeURIComponent(fixtureId))}&level=1'">Module Details</button>
-      <button class="drill-btn ${drilldownLevelNum === 2 ? 'active' : ''}" onclick="location.search='?fixture=${esc(encodeURIComponent(fixtureId))}&level=2'">Check History</button>
-      <button class="drill-btn ${drilldownLevelNum === 3 ? 'active' : ''}" onclick="location.search='?fixture=${esc(encodeURIComponent(fixtureId))}&level=3'">Failing Step</button>
-    </div>
-
-    ${renderDrilldown()}
-
-    ${renderDataSources()}
-
-    <div class="box">
-      <h4>Narrow Width (${width}px)</h4>
-      <p style="margin: 0; font-size: 12px; color: #a3a3a3">
-        Layout ${isNarrowWidth(width) ? 'adapts for width < 900px' : 'is at normal width'}.
-        Resize to test: grid switches to 1 column, text does not clip.
-      </p>
-    </div>
-  `
-
-  document.getElementById('root').innerHTML = html
+  const nodes = FIXTURES[at.day].nodes
+  const modules = groupByModule(nodes, NOW)
+  const none = getEmptyState()
+  document.getElementById('root').innerHTML = `
+    <header><div><h1>Health</h1><p class="sum">${esc(moduleCountsLine(timelineBySeverity(nodes, NOW)))}</p></div>
+      <div class="days">Sample: ${Object.entries(FIXTURES).filter(([, f]) => f.title).map(([k, f]) => `<button class="day" data-day="${esc(k)}" aria-pressed="${k === at.day}">${esc(f.title)}</button>`).join('')}</div></header>
+    ${modules.length ? `<div class="grid">${modules.map(card).join('')}</div>` : `<div class="empty"><h2>${esc(none.message)}</h2><p>${esc(none.detail)}</p></div>`}
+    <p class="sample">Mock-up with sample data.</p>`
   window.__ready = true
 }
 
+document.getElementById('root').addEventListener('click', (e) => {
+  const b = e.target.closest('button')
+  if (!b) return
+  const { day, module, check } = b.dataset
+  if (day) Object.assign(at, { day, module: null, check: null })
+  else if (module) Object.assign(at, { module: at.module === module ? null : module, check: null })
+  else if (check) at.check = at.check === check ? null : check
+  render()
+  const back = [...document.querySelectorAll('button')].find((x) => (day && x.dataset.day === day) || (module && x.dataset.module === module) || (check && x.dataset.check === check))
+  back?.focus({ preventScroll: true })
+})
 render()
 </script>
 </body>
