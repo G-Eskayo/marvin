@@ -151,7 +151,7 @@ def satellite(ok=True):
 
     async def ask(t):
         yield "ok"
-    s = ms.Satellite("dot", "h", 1, stt=stt, ask=ask, say=say, replies=Replies())
+    s = ms.Satellite("dot", "h", 1, mac_mic_in_use=lambda: False, stt=stt, ask=ask, say=say, replies=Replies())
     s.client, s.connected = Client(ok), True
     return s
 

@@ -45,6 +45,7 @@ from typing import AsyncIterator, Awaitable, Callable
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import listen_judge  # noqa: E402
 import live_words  # noqa: E402
+import mac_mic  # noqa: E402
 import marvin_talk  # noqa: E402
 import room_scenes  # noqa: E402
 
@@ -67,6 +68,8 @@ TALK_WAIT_MS = {"finished": 1800, "unfinished": 3000}
 TALK_MAX_MS = 60000
 LIVE_STEP_MS = 600     # live words: how much new sound is worth another reading
 LIVE_PAUSE_MS = 600    # quiet this long settles the words before it
+HOLD_TONGUE_S = 60     # how long the Dot waits to speak while the owner dictates; after that the line is dropped
+MIC_CHECK_S = 0.5
 STILL_LISTENING = 2    # in talk mode, how many times the mic reopens when a question gets no answer (5 s each time)
 
 # What the Dot says when a step fails. Short, plain, and never blames Gil.
@@ -610,7 +613,9 @@ class Satellite:
                  timers: TimerClock | None = None,
                  ready: Callable[[str], Awaitable[bool]] | None = None,
                  judge: Callable[[str, str], Awaitable[tuple[str, str]]] | None = None,
-                 open_strip: Callable[[int, str | None], bool] = live_words.open_strip):
+                 open_strip: Callable[[int, str | None], bool] = live_words.open_strip,
+                 mac_mic_in_use: Callable[[], bool] = mac_mic.in_use):
+        self.mac_mic_in_use = mac_mic_in_use   # the owner is dictating, or on a call: not the time to speak up
         self.open_strip = open_strip
         self.judge = judge                # says if a line was meant for MARVIN; None = no follow-ups without the wake word
         self._said = ""                   # MARVIN's last reply, which a follow-up is judged against
@@ -663,6 +668,12 @@ class Satellite:
                       "closed": False, "t0": time.monotonic(), "draft": None, "draft_at": None}
         self._send("RUN_START", {})
         self._send("STT_START", {})
+        if answering and not self._scene and await asyncio.to_thread(self.mac_mic_in_use):
+            # They're answering by dictation instead. Listening here too would put the same words in the chat twice.
+            log.info("[%s] not listening: a microphone on this Mac is in use", self.name)
+            self._turn, self._again = None, 0
+            self._send("RUN_END", {})
+            return None
         if marvin_talk.current() and not (answering and self._scene):
             self._turn["live"] = {"words": live_words.Words(), "from": 0, "read": 0, "task": None}
             self.live.put("open")
@@ -873,9 +884,24 @@ class Satellite:
         await self.announce("Got it.")
         return path
 
+    async def _nobody_dictating(self, patience_s: float) -> bool:
+        """Waits for the owner to let go of the voice button. False if they were still going after `patience_s`."""
+        give_up = time.monotonic() + patience_s
+        while await asyncio.to_thread(self.mac_mic_in_use):
+            if time.monotonic() >= give_up:
+                log.info("[%s] not spoken: a microphone on this Mac is in use", self.name)
+                return False
+            await asyncio.sleep(MIC_CHECK_S)
+        return True
+
     async def announce(self, text: str, listen: bool = False, again: bool = False) -> bool:
         """Says something nobody asked the Dot for just now; with `listen`, opens the mic straight after."""
         async with self._speaking:
+            if not await self._nobody_dictating(0 if again else HOLD_TONGUE_S):
+                self._again = 0
+                if marvin_talk.current():
+                    self.live.put("over", note="Not said out loud: you were using a microphone on this Mac.")
+                return False
             if not again:
                 self._again = STILL_LISTENING if listen else 0
             reply = self.replies.new()

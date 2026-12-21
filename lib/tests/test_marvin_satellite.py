@@ -295,7 +295,8 @@ class FakeReplies:
 
 def satellite(wake_word=True, ready=None, judge=None, **kw):
     calls, f = fakes(**kw)
-    sat = ms.Satellite("dot", "h", 1, wake_word=wake_word, ready=ready, judge=judge, replies=FakeReplies(), **f)
+    sat = ms.Satellite("dot", "h", 1, wake_word=wake_word, ready=ready, judge=judge, replies=FakeReplies(),
+                       mac_mic_in_use=lambda: False, **f)
     sat.client = FakeClient()
     return sat, calls
 
