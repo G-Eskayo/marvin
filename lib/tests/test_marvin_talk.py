@@ -259,3 +259,7 @@ def test_ready_says_gone_busy_or_free():
 def test_a_half_typed_message_holds_what_was_said(st):
     said, sent, left = while_busy(st, ["and the GPU"], [False], [{"ok": False, "why": "something is half-typed in that chat, and this would be joined to it"}])
     assert said == [[mt.LINES["typing"]]] and sent == ["and the GPU"] * 2 and left == []
+
+
+def test_tests_never_see_this_machines_real_talk_mode():
+    assert mt.current() is None and mt.where() is None

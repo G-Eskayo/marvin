@@ -475,3 +475,14 @@ def _isolate_conflict_measure(tmp_path_factory, monkeypatch):
     d = tmp_path_factory.mktemp("conflict-measure")
     monkeypatch.setattr(purpose_metrics, "CONFLICT_LOG", d / "open-prs-conflicting.jsonl")
     monkeypatch.setattr(purpose_metrics, "FEED_PATH", d / "github-feed.json")
+
+
+@pytest.fixture(autouse=True)
+def _no_real_talk_mode(monkeypatch):
+    # With talk mode really on, a test that starts a turn opened a strip under the owner's own chat, nine per run
+    # (marvin#1842). Tests pass their own state file; this machine's is never read.
+    import marvin_talk
+    for name in ("current", "where"):
+        real = getattr(marvin_talk, name)
+        monkeypatch.setattr(marvin_talk, name, lambda path=marvin_talk.STATE, *a, _real=real, **k:
+                            None if path == marvin_talk.STATE else _real(path, *a, **k))
