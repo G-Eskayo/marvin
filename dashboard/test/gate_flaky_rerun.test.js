@@ -239,3 +239,27 @@ describe('mergePr: a flaky pass merges, and the owner is told which test', () =>
     expect((await w.run()).merged).toBe(true)
   })
 })
+
+// 2026-12-21: #1641's one flaky Python test was rerun, then the dashboard suite queued for the machine's test slot behind
+// the merge it belonged to. The merge waited for the suite, the suite for the merge, and five other runs for both.
+describe('rerunFailingTests runs in the merge\'s own slot', () => {
+  const slot = () => { const release = vi.fn(async () => {}); return { release, hold: vi.fn(async () => ({ held: true, release })) } }
+  const names = { python: ['lib/tests/test_x.py::test_y'], dashboard: ['test/a.test.js > a > b'] }
+
+  it.each(Object.entries(names))('takes it as a merge before anything runs, and every run is told it is held: %s', async (_, failing) => {
+    const { hold, release } = slot()
+    const exec = vi.fn(async () => { expect(hold).toHaveBeenCalledTimes(1); expect(release).not.toHaveBeenCalled(); return { stdout: '' } })
+    expect(await rerunFailingTests('/scratch', failing, exec, () => {}, hold)).toBe(true)
+    expect(hold.mock.calls[0][0]).toContain('--merge')
+    expect(exec.mock.calls.length).toBeGreaterThan(0)
+    for (const [, , opts] of exec.mock.calls) expect(opts.env).toMatchObject({ MARVIN_MERGE_GATE: '1', MARVIN_TEST_SLOT: expect.stringMatching(/./) })
+    expect(release).toHaveBeenCalledTimes(1)
+  })
+  it('gives it back when the rerun fails, and never takes it when there is nothing to rerun', async () => {
+    const { hold, release } = slot()
+    expect(await rerunFailingTests('/scratch', names.python, vi.fn(async () => { throw new Error('red') }), () => {}, hold)).toBe(false)
+    expect(release).toHaveBeenCalledTimes(1)
+    await rerunFailingTests('/scratch', [], vi.fn(), () => {}, hold)
+    expect(hold).toHaveBeenCalledTimes(1)
+  })
+})
