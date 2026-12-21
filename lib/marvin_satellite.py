@@ -70,6 +70,8 @@ LIVE_STEP_MS = 600     # live words: how much new sound is worth another reading
 LIVE_PAUSE_MS = 600    # quiet this long settles the words before it
 HOLD_TONGUE_S = 60     # how long the Dot waits to speak while the owner dictates; after that the line is dropped
 MIC_CHECK_S = 0.5
+HUSH_CHECK_S = 0.1     # while it speaks: how soon it goes silent once the owner presses the voice button
+SPEAKER_KEY = 1        # the Dot's speaker, as the controller numbers it
 STILL_LISTENING = 2    # in talk mode, how many times the mic reopens when a question gets no answer (5 s each time)
 
 # What the Dot says when a step fails. Short, plain, and never blames Gil.
@@ -87,6 +89,8 @@ SAY = {
 # count without a question mark. Particles ("turn it on") are left out: waiting on those would slow plain commands.
 _NEVER_LAST = frozenset("and but or because if the a an my your our their um uh er hmm".split())
 _RARELY_LAST = frozenset("to of for with from than so which when while about".split())
+# "Why the chat has been?": a question that never got to its verb. "Where have you been?" is whole.
+_OPEN_QUESTION = re.compile(r"\b(?:why|how|what|when|where|who|if) (?:the|a|an|my|your|this|that|it|he|she|they|we|you|i)\b.*\b(?:has|have|had|been|being)$")
 _OPEN_TAIL = re.compile(r"\b(we|i|you|they|it|he|she) (could|should|would|can|might|want|need)$")
 
 
@@ -100,7 +104,7 @@ def sounds_unfinished(text: str) -> bool:
     if re.search(r"(,|\.\.\.|…|-|–|—)$", line) or words[-1] in _NEVER_LAST:
         return True
     if line.endswith("?"):
-        return False
+        return bool(_OPEN_QUESTION.search(" ".join(words)))
     return words[-1] in _RARELY_LAST or bool(_OPEN_TAIL.search(" ".join(words)))
 
 
@@ -616,6 +620,7 @@ class Satellite:
                  open_strip: Callable[[int, str | None], bool] = live_words.open_strip,
                  mac_mic_in_use: Callable[[], bool] = mac_mic.in_use):
         self.mac_mic_in_use = mac_mic_in_use   # the owner is dictating, or on a call: not the time to speak up
+        self._hushed = False
         self.open_strip = open_strip
         self.judge = judge                # says if a line was meant for MARVIN; None = no follow-ups without the wake word
         self._said = ""                   # MARVIN's last reply, which a follow-up is judged against
@@ -884,6 +889,22 @@ class Satellite:
         await self.announce("Got it.")
         return path
 
+    async def _hush_for_dictation(self) -> None:
+        """Silences the Dot the moment the owner starts dictating, so MARVIN's voice doesn't end up in their words."""
+        while not await asyncio.to_thread(self.mac_mic_in_use):
+            await asyncio.sleep(HUSH_CHECK_S)
+        self._hushed = True
+        self._mute(True)
+        log.info("[%s] went silent: a microphone on this Mac is in use", self.name)
+
+    def _mute(self, on: bool) -> None:
+        """The controller remembers the volume and puts it back."""
+        from aioesphomeapi import MediaPlayerCommand
+        try:
+            self.client.media_player_command(SPEAKER_KEY, command=MediaPlayerCommand.MUTE if on else MediaPlayerCommand.UNMUTE)
+        except Exception as err:  # noqa: BLE001 - a Dot that dropped off; never let it break a turn
+            log.warning("[%s] couldn't %s: %s", self.name, "go silent" if on else "turn the sound back on", err)
+
     async def _nobody_dictating(self, patience_s: float) -> bool:
         """Waits for the owner to let go of the voice button. False if they were still going after `patience_s`."""
         give_up = time.monotonic() + patience_s
@@ -913,8 +934,18 @@ class Satellite:
             reply.end()
             if listen:
                 self._listen_until = time.monotonic() + 90   # the controller opens the mic when the speech ends
-            done = await self.client.send_voice_assistant_announcement_await_response(
-                self.replies.url(reply), 90.0, text, start_conversation=listen)
+            hush = asyncio.create_task(self._hush_for_dictation())
+            try:
+                done = await self.client.send_voice_assistant_announcement_await_response(
+                    self.replies.url(reply), 90.0, text, start_conversation=listen)
+            finally:
+                hush.cancel()
+                await asyncio.gather(hush, return_exceptions=True)
+                hushed, self._hushed = self._hushed, False
+                if hushed:
+                    self._mute(False)
+            if hushed and marvin_talk.current():
+                self.live.put("over", note="I stopped talking: you started using a microphone on this Mac.")
             if not done.success:
                 self._listen_until = 0.0
             return bool(done.success)
