@@ -24,7 +24,7 @@ from typing import Callable
 ROOMS = Path.home() / ".local" / "share" / "marvin-satellite" / "rooms"
 RECORD_URL = "http://127.0.0.1:8095/record"
 WHISPER_URL = "http://127.0.0.1:8091"
-TAKE_S = 18   # the Dot's controller closes the mic at 20 s
+TAKE_S = 18   # the Dot's controller closes the mic at 20 s, and the Dot itself after about a second of quiet
 
 # (who, meant for MARVIN, words). "tv" is whatever the TV says: its words aren't known, only that they aren't ours.
 SCENES: dict[str, dict] = {
@@ -69,6 +69,17 @@ def word_errors(said: list[str], heard: list[str]) -> int:
     return row[-1]
 
 
+def missing(name: str, heard: str) -> list[str]:
+    """The lines that can't be found in what was heard (up to a third of a line's words may differ)."""
+    got, out = words(heard), []
+    for _, _, text in SCENES[name]["lines"]:
+        line = words(text)
+        n = len(line)
+        if n and min((word_errors(line, got[i:i + n]) for i in range(max(1, len(got) - n + 1))), default=n) > n * 0.34:
+            out.append(text)
+    return out
+
+
 def score_scene(name: str, heard: str) -> dict:
     """How well the words came through. Not possible while a TV or music adds words of its own: then it counts only
     how many of the spoken lines can be found in what was heard."""
@@ -77,12 +88,7 @@ def score_scene(name: str, heard: str) -> dict:
     got = words(heard)
     out: dict = {"scene": name, "lines": len(lines), "forMarvin": sum(1 for _, m, _ in lines if m),
                  "notForMarvin": sum(1 for _, m, _ in lines if not m)}
-    found = 0
-    for line in spoken:
-        n = len(line)
-        best = min((word_errors(line, got[i:i + n]) for i in range(max(1, len(got) - n + 1))), default=n)
-        found += best <= n * 0.34
-    out["linesFound"], out["linesSpoken"] = found, len(spoken)
+    out["linesFound"], out["linesSpoken"] = len(spoken) - len(missing(name, heard)), len(spoken)
     if spoken and name not in ("over-tv", "music"):
         said = [w for line in spoken for w in line]
         out["wordErrorPct"] = round(100 * word_errors(said, got) / len(said), 1)
@@ -152,13 +158,24 @@ def main(argv: list[str]) -> int:
         if scene.get("second_person") and "--agreed" not in rest:
             print("This scene records someone else. Ask them first, then add --agreed.")
             return 1
-        print(f"\n{scene['setup']}\nWhen the Dot says \"Recording\", read these with a breath between them ({TAKE_S} seconds):\n")
+        print(f"\n{scene['setup']}\nWhen the Dot says \"Recording\", read these with a short breath between them.\n"
+              f"It stops when you pause for about a second, or after {TAKE_S} seconds:\n")
         for who, _, text in scene["lines"]:
             if text:
                 print(f"  {'You' if who == 'owner' else 'Them'}:  {text}")
         out = _record(name)
-        print(f"\nSaved: {out['path']}" if out.get("ok") else f"\nNot recorded: {out.get('why')}")
-        return 0 if out.get("ok") else 1
+        if not out.get("ok"):
+            print(f"\nNot recorded: {out.get('why')}")
+            return 1
+        print(f"\nSaved: {out['path']}")
+        missed = missing(name, _transcribe(Path(out["path"])))
+        if missed:
+            print("Not heard (a long pause ends the recording early; noise can hide a line). Record it again if you like:")
+            for text in missed:
+                print(f"  {text}")
+        elif any(t for _, _, t in scene["lines"]):
+            print("Every line was heard.")
+        return 0
     if cmd == "score" and not rest:
         rows = [(score_scene(n, heard), heard) for n in SCENES for p in recorded(n)[-1:] for heard in [_transcribe(p)]]
         if not rows:

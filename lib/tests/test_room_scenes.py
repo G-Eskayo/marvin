@@ -53,8 +53,21 @@ def test_a_second_person_must_have_agreed(monkeypatch, capsys):
     monkeypatch.setattr(rs, "_record", lambda name: pytest.fail("recorded without asking"))
     assert rs.main(["record", "two"]) == 1 and "Ask them first" in capsys.readouterr().out
     monkeypatch.setattr(rs, "_record", lambda name: {"ok": True, "path": "/x.wav"})
+    monkeypatch.setattr(rs, "_transcribe", lambda path: "")
     assert rs.main(["record", "two", "--agreed"]) == 0
     assert rs.main(["record", "nope"]) == 2
+
+
+def test_a_take_that_stopped_early_names_the_lines_it_lost(monkeypatch, capsys):
+    monkeypatch.setattr(rs, "_record", lambda name: {"ok": True, "path": "/x.wav"})
+    first, second, third = (t for _, _, t in rs.SCENES["near"]["lines"])
+    monkeypatch.setattr(rs, "_transcribe", lambda path: f"{first} {second}")
+    assert rs.main(["record", "near"]) == 0
+    after = capsys.readouterr().out.split("Not heard")[1]
+    assert third in after and first not in after
+    monkeypatch.setattr(rs, "_transcribe", lambda path: f"{first} {second} {third}")
+    rs.main(["record", "near"])
+    assert "Every line was heard" in capsys.readouterr().out
 
 
 @pytest.fixture
