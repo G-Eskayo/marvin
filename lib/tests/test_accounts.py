@@ -49,7 +49,7 @@ class Http:
 def ctx(tmp_path, http=None, **kw):
     def run(cmd, timeout=15, env=None):
         return subprocess.CompletedProcess(cmd, 0, json.dumps({"BackendState": "Running", "Self": {}}), "")
-    return ac.Ctx(home=tmp_path, now=NOW, http=http or Http({}), run=kw.get("run", run), which=kw.get("which", lambda n: None),
+    return ac.Ctx(home=tmp_path, now=kw.get("now", NOW), http=http or Http({}), run=kw.get("run", run), which=kw.get("which", lambda n: None),
                   pull_only=kw.get("pull_only", False), primary=kw.get("primary", False), platform=kw.get("platform", "linux"))
 
 
@@ -301,3 +301,136 @@ def test_status_file_is_written_private_and_atomic(tmp_path):
     p = tmp_path / "logs" / "accounts-status.json"
     ac.write_status({"accounts": []}, p)
     assert oct(p.stat().st_mode & 0o777) == "0o600" and sorted(x.name for x in p.parent.iterdir()) == ["accounts-status.json"]
+
+
+# ── github-traffic-access ───────────────────────────────────────────────────────────────────────────────────
+
+def test_github_traffic_access_missing_state_is_not_set_up(tmp_path):
+    c = ctx(home_with(tmp_path))
+    r = row("github-traffic-access", c)
+    assert r["state"] == "not_set_up"
+
+
+def test_github_traffic_access_works_with_valid_state(tmp_path):
+    logs = tmp_path / ".claude" / "logs"
+    logs.mkdir(parents=True, exist_ok=True)
+    state = {
+        "last_run": NOW.isoformat(),
+        "device": "device1",
+        "repos_fetched": 2,
+        "entries_recorded": 2,
+        "status": "success",
+    }
+    (logs / "github-traffic-state.json").write_text(json.dumps(state))
+
+    c = ctx(home_with(tmp_path))
+    r = row("github-traffic-access", c)
+    assert r["state"] == "works"
+    assert "2026-10-30" in r["detail"]
+
+
+def test_github_traffic_access_damaged_state_is_failed(tmp_path):
+    logs = tmp_path / ".claude" / "logs"
+    logs.mkdir(parents=True, exist_ok=True)
+    (logs / "github-traffic-state.json").write_text("{invalid json")
+
+    c = ctx(home_with(tmp_path))
+    r = row("github-traffic-access", c)
+    assert r["state"] == "failed"
+    assert "damaged" in r["detail"]
+
+
+def test_github_traffic_access_stale_data_is_unreachable(tmp_path):
+    logs = tmp_path / ".claude" / "logs"
+    logs.mkdir(parents=True, exist_ok=True)
+    # Data older than 24 hours
+    old_time = NOW - timedelta(hours=25)
+    state = {
+        "last_run": old_time.isoformat(),
+        "device": "device1",
+        "repos_fetched": 2,
+        "entries_recorded": 2,
+        "status": "success",
+    }
+    (logs / "github-traffic-state.json").write_text(json.dumps(state))
+
+    c = ctx(home_with(tmp_path), now=NOW)
+    r = row("github-traffic-access", c)
+    assert r["state"] == "unreachable"
+    assert "ago" in r["detail"]
+
+
+def test_github_traffic_access_all_repos_failed_is_failed(tmp_path):
+    logs = tmp_path / ".claude" / "logs"
+    logs.mkdir(parents=True, exist_ok=True)
+    state = {
+        "last_run": NOW.isoformat(),
+        "device": "device1",
+        "repos_fetched": 2,
+        "entries_recorded": 0,
+        "failed_repos": 2,
+        "status": "failed",
+        "failed_details": [{"repo": "owner/repo1", "error": "forbidden"}],
+    }
+    (logs / "github-traffic-state.json").write_text(json.dumps(state))
+
+    c = ctx(home_with(tmp_path), now=NOW)
+    r = row("github-traffic-access", c)
+    assert r["state"] == "failed"
+    assert "all repos failed" in r["detail"]
+
+
+def test_github_traffic_access_no_data_recorded_is_failed(tmp_path):
+    logs = tmp_path / ".claude" / "logs"
+    logs.mkdir(parents=True, exist_ok=True)
+    state = {
+        "last_run": NOW.isoformat(),
+        "device": "device1",
+        "repos_fetched": 1,
+        "entries_recorded": 0,
+        "status": "success",  # Success but no entries recorded
+    }
+    (logs / "github-traffic-state.json").write_text(json.dumps(state))
+
+    c = ctx(home_with(tmp_path), now=NOW)
+    r = row("github-traffic-access", c)
+    assert r["state"] == "failed"
+    assert "no data recorded" in r["detail"]
+
+
+@pytest.mark.parametrize("details,detail", [
+    ([{"repo": "o/r", "error": "views: forbidden, clones: forbidden"}], "all repos failed: views: forbidden, clones: forbidden"),
+    ([{"repo": "o/r", "error": "x" * 300}], "all repos failed: " + "x" * 100),
+    ([{"repo": "o/r"}], "all repos failed: unknown"),
+    (["just a string"], "all repos failed: unknown"),
+    ([], "all repos failed"),
+    (None, "all repos failed"),
+    ("not a list", "all repos failed"),
+])
+def test_github_traffic_access_failed_detail_names_the_first_error(tmp_path, details, detail):
+    logs = tmp_path / ".claude" / "logs"
+    logs.mkdir(parents=True, exist_ok=True)
+    state = {"last_run": NOW.isoformat(), "status": "failed", "entries_recorded": 0, "failed_details": details}
+    (logs / "github-traffic-state.json").write_text(json.dumps(state))
+    r = row("github-traffic-access", ctx(home_with(tmp_path), now=NOW))
+    assert (r["state"], r["detail"]) == ("failed", detail)
+
+
+def test_github_traffic_access_reports_a_token_without_push_access(tmp_path, monkeypatch):
+    """End to end: the daily fetch gets 403 on every traffic endpoint; the Accounts row must say failed, and why."""
+    import github_traffic as gt
+    from unittest.mock import patch
+    logs = tmp_path / ".claude" / "logs"
+    logs.mkdir(parents=True)
+    monkeypatch.setattr(gt, "LOGS", logs)
+    monkeypatch.setattr(gt, "LEDGER_PATH", logs / "github-traffic.jsonl")
+    monkeypatch.setattr(gt, "STATE_PATH", logs / "github-traffic-state.json")
+    monkeypatch.setattr(gt, "_get_repos", lambda: ["owner/repo"])
+    monkeypatch.setattr(gt.machine_profile, "registry_id", lambda: "mac-mini-1")
+    forbidden = (1, json.dumps({"status": 403, "message": "Must have push access to repository"}))
+    with patch("github_traffic._run_gh", return_value=forbidden):
+        gt.run_daily_traffic()
+    last_run = json.loads((logs / "github-traffic-state.json").read_text())["last_run"]
+    r = row("github-traffic-access", ctx(home_with(tmp_path), now=datetime.fromisoformat(last_run)))
+    assert r["state"] == "failed"
+    assert "views: forbidden" in r["detail"]

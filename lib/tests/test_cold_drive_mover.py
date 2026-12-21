@@ -596,3 +596,50 @@ except SystemExit:
 print(seen)
 """], capture_output=True, text=True)
     assert r.stdout.strip() == "['module']", r.stderr
+
+
+# ---- Drive.ensure (main) through the locked restore and drive docs (#1457) -------------------------------------
+# Main added Drive.ensure, which calls restore(); #1457 moved restore's work under the mover lock and made it refresh
+# the drive's _WHERE-THINGS-ARE.md. These pin the merged behaviour so neither side's intent is lost.
+
+def test_drive_ensure_brings_a_parked_folder_back_and_refreshes_the_drive_doc(tmp_path, wt):
+    d = _drive(tmp_path)
+    before = _tree(wt)
+    d.pack(wt, ["build", "node_modules"], item_id="clone:x", kind="clone", marker=True)
+    assert (wt / cs.MARKER_JSON).is_file()
+    (d.root / "_WHERE-THINGS-ARE.md").unlink(missing_ok=True)
+    assert d.ensure(wt) == wt
+    assert _tree(wt) == before                       # every byte back, the marker gone
+    assert locations.Catalog(d.catalog_path).get("clone:x")["tier"] == "ssd"
+    assert (d.root / "_WHERE-THINGS-ARE.md").is_file()
+
+
+def test_drive_ensure_while_another_mover_runs_is_refused_and_changes_nothing(tmp_path, wt):
+    d = _drive(tmp_path)
+    d.pack(wt, ["build"], item_id="clone:y", kind="clone", marker=True)
+    with d.mover_lock():
+        with pytest.raises(cs.ColdError) as e:
+            d.ensure(wt)
+    assert e.value.code == cs.BUSY
+    assert (wt / cs.MARKER_JSON).is_file() and not (wt / "build").exists()
+    assert locations.Catalog(d.catalog_path).get("clone:y")["tier"] == "hdd"
+
+
+def test_drive_cli_keeps_both_pin_and_ensure(tmp_path, monkeypatch, capsys):
+    calls = []
+
+    class Fake:
+        def set_pinned(self, item_id, pinned):
+            calls.append(("pin", item_id, pinned))
+            return {"id": item_id, "pinned": int(pinned)}
+
+        def ensure(self, path):
+            calls.append(("ensure", path))
+            return path
+
+    monkeypatch.setattr(cs, "default_drive", lambda: Fake())
+    assert cs.main(["drive", "pin", "a"]) == 0
+    assert cs.main(["drive", "unpin", "a"]) == 0
+    assert cs.main(["drive", "ensure", str(tmp_path)]) == 0
+    assert calls == [("pin", "a", True), ("pin", "a", False), ("ensure", tmp_path)]
+    assert str(tmp_path) in capsys.readouterr().out

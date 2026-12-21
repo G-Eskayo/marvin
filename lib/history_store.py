@@ -58,7 +58,8 @@ COPY_PAGES = 4096  # pages per backup step (16 MB at 4 KB pages): bounded memory
 # Version 1 = #621. The old history.db is version 0 (same tables, no ticket column, no views). The schema is applied
 # once per version inside one BEGIN IMMEDIATE, never on every connect: per-connect DROP/CREATE VIEW raced between two
 # opens ("view already exists") and invalidated other connections' prepared statements.
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2   # 2: migrations_applied (#1195) and the vitals tables (#1227). Existing stores at 1 get both on
+                     # their next open (the vitals tables came in without a version bump, so stores at 1 lacked them).
 _SCHEMA = [
     """CREATE TABLE IF NOT EXISTS events(
         id INTEGER PRIMARY KEY,           -- rowid order: what the backup ships incrementally (G3)
@@ -92,6 +93,13 @@ _SCHEMA = [
         day_timestamp REAL NOT NULL,
         sample_data TEXT NOT NULL)""",
     "CREATE UNIQUE INDEX IF NOT EXISTS vitals_daily_bucket ON vitals_daily(day_timestamp)",      # one bucket per day
+    """CREATE TABLE IF NOT EXISTS migrations_applied(
+        migration_id TEXT PRIMARY KEY,
+        status TEXT NOT NULL,
+        engine_commit TEXT,
+        source_hash TEXT,
+        detail TEXT,
+        applied_at REAL NOT NULL)""",
 ]
 # A virtual column (computed on read, no extra bytes per row, nothing to backfill or ship) so (ticket) can be indexed.
 # json_valid first: a malformed line is still stored, and json_extract on it would raise.
@@ -751,6 +759,55 @@ def _replica_cli(args: list[str]) -> None:
             print(digest(conn, int(args[1])))
     finally:
         conn.close()
+
+
+# ── migration ledger accessors ──────────────────────────────────────────────────
+
+def record_migration(conn: sqlite3.Connection, migration_id: str, status: str,
+                    engine_commit: str | None = None, source_hash: str | None = None,
+                    detail: str | None = None) -> None:
+    """Record a migration attempt: status one of 'pending', 'applied', 'skipped', 'failed'."""
+    conn.execute(
+        "INSERT OR REPLACE INTO migrations_applied(migration_id, status, engine_commit, source_hash, detail, applied_at) "
+        "VALUES (?, ?, ?, ?, ?, ?)",
+        (migration_id, status, engine_commit, source_hash, detail, datetime.now().timestamp())
+    )
+
+
+def get_migration(conn: sqlite3.Connection, migration_id: str) -> dict | None:
+    """Fetch a migration's last recorded state."""
+    row = conn.execute(
+        "SELECT migration_id, status, engine_commit, source_hash, detail, applied_at FROM migrations_applied WHERE migration_id = ?",
+        (migration_id,)
+    ).fetchone()
+    if row:
+        return {
+            "migration_id": row[0],
+            "status": row[1],
+            "engine_commit": row[2],
+            "source_hash": row[3],
+            "detail": row[4],
+            "applied_at": row[5]
+        }
+    return None
+
+
+def list_migrations(conn: sqlite3.Connection) -> list[dict]:
+    """List all recorded migrations, newest first."""
+    rows = conn.execute(
+        "SELECT migration_id, status, engine_commit, source_hash, detail, applied_at FROM migrations_applied ORDER BY applied_at DESC"
+    ).fetchall()
+    return [
+        {
+            "migration_id": row[0],
+            "status": row[1],
+            "engine_commit": row[2],
+            "source_hash": row[3],
+            "detail": row[4],
+            "applied_at": row[5]
+        }
+        for row in rows
+    ]
 
 
 if __name__ == "__main__":

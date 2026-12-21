@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { buildNow, nextStep, prStep, ticketStep, SECTIONS, MARVIN_STUCK_MS, SCAN_GRACE_MS, projectChip } from '../src/lib/next_step.js'
-import { readSources, loadSaved, save, SAVED_KEY, blobOf, searchWorkshop, filterSections, LAST_LOOKED_KEY, readLastLooked, writeLastLooked, newSinceLastLooked, lastLookedSession, SECTION_STATE_KEY, readSectionState, writeSectionState, patchSectionState, shownRows, SHOWN_ROWS } from '../src/lib/workshop_feed.js'
+import { readSources, loadSaved, save, SAVED_KEY, blobOf, searchWorkshop, filterSections, LAST_LOOKED_KEY, readLastLooked, writeLastLooked, newSinceLastLooked, lastLookedSession, SECTION_STATE_KEY, readSectionState, writeSectionState, patchSectionState } from '../src/lib/workshop_feed.js'
 import { WorkshopNow, searchKeyAction } from '../src/components/WorkshopTab.jsx'
 import { verdictGlyph } from '../src/components/MrReview.jsx'
 
@@ -142,9 +142,10 @@ describe('the Now view (#862)', () => {
     expect([...order].sort((a, b) => a - b)).toEqual(order)
     const { sections } = buildNow(src, NOW)
     const rows = (h.match(/data-testid="now-row"/g) || []).length
-    // Up next shows its first row with "N more ready"; "MARVIN is on it" is never collapsed.
-    expect(rows).toBe(sections.stuck.length + sections.yours.length + sections.marvin.length + 1)
-    expect(h).toContain(`▸ ${sections.next.length - 1} more ready`)
+    // #1766: every section shows up to 10 rows a page; nothing is folded or collapsed.
+    const upTo10 = (n) => Math.min(10, n)
+    expect(rows).toBe(upTo10(sections.stuck.length) + upTo10(sections.yours.length) + upTo10(sections.marvin.length) + upTo10(sections.next.length))
+    expect(h).not.toContain('more ready')
     expect(h).toContain(`all ${sections.marvin.length} · everything in motion`)
     expect(render(feedOf({ tickets: [ticket(1, ['needs-info'])] }))).not.toContain('now-stuck')
   })
@@ -341,44 +342,49 @@ const renderWith = (feed, store) => renderToStaticMarkup(<WorkshopNow feed={feed
 const keysIn = (h) => [...h.matchAll(/data-key="([^"]*)"/g)].map((m) => m[1].replace(/&amp;/g, '&'))
 const many = (n, labels = ['needs-info']) => Array.from({ length: n }, (_, i) => ticket(i + 1, labels))
 
-describe('long sections collapse (owner, PR #1030)', () => {
-  it('more than 10 rows: the first 10, then "▸ Show all N"; shown in full, then "Show fewer"', () => {
-    const feed = feedOf({ tickets: many(25) })
-    const h = renderWith(feed, memStore())
-    expect(keysIn(h)).toHaveLength(SHOWN_ROWS)
-    expect(h).toContain('▸ Show all 25')
-    const all = renderWith(feed, storeWith({ yours: { all: true } }))
-    expect(keysIn(all)).toHaveLength(25)
-    expect(all).toContain('Show fewer')
-    expect(all).not.toContain('Show all 25')
+describe('long sections page 10 at a time, never collapse (#1766, owner 2026-12-14)', () => {
+  it('25 rows: the first 10 with a pager on top reading 1–10 of 25 and 1/3; no "Show all"', () => {
+    const h = renderWith(feedOf({ tickets: many(25) }), memStore())
+    expect(keysIn(h)).toHaveLength(10)
+    const sec = h.slice(h.indexOf('data-testid="now-yours"'))
+    expect(sec.indexOf('data-testid="pager"')).toBeLessThan(sec.indexOf('data-key='))
+    expect(h).toContain('1–10 of 25')
+    expect(h).toContain('1/3')
+    expect(h).not.toContain('Show all')
+    expect(h).not.toContain('show-all')
   })
 
-  it('exactly 10 rows: no "Show all" row; 11 rows: one', () => {
-    expect(renderWith(feedOf({ tickets: many(10) }), memStore())).not.toContain('data-testid="show-all"')
-    expect(renderWith(feedOf({ tickets: many(11) }), memStore())).toContain('▸ Show all 11')
+  it('a saved page is shown: page 3 of 25 is rows 21–25', () => {
+    const h = renderWith(feedOf({ tickets: many(25) }), storeWith({ yours: { page: 2 } }))
+    expect(keysIn(h)).toHaveLength(5)
+    expect(h).toContain('21–25 of 25')
+    expect(h).toContain('3/3')
   })
 
-  it('every header collapses its section, and the header and count stay', () => {
+  it('exactly 10 rows: no pager; 11 rows: one', () => {
+    expect(renderWith(feedOf({ tickets: many(10) }), memStore())).not.toContain('data-testid="pager"')
+    expect(renderWith(feedOf({ tickets: many(11) }), memStore())).toContain('1/2')
+  })
+
+  it('no section header collapses any more, even with an old saved "collapsed" state', () => {
     const h = renderWith(feedOf(snapshot()), storeWith({ stuck: { collapsed: true }, yours: { collapsed: true }, marvin: { collapsed: true }, next: { collapsed: true } }))
-    expect(keysIn(h)).toEqual([])
-    for (const id of ['stuck', 'yours', 'marvin', 'next']) expect(h).toMatch(new RegExp(`data-testid="now-${id}" data-collapsed="yes"`))
-    expect(h).toContain('aria-expanded="false"')
+    for (const id of ['stuck', 'yours', 'marvin', 'next']) expect(h).not.toMatch(new RegExp(`data-testid="now-${id}" data-collapsed="yes"`))
+    expect(keysIn(h).length).toBeGreaterThan(0)
     expect(h).toMatch(/priority, then oldest wait · \d+/)
   })
 
-  it('the state is remembered per viewer, and junk or throwing storage falls back to open', () => {
+  it('the page is remembered per viewer (so Back returns to it), and junk or throwing storage falls back to page 1', () => {
     const store = memStore()
-    let st = patchSectionState({}, 'yours', { collapsed: true })
-    st = patchSectionState(st, 'yours', { all: true })
+    let st = patchSectionState({}, 'yours', { page: 2, anchor: 'acme/app#21' })
     writeSectionState(store, st)
-    expect(readSectionState(store)).toEqual({ yours: { collapsed: true, all: true } })
+    expect(readSectionState(store)).toEqual({ yours: { collapsed: false, page: 2, anchor: 'acme/app#21' } })
     expect(readSectionState(storeWith(['nope']))).toEqual({})
-    expect(readSectionState(storeWith({ yours: 'x', stuck: { collapsed: 'yes' } }))).toEqual({ stuck: { collapsed: false, all: false } })
+    expect(readSectionState(storeWith({ yours: 'x', stuck: { page: 'two', anchor: 5 } }))).toEqual({ stuck: { collapsed: false, page: 0, anchor: null } })
+    expect(readSectionState(storeWith({ stuck: { page: -4 } })).stuck.page).toBe(0)
     const throwing = { getItem: () => { throw new Error('denied') }, setItem: () => { throw new Error('full') } }
     expect(readSectionState(throwing)).toEqual({})
     expect(() => writeSectionState(throwing, st)).not.toThrow()
     expect(() => renderWith(feedOf(snapshot()), throwing)).not.toThrow()
-    expect(shownRows([1, 2, 3], false)).toEqual([1, 2, 3])
   })
 })
 
@@ -403,8 +409,7 @@ describe('the waiting line (owner, PR #1030)', () => {
   it('every open ticket, PR and proposal is on the page exactly once with every section opened', () => {
     const src = snapshot()
     const { items } = buildNow(src, NOW)
-    const open = { all: true, collapsed: false }
-    const h = renderWith(feedOf(src), storeWith({ stuck: open, yours: open, marvin: open, next: open, waiting: open }))
+    const h = renderWith(feedOf(src), storeWith({ waiting: { collapsed: false } }))
     const keys = keysIn(h)
     expect(keys.length).toBe(items.length)
     expect(new Set(keys).size).toBe(keys.length)
@@ -699,7 +704,7 @@ describe('Workshop search and filter (#862, #1198)', () => {
       expect(h).not.toContain('(filtered)')
       expect(h).not.toContain('Showing ')
       expect(h).toContain('data-testid="now-marvin"')
-      expect(h).toContain('more ready')               // Up next still folded to one row, as without a query
+      expect(h).not.toContain('more ready')           // #1766: Up next pages like the rest, with or without a query
     })
 
     it('rows age with the live clock, not the time the tab was mounted', () => {

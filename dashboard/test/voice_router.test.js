@@ -90,9 +90,9 @@ describe('chooseBrain', () => {
 })
 
 describe('voice endpoints registry', () => {
-  it('knows the HomePod, Mac, iPhone, Watch and Apple TV by default, with their abilities', () => {
+  it('knows the HomePod, Mac, iPhone, Watch, Apple TV and Dots by default, with their abilities', () => {
     const eps = loadEndpoints({ path: '/nonexistent/voice-endpoints.json' })
-    expect(Object.keys(eps).sort()).toEqual(['appletv', 'homepod', 'iphone', 'mac', 'watch'])
+    expect(Object.keys(eps).sort()).toEqual(['appletv', 'dot', 'homepod', 'iphone', 'mac', 'watch'])
     expect(eps.homepod.abilities).toEqual(['listen', 'speak'])
     expect(eps.iphone.abilities).toContain('show')
   })

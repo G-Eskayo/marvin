@@ -20,10 +20,10 @@ Never default to Opus for everything. Most tasks don't need it.
 
 ## Caching
 
-- Identical or near-identical prompts → semantic cache hits via FastMCP (once integrated).
 - Static context (skill files, best-practices docs) changes rarely — cache aggressively.
 - Dynamic context (user input, live code) — never cache.
 - Cache warm window = 5 minutes in Anthropic's prompt cache. Structure work to stay inside it.
+- FastMCP / semantic caching: not applicable today. MARVIN has no MCP server for it to wrap (repeated calls like grep are Claude Code built-ins), and its session context changes every session. Revisit only if MARVIN grows its own MCP server. See `docs/research/evidence-log.md` E18.
 
 ## Prompt Design
 

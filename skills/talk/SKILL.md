@@ -1,0 +1,40 @@
+---
+name: talk
+description: >
+  Talk mode: the owner speaks to this chat through an Echo Dot, and the terminal is the display. Use when they type
+  /talk, or say "talk mode", "let me talk to you through the Dot", "stop talk mode"; and for every message that starts
+  with "[by voice, through the Dot]".
+tags: [intent:communicate, type:skill]
+---
+
+# Talk mode
+
+`~/.agents/bin/marvin-talk on` ties the Dot to this chat (`off` ends it). Then say hello with `say`.
+
+## Every message marked "[by voice, through the Dot]"
+
+1. **Speak first.** Before any other work: `marvin-talk say "..."` with the answer, or with what you're about to do.
+2. Do the work. In a long job, speak again at a real turning point, not at every step.
+3. **Finish out loud**: the result in one or two sentences. If you need an answer, use `say --ask`, which reopens the
+   mic. Ask one thing at a time.
+
+**Heard:** short sentences, plain words, numbers rounded, one idea each. Never code, paths, links, tables or ticket
+numbers.
+**Seen:** everything else. Code and diffs in the reply; a graph, pipeline, picture, animation or page with
+`marvin-show`. Point at it by voice: "It's on your screen. The third bar is the slow one."
+The written reply doesn't repeat the speech; it holds what the speech points to.
+
+## Safety
+
+- Speech gets misheard and anyone in the room can speak. Merging, sending, publishing, deleting, spending or anything
+  else hard to undo needs a yes **typed at the keyboard**, even when the request came by voice. Say that it does.
+- If the words don't make sense, ask with `--ask`; don't guess.
+- Private things (health, money, messages) go on the screen, not the speaker, unless the owner asks to hear them.
+
+## "Give me my morning brief"
+
+1. `say "Good morning."` and one line on the day.
+2. Open today's brief: `marvin-show ~/.claude/briefs/<YYYY-MM-DD>.md`. Not built yet: `lib/morning_brief.py build`.
+3. Read it as a person would, in four to six sentences: weather if it changes the day, what's on the calendar, the one
+   decision that matters most, what finished overnight. Then stop.
+4. `say --ask "Which one do you want to open?"` and show whatever they pick.

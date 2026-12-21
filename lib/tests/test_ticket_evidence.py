@@ -100,3 +100,32 @@ def test_a_commit_counts_only_when_it_says_it_did_the_ticket():
     for s in no:
         n = int(__import__("re").findall(r"#(\d+)", s)[0])
         assert not te._commit_claims(s, n), s
+
+
+# 2026-12-19: clarity-captions #259 (Android) sat undispatched as "in-flight: PR #334" because the Vietnamese results
+# PR only mentioned it in a "what's left" list; #322, #203, #331 the same. An open PR is in-flight evidence only when
+# it says it works on the ticket (a work verb or "Part of #n") or its branch is named for it.
+def test_open_pr_that_only_mentions_a_ticket_is_not_in_flight():
+    body = ("Part of #319\n\nResults: Vietnamese 6.4% vs Apple 9.4%.\n\n## What's left\n"
+            "- Android: no build here, see #259.\n- One model or per-language packs: #322.\n"
+            "Follow-ups filed: #331, #332 and #333. Blocked by #320; related: #317.")
+    facts = {**FACTS, "prs": [{"number": 334, "body": body, "headRefName": "engine/319-vietnamese"}]}
+    for n in (259, 322, 331, 332, 333, 320, 317):
+        assert te.evidence_for(n, facts) == [], n
+    assert te.verdict(te.evidence_for(319, facts)) == "in-flight"
+
+
+def test_open_pr_work_words_count_as_in_flight():
+    for body in ("Closes #5", "fixes #5", "Part of #5", "part of: #5", "Refs #5", "Implements #5", "Resolves #5"):
+        facts = {**FACTS, "prs": [{"number": 40, "body": body, "headRefName": "x"}]}
+        assert te.verdict(te.evidence_for(5, facts)) == "in-flight", body
+
+
+def test_open_pr_branch_named_for_the_ticket_is_in_flight_even_without_a_mention():
+    facts = {**FACTS, "prs": [{"number": 41, "body": "WIP", "headRefName": "pipeline/g-eskayo/clarity-captions#77"}]}
+    assert te.verdict(te.evidence_for(77, facts)) == "in-flight"
+
+
+def test_part_of_does_not_match_a_longer_number():
+    facts = {**FACTS, "prs": [{"number": 42, "body": "Part of #3190", "headRefName": "x"}]}
+    assert te.evidence_for(319, facts) == []

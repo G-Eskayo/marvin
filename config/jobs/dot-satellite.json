@@ -1,0 +1,18 @@
+{
+  "name": "dot-satellite",
+  "description": "Connects the Echo Dots to MARVIN (lib/marvin_satellite.py): hears a turn, asks, speaks the answer",
+  "command": [
+    "~/.agents/venv/bin/python",
+    "~/.agents/lib/marvin_satellite.py"
+  ],
+  "schedule": {
+    "keep_alive": true
+  },
+  "env": {
+    "HOME": "~",
+    "PATH": "~/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+  },
+  "log": "dot-satellite",
+  "os": "macos",
+  "interactive": true
+}

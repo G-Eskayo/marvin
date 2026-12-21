@@ -6,11 +6,11 @@
     "local-extract-small": [
       "qwen2.5:3b"
     ],
-    "local-judge-medium": [
-      "qwen2.5:7b"
-    ],
     "local-inference-large": [
       "qwen2.5:14b"
+    ],
+    "local-judge-medium": [
+      "qwen2.5:7b"
     ]
   },
   "models": {
@@ -31,6 +31,15 @@
       "runtime": "hf",
       "size_gb": 0.17,
       "used_by": "core"
+    },
+    "Qwen2.5-7B-Instruct-Q4_K_M": {
+      "heavy": true,
+      "last_used": null,
+      "location": "mac-mini-2012:~/llm/models",
+      "reason": "local research reader on the box: extracts quoted findings from fetched pages, CPU-only llama-server",
+      "runtime": "llama-server",
+      "size_gb": 4.7,
+      "used_by": "box-research (HomePod root research, marvin#651)"
     },
     "llama-3.2-1b-mlx-4bit": {
       "heavy": false,
@@ -87,7 +96,7 @@
       "used_by": "exo-test"
     },
     "qwen2.5:7b": {
-      "heavy": false,
+      "heavy": true,
       "last_used": null,
       "location": "~/.ollama/models",
       "reason": "logic auditing, competing ideas, argument mapper",
