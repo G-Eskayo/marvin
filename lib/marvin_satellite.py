@@ -684,6 +684,10 @@ class Satellite:
         if not ans.spoke:
             for event, data in silent_events(ans.heard):
                 self._send(event, data)
+        elif not ans.failure and ans.speech.rstrip().endswith("?"):
+            # MARVIN asked something: the controller opens the mic when the speech ends, with no wake word.
+            self._listen_until = time.monotonic() + 90
+            self._send("INTENT_END", {"continue_conversation": "1"})
         self._send("RUN_END", {})
         ans.timings.update(quietMs=round(ep.quiet_ms), early=early, turnMs=round((time.monotonic() - turn["t0"]) * 1000))
         log.info("[%s] heard %r -> %r (%s) %s", self.name, ans.heard, ans.speech, ans.failure or "ok", ans.timings)

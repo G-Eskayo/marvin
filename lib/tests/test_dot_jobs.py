@@ -18,6 +18,7 @@ JOBS = ["dot-satellite", "dot-speech-to-text", "dot-voice", "dot-voice-out"]
 def test_starts_at_login_and_comes_back_when_it_exits(name):
     p = ju.plist_dict(ju.load(name), "/Users/x")
     assert p["RunAtLoad"] is True and p["KeepAlive"] is True
+    assert p["ProcessType"] == "Interactive"   # throttled, the voice fell behind real time while tests ran
     assert not any("~" in a for a in p["ProgramArguments"])
 
 

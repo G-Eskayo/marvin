@@ -432,6 +432,15 @@ def test_the_link_goes_out_with_the_first_sentence_and_the_run_ends_after_the_la
     assert list(sat.replies.made[0].read()) == [b"Checking.", b"Done."]
 
 
+@pytest.mark.parametrize("reply,opens", [("Which one?", True), ("Done.", False), ("Which one? Never mind.", False)])
+def test_a_reply_that_asks_something_reopens_the_mic(reply, opens):
+    pytest.importorskip("aioesphomeapi")
+    sat, _ = satellite(reply=reply)
+    talk(sat, silence(400, amp=40), tone(600, 6000), silence(1000, amp=40))
+    assert (("INTENT_END", {"continue_conversation": "1"}) in sat.client.events) is opens
+    assert names(sat)[-1] == "RUN_END" and (sat._listen_until > 0) is opens
+
+
 def test_when_nothing_can_be_spoken_the_dot_gets_an_error():
     pytest.importorskip("aioesphomeapi")
     sat, _ = satellite(say_exc=OSError("no voice"))

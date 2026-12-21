@@ -14,16 +14,23 @@ import { createThreadStore } from './thread_store.js'
 import { createPendingActionsStore } from './pending_actions.js'
 import { createVoiceApiRouter } from './voice_api.js'
 import { warmFastBrainWithRetry } from './fast_brain.js'
+import { createWarmSession } from './voice_session.js'
 
 export const LOCAL_HOST = '127.0.0.1'
 
 export function createVoiceLocalServer(opts = {}) {
+  const threadStore = opts.threadStore || (opts.router ? null : createThreadStore())
+  if (opts.warm) opts.warm.open(threadStore?.currentSession() ?? null)
   const router = opts.router || createVoiceApiRouter({
-    threadStore: opts.threadStore || createThreadStore(),
+    threadStore,
+    warm: opts.warm,
+    spokenCap: { maxSentences: 12, maxChars: 1500 },
     pendingActionStore: opts.pendingActionStore || createPendingActionsStore(),
     deepWaitMs: opts.deepWaitMs ?? 25000,
-    // Streamed: past this a Dot says the answer will be in the Thread. Its controller drops audio quiet for 60 s.
-    deepStreamMaxMs: opts.deepStreamMaxMs ?? 45000
+    // A slow answer is spoken when it's ready. The Dot's controller drops audio that is quiet for 60 s, so MARVIN says
+    // it's still working well before that.
+    deepStreamMaxMs: opts.deepStreamMaxMs ?? 180000,
+    patienceMs: opts.patienceMs ?? 20000
   })
   return createServer(async (req, res) => {
     try {
@@ -40,7 +47,7 @@ export function createVoiceLocalServer(opts = {}) {
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   const port = Number(process.env.VOICE_LOCAL_PORT || 7881)
   const deepWaitMs = Number(process.env.VOICE_LOCAL_DEEP_WAIT_MS || 25000)
-  createVoiceLocalServer({ deepWaitMs }).listen(port, LOCAL_HOST, () => {
+  createVoiceLocalServer({ deepWaitMs, warm: createWarmSession() }).listen(port, LOCAL_HOST, () => {
     console.log(`Voice endpoint (this machine only) on http://${LOCAL_HOST}:${port}/voice`)
   })
   // Load the fast brain now: the first turn's 1.5 s first-token budget can't cover a cold load (ADR 0075 point 5),
