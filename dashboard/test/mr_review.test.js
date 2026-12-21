@@ -6,6 +6,7 @@ import {
   fetchTicketContext,
   listPipelinePrs,
   sentBackKeys,
+  reworkTicket,
   approveMr,
   denyMr
 } from '../electron/main/mr_review.js'
@@ -575,5 +576,35 @@ describe('listPipelinePrs: post-merge rebase result (#225)', () => {
     expect(withIt.rebase).toEqual({ state: 'conflict', after: 229, files: ['a.js'] })
     const [without] = await listPipelinePrs(list, { rebaseStatus: async () => { throw new Error('webhook down') } })
     expect(without.rebase).toBe(null)
+  })
+})
+
+describe('reworkTicket: where "Send back" goes (marvin#1754)', () => {
+  const own = { repo: 'G-Eskayo/marvin', headRefName: 'pipeline/g-eskayo/marvin#714', body: 'Part of G-Eskayo/marvin#714\n\nBuilt by the MR pipeline' }
+
+  it("the pipeline's own unfinished PR goes back to the ticket its branch was built for", () => {
+    expect(reworkTicket(own)).toBe('714')
+    expect(reworkTicket({ ...own, body: 'Part of #714' })).toBe('714')
+  })
+
+  it.each([
+    ['a hand-made step of a bigger ticket', { headRefName: 'voice/desk' }],
+    ["another ticket's pipeline branch", { headRefName: 'pipeline/g-eskayo/marvin#71' }],
+    ['a ticket in another repo', { body: 'Part of G-Eskayo/other#714' }],
+    ['no branch known', { headRefName: undefined }],
+    ['a mention in code only', { body: '`Part of #714`' }],
+    ['no description', { body: null }]
+  ])('never rebuilds a whole ticket for %s', (_name, over) => {
+    expect(reworkTicket({ ...own, ...over })).toBe(null)
+  })
+
+  it('what it closes wins', () => {
+    expect(reworkTicket({ ...own, body: 'Part of #714. Closes #9' })).toBe('9')
+  })
+
+  it('the card then shows it as sent back, so the button is not offered again', async () => {
+    const pr = { number: 1735, title: 't', url: 'https://github.com/G-Eskayo/marvin/pull/1735', ...own }
+    const [r] = await listPipelinePrs(async () => [pr], { sentBackTickets: async () => new Set(['G-Eskayo/marvin#714']) })
+    expect([r.sentBack, r.reworkTicket, r.ticketNumber]).toEqual([true, 714, null])
   })
 })

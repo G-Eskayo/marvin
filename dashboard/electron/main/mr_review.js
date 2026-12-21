@@ -1,5 +1,6 @@
 import { MARVIN_REPO, prKey, canMergeFromDashboard, repoFromPrUrl } from './mr_repos.js'
 import { waitingOn, baseProblem } from './pr_order.js'
+import { prTicketRefs } from './ticket_refs.js'
 import { ciState, checkRuns } from '../../webhook-server/ci_status.js'
 import { uiFiles, hasImage, unpinnedImages } from '../../webhook-server/ui_evidence.js'
 import { parsePrImages } from './pr_images.js'
@@ -244,9 +245,21 @@ export function sentBackKeys(repo, issues) {
 
 // Each PR marked with whether its ticket was sent back for rework, which is what merge order (pr_order.js) needs to skip
 // it. Shared by the review list and the check run on the Approve click, so the two can never disagree (marvin #209).
+// The ticket a send-back goes to (marvin#1754): the one the PR closes, or, for the pipeline's own unfinished PRs, which
+// say "Part of", the ticket their branch was built for. Any other "Part of" PR is one step of a bigger ticket: sending
+// that ticket back would rebuild all of it, so there is none (null) and the request can only be a comment.
+export function reworkTicket(pr) {
+  const repo = pr.repo || MARVIN_REPO
+  const closes = parseTicketRef(pr.body || '', repo)
+  if (closes !== null) return closes
+  const own = prTicketRefs(pr.body, repo).find((r) => r.relation === 'part-of' && r.repo.toLowerCase() === repo.toLowerCase() &&
+    String(pr.headRefName || '').toLowerCase() === `pipeline/${repo.toLowerCase()}#${r.number}`)
+  return own ? String(own.number) : null
+}
+
 export function markSentBack(prs, keys) {
   return prs.map((p) => {
-    const ticket = parseTicketRef(p.body || '')
+    const ticket = reworkTicket(p)
     return { ...p, repo: p.repo || MARVIN_REPO, sentBack: ticket !== null && keys.has(`${p.repo || MARVIN_REPO}#${ticket}`) }
   })
 }
@@ -359,6 +372,7 @@ export async function listPipelinePrs(listOpenPrs, { canMerge = canMergeFromDash
   }
   return prs.map((pr) => {
     const ticketRef = parseTicketRef(pr.body || '', pr.repo || MARVIN_REPO)
+    const sendBackTo = reworkTicket(pr)
     const hasSchema = hasEvidenceSchema(pr.body)
     const evidence = hasSchema ? parseEvidence(pr.body) : null
     return {
@@ -401,10 +415,11 @@ export async function listPipelinePrs(listOpenPrs, { canMerge = canMergeFromDash
       mergeQueue: lines[pr.url] || null,
       hasSchema,
       // The ticket was sent back for rework (marvin #129): approving would merge work that was just rejected.
-      sentBack: ticketRef !== null && sentBackKeys.has(`${pr.repo || MARVIN_REPO}#${ticketRef}`),
+      sentBack: sendBackTo !== null && sentBackKeys.has(`${pr.repo || MARVIN_REPO}#${sendBackTo}`),
       ticketRef,
       ticketClosed: ticketRef !== null && closedKeys.has(`${pr.repo || MARVIN_REPO}#${ticketRef}`),
-      rework: ticketRef !== null && sentBackKeys.has(`${pr.repo || MARVIN_REPO}#${ticketRef}`) ? rework[`${pr.repo || MARVIN_REPO}#${ticketRef}`] || null : null,
+      rework: sendBackTo !== null && sentBackKeys.has(`${pr.repo || MARVIN_REPO}#${sendBackTo}`) ? rework[`${pr.repo || MARVIN_REPO}#${sendBackTo}`] || null : null,
+      reworkTicket: sendBackTo !== null ? Number(sendBackTo) : null,
       ticketNumber: ticketRef !== null ? Number(ticketRef) : null,
       evidence,
       // Full body, untruncated -- MrDetail.jsx needs the whole thing since
