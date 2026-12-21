@@ -198,6 +198,31 @@ function M.apply(config)
     local text = (ok_status and pane) and status_line.text(window, pane) or ''
     pcall(function() window:set_right_status(text .. (tick and ' ' or '')) end)
   end)
+  local ok, links = pcall(function() return require('links') end)
+  if ok and links then
+    config.hyperlink_rules = links.rules(config.hyperlink_rules or wezterm.default_hyperlink_rules())
+    config.quick_select_patterns = links.quick_select_patterns()
+    wezterm.on('open-uri', function(window, pane, uri)
+      -- Extract cwd from the pane: get_current_working_dir() returns a Url object; extract .file_path for local panes
+      local cwd = os.getenv('HOME')
+      local url = pane:get_current_working_dir()
+      if url and url.file_path then
+        cwd = url.file_path
+      end
+      local result = links.resolve_uri(uri, cwd)
+      if result.intercept then
+        local argv = result.argv
+        -- Pass the pane's cwd to marvin-show so it runs in the right directory
+        if result.cwd then
+          table.insert(argv, '--cwd')
+          table.insert(argv, result.cwd)
+        end
+        wezterm.background_child_process(argv)
+        return false
+      end
+      return true
+    end)
+  end
   -- Keybindings for chat helpers (marvin#1077)
   local keys = config.keys or {}
   table.insert(keys, { key = 'd', mods = 'CMD', action = wezterm.action.SplitPane { direction = 'Right' } })
@@ -211,6 +236,7 @@ function M.apply(config)
   config.keys = keys
 
   pcall(function() require('helper_tabs_marvin') end)
+  pcall(function() require('command_palette_marvin') end)   -- command palette actions (marvin#1076)
   pcall(function() require('readability').apply(config, t, {
     size_keys = 'B',      -- new dedicated keys (CMD+SHIFT+= and CMD+SHIFT+-)
     toggle_key = 'A',     -- CMD+SHIFT+G (Glass)

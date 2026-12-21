@@ -2,7 +2,8 @@ import { readFileSync } from 'fs'
 import os from 'os'
 import path from 'path'
 import { createServer } from 'http'
-import { mergePr, baselineFailsOnMain, mergesAhead, execWithGroupTimeout, runDiskFirstAid, memoryGuardCheck, withMergeMark, forgetQueuedMerge, readMergeReady, sweepGateClones, repoJobsDone, repoJobsBusy, triggerTicketPipeline } from './merge.js'
+import { createRestacker } from './restack.js'
+import { mergePr, baselineFailsOnMain, mergesAhead, execWithGroupTimeout, runDiskFirstAid, memoryGuardCheck, withMergeMark, forgetQueuedMerge, readMergeReady, sweepGateClones, repoJobsDone, repoJobsBusy, triggerTicketPipeline, restackBranch, restackRepair, restackWhere } from './merge.js'
 import { createMergeQueue, createQueueStore } from './merge_queue.js'
 import { runQueued } from './auto_merge_recheck.js'
 import { createUnbuiltCache, createFixTicketsCache, createQueueLoader, createBaseLookup, createFollowUpRequester, readMainHealth, readRepairFailures } from './merge_facts.js'
@@ -31,6 +32,7 @@ import { listHelpers } from './chat_helpers.js'
 import { startChangeWatch, createGithubProbe, startCheckWatch, createCheckProbe } from './gh_watch.js'
 import { createGithubFeedWriter } from './github_feed_writer.js'
 import { gateCooldownUntil } from '../electron/main/github_state.js'
+import { createOwnerDecisionsWatch } from './decisions_github_watch.js'
 import { readRegistry } from '../electron/main/boards.js'
 import { execFile } from 'child_process'
 import { promisify } from 'util'
@@ -560,11 +562,15 @@ function queuedPendingHeads() {
   return heads
 }
 
+let ownerDecisionsWatch = null   // marvin#1205: Decisions ticked on GitHub
+
 // marvin#1731: set at startup (below), read by onRepoChanged. Module scope, so a change reported before or after
 // startup reads null or the real one: as consts inside the startup callback they were "not defined" here, and every
 // GitHub change crashed the merge server (2026-12-04 to 2026-12-12).
 let githubFeed = null
 let supportSync = () => {}
+// marvin#1680: the auto-restack, built at startup (below). Module scope for the same reason as githubFeed (#1731).
+let restacker = null
 
 // Extracted handler for repository changes (GitHub webhook or gh-watch): refreshes facts, kicks merge queue, notifies dashboards.
 // Shared by /github-webhook, /github-webhook-relay, and gh_watch's change-detector (the ETag backstop).
@@ -578,9 +584,12 @@ function onRepoChanged(repo) {
   githubFeed?.refresh(repo)
   if (rebuildCheck(repo)) console.log(`[rebuild-check] started for ${repo}`) // #443: any merge path updates the app
   if (webhookRestartCheck()) console.log(`[webhook-restart-check] started`)
+  ownerDecisionsWatch?.onRepoChange(repo).catch((err) => { console.warn(`[decisions-watch] error on ${repo}:`, err?.message || err) })
   // marvin#231: a PR updated, a ticket labelled, main's CI opening or closing its main-red ticket: the queue looks
   // again (answers first, so a just-built PR is seen built).
   refreshFacts().finally(() => mergeQueue.kick(repo).catch(() => {}))
+  // marvin#1680: a push to a base PR restacks the PRs stacked on it.
+  restacker?.check(repo).catch((e) => console.error(`[restack] ${repo}: ${String(e?.message || e).slice(0, 300)}`))
   forwardRefreshPing(DASHBOARD_REFRESH_URL, (url) => postJson(url, { topics: ['activity', 'mr'], source: `github:${repo}` }))
   forwardRefreshPing(MOBILE_REFRESH_URL, postJson)
 }
@@ -588,6 +597,7 @@ function onRepoChanged(repo) {
 server.listen(PORT, () => {
   console.log(`MR-approval webhook listening on http://localhost:${PORT}/approve`)
   console.log(`GitHub credential source: ${ghTokenSource}`)
+  ownerDecisionsWatch = createOwnerDecisionsWatch({ exec: execAsync, skip: () => Date.now() < gateCooldownUntil() })
 
   // A merge that was running when the last process died is over: say so now (log + one event to an open dashboard
   // here), instead of its card reading "Merging…" until the 45-minute limit. It is automatically resumed in the queue
@@ -642,6 +652,17 @@ server.listen(PORT, () => {
       skip: () => Date.now() < gateCooldownUntil()
     })
   }
+  // marvin#1680: a push to a PR that has PRs stacked on it restacks them onto its new head (restack.js), on the same
+  // change ping as everything else. One restack per repo at a time; a ping mid-restack starts it over.
+  restacker = createRestacker({
+    exec: promisify(execFile),
+    where: (repo) => restackWhere(repo),
+    restackBranch,
+    repair: restackRepair,
+    writeStatus: (repo, entries) => {
+      for (const e of entries) console.log(`[restack] ${repo}: PR #${e.pr ?? '?'} ${e.state}${e.parent ? ` (on PR #${e.parent})` : ''}${e.reason ? `: ${e.reason}` : ''}`)
+    }
+  })
   startChangeWatch({
     onTick: (answered) => githubFeed?.alive(answered),
     getRepos: () => [...new Set([...readRegistry().map((b) => b.repo), ...supportRepos()])],

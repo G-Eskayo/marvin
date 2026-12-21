@@ -3,10 +3,14 @@
 // endpoint (Apple TV, a Dot) call it, naming themselves in `source`.
 //
 //   POST /voice          { text, source, abilities?, sttMs?, stream? }
+//   POST /voice/ready    { text, source }     is this already a whole question with an instant answer?
 //   POST /voice/timing   { turnId, firstSoundMs }
+//   GET  /voice/timers?source=<device>        the timers that device should be counting down
+//   POST /voice/timers/rang { source, id }    it rang; forget it
 //
 // Side effects never run on a voice request (ADR 0005, ADR 0043): the reply is the plan, and the request waits in
-// /pending-actions for the phone, where Face ID confirms it. The deep brain runs read-only when voice calls it.
+// /pending-actions for the phone, where Face ID confirms it. The one exception is a timer on the device that asked
+// (voice_instant.js): it changes nothing else. The deep brain runs read-only when voice calls it.
 import { appendFileSync, mkdirSync } from 'fs'
 import { homedir } from 'os'
 import path from 'path'
@@ -18,6 +22,7 @@ import { routeClassify } from './route_classify.js'
 import { chooseBrain, planFor } from './voice_router.js'
 import { loadEndpoints, resolveEndpoint } from './voice_endpoints.js'
 import { toSpeakable, capSpoken, createSentenceStream } from './speakable.js'
+import { createInstantSkills } from './voice_instant.js'
 import { ownerName } from '../electron/main/instance.js'
 
 export const VOICE_REQUEST_TOOL = 'VoiceRequest'
@@ -35,6 +40,8 @@ const SAY = {
   restOnPhone: "I'll put the answer in the Thread on your phone.",
   bothDown: "Sorry, I can't reach my models right now. Try again in a minute.",
   deepFailed: "I couldn't get an answer to that just now. Try again, or ask in Chat.",
+  stillWorking: "I'm still working on it.",
+  gaveUp: "I couldn't finish that one. Ask me again in a minute.",
   internal: "Something went wrong on my side. Try again."
 }
 
@@ -44,10 +51,16 @@ const HOLDING = {
   coding: 'Let me look at the code.'
 }
 
-function voiceFraming(device) {
+const LONGER = ' If they ask for something longer (a story, a dialogue, the brief), take up to twelve. Talk like a person in the ' +
+  'room: lead with the answer, and skip the preamble. Ask a question back only when you need the answer; the mic opens for it.'
+
+// The deep brain is a fresh session with no clock of its own: without the time it answered "what time is it" from
+// a Dot by guessing from the last sync (marvin #1810). The fast brain's prompt already carries it.
+export function voiceFraming(device, now = new Date(), { long = false } = {}) {
+  const clock = now.toLocaleString('en-US', { dateStyle: 'full', timeStyle: 'long' })
   return [
-    `[Voice turn from the ${device}. Your reply is spoken aloud: answer in at most three short sentences of plain`,
-    'speech, with no Markdown, lists, code or URLs. You cannot take actions from voice. If this asks for one, say',
+    `[Voice turn from the ${device}. It is ${clock}. Your reply is spoken aloud: answer in at most three short sentences of plain`,
+    `speech, with no Markdown, lists, code or URLs.${long ? LONGER : ''} You cannot take actions from voice. If this asks for one, say`,
     'what you would do and that it needs confirming on the phone.]'
   ].join(' ')
 }
@@ -103,6 +116,23 @@ function createBannerGate() {
   }
 }
 
+// The open session's answer, or a fresh Claude's if it breaks before saying anything.
+async function* openFirst(open, fresh) {
+  let began = false
+  try {
+    for await (const evt of open) {
+      if (evt.type === 'result' && evt.isError && !began) throw new Error('it answered with an error')
+      if (evt.type === 'text') began = true
+      yield evt
+    }
+    return
+  } catch (err) {
+    if (began) throw err
+    console.error(`voice: open session failed, starting a fresh one: ${err.message}`)
+  }
+  yield* fresh()
+}
+
 const ms = (t0, t) => (t == null ? null : Math.round(t - t0))
 
 export function createVoiceApiRouter(opts = {}) {
@@ -113,9 +143,16 @@ export function createVoiceApiRouter(opts = {}) {
   const classify = opts.classify === undefined ? routeClassify : opts.classify
   const fastBrain = opts.fastBrain || streamFastBrain
   const runSessionFn = opts.runSession || runSession
+  const instant = opts.instant || createInstantSkills()
   const logPath = opts.logPath || DEFAULT_VOICE_LOG
   const deepWaitMs = opts.deepWaitMs ?? 8000 // a non-streaming caller (a Siri Shortcut) waits this long for the deep brain
   const deepStreamMaxMs = opts.deepStreamMaxMs ?? 120000
+  // For a speaker in the room (voice_local.js): a Claude kept open, longer replies, and a word now and then while a
+  // slow answer is on its way, instead of sending it to the phone.
+  const warm = opts.warm || null
+  const cap = opts.spokenCap || SPOKEN_CAP
+  const patienceMs = opts.patienceMs ?? 0      // 0 = never speak up while waiting
+  const holdAfterMs = opts.holdAfterMs ?? 1500 // an open session usually beats this, and then needs no "Checking."
 
   async function runTurn({ text, endpoint, sttMs, stream, emit }) {
     const t0 = performance.now()
@@ -134,7 +171,7 @@ export function createVoiceApiRouter(opts = {}) {
       if (!extra.holding) {
         if (truncated) return
         const count = spoken.filter((s) => !s.holding).length
-        if (count >= SPOKEN_CAP.maxSentences || spokenChars + sentence.length > SPOKEN_CAP.maxChars) {
+        if (count >= cap.maxSentences || spokenChars + sentence.length > cap.maxChars) {
           truncated = true
           sentence = SAY.restOnPhone
           extra = { ...extra, rest: true }
@@ -147,15 +184,10 @@ export function createVoiceApiRouter(opts = {}) {
       emit({ type: 'sentence', text: sentence, ...extra })
     }
 
-    const history = threadStore.page({ limit: 6 }).reverse()
-    threadStore.append({ source: 'voice', role: 'user', text, meta: { device, turnId } })
-
-    const route = await chooseBrain(text, { classify })
-    marks.routing = performance.now()
-
     const finish = (result) => {
       const record = {
-        turnId, ts: new Date().toISOString(), device, brain: result.brain,
+        turnId, ts: new Date().toISOString(), device, brain: result.brain, ...(result.skill ? { skill: result.skill } : {}),
+        ...(result.open ? { open: true } : {}),
         sttMs: Number.isFinite(sttMs) ? sttMs : null,
         routingMs: ms(t0, marks.routing),
         firstTokenMs: ms(t0, marks.firstToken),
@@ -166,6 +198,28 @@ export function createVoiceApiRouter(opts = {}) {
       writeLog(logPath, record)
       return record
     }
+
+    // Instant answers stay out of the small model's history: it copied an old time from there (marvin#1816).
+    const history = threadStore.page({ limit: 6 }).reverse().filter((m) => m.meta?.brain !== 'instant')
+
+    const quick = await instant.answer({ text, device, canRing: endpoint.abilities.includes('ring') })
+    if (quick) {
+      marks.routing = performance.now()
+      const meta = { device, turnId, brain: 'instant' }
+      threadStore.append({ source: 'voice', role: 'user', text, meta })
+      emit({ type: 'turn', turnId, brain: 'instant' })
+      marks.firstSentence = performance.now()
+      emit({ type: 'sentence', text: quick.speech })
+      threadStore.append({ source: 'voice', role: 'assistant', text: quick.speech, meta })
+      return {
+        turnId, brain: 'instant', skill: quick.skill, speech: quick.speech,
+        ...(quick.timers ? { timers: quick.timers } : {}), timings: finish({ brain: 'instant', skill: quick.skill })
+      }
+    }
+    threadStore.append({ source: 'voice', role: 'user', text, meta: { device, turnId } })
+
+    const route = await chooseBrain(text, { classify })
+    marks.routing = performance.now()
 
     // ── a side effect: the plan, and the phone confirms ─────────────────────────────────────────────────────────
     if (route.kind === 'action') {
@@ -185,8 +239,10 @@ export function createVoiceApiRouter(opts = {}) {
     }
 
     // ── the fast brain ──────────────────────────────────────────────────────────────────────────────────────────
+    // Not when a Claude is open: it is as quick, and a better talker.
     let fastDown = false
-    if (route.kind === 'fast') {
+    const useWarm = !!warm?.ready(threadStore.currentSession())
+    if (route.kind === 'fast' && !useWarm) {
       const sentences = createSentenceStream()
       let raw = ''
       let decided = false
@@ -228,7 +284,13 @@ export function createVoiceApiRouter(opts = {}) {
     // ── the deep brain: the MARVIN session in the Thread, read-only from voice ──────────────────────────────────
     emit({ type: 'turn', turnId, brain: 'deep' })
     const holding = HOLDING[route.intent] || 'Checking.'
-    if (stream) say(holding, { holding: true })
+    let hold = null
+    if (stream && !useWarm) say(holding, { holding: true })
+    else if (stream) hold = setTimeout(() => say(holding, { holding: true }), holdAfterMs)
+    let lastWord = performance.now()
+    const patience = stream && patienceMs ? setInterval(() => {
+      if (performance.now() - lastWord >= patienceMs) { lastWord = performance.now(); say(SAY.stillWorking, { holding: true }) }
+    }, Math.min(patienceMs, 1000)) : null
 
     const deep = (async () => {
       const sentences = createSentenceStream()
@@ -239,12 +301,15 @@ export function createVoiceApiRouter(opts = {}) {
       let failed = false
       const pendingSummary = threadStore.getState().pendingSummary
       // The framing goes first: it starts with "[", so the prompt can never be read as a CLI flag.
-      const message = `${voiceFraming(device)}\n\n${pendingSummary ? `${pendingSummary}\n\n` : ''}${text}`
+      const message = `${voiceFraming(device, new Date(), { long: cap.maxSentences > SPOKEN_CAP.maxSentences })}\n\n${pendingSummary ? `${pendingSummary}\n\n` : ''}${text}`
       try {
-        for await (const evt of runSessionFn({ message, sessionId: threadStore.currentSession(), readOnly: true })) {
+        const fresh = () => runSessionFn({ message, sessionId: threadStore.currentSession(), readOnly: true })
+        for await (const evt of useWarm ? openFirst(warm.run({ message }), fresh) : fresh()) {
           if (evt.type === 'text' && evt.text) {
             const piece = gate(evt.text)
             if (!piece) continue
+            clearTimeout(hold)
+            lastWord = performance.now()
             if (marks.firstToken == null) marks.firstToken = performance.now()
             accumulated += piece
             for (const s of sentences.push(piece)) say(s)
@@ -263,6 +328,8 @@ export function createVoiceApiRouter(opts = {}) {
         failed = true
         console.error(`voice: deep brain threw: ${err.message}`)
       }
+      clearTimeout(hold)
+      clearInterval(patience)
       for (const s of sentences.flush()) say(s)
 
       const display = (resultText || accumulated).trim()
@@ -272,12 +339,13 @@ export function createVoiceApiRouter(opts = {}) {
       if (ok && resultSessionId) {
         threadStore.setCurrentSession(resultSessionId)
         if (pendingSummary) threadStore.consumePendingSummary()
+        warm?.follow(resultSessionId)
       }
       threadStore.append({
         source: 'voice', role: 'assistant', text: reply,
         sessionId: ok ? resultSessionId : null, meta: { device, turnId, brain: 'deep' }
       })
-      return { ok, reply, timings: finish({ brain: 'deep', ok }) }
+      return { ok, reply, timings: finish({ brain: 'deep', ok, open: useWarm }) }
     })()
 
     const waitMs = stream ? deepStreamMaxMs : deepWaitMs
@@ -290,7 +358,9 @@ export function createVoiceApiRouter(opts = {}) {
 
     if (!outcome) {
       // Still working: say so, and let the answer land in the Thread when it's ready.
-      say(stream ? `This is taking a while. ${SAY.restOnPhone}` : `${holding} ${SAY.restOnPhone}`, { holding: true })
+      clearTimeout(hold)
+      clearInterval(patience)
+      say(stream && patienceMs ? SAY.gaveUp : stream ? `This is taking a while. ${SAY.restOnPhone}` : `${holding} ${SAY.restOnPhone}`, { holding: true })
       closed = true
       deep.catch(() => {})
       return {
@@ -311,7 +381,12 @@ export function createVoiceApiRouter(opts = {}) {
 
   return async (req, res) => {
     const pathname = new URL(req.url, `http://${req.headers.host || 'localhost'}`).pathname
-    if (req.method !== 'POST' || (pathname !== '/voice' && pathname !== '/voice/timing')) return false
+    if (req.method === 'GET' && pathname === '/voice/timers') {
+      const endpoint = resolveEndpoint(getEndpoints(), new URL(req.url, 'http://localhost').searchParams.get('source'))
+      if (!endpoint) return sendJson(res, 403, { ok: false, error: 'unknown device' })
+      return sendJson(res, 200, { ok: true, data: { timers: instant.timers.pending(endpoint.name) } })
+    }
+    if (req.method !== 'POST' || (pathname !== '/voice' && pathname !== '/voice/timing' && pathname !== '/voice/timers/rang' && pathname !== '/voice/ready')) return false
 
     const { body, tooLarge } = await readBody(req)
     if (tooLarge) return sendJson(res, 413, { ok: false, error: 'body too large', speech: SAY.tooLong })
@@ -330,6 +405,19 @@ export function createVoiceApiRouter(opts = {}) {
       }
       writeLog(logPath, { turnId, ts: new Date().toISOString(), firstSoundMs: Math.round(firstSoundMs) })
       return sendJson(res, 200, { ok: true })
+    }
+
+    if (pathname === '/voice/ready') {
+      const from = resolveEndpoint(getEndpoints(), payload.source)
+      if (!from) return sendJson(res, 403, { ok: false, error: 'unknown device' })
+      const ready = instant.complete({ text: String(payload.text ?? '').slice(0, MAX_TEXT_CHARS), canRing: from.abilities.includes('ring') })
+      return sendJson(res, 200, { ok: true, data: { ready } })
+    }
+
+    if (pathname === '/voice/timers/rang') {
+      const from = resolveEndpoint(getEndpoints(), payload.source)
+      if (!from) return sendJson(res, 403, { ok: false, error: 'unknown device' })
+      return sendJson(res, 200, { ok: true, data: { found: instant.timers.rang(from.name, String(payload.id)) } })
     }
 
     const endpoint = resolveEndpoint(getEndpoints(), payload.source, payload.abilities)

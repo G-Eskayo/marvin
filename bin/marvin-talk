@@ -1,0 +1,4 @@
+#!/bin/sh
+# Talk mode: the open MARVIN chat, by voice, through an Echo Dot. See lib/marvin_talk.py.
+here=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)
+exec "$HOME/.agents/venv/bin/python" "$here/lib/marvin_talk.py" "$@"

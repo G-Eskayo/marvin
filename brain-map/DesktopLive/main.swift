@@ -105,6 +105,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate {
     // Last renderFrame outcome per window ("ok", "missing", "error: ..."),
     // so only changes get logged, not 24 lines a second.
     var drawState: [UInt32: String] = [:]
+    // Track whether each window is attempting to load from the map server (#176).
+    var attemptingMapServer: [UInt32: Bool] = [:]
     var sigtermSource: DispatchSourceSignal?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -209,7 +211,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate {
 
     func load(_ webView: DesktopWebView) {
         liveness.start("\(webView.displayID)", at: Date())
-        webView.loadFileURL(fileURL, allowingReadAccessTo: readAccessDir)
+        attemptingMapServer[webView.displayID] = true
+        webView.load(URLRequest(url: mapServerURL(port: mapServerPort)))
     }
 
     // Display changes arrive in bursts (60 identical notifications a second
@@ -267,11 +270,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate {
             webView.evaluateJavaScript(
                 "window.renderFrame ? (window.renderFrame(performance.now()), window.framesDrawn) : -1") { [weak self] result, error in
                 guard let self = self else { return }
-                let frames = (result as? NSNumber)?.intValue ?? -1
+                let (frames, state) = parseFrameResult(result, error: error)
                 if frames >= 0 { self.liveness.report("\(id)", frames: frames, at: Date()) }
-                let state: String
-                if let error = error { state = "error: \(error.localizedDescription)" }
-                else { state = frames >= 0 ? "ok" : "missing" }
                 guard self.drawState[id] != state else { return }
                 self.drawState[id] = state
                 // "missing" = page not loaded (or crashed) so there's nothing to draw with.
@@ -304,8 +304,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate {
                     self.scheduleReconcile(label)
                 default: break
                 }
+                // Peer care (#898): only real system sleep and wake are told to the watchers. Screens sleeping or the
+                // session going inactive leave the Mac running, and calling that "sleeping" would excuse a hang.
+                if label == "sleep" { self.announcePeerState("sleeping") }
+                if label == "wake" { self.announcePeerState("awake") }
             }
         }
+        // No "shutting-down" from here: willPowerOffNotification also fires on logout, which leaves the Mac up.
+        // Planned restarts say it from nightly_reset.restart instead.
         NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification,
                                                object: nil, queue: .main) { [weak self] _ in
             guard let self = self else { return }
@@ -337,23 +343,82 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate {
         }.joined(separator: ";")
     }
 
+    // Tell this machine's watchers a word (sleeping, awake) through `peer_care.py announce`: best-effort, off the main
+    // thread, one at a time, and a repeat of the word just sent is skipped. Not delayed: after willSleep the Mac has
+    // only seconds before it sleeps.
+    let announceQueue = DispatchQueue(label: "desktoplive.peer-care")
+    var lastAnnounced: String?
+
+    func announcePeerState(_ word: String) {
+        if lastAnnounced == word { return }
+        lastAnnounced = word
+        let home = NSHomeDirectory()
+        let python = "\(home)/.agents/venv/bin/python"
+        let lib = "\(home)/.agents/lib/peer_care.py"
+        announceQueue.async {
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: python)
+            process.arguments = [lib, "announce", word]
+            do {
+                try process.run()
+                process.waitUntilExit()
+                if process.terminationStatus != 0 {
+                    let code = process.terminationStatus
+                    DispatchQueue.main.async { eventLog.write("peer-care-announce", "word", word, "exit", "\(code)") }
+                }
+            } catch {
+                let why = "\(error)"
+                DispatchQueue.main.async { eventLog.write("peer-care-announce", "word", word, "error", why) }
+            }
+        }
+    }
+
     func applicationWillTerminate(_ notification: Notification) {
         eventLog.write("exit", "reason", "terminate")
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        guard let webView = webView as? DesktopWebView else { return }
         eventLog.write("page-loaded", "screen", webView.window?.screen?.localizedName ?? "none")
+        attemptingMapServer[webView.displayID] = false
         lastWorkMTime = nil
     }
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
-        eventLog.write("page-load-failed", "screen", webView.window?.screen?.localizedName ?? "none",
-                       "error", error.localizedDescription)
+        guard let webView = webView as? DesktopWebView else { return }
+        let id = webView.displayID
+        let screen = webView.window?.screen?.localizedName ?? "none"
+
+        // Ignore cancelled navigations (-999) and frame load interrupted (102):
+        // these occur when a new load cancels an earlier in-flight one, not actual server down.
+        let nsError = error as NSError
+        if nsError.code == NSURLErrorCancelled || nsError.code == 102 { return }
+
+        if attemptingMapServer[id] == true {
+            eventLog.write("map-server-down", "screen", screen, "error", error.localizedDescription)
+            attemptingMapServer[id] = false
+            webView.loadHTMLString(mapServerDownHTML(), baseURL: nil)
+        } else {
+            eventLog.write("page-load-failed", "screen", screen, "error", error.localizedDescription)
+        }
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
-        eventLog.write("page-load-failed", "screen", webView.window?.screen?.localizedName ?? "none",
-                       "error", error.localizedDescription)
+        guard let webView = webView as? DesktopWebView else { return }
+        let id = webView.displayID
+        let screen = webView.window?.screen?.localizedName ?? "none"
+
+        // Ignore cancelled navigations (-999) and frame load interrupted (102).
+        let nsError = error as NSError
+        if nsError.code == NSURLErrorCancelled || nsError.code == 102 { return }
+
+        if attemptingMapServer[id] == true {
+            eventLog.write("map-server-down", "screen", screen, "error", error.localizedDescription)
+            attemptingMapServer[id] = false
+            webView.loadHTMLString(mapServerDownHTML(), baseURL: nil)
+        } else {
+            eventLog.write("page-load-failed", "screen", screen, "error", error.localizedDescription)
+        }
     }
 
     // WebKit's content process died: the window would go black and stay that

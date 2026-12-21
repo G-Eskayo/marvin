@@ -1,0 +1,11 @@
+1. Export `recordAnswers` from `dashboard/electron/main/decisions_submit.js` (visibility-only change; existing tests must still pass unchanged).
+2. Add pure helpers to `dashboard/webhook-server/decisions.js` *or* a new sibling module — whichever avoids duplicating parsing: `overTickedQuestions(parsed)` (single-kind questions with >1 ticked), `answersFromParsed(parsed)` (builds the `{id: {choices, text, note}}` shape `recordAnswers`/`decisionsComment` expect from the already-ticked body).
+3. Create `dashboard/webhook-server/decisions_github_watch.js`:
+   - `latestRecordComment(comments, ownerLogin)` — the most recent `### Decisions from the owner` comment by the owner account, parsed.
+   - `clarifyComment(overTickedQs)`, `unparsedComment(problems)`, `regressedComment(ids)` — the three comment-text builders.
+   - `handleIssue({ repo, issue, ownerLogin }, { exec })` — re-reads the issue fresh, runs editor/author check, then the decision tree (unparsed → over-ticked → fully answered via `recordAnswers` → regressed-note → nothing), with the exact-text idempotency check and the post-act dedupe-delete pass.
+   - `createOwnerDecisionsWatch({ exec, skip })` → `{ onRepoChange(repo) }`: cooldown skip, in-flight guard per repo, the bounded GraphQL search (`is:issue is:open label:needs-info repo:<repo>`, `updatedAt`, `body`, `labels`, `userContentEdits(last:1){editor{login}}`, `author{login}`, `comments(last:20)`), the in-memory last-seen-`updatedAt` cache, calling `handleIssue` per changed candidate.
+4. Wire it into `dashboard/webhook-server/index.js`: construct `createOwnerDecisionsWatch({ exec: <gh exec helper>, skip: () => Date.now() < gateCooldownUntil() })` alongside the other watchers, and call `ownerDecisionsWatch.onRepoChange(repo)` (caught, logged, never thrown) inside the existing board-repo branch of the `ping` callback.
+5. Write `dashboard/test/decisions_github_watch.test.js` covering all 15 cases above.
+6. Update `docs/agents/decisions-format.md`'s "Tickets:" line to note that ticking the boxes directly on GitHub does the same move, with a pointer to `decisions_github_watch.js`.
+7. Run the dashboard test suite (`npm test` in `dashboard/`) and confirm no regressions in `decisions_submit.test.js`, `gh_watch.test.js`, `decisions.test.js`.

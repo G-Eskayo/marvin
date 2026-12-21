@@ -51,8 +51,8 @@ export function summarizeChecks(runs, now) {
     total,
     done,
     percent: total ? Math.round((done / total) * 100) : 0,
-    // A row marked `waiting` (a merge stage not reached yet) is not "still running".
-    running: rows.filter((r) => !r.done && !r.waiting).map(({ name, status, time }) => ({ name, status, time })),
+    // A row marked `waiting` (a merge stage not reached yet) is not "still running". 'not-started' (cancelled before runner picked it up) is also not "running".
+    running: rows.filter((r) => !r.done && !r.waiting && r.status !== 'not-started').map(({ name, status, time }) => ({ name, status, time })),
     rows: rows.map(({ name, status, label, time }) => ({ name, status, label, time }))
   }
 }

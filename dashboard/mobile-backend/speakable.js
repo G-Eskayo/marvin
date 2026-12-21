@@ -35,7 +35,7 @@ export function toSpeakable(text) {
 
   // Each remaining line is a sentence or part of one; a line with no closing punctuation gets a full stop.
   const lines = t.split('\n').map((l) => l.replace(/\s+/g, ' ').trim()).filter((l) => /[\p{L}\p{N}]/u.test(l))
-  return lines.map((l, i) => (i < lines.length - 1 && !/[.!?:;,]$/.test(l) ? `${l}.` : l)).join(' ').trim()
+  return lines.map((l, i) => (i < lines.length - 1 && !/[.!?:;,]["'”’)\]]*$/.test(l) ? `${l}.` : l)).join(' ').trim()
 }
 
 // Split finished sentences off the front of a buffer. Returns [sentences, rest].
@@ -45,7 +45,9 @@ function takeSentences(buffer) {
   for (let i = 0; i < buffer.length; i++) {
     const ch = buffer[i]
     if (ch !== '.' && ch !== '!' && ch !== '?') continue
-    const next = buffer[i + 1]
+    let end = i + 1
+    while (/["'”’)\]]/.test(buffer[end] ?? '')) end++ // "Ready." the quote ends with its sentence
+    const next = buffer[end]
     if (next === undefined) break // can't tell yet: a decimal or "e.g." may follow
     if (!/\s/.test(next)) continue // 0.83, e.g.x, a URL
     if (ch === '.') {
@@ -53,8 +55,9 @@ function takeSentences(buffer) {
       const lastWord = head.split(/\s+/).pop()
       if (ABBREVIATIONS.includes(lastWord)) continue
     }
-    out.push(buffer.slice(start, i + 1))
-    start = i + 1
+    out.push(buffer.slice(start, end))
+    start = end
+    i = end - 1
   }
   return [out, buffer.slice(start)]
 }

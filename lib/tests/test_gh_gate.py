@@ -9,6 +9,7 @@ import os
 import stat
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -333,14 +334,22 @@ def test_on_a_pull_only_node_the_real_gh_is_never_run(tmp_path):
 
 # ── GitHub API budget tracking (#1463) ──────────────────────────────────────
 
+# The child's env is built from scratch by _run, so "inside a test" is said explicitly, never inherited from pytest.
+_IN_TEST = {"PYTEST_CURRENT_TEST": "lib/tests/test_gh_gate.py::fixed-clock (call)"}
+_FIXED = {"MARVIN_GH_NOW": "1800000030", **_IN_TEST}  # 30 s into a minute: one bucket for every call
+
+
 def test_caller_bursting_past_share_emits_one_warning_in_the_log_per_minute(tmp_path):
     """End-to-end: a caller over its share in a minute gets one budget_warning in gh-calls.jsonl, not one per call."""
     realbin = _fake_gh(tmp_path, stdout="ok")
     # Make 4 calls rapidly with the same caller (share is 2 by default)
     for i in range(4):
-        p = _run(tmp_path, realbin, "api", "users/octocat", env_extra={"XPC_SERVICE_NAME": "com.marvin.test-caller"})
+        # A fixed clock (marvin#1659): on the wall clock the four calls could straddle a minute boundary, so the third
+        # call landed in a fresh bucket and no warning came (#1652).
+        p = _run(tmp_path, realbin, "api", "users/octocat", env_extra={"XPC_SERVICE_NAME": "com.marvin.test-caller", **_FIXED})
         assert p.returncode == 0
     log = [json.loads(l) for l in (tmp_path / ".claude" / "logs" / "gh-calls.jsonl").read_text().splitlines()]
+    assert not [e for e in log if "warning" in e], "a test's fixed clock must not log the outside-a-test warning"
     # All 4 calls should be from the same caller
     caller_counts = {}
     for entry in log:
@@ -383,3 +392,56 @@ def test_a_gate_with_no_gh_budget_module_still_runs_calls_normally(tmp_path):
     finally:
         if gb_backup.exists() and not gb_path.exists():
             shutil.move(gb_backup, gb_path)
+
+
+def test_injectable_clock_nan_inf_fallback_to_wall_time(tmp_path):
+    """MARVIN_GH_NOW with nan/inf/-inf falls back to time.time() instead of crashing."""
+    realbin = _fake_gh(tmp_path, stdout="ok")
+    for bad_value in ["nan", "inf", "-inf"]:
+        p = _run(tmp_path, realbin, "api", "users/octocat", env_extra={"MARVIN_GH_NOW": bad_value})
+        assert p.returncode == 0, f"call with MARVIN_GH_NOW={bad_value} should not crash"
+    log = [json.loads(l) for l in (tmp_path / ".claude" / "logs" / "gh-calls.jsonl").read_text().splitlines()]
+    assert len(log) >= 3, "all three calls should be logged"
+
+
+def test_injectable_clock_outside_test_process_logs_warning(tmp_path):
+    """MARVIN_GH_NOW with no PYTEST_CURRENT_TEST (stripped explicitly) logs a warning; inside a test it doesn't."""
+    realbin = _fake_gh(tmp_path, stdout="ok")
+    outside = {"MARVIN_GH_NOW": "1800000000", "PYTEST_CURRENT_TEST": ""}
+    assert _run(tmp_path, realbin, "api", "users/octocat", env_extra=outside).returncode == 0
+    logfile = tmp_path / ".claude" / "logs" / "gh-calls.jsonl"
+    log = [json.loads(l) for l in logfile.read_text().splitlines()]
+    warned = [e for e in log if e.get("warning") == "MARVIN_GH_NOW set outside test process"]
+    assert len(warned) == 1 and warned[0]["t"] == 1_800_000_000.0
+    logfile.unlink()
+    assert _run(tmp_path, realbin, "api", "users/octocat", env_extra={"MARVIN_GH_NOW": "1800000000", **_IN_TEST}).returncode == 0
+    log = [json.loads(l) for l in logfile.read_text().splitlines()]
+    assert not [e for e in log if "warning" in e] and [e["t"] for e in log if "cmd" in e] == [1_800_000_000.0]
+
+
+def test_injectable_clock_minute_rollover_end_to_end(tmp_path):
+    """Calls 60 s apart land in different minute buckets: the per-caller count starts again, so a caller over its
+    share in both minutes is warned once in each. Without the rollover the second minute's calls would be counts 4-6
+    of a minute already warned about, and stay silent."""
+    realbin = _fake_gh(tmp_path, stdout="ok")
+    now1 = 1_800_000_030.0
+    now2 = now1 + 60.0
+    for now in (now1, now1, now1, now2, now2, now2):
+        p = _run(tmp_path, realbin, "api", "users/octocat",
+                 env_extra={"MARVIN_GH_NOW": str(now), "XPC_SERVICE_NAME": "com.marvin.test-roller", **_IN_TEST})
+        assert p.returncode == 0
+    log = [json.loads(l) for l in (tmp_path / ".claude" / "logs" / "gh-calls.jsonl").read_text().splitlines()]
+    calls = [e for e in log if "cmd" in e]  # the real calls' rows, not any warning row with the same t
+    assert [e["t"] for e in calls] == [now1, now1, now1, now2, now2, now2]
+    assert [bool(e.get("budget_warning")) for e in calls] == [False, False, True, False, False, True]
+
+
+def test_injectable_clock_wall_time_assertion_strict(tmp_path):
+    """With no MARVIN_GH_NOW the logged time is the wall clock, strictly between before and after."""
+    realbin = _fake_gh(tmp_path, stdout="ok")
+    before = time.time()
+    p = _run(tmp_path, realbin, "api", "users/octocat")
+    after = time.time()
+    assert p.returncode == 0
+    log = [json.loads(l) for l in (tmp_path / ".claude" / "logs" / "gh-calls.jsonl").read_text().splitlines()]
+    assert len(log) == 1 and before <= log[0]["t"] <= after

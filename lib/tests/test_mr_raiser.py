@@ -912,6 +912,17 @@ def test_an_existing_pr_on_the_branch_is_turned_back_into_a_draft(monkeypatch):
     assert any(c[:4] == ["gh", "pr", "ready", "http://pr/3"] and "--undo" in c for c in calls)
 
 
+def test_each_label_is_removed_in_its_own_call_so_a_missing_label_cannot_block_the_others(monkeypatch):
+    # gh rejects a whole `issue edit` when one --remove-label names a label the repo doesn't have (#1544 review)
+    calls = []
+    monkeypatch.setattr(mrr.subprocess, "run", lambda cmd, **k: calls.append(cmd) or type("R", (), {"stdout": "", "returncode": 0})())
+    mrr._default_comment_on_ticket("G-Eskayo/marvin#1", "https://github.com/G-Eskayo/marvin/pull/99")
+    removes = [c for c in calls if "--remove-label" in c]
+    assert removes and all(c.count("--remove-label") == 1 for c in removes)
+    assert {c[c.index("--remove-label") + 1] for c in removes} >= {"needs-reengagement", "review-findings", "findings-pending",
+                                                                    "approved-look"}
+
+
 # ── the builder formats the dashboard lines it changed before committing (marvin#1679) ─────────────────────────────────
 
 _REAL_DASH = Path(__file__).resolve().parents[2] / "dashboard"

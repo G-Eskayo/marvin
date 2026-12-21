@@ -29,6 +29,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import code_sync  # noqa: E402
 import cron_health as ch  # noqa: E402
 import machine_profile  # noqa: E402
+import swap_growth  # noqa: E402
 from machine_profile import machine_label  # noqa: E402
 from task_dispatch import TAILSCALE_BIN, TAILSCALE_ENV  # noqa: E402  (absolute path -- launchd's PATH omits the shell's additions)
 
@@ -887,6 +888,15 @@ def check_profile_parity() -> dict | None:
     return profile_parity.check()
 
 
+def check_features_coverage() -> dict | None:
+    """The owner's product features (instance config/features-catalog.json) match every surface: the site, README,
+    portfolio pages, etc. (marvin#1243). Amber names the surface and feature that drifted; a surface that couldn't be
+    read is never a pass. Nothing to report when the instance keeps no catalogue. The surfaces are read at most every
+    few hours (feature_parity.REFRESH_HOURS); between reads the last report shows."""
+    import feature_parity
+    return feature_parity.check()
+
+
 SEAL_BETA_STATUS_PATH = Path.home() / ".claude" / "seal-beta" / "status.json"
 SEAL_BETA_PLIST = "com.marvin.seal-beta-ingest.plist"
 SEAL_BETA_STALE_MINUTES = 60      # the job runs every 10 minutes
@@ -940,6 +950,49 @@ def check_seal_beta_ingest(status_path: Path | None = None, installed: bool | No
         return _result(cid, label, "yellow", f"{base}. {len(recent_bad)} report file(s) couldn't be read: {names}",
                      tolerance_s=SEAL_BETA_STALE_MINUTES * 60)
     return _result(cid, label, "green", base, tolerance_s=SEAL_BETA_STALE_MINUTES * 60)
+
+
+SEAL_GPU_POOL_STATUS_PATH = Path("/Volumes/MARVIN-Cold/cache/seal-engines/gpu-pool/status.json")
+SEAL_GPU_POOL_SWEEP_S = 1800  # com.marvin.seal-gpu-pool StartInterval
+
+
+def check_seal_gpu_pool(status_path: Path | None = None, now: datetime | None = None) -> list[dict] | None:
+    """Seal Speak's free-GPU training jobs (clarity-captions #339, scripts/engine-eval/gpu_pool). Its sweep writes
+    status.json with one row per job (already judged: red when a job stopped without finishing or ran without the
+    GPU it needs) and the quota left per source. Not shown on machines where the pool has never run."""
+    path = Path(status_path or SEAL_GPU_POOL_STATUS_PATH)
+    if not path.exists():
+        return None
+    now = now or _now()
+    tol = 2 * SEAL_GPU_POOL_SWEEP_S
+    try:
+        d = json.loads(path.read_text())
+        at = datetime.fromisoformat(d["generated_at"])
+        jobs = list(d.get("jobs") or [])
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        return [_result("seal:gpu-pool", "Seal GPU jobs", "yellow", f"status file unreadable: {e}")]
+    rows = []
+    age_s = (now - at).total_seconds()
+    stale = age_s > tol
+    gpu = ((d.get("sources") or {}).get("kaggle") or {}).get("gpu") or {}
+    if not d.get("ok", True):
+        rows.append(_result("seal:gpu-quota", "Seal GPU quota", "yellow", f"couldn't read quota: {d.get('error')}"))
+    elif gpu:
+        rows.append(_result("seal:gpu-quota", "Seal GPU quota", "green",
+                            f"Kaggle GPU: {gpu.get('remaining_h')} h of {gpu.get('total_h')} h left this week, "
+                            f"refreshes {str(gpu.get('refresh_at', ''))[:10]}", value=gpu.get("remaining_h"),
+                            tolerance_s=tol))
+    for j in jobs:
+        sev = j.get("severity") if j.get("severity") in ("green", "yellow", "red") else "yellow"
+        detail = j.get("detail") or ""
+        if stale and not j.get("finished"):
+            sev = "red" if sev == "red" else "yellow"
+            detail = f"no sweep for {age_s / 3600:.1f} h (it runs every 30 min); last seen: {detail}"
+        if j.get("last_checkpoint_age_min") is not None and not j.get("finished"):
+            detail += f"; last checkpoint step {j.get('last_checkpoint_step')}, {j['last_checkpoint_age_min']:.0f} min old"
+        rows.append(_result(f"seal:gpu-job:{j.get('name')}", f"Seal GPU job {j.get('name')} ({j.get('source')})",
+                            sev, detail, tolerance_s=tol))
+    return rows
 
 
 GITHUB_BUDGET_YELLOW_BELOW = 0.20   # fraction of the hourly allowance
@@ -1450,7 +1503,7 @@ if [ -f "$LASTCHK" ]; then echo "disk_last_check=$(cat "$LASTCHK")"; fi
 # marvin#845: the kernel's memory pressure level, what the memory guard holds back and what it refused/resumed today
 MG="$HOME/.agents/lib/memory_guard.py"
 if [ -f "$MG" ]; then echo "memory_guard=$("$HOME/.agents/venv/bin/python" "$MG" status 2>/dev/null | /usr/bin/tail -1)"; fi
-'''.replace("__ETIME_AWK__", _ETIME_AWK)
+'''.replace("__ETIME_AWK__", _ETIME_AWK) + swap_growth.SCRIPT
 
 
 # Which machine is meant to run each com.marvin.* launchd job: "both", "mini" (the primary automation host, ADR 0032,
@@ -1514,7 +1567,8 @@ def parse_machine_state(text: str) -> dict:
             "disk_last_check": _parse_last_check(raw.get("disk_last_check", "")),
             "jobs": [j for j in raw.get("jobs", "").strip().split(",") if j],
             "job_exits": _parse_job_exits(raw.get("job_exits", "")),
-            "memory_guard": _parse_memory_guard(raw.get("memory_guard", ""))}
+            "memory_guard": _parse_memory_guard(raw.get("memory_guard", "")),
+            **swap_growth.parse(text)}   # marvin#1788: swap, its last readings, swapfiles, top RSS, Ollama's clients
 
 
 def _parse_memory_guard(text: str) -> dict | None:
@@ -1744,6 +1798,9 @@ def evaluate_machine_state(state: dict, now: datetime, min_disk_gb: float | None
     memory = memory_pressure(state.get("memory_guard"))
     if memory:
         out.append(("memory:pressure", *memory))
+    swap = swap_growth.evaluate(state, now)
+    if swap:
+        out.append(("memory:swap-growth", *swap))
     if state.get("job_exits"):
         # A running job's status is its previous instance's (a KeepAlive restart shows -15), so only idle jobs count.
         failed = [(label, status) for label, pid, status in state["job_exits"] if pid is None and status != 0]
@@ -1857,7 +1914,8 @@ MACHINE_STATE_LABELS = {
     "dashboard:build": "Dashboard app build", "webhook:build": "Webhook server build", "auth:gh": "GitHub credential",
     "desktoplive:running": "Desktop brain-map background", "jobs:placement": "Scheduled jobs vs. placement",
     "disk:space": "Disk space", "disk:build-floor": "Room to take tickets", "disk:headroom": "Disk headroom forecast", "jobs:exit": "Scheduled jobs' last run",
-    "memory:pressure": "Memory pressure", "disk:activity": "Disk writes by work"}
+    "memory:pressure": "Memory pressure", "disk:activity": "Disk writes by work",
+    "memory:swap-growth": "Swap growth"}
 
 
 def check_machine_state_everywhere(reachability: dict[str, str], runner=_run_machine_state) -> list[dict]:
@@ -2370,12 +2428,115 @@ def check_cold_mover_backups() -> dict | None:
         detail_lines = [f"{r.get('name')}: {r.get('reason')}" for r in refused[:3]]
         more = f", +{len(refused) - 3} more" if len(refused) > 3 else ""
         return {"severity": "yellow", "detail": f"refused backups: {'; '.join(detail_lines)}{more}"}
-    return {"severity": "green", "detail": f"moved {status.get('moved', 0)} worktree(s) in last run"}
+    return {"severity": "green", "detail": f"moved {status.get('moved', 0)} worktree(s) in last run"
+                                           + _offload_detail()}
+
+
+def _offload_detail() -> str:
+    """The cold offload's last run (marvin#1789): hand-made worktrees, build output, simulators, and df's change."""
+    import cold_offload
+    return cold_offload.status_summary()
+
+
+def check_migrations() -> dict:
+    """Local machine: status of pending, applied, and failed migrations."""
+    cid, label = "migrations:local", "Schema migrations"
+    try:
+        import migration_runner
+        status = migration_runner.status()
+
+        if status.get("failed"):
+            detail = f"failed: {', '.join(m['id'] for m in status['failed'][:3])}"
+            return _result(cid, label, "red", detail)
+
+        pending_count = len(status.get("pending", []))
+        applied_count = len(status.get("applied", []))
+
+        if status.get("changed"):
+            return _result(cid, label, "yellow", "changed after applying: "
+                           + ", ".join(m["id"] for m in status["changed"][:3]))
+        if pending_count:
+            return _result(cid, label, "yellow", f"{applied_count} applied, {pending_count} pending")
+        last = next((m.get("engine_commit") for m in status.get("applied", []) if m.get("engine_commit")), None)
+        return _result(cid, label, "green", f"{applied_count} applied" + (f" (engine {last[:8]})" if last else ""))
+    except Exception as exc:  # noqa: BLE001
+        return _unknown(cid, label, str(exc))
+
+
+def check_migrations_everywhere(reachability: dict[str, str]) -> list[dict]:
+    """Cross-machine: migration status on each Mac. Yellow if any are pending or failed."""
+    results = []
+
+    def _run_on_machine(device_id: str, host: str) -> dict | None:
+        if reachability.get(f"machine:{device_id}") == "red":
+            return None
+
+        cmd = f"cd ~/.agents && venv/bin/python lib/migration_runner.py status --json"
+        try:
+            result = subprocess.run(["ssh", *SSH_OPTS, host, cmd], capture_output=True, timeout=30, check=False)
+            if result.returncode == 0:
+                try:
+                    status = json.loads(result.stdout)
+                    return {"device": device_id, "status": status}
+                except (ValueError, json.JSONDecodeError):
+                    return None
+        except (subprocess.TimeoutExpired, OSError):
+            pass
+        return None
+
+    for device_id, label_str in [("mac-mini-1", "Mini"), ("macbook-pro-1", "Laptop")]:
+        host_info = machine_profile.remote_devices().get(device_id, {})
+        host = host_info.get("tailscale_hostname")
+
+        if not host:
+            if device_id == machine_profile.registry_id():
+                result = check_migrations()
+                results.append({
+                    **result,
+                    "id": f"migrations:{label_str.lower()}",
+                    "label": f"Schema migrations ({label_str})",
+                })
+            continue
+
+        mig_status = _run_on_machine(device_id, host)
+        if mig_status:
+            status = mig_status["status"]
+            failed = status.get("failed", [])
+            pending = status.get("pending", [])
+            applied = status.get("applied", [])
+
+            severity = "red" if failed else ("yellow" if pending else "green")
+            detail_parts = []
+            if failed:
+                detail_parts.append(f"failed: {', '.join(m['id'] for m in failed[:2])}")
+            if pending:
+                detail_parts.append(f"pending: {len(pending)}")
+            detail_parts.append(f"applied: {len(applied)}")
+
+            results.append(_result(
+                f"migrations:{label_str.lower()}",
+                f"Schema migrations ({label_str})",
+                severity,
+                "; ".join(detail_parts)
+            ))
+        else:
+            results.append(_unknown(
+                f"migrations:{label_str.lower()}",
+                f"Schema migrations ({label_str})",
+                f"couldn't connect to {device_id} or parse response"
+            ))
+
+    return results
 
 
 def _mirror_health():
     import mirror_health  # lib/mirror_health.py: the pull-only node's mirror, read from this Mac (marvin#910)
     return mirror_health
+
+
+def _check_capture_fresh() -> dict:
+    import portfolio_parity      # imported here: it pulls in the portfolio modules, which the rest of the sweep never needs
+    return portfolio_parity.check_capture_fresh()
 
 
 def default_checks(reach: dict[str, str] | None = None, reach_results: list[dict] | None = None) -> list[tuple]:
@@ -2390,6 +2551,7 @@ def default_checks(reach: dict[str, str] | None = None, reach_results: list[dict
         ("pipeline:breaker", "Ticket pipeline circuit breaker", lambda: check_pipeline_breaker(reach), CROSS_MACHINE_BUDGET_S),
         ("pipeline:stalled", "Ticket pipeline is starting work", check_pipeline_stalled, CHECK_BUDGET_S),
         ("pipeline:conflict-repair", "Conflict repair is working", check_conflict_repair, CHECK_BUDGET_S),
+        ("portfolio:capture-fresh", "Portfolio element captures match the dev site", _check_capture_fresh, CHECK_BUDGET_S),
         ("sync:stuck", "Code sync", lambda: check_sync_stuck(reach), CROSS_MACHINE_BUDGET_S),
         ("sync:union-review", "Code sync: merged lines to check", check_union_merge_review, CHECK_BUDGET_S),
         ("dispatch:parallel", "Parallel dispatch keeping up", check_parallel_dispatch, CHECK_BUDGET_S),
@@ -2414,8 +2576,10 @@ def default_checks(reach: dict[str, str] | None = None, reach_results: list[dict
         ("memory:lint", "Memory links and index are sound", check_memory_lint, CHECK_BUDGET_S),
         ("memory:claims", "Memory doesn't call finished work open", check_memory_claims, CHECK_BUDGET_S),
         ("profile:parity", "Public profile matches everywhere", check_profile_parity, CHECK_BUDGET_S),
+        ("features:coverage", "Features shown correctly on all surfaces", check_features_coverage, CHECK_BUDGET_S),
         ("site:published", "The site is published", check_site_published, CHECK_BUDGET_S),
         ("seal:beta-ingest", "Seal Speak beta reports are picked up", check_seal_beta_ingest, CHECK_BUDGET_S),
+        ("seal:gpu-pool", "Seal GPU jobs", check_seal_gpu_pool, CHECK_BUDGET_S),
         ("brief:builder", "Morning brief builder", check_brief_builder, CHECK_BUDGET_S),
         ("merge:service", "Merge service reachable", check_merge_service, CROSS_MACHINE_BUDGET_S),
         ("merge:server-version", "Webhook server code currency", check_merge_server_version, CROSS_MACHINE_BUDGET_S),
@@ -2425,6 +2589,7 @@ def default_checks(reach: dict[str, str] | None = None, reach_results: list[dict
         ("mirror:sync", "Mirror sync on pull-only nodes", lambda: _mirror_health().check_mirror_sync_everywhere(reach),
          CROSS_MACHINE_BUDGET_S),
         ("machine-state", "Machine state", lambda: check_machine_state_everywhere(reach), CROSS_MACHINE_BUDGET_S),
+        ("migrations", "Schema migrations", lambda: check_migrations_everywhere(reach), CROSS_MACHINE_BUDGET_S),
     ]
 
 

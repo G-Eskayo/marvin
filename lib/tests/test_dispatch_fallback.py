@@ -13,6 +13,7 @@ import time
 import pytest
 
 import task_dispatch as td
+import wait_until as wu
 
 MINI = {"tailscale_hostname": "gils-mac-mini", "kind": "desktop", "os": "macos", "accepts": ["general", "macos"]}
 MBP = {"tailscale_hostname": "mbp", "kind": "laptop", "os": "macos", "accepts": ["general", "macos"]}
@@ -418,17 +419,11 @@ def _run_wrapper(tmp_path, command, name="w", stdin=None):
 
 
 def _wait_for(path, seconds=5.0):
-    end = time.monotonic() + seconds
-    while time.monotonic() < end:
-        if path.exists() and path.read_text().strip():
-            return True
-        time.sleep(0.01)
-    return False
+    return wu.wait_until(lambda: path.exists() and path.read_text().strip(), timeout=seconds)
 
 
 def _gone(pid, seconds=3.0):
-    end = time.monotonic() + seconds
-    while time.monotonic() < end:
+    def check_gone():
         try:
             os.kill(pid, 0)
         except ProcessLookupError:
@@ -437,8 +432,8 @@ def _gone(pid, seconds=3.0):
             os.waitpid(pid, os.WNOHANG)
         except ChildProcessError:
             pass
-        time.sleep(0.02)
-    return False
+        return False
+    return wu.wait_until(check_gone, timeout=seconds)
 
 
 @pytest.mark.parametrize("sig,code", [(15, 143), (2, 130), (1, 129)])

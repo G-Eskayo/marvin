@@ -5,7 +5,7 @@ import { existsSync } from 'fs'
 import path from 'path'
 
 // Resolve the claude binary. Check ~/.local/bin/claude first, then fall back to PATH lookup.
-function resolveClaudeBinary() {
+export function resolveClaudeBinary() {
   const localBin = path.join(homedir(), '.local', 'bin', 'claude')
   if (existsSync(localBin)) return localBin
   return 'claude'
@@ -49,10 +49,13 @@ export function normaliseEvent(rawEvent) {
     }
 
     // Streaming partial text deltas (when CLI emits fine-grained updates)
-    if (event.type === 'stream_event' && event.delta && event.delta.type === 'text_delta') {
+    // The CLI wraps the API's event: { type: 'stream_event', event: { delta } }.
+    const delta = event.type === 'stream_event' ? (event.event?.delta || event.delta) : null
+    if (delta && delta.type === 'text_delta') {
       results.push({
         type: 'text',
-        text: event.delta.text
+        text: delta.text,
+        partial: true
       })
     }
 
@@ -77,10 +80,36 @@ export function normaliseEvent(rawEvent) {
   }
 }
 
+// Reads one session's lines in order. Words arrive twice, as they're written and again as the finished message; the
+// second copy is dropped.
+export function createEventReader() {
+  let streamed = false
+  return (line) => normaliseEvent(line).flatMap((evt) => {
+    if (evt.type !== 'text') {
+      if (evt.type === 'result') streamed = false
+      return [evt]
+    }
+    if (evt.partial) {
+      streamed = true
+      return [{ type: 'text', text: evt.text }]
+    }
+    const repeat = streamed
+    streamed = false
+    return repeat ? [] : [evt]
+  })
+}
+
 // Async generator that streams normalised events from a claude CLI session.
 // Spawns the CLI with --output-format stream-json and reads stdout line-by-line.
 // Read-only tools for a voice turn (ADR 0005, ADR 0075): look-ups run, nothing with a side effect can.
 export const READ_ONLY_TOOLS = ['Read', 'Grep', 'Glob', 'WebSearch', 'WebFetch']
+
+export function readOnlyArgs() {
+  // Only the read tools exist in this session and only they are allowed; no MCP servers (they can send mail,
+  // post, merge). dontAsk denies anything else rather than prompting. No hook, so nothing can widen it.
+  return ['--output-format', 'stream-json', '--verbose', '--include-partial-messages', '--permission-mode', 'dontAsk',
+    '--tools', READ_ONLY_TOOLS.join(','), '--allowedTools', READ_ONLY_TOOLS.join(','), '--strict-mcp-config']
+}
 
 export async function* runSession({ message, sessionId, spawnFn, cwd, permissionHookPath, readOnly = false } = {}) {
   const claudeBin = resolveClaudeBinary()
@@ -88,19 +117,14 @@ export async function* runSession({ message, sessionId, spawnFn, cwd, permission
   const actualCwd = cwd || homedir()
 
   // Build CLI arguments
-  const args = [
-    '-p', message,
+  const args = ['-p', message, ...(readOnly ? readOnlyArgs() : [
     '--output-format', 'stream-json',
     '--verbose',
     '--include-partial-messages',
     '--permission-mode', 'dontAsk'
-  ]
+  ])]
 
-  if (readOnly) {
-    // Only the read tools exist in this session and only they are allowed; no MCP servers (they can send mail,
-    // post, merge). dontAsk denies anything else rather than prompting. No hook, so nothing can widen it.
-    args.push('--tools', READ_ONLY_TOOLS.join(','), '--allowedTools', READ_ONLY_TOOLS.join(','), '--strict-mcp-config')
-  } else if (permissionHookPath) {
+  if (!readOnly && permissionHookPath) {
     // Add hook configuration if permissionHookPath is provided
     const hookSettings = {
       hooks: {
@@ -149,9 +173,10 @@ export async function* runSession({ message, sessionId, spawnFn, cwd, permission
   })
 
   // Yield each normalised event as it arrives
+  const read = createEventReader()
   try {
     for await (const line of rl) {
-      const events = normaliseEvent(line)
+      const events = read(line)
       for (const evt of events) {
         yield evt
       }

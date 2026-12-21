@@ -335,6 +335,77 @@ def test_main_with_here_never_asks_the_other_mac(world, monkeypatch, capsys):
     assert "Shown on this Mac, in the marvin window" in capsys.readouterr().out
 
 
+# ── build_request validation ────────────────────────────────────────────────────────────────────
+
+def test_ticket_cannot_be_combined_with_file_target(world):
+    """--ticket must not be combined with a file target."""
+    with pytest.raises(ms.Refused, match="cannot be combined"):
+        build(world, "/some/file.md", ticket=123, repo="O/R")
+
+
+def test_ticket_cannot_be_combined_with_pr(world):
+    """--ticket must not be combined with --pr."""
+    with pytest.raises(ms.Refused, match="cannot be combined"):
+        build(world, target=None, ticket=123, pr=456, repo="O/R")
+
+
+def test_ticket_cannot_be_combined_with_line(world):
+    """--ticket must not be combined with --line."""
+    with pytest.raises(ms.Refused, match="cannot be combined"):
+        build(world, target=None, ticket=123, line=42, repo="O/R")
+
+
+def test_a_ticket_with_no_repo_named_or_found_is_refused(world, monkeypatch):
+    monkeypatch.setattr(ms, "repo_of_dir", lambda cwd: None)
+    with pytest.raises(ms.Refused, match="which repo the ticket is in"):
+        build(world, target=None, ticket=7)
+
+
+def test_a_ticket_takes_its_repo_from_the_directory_when_none_is_named(world, monkeypatch):
+    monkeypatch.setattr(ms, "repo_of_dir", lambda cwd: "G-Eskayo/marvin")
+    body, what = build(world, target=None, ticket=7, cwd=world["agents"])
+    assert body == {"kind": "ticket", "repo": "G-Eskayo/marvin", "number": 7, "project": "marvin"}
+    assert what == "#7 in G-Eskayo/marvin"
+
+
+def test_a_ticket_in_a_repo_no_project_owns_carries_no_project(world, monkeypatch):
+    """No 'project' key at all, never an empty or invented one: the dashboard then picks none."""
+    monkeypatch.setattr(ms, "session_project", lambda cwd, projects: None)
+    body, _ = build(world, target=None, ticket=7, repo="Someone/else", label="their bug")
+    assert body == {"kind": "ticket", "repo": "Someone/else", "number": 7, "label": "their bug"}
+
+
+def test_a_named_project_wins_for_a_ticket(world):
+    body, _ = build(world, target=None, ticket=7, repo="G-Eskayo/marvin", project="portfolio-website-updater")
+    assert body["project"] == "portfolio-website-updater"
+
+
+def test_the_cwd_flag_resolves_a_relative_target_and_the_project(world, monkeypatch, tmp_path):
+    """main(["--cwd", dir, relative]) resolves the file and its project from dir, not from the process's own cwd
+    (review finding: the old test passed an absolute path to build_request and never touched --cwd)."""
+    (world["agents"] / "notes.md").write_text("x")
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    monkeypatch.chdir(elsewhere)
+    sent = []
+    monkeypatch.setattr(ms, "read_catalog", lambda: world["projects"])
+    monkeypatch.setattr(ms, "prune_inbox", lambda *a, **k: None)
+    monkeypatch.setattr(ms, "deliver", lambda body, port, launch=True: (sent.append(body), (0, {"ok": True}))[1])
+    assert ms.main(["notes.md", "--cwd", str(world["agents"]), "--here", "--json", "--no-launch"]) == 0
+    assert sent[0]["path"] == str(world["agents"] / "notes.md") and sent[0]["project"] == "marvin"
+
+
+def test_without_the_cwd_flag_a_relative_target_resolves_from_the_process_cwd(world, monkeypatch):
+    (world["portfolio"] / "docs" / "a.md").write_text("x")
+    monkeypatch.chdir(world["portfolio"])
+    sent = []
+    monkeypatch.setattr(ms, "read_catalog", lambda: world["projects"])
+    monkeypatch.setattr(ms, "prune_inbox", lambda *a, **k: None)
+    monkeypatch.setattr(ms, "deliver", lambda body, port, launch=True: (sent.append(body), (0, {"ok": True}))[1])
+    assert ms.main(["docs/a.md", "--here", "--json", "--no-launch"]) == 0
+    assert sent[0]["project"] == "portfolio-website-updater"
+
+
 # ── marvin show links back (marvin#1066) ─────────────────────────────────────────────────────────────────────────────
 
 def test_fromChat_is_added_when_in_a_real_pane(world, monkeypatch):

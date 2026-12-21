@@ -75,9 +75,10 @@ export function cleanRepoPath(p) {
 }
 
 // The request body the CLI posts to /show, checked and normalised. One of:
-//   { kind: 'file', path }                       a local file (absolute)
-//   { kind: 'pr', repo, number?, ref?, path }    a file on a PR branch or a ref (repo-relative)
-//   { kind: 'url', url }                         a web address (shown as a link Gil opens in his browser)
+//   { kind: 'file', path, line? }                 a local file (absolute), optionally at a specific line
+//   { kind: 'pr', repo, number?, ref?, path, line? } a file on a PR branch or a ref (repo-relative), optionally at a line
+//   { kind: 'ticket', repo, number }              a GitHub issue/PR in a repo
+//   { kind: 'url', url }                          a web address (shown as a link Gil opens in his browser)
 // plus optional { project, label, fromChat }. Returns { ok: true, req } or { ok: false, reason }.
 export function parseShowRequest(body) {
   const b = body && typeof body === 'object' ? body : {}
@@ -88,6 +89,11 @@ export function parseShowRequest(body) {
   }
   if (b.label != null) extra.label = String(b.label).slice(0, 200)
   if (b.outboxName != null) extra.outboxName = String(b.outboxName).slice(0, 300)
+  if (b.line != null) {
+    const line = Number(b.line)
+    if (!(Number.isInteger(line) && line > 0)) return { ok: false, reason: 'Bad line number' }
+    extra.line = line
+  }
   if (b.fromChat != null) {
     if (typeof b.fromChat === 'string' && /^[0-9a-f]{16}$/.test(b.fromChat)) extra.fromChat = b.fromChat
   }
@@ -107,6 +113,13 @@ export function parseShowRequest(body) {
     if (number == null && ref == null) return { ok: false, reason: 'Name the PR (--pr) or a branch' }
     return { ok: true, req: { kind: 'pr', repo, number, ref, path: file, ...extra } }
   }
+  if (b.kind === 'ticket') {
+    const repo = String(b.repo || '')
+    if (!REPO_RE.test(repo)) return { ok: false, reason: 'Bad repo (owner/name)' }
+    const number = Number(b.number)
+    if (!(Number.isInteger(number) && number > 0)) return { ok: false, reason: 'Bad ticket number' }
+    return { ok: true, req: { kind: 'ticket', repo, number, ...extra } }
+  }
   if (b.kind === 'url') {
     let u
     try {
@@ -117,7 +130,7 @@ export function parseShowRequest(body) {
     if (u.protocol !== 'https:' && u.protocol !== 'http:') return { ok: false, reason: 'Only http(s) addresses are shown' }
     return { ok: true, req: { kind: 'url', url: u.toString(), ...extra } }
   }
-  return { ok: false, reason: 'Say what to show: a file, a PR file or a web address' }
+  return { ok: false, reason: 'Say what to show: a file, a PR file, a ticket or a web address' }
 }
 
 // The project a shown item belongs to, and how that was decided:

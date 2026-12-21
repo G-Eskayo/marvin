@@ -87,7 +87,7 @@ def _find(cid: str) -> dict | None:
 
 def send(cid: str, text, find: Callable[[str], dict | None] = _find,
          wezterm_for: Callable[[dict], "wezterm_cli.Wezterm"] = lambda c: wezterm_cli.Wezterm(socket=c.get("socket") or None),
-         log: Callable[[dict], None] = _append_log) -> dict:
+         log: Callable[[dict], None] = _append_log, note: str = NOTE) -> dict:
     chat = None
 
     def result(ok: bool, why: str | None = None, sent: str | None = None) -> dict:
@@ -111,7 +111,7 @@ def send(cid: str, text, find: Callable[[str], dict | None] = _find,
         why = unsafe(again) or (None if again and again.get("pane") == chat["pane"] else "that chat changed")
         if why:
             return result(False, why)
-        message = NOTE + body
+        message = note + body
         wez.send_text(chat["pane"], message, paste=True)
         wez.send_text(chat["pane"], "\r", paste=False)
     except (wezterm_cli.WeztermError, ValueError, KeyError) as exc:

@@ -37,6 +37,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import decisions_check  # noqa: E402
+import timing_check  # noqa: E402
 
 MARK = "# marvin-rule-checks (marvin#826)"
 PRIVATE = Path.home() / ".claude" / "private-push-patterns.txt"
@@ -51,7 +52,7 @@ RULE_TESTS = [
 ]
 # CI's Rules check runs these files whole: the rules and the checkers' own tests.
 RULE_FILES = ["lib/tests/test_instance.py", "lib/tests/test_instance_move.py", "lib/tests/test_decisions_check.py",
-              "lib/tests/test_rule_checks.py"]
+              "lib/tests/test_rule_checks.py", "lib/tests/test_timing_check.py", "lib/tests/test_wait_until.py"]
 
 
 def _git(repo: Path, *args: str) -> str:
@@ -73,10 +74,18 @@ def _patterns(path: Path) -> list[re.Pattern]:
     return out
 
 
-def _added_lines(repo: Path) -> list[tuple[str, int, str]]:
-    """(path, line number, text) for each line the staged changes add."""
+def _added_lines(repo: Path, base: str | None = None) -> list[tuple[str, int, str]]:
+    """(path, line number, text) for each line the staged changes add.
+
+    If base is None, use --cached (pre-commit). Otherwise use base..HEAD range (CI).
+    """
     out, path, n = [], None, 0
-    for line in _git(repo, "diff", "--cached", "-U0", "--no-color", "--no-ext-diff", "--diff-filter=ACMR").splitlines():
+    if base:
+        args = ["diff", "-U0", "--no-color", "--no-ext-diff", "--diff-filter=ACMR", base, "HEAD"]
+    else:
+        args = ["diff", "--cached", "-U0", "--no-color", "--no-ext-diff", "--diff-filter=ACMR"]
+
+    for line in _git(repo, *args).splitlines():
         if line.startswith("+++ "):
             path = line[6:] if line.startswith("+++ b/") else None
         elif line.startswith("@@"):
@@ -102,6 +111,52 @@ def secret_hits(repo: Path, private: Path = PRIVATE) -> list[str]:
             hits.append(f"{path}:{n} matches a secret pattern (config/push-guard/patterns.txt)")
         elif any(r.search(text) for r in mine):
             hits.append(f"{path}:{n} matches one of your private patterns")  # never echo the string itself
+    return hits
+
+
+_HIT_LINE = re.compile(r"^(\d+): ")
+
+
+def _blob_reader(repo: Path, rev: str):
+    """Read a file as `rev` has it: ":" is the index (what a commit will hold), "HEAD" the commit under test. The
+    working tree can differ from both (a partly staged file), and its line numbers wouldn't match the diff's."""
+    def read(path: str) -> str | None:
+        r = subprocess.run(["git", "-C", str(repo), "show", f"{rev}:{path}"], capture_output=True, text=True,
+                           errors="replace")
+        return r.stdout if r.returncode == 0 else None
+    return read
+
+
+def timing_hits(repo: Path, added_lines: list[tuple[str, int, str]], read_file=None) -> list[str]:
+    """Timing anti-patterns (lib/timing_check.py) on the lines being added, never on a file's untouched old lines.
+
+    `read_file(path)` gives the file as it will be: the staged blob in pre-commit, HEAD's in CI. timing_check
+    numbers each hit "<line>: <what>"; a hit not in that form is a checker bug, reported as one rather than kept or
+    dropped silently.
+    """
+    read_file = read_file or _blob_reader(repo, "HEAD")
+    by_file: dict[str, set[int]] = {}
+    for path, lineno, _text in added_lines:
+        by_file.setdefault(path, set()).add(lineno)
+    hits = []
+    for path, added in by_file.items():
+        if path.endswith(".py"):
+            check = lambda code, p: timing_check.check_python_code(code, p, read_file=read_file)
+        elif path.endswith((".test.js", ".test.jsx")):
+            check = timing_check.check_javascript_code
+        else:
+            continue
+        try:
+            code = read_file(path)
+            file_hits = check(code, path) if code else []
+        except (OSError, SyntaxError):
+            continue  # unreadable or unparseable: fails open per file, like decisions_check
+        for hit in file_hits:
+            m = _HIT_LINE.match(hit)
+            if not m:
+                hits.append(f"{path}: timing_check gave an unnumbered hit ({hit!r}); fix lib/timing_check.py")
+            elif int(m.group(1)) in added:
+                hits.append(f"{path}:{hit}")
     return hits
 
 
@@ -141,6 +196,7 @@ def pre_commit(repo: Path, env=os.environ, private: Path = PRIVATE, run_tests=ru
         return True, "nothing staged"
     problems = [f"secret: {h}" for h in secret_hits(repo, private)]
     if env.get("MARVIN_COMMIT_KIND") != "auto-sync":
+        problems += [f"timing: {t}" for t in timing_hits(repo, _added_lines(repo), read_file=_blob_reader(repo, ""))]
         problems += [f"decisions: {d}" for d in decisions_problems(repo, staged)]
         if env.get("MARVIN_RULES_SKIP_TESTS") != "1":
             ok, out = run_tests(repo)
@@ -189,10 +245,18 @@ def ci(repo: Path, base: str | None, run_tests=lambda r: run_rule_tests(r, full=
     repo = Path(repo)
     if base:
         paths = _git(repo, "diff", "--name-only", "--diff-filter=ACMR", base, "HEAD").splitlines()
+        added = _added_lines(repo, base)
     else:
         paths = _git(repo, "ls-files").splitlines()
+        # No base (a run by hand, a new branch's first push): no lines are "added", so the timing rule judges nothing,
+        # as style_problems does. A whole-file scan would fail on the old sleeps main still has (354 in 93 test files
+        # on 2026-12-14), which this rule grandfathers: it stops new ones.
+        added = []
+
     problems = list(check_docs(repo, [p for p in paths if p.endswith(".md")]))
     problems += style_problems(repo, base)
+    problems += [f"timing: {t}" for t in timing_hits(repo, added)]
+
     ok, out = run_tests(repo)
     if not ok:
         problems.append(f"rule tests failed:\n{out}")
