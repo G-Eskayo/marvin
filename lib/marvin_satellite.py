@@ -56,6 +56,14 @@ CONFIG_PATH = Path.home() / ".claude" / "marvin-satellite.json"
 OUT_RATE = 48000  # what the Dot plays, so the controller passes it straight through
 REPLIES_KEPT = 8  # spoken replies held in memory; the controller fetches one within a second
 DRAFT_QUIET_MS = 300  # after this much quiet, transcribe what there is and see whether it's already a whole question
+DRAFT_LIMIT_MS = 1600  # how long a turn is held open for that transcription, when it's slow
+
+# How long a pause may last before the turn ends, by whether the line sounds finished. Talking to a chat is thinking
+# out loud, and its answer takes seconds anyway, so there it waits longer after every line. The Dot also ends a turn by
+# itself after its "Silence gate" (0.9 s unless raised in the controller, 2 s at most): a longer wait needs it raised.
+WAIT_MS = {"finished": 800, "unfinished": 2000}
+TALK_WAIT_MS = {"finished": 1800, "unfinished": 3000}
+TALK_MAX_MS = 60000
 
 # What the Dot says when a step fails. Short, plain, and never blames Gil.
 SAY = {
@@ -67,6 +75,27 @@ SAY = {
 
 
 # ── Endpointing ──────────────────────────────────────────────────────────────
+
+# Words a line doesn't end on. The second set can end a question ("what is it for?") or a short statement, so they only
+# count without a question mark. Particles ("turn it on") are left out: waiting on those would slow plain commands.
+_NEVER_LAST = frozenset("and but or because if the a an my your our their um uh er hmm".split())
+_RARELY_LAST = frozenset("to of for with from than so which when while about".split())
+_OPEN_TAIL = re.compile(r"\b(we|i|you|they|it|he|she) (could|should|would|can|might|want|need)$")
+
+
+def sounds_unfinished(text: str) -> bool:
+    """Whether a line stops mid-thought. Speech recognition often puts a full stop on a fragment, so the last words
+    decide; a trailing comma, dash or "..." does too."""
+    line = text.strip().lower()
+    words = re.findall(r"[a-z']+", line)
+    if not words:
+        return False
+    if re.search(r"(,|\.\.\.|…|-|–|—)$", line) or words[-1] in _NEVER_LAST:
+        return True
+    if line.endswith("?"):
+        return False
+    return words[-1] in _RARELY_LAST or bool(_OPEN_TAIL.search(" ".join(words)))
+
 
 @dataclass
 class Endpointer:
@@ -616,8 +645,13 @@ class Satellite:
         answering = not wake_word_phrase and time.monotonic() < self._listen_until
         followup = not wake_word_phrase and not answering and time.monotonic() < self._followup_until
         self._listen_until = self._followup_until = 0.0
-        self._turn = {"answering": answering, "followup": followup, "pcm": bytearray(), "ep": self.new_endpointer(), "closed": False, "t0": time.monotonic(),
-                      "draft": None, "draft_at": None}
+        ep = self.new_endpointer()
+        waits = WAIT_MS
+        if marvin_talk.current():
+            waits, ep.max_ms = TALK_WAIT_MS, TALK_MAX_MS
+        ep.silence_ms = waits["finished"]
+        self._turn = {"waits": waits, "answering": answering, "followup": followup, "pcm": bytearray(), "ep": ep,
+                      "closed": False, "t0": time.monotonic(), "draft": None, "draft_at": None}
         self._send("RUN_START", {})
         self._send("STT_START", {})
         if answering and self._scene and not self._scene["done"].is_set():
@@ -638,8 +672,13 @@ class Satellite:
         if state == "speech":
             self._send("STT_VAD_START", {})
         elif state in ("done", "no_speech"):
+            ep = turn["ep"]
+            reading = turn["draft"] and not turn["draft"].done() and turn["draft_at"] == ep.last_speech_ms
+            if state == "done" and reading and ep.quiet_ms < DRAFT_LIMIT_MS and ep.heard_ms < ep.max_ms:
+                return   # what was said is still being read; it may turn out to be half a thought
             await self._finish(turn)
-        elif turn["ep"].quiet_ms >= DRAFT_QUIET_MS and turn["draft_at"] != turn["ep"].last_speech_ms:
+        elif (turn["ep"].quiet_ms >= DRAFT_QUIET_MS and turn["draft_at"] != turn["ep"].last_speech_ms
+              and (turn["draft"] is None or turn["draft"].done())):   # one at a time: a long line takes a second
             turn["draft_at"] = turn["ep"].last_speech_ms
             turn["draft"] = asyncio.create_task(self._draft(turn, bytes(turn["pcm"]), turn["draft_at"]))
 
@@ -650,7 +689,9 @@ class Satellite:
             text = await self.stt(wav_bytes(pcm))
         except Exception as err:  # noqa: BLE001 - the normal path tries again and reports it
             log.debug("draft transcription failed: %s", err)
+            turn["ep"].silence_ms = turn["waits"]["finished"]
             return None
+        turn["ep"].silence_ms = turn["waits"]["unfinished" if sounds_unfinished(text) else "finished"]
         still = lambda: not turn["closed"] and turn["ep"].last_speech_ms == at  # noqa: E731
         if self.ready and still() and await self.ready(text) and still():
             await self._finish(turn, heard=text)
