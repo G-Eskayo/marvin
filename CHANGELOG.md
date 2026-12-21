@@ -1,5 +1,7 @@
 # Changelog
 
+- Decisions ticked on GitHub move the ticket like the dashboard's Submit does (needs-info → ready-for-agent, plus the record comment) ([#1536](https://github.com/G-Eskayo/marvin/pull/1536))
+
 - Setup steps that each machine records as done (a migrations runner) ([#1641](https://github.com/G-Eskayo/marvin/pull/1641))
 
 - Main red: re-run failed checks once before blocking; a pass on re-run is a flaky test, not red main ([#1720](https://github.com/G-Eskayo/marvin/pull/1720))
