@@ -1,5 +1,9 @@
 # Changelog
 
+- Voice: instant answers for time, date, timers and weather, with no model ([#1817](https://github.com/G-Eskayo/marvin/pull/1817))
+
+- Echo Dot: its three programs start on their own after a restart ([#1815](https://github.com/G-Eskayo/marvin/pull/1815))
+
 - marvin-satellite: press the Dot's button, talk, and MARVIN answers from the Dot ([#1812](https://github.com/G-Eskayo/marvin/pull/1812))
 
 - marvin-mail-draft: open a ready-to-send email in Apple Mail from Gmail or iCloud (never sends) ([#1806](https://github.com/G-Eskayo/marvin/pull/1806))
