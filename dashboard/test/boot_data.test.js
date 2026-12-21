@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest'
 import { mkdtempSync, writeFileSync, rmSync, mkdirSync, utimesSync } from 'fs'
 import { tmpdir } from 'os'
 import path from 'path'
-import { buildBootData, createBootGate, STALE_MINUTES } from '../electron/main/boot_data.js'
+import { buildBootData, createBootGate, STALE_MINUTES, ageLabel } from '../electron/main/boot_data.js'
 
 // The boot's verdict banner says "ALL SYSTEMS NOMINAL" at every launch, so these tests try hard to make it lie:
 // stale snapshots, an `overall: green` that still holds red checks, missing or corrupt files, unknown severities.
@@ -60,7 +60,7 @@ describe('the verdict: ALL SYSTEMS NOMINAL only when it is true', () => {
     const d = buildBootData(t)
     expect(d.verdict.nominal).toBe(false)
     expect(d.verdict.text).not.toMatch(/NOMINAL/)
-    expect(line(d, 'STALE').text).toMatch(new RegExp(`${STALE_MINUTES + 1} MIN OLD`))
+    expect(line(d, 'STALE').text).toMatch(/STALE · \d+ MIN/)
     t.done()
   })
 
@@ -370,6 +370,57 @@ describe('first-run detection: fresh install with no health and no peers', () =>
     const hasYellowOrRed = d.lines.some((l) => l.level === 'yellow' || l.level === 'red')
     expect(hasYellowOrRed).toBe(false)
     t.done()
+  })
+})
+
+describe('ageLabel formats age for display', () => {
+  it('shows minutes under 60, hours for 60 and above', () => {
+    expect(ageLabel(5)).toBe('5 MIN')
+    expect(ageLabel(30)).toBe('30 MIN')
+    expect(ageLabel(59)).toBe('59 MIN')
+    expect(ageLabel(60)).toBe('1 H')
+    expect(ageLabel(120)).toBe('2 H')
+    expect(ageLabel(1440)).toBe('24 H')
+  })
+
+  it('handles null, non-finite, and negative values safely', () => {
+    expect(ageLabel(null)).toBe(null)
+    expect(ageLabel(undefined)).toBe(null)
+    expect(ageLabel(NaN)).toBe(null)
+    expect(ageLabel(Infinity)).toBe(null)
+  })
+
+  it('clamps negative values (clock skew) to 0', () => {
+    expect(ageLabel(-5)).toBe('0 MIN')
+    expect(ageLabel(-60)).toBe('0 MIN')
+  })
+})
+
+describe('the AGE/STALE line is always present when health exists', () => {
+  it('shows AGE with green level when fresh (within tolerance)', () => {
+    const t = tree({ health: GREEN() })
+    const d = buildBootData(t)
+    const ageLine = line(d, 'AGE')
+    expect(ageLine).not.toBeUndefined()
+    expect(ageLine.level).toBe('green')
+    expect(ageLine.text).toMatch(/AGE · \d+ MIN/)
+  })
+
+  it('shows STALE with yellow level when stale (past tolerance)', () => {
+    const t = tree({ health: { ...GREEN(), generated_at: minutesAgo(STALE_MINUTES + 5) } })
+    const d = buildBootData(t)
+    const staleLine = line(d, 'STALE')
+    expect(staleLine).not.toBeUndefined()
+    expect(staleLine.level).toBe('yellow')
+    expect(staleLine.text).toMatch(/STALE · \d+ MIN/)
+  })
+
+  it('shows UNDATED when age cannot be determined', () => {
+    const t = tree({ health: { ...GREEN(), generated_at: null } })
+    const d = buildBootData(t)
+    const staleLine = line(d, 'STALE')
+    expect(staleLine).not.toBeUndefined()
+    expect(staleLine.text).toBe('HEALTH SNAPSHOT UNDATED')
   })
 })
 

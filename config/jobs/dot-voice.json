@@ -1,0 +1,18 @@
+{
+  "name": "dot-voice",
+  "description": "MARVIN's voice endpoint for callers on this machine (dashboard/mobile-backend/voice_local.js): the Echo Dots",
+  "command": [
+    "/opt/homebrew/bin/node",
+    "~/.agents/dashboard/mobile-backend/voice_local.js"
+  ],
+  "schedule": {
+    "keep_alive": true
+  },
+  "env": {
+    "HOME": "~",
+    "PATH": "~/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+  },
+  "log": "dot-voice",
+  "os": "macos",
+  "interactive": true
+}

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { toSpeakable, capSpoken, createSentenceStream } from '../mobile-backend/speakable.js'
+import { toSpeakable, capSpoken, createSentenceStream, splitSentences } from '../mobile-backend/speakable.js'
 
 describe('toSpeakable', () => {
   it('strips Markdown emphasis, headings, code and list markers', () => {
@@ -93,5 +93,14 @@ describe('createSentenceStream', () => {
 
   it('flushes nothing from an empty stream', () => {
     expect(createSentenceStream().flush()).toEqual([])
+  })
+})
+
+describe('quoted speech', () => {
+  it('a closing quote stays with its sentence, and gets no second full stop', () => {
+    const text = '"Will it reach us?" says one. "It always does." The other nods. (He would.) Done.'
+    expect(splitSentences(text)).toEqual(['"Will it reach us?"', 'says one.', '"It always does."', 'The other nods.', '(He would.)', 'Done.'])
+    const s = createSentenceStream()
+    expect([...text].flatMap((c) => s.push(c)).concat(s.flush())).toEqual(splitSentences(text))
   })
 })

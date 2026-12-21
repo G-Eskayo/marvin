@@ -1,0 +1,12 @@
+1. Recover the existing WIP (`git show 49c79e2a:bench/spec_search.py`, `:bench/tests/test_spec_search.py`, `:skills/paper-dive/scripts/ollama_chat.py`, and the three `bench/tasks/task-0{20,21,22}-paperdive-*` directories) into the working tree as the starting point — don't rewrite from scratch.
+2. Resolve Decision `fixture-sourcing` (and carry forward answers to `training-signal`/`benchmark-scope`/`candidate-models` from the prior attempt if still unanswered); rebuild `task-020`/`task-021`/`task-022`'s `prompt.md` content per the chosen option, and `task.json`'s `expect` fields to match. Write test 5 first.
+3. In `bench/spec_search.py`, route `evaluate_spec`'s response-vs-ground-truth comparison through `logic_auditor._parse_findings()` (judge-type) or `logic_auditor._parse_fields()` + `_REASONING_TYPES` normalization (inference-type), with a plain-substring fallback for unrecognized fixture shapes. Write tests 1–3, 8 first.
+4. Fix `propose_edit`'s no-op detection to read `current_spec.get("options", {})`. Write test 4 first.
+5. Rewrite `test_search_loop_always_terminates_at_iteration_cap` to drive real, merge-compatible edits. Write test 6 first (replacing the existing broken version).
+6. Add `write_results(task_dir, result) -> Path` to `bench/spec_search.py`, mirroring `select_model.py:163–168`; wire it into `search_loop`'s caller (the `if __name__ == "__main__"` block). Write tests 7, 10 first.
+7. Add the thread-safety test for `evaluate_spec`/`search_loop`. Write test 9.
+8. Run the full new/changed test set plus the existing `test_logic_auditor.py` suite with Ollama stopped — confirm fully green, zero live network calls, at or above current baseline.
+9. Run the live sweep on the Mac mini, as a separate non-gated step: the Claude-baseline arm, the untuned-local arm, and the spec-searched-local arm against the fixtures, per the resolved `candidate-models` decision.
+10. Write up the comparison (accuracy/cost/time, all three arms) as a dated entry in `bench/RESULTS.md`, plus the "next jobs to search" list the ticket asks for (triage classification, daily digest).
+11. If the spec-searched local setup clearly holds the benchmark, wire its winning spec into `logic_auditor.py`'s judgment call sites (and `config/models.json` if the model differs) in the same PR; if not, report that plainly.
+12. Force-unload any Ollama models pulled only for this sweep; confirm `ollama ps` is empty.

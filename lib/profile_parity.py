@@ -124,12 +124,27 @@ def _norm_title(t: str) -> str:
     return re.sub(r"^junior\b", "jr", t)
 
 
+ALL_FIELD = "(all)"
+
+
+def _with_all(facts: dict, texts: dict[str, str]) -> dict[str, str]:
+    """The texts plus the synthetic "(all)" (the whole surface as one text), only when a rule names "(all)" exactly."""
+    if any(ALL_FIELD in (rule.get("fields") or []) for rule in facts.get("rules", [])):
+        return {**texts, ALL_FIELD: " ".join(texts.values())}
+    return texts
+
+
 def _applies(rule: dict, surface: dict, where: str) -> bool:
     if rule.get("public_only") and not surface.get("public", True):
         return False
     if rule.get("surfaces") and not any(fnmatch.fnmatch(surface.get("id", ""), p) for p in rule["surfaces"]):
         return False
-    if rule.get("fields") and not any(fnmatch.fnmatch(where, p) for p in rule["fields"]):
+    fields = rule.get("fields") or []
+    if where == ALL_FIELD:
+        # The synthetic whole-surface text is only for rules that name it exactly: a wildcard or a rule with no
+        # fields would otherwise see every phrase twice (once in its own field, once here) and report it twice.
+        return ALL_FIELD in fields
+    if fields and not any(fnmatch.fnmatch(where, p) for p in fields):
         return False
     return True
 
@@ -374,7 +389,7 @@ def check_surface(facts: dict, s: dict, timeout: float = TIMEOUT_S, gh=None) -> 
         return {**head, "status": "couldnt_check", "why": str(exc)}, []
     except Exception as exc:  # noqa: BLE001 -- one broken surface never hides the others
         return {**head, "status": "couldnt_check", "why": f"{type(exc).__name__}: {str(exc)[:160]}"}, []
-    findings = evaluate(facts, s, texts)
+    findings = evaluate(facts, s, _with_all(facts, texts))
     row = {**head, "status": "couldnt_check" if errors else "checked", "read": len(texts)}
     if errors:
         row["why"] = "; ".join(errors)

@@ -1,18 +1,19 @@
 // Endpoints that may talk to the voice endpoint, with their abilities (CONTEXT.md "Endpoints and the brief"):
-// show, touch, listen, speak. A new endpoint (a Dot in the kitchen) is a new entry in
+// show, touch, listen, speak, ring (it can count down a timer and sound an alarm by itself). A new endpoint (a Dot in the kitchen) is a new entry in
 // ~/.claude/voice-endpoints.json, not new code.
 import { existsSync, readFileSync } from 'fs'
 import { homedir } from 'os'
 import path from 'path'
 
-export const ABILITIES = ['show', 'touch', 'listen', 'speak']
+export const ABILITIES = ['show', 'touch', 'listen', 'speak', 'ring']
 
 const DEFAULT_ENDPOINTS = {
   homepod: { abilities: ['listen', 'speak'] },
   mac: { abilities: ['show', 'touch', 'listen', 'speak'] },
   iphone: { abilities: ['show', 'touch', 'listen', 'speak'] },
   watch: { abilities: ['show', 'touch', 'listen', 'speak'] },
-  appletv: { abilities: ['show', 'listen', 'speak'] }
+  appletv: { abilities: ['show', 'listen', 'speak'] },
+  dot: { abilities: ['listen', 'speak', 'ring'] }
 }
 
 export const DEFAULT_ENDPOINTS_PATH = path.join(homedir(), '.claude', 'voice-endpoints.json')

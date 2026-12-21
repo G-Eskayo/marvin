@@ -38,6 +38,18 @@ GOALS = {
 }
 
 JOBS: dict[str, dict] = {
+    "dot-satellite": {"machine": "mini", "goal": "ns2", "reporter": "~/.claude/logs/dot-satellite.log",
+        "healthy": "connected to every Echo Dot in marvin-satellite.json",
+        "consumer": "the owner, talking to an Echo Dot"},
+    "dot-speech-to-text": {"machine": "mini", "goal": "ns2", "reporter": "~/.claude/logs/dot-speech-to-text.log",
+        "healthy": "answers on 127.0.0.1:8091",
+        "consumer": "dot-satellite"},
+    "dot-voice-out": {"machine": "mini", "goal": "ns2", "reporter": "~/.claude/logs/dot-voice-out.log",
+        "healthy": "answers on 127.0.0.1:8092; the Mac's own voice covers when it doesn't",
+        "consumer": "dot-satellite"},
+    "dot-voice": {"machine": "mini", "goal": "ns2", "reporter": "~/.claude/logs/dot-voice.log",
+        "healthy": "answers on 127.0.0.1:7881, fast brain warm",
+        "consumer": "dot-satellite"},
     "claude-update-watch": {"machine": "both", "goal": "ns3", "reporter": "chat_restart.py (chat-restarts.jsonl)",
                             "healthy": "idle chats run the installed Claude Code within a minute of an update",
                             "consumer": "the person's chat tabs (marvin#1086)"},
@@ -114,6 +126,8 @@ JOBS: dict[str, dict] = {
     "independence-ledger": {"machine": "both", "goal": "ns1", "reporter": "independence-ledger.jsonl",
                             "healthy": "a daily row recorded for each work kind",
                             "consumer": "Vitals Independence card (#878), model-usage view (#1087)"},
+    "github-traffic": {"machine": "mini", "goal": "ns1", "reporter": "github-traffic-state.json",
+                       "healthy": "a run in the last day", "consumer": "the Metrics tab's traffic view"},
 }
 
 

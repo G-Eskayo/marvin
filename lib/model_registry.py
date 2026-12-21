@@ -35,6 +35,20 @@ class ModelUnavailableError(Exception):
         super().__init__(msg)
 
 
+class MiniPlacementRefusedError(ModelUnavailableError):
+    """Raised when a model is refused on mac-mini-1 due to placement constraints."""
+    def __init__(self, capability: str, required_models: list[str], refused_models: list[str], machine: str):
+        self.capability = capability
+        self.required_models = required_models
+        self.refused_models = refused_models
+        self.available_models = []  # Inherit shape from parent
+        self.checked = True
+        self.machine = machine
+        msg = (f"Capability '{capability}' requires one of {required_models}, "
+               f"but {refused_models} run on the laptop or box, not the {machine}")
+        super(ModelUnavailableError, self).__init__(msg)
+
+
 def pulled_models(base_url: str = "http://localhost:11434") -> list[str] | None:
     """Query Ollama's /api/tags endpoint and return list of pulled model names.
 
@@ -51,26 +65,71 @@ def pulled_models(base_url: str = "http://localhost:11434") -> list[str] | None:
         return None
 
 
+def model_param_b(model_name: str) -> float | None:
+    """Parse Ollama "Nb"/"N.Mb" parameter from model name.
+
+    Handles both Ollama tag format (name:7b, name:7B) and HuggingFace-style names (Name-7B-...).
+    Returns the parameter as a float, or None if no recognizable tag is found.
+
+    Examples:
+        "qwen2.5:7b" -> 7.0
+        "qwen2.5:7B" -> 7.0
+        "Qwen2.5-7B-Instruct" -> 7.0
+        "Meta-Llama-3.1-8B" -> 8.0
+        "nomic-embed-text" -> None
+    """
+    import re
+    if not model_name:
+        return None
+
+    # Try Ollama format: colon-separated tag like "7b", "7B"
+    if ":" in model_name:
+        parts = model_name.split(":", 1)
+        tag = parts[1] if len(parts) > 1 else ""
+        # Match digits followed by optional decimal and 'b' or 'B'
+        match = re.match(r"^(\d+(?:\.\d+)?)[bB]", tag)
+        if match:
+            return float(match.group(1))
+
+    # Try HuggingFace-style: hyphens with digits like "7B", "7b"
+    # Look for a hyphen followed by digits and 'B'/'b', not preceded by other digits
+    match = re.search(r"-(\d+(?:\.\d+)?)[bB](?:-|$)", model_name)
+    if match:
+        return float(match.group(1))
+
+    return None
+
+
 def resolve_or_raise(capability: str, reg: "ModelRegistry | None" = None,
-                     pulled_fn: "callable | None" = None) -> str:
+                     pulled_fn: "callable | None" = None,
+                     machine_fn: "callable | None" = None) -> str:
     """Resolve a capability to a model, raising ModelUnavailableError if not found.
 
     Args:
         capability: The capability name (e.g., "local-classify-medium")
         reg: ModelRegistry instance; uses default if None
         pulled_fn: Function to get list of available models; uses pulled_models() if None
+        machine_fn: Function to get the machine registry id; uses machine_profile.registry_id if None
 
     Returns:
         The first available model name from the capability's model list
 
     Raises:
         KeyError: If capability is unknown
+        MiniPlacementRefusedError: If a model is refused due to placement constraints (mac-mini-1 7B+ Ollama)
         ModelUnavailableError: If no required models are available locally
     """
     if reg is None:
         reg = ModelRegistry()
     if pulled_fn is None:
         pulled_fn = pulled_models
+    if machine_fn is None:
+        try:
+            from . import machine_profile
+            machine_fn = machine_profile.registry_id
+        except ImportError:
+            import machine_profile
+            machine_fn = machine_profile.registry_id
 
     # Resolve the capability to get the model list
     models_for_capability = resolve_capability(capability, reg=reg)
@@ -81,10 +140,29 @@ def resolve_or_raise(capability: str, reg: "ModelRegistry | None" = None,
     if available is None:
         available = []
 
-    # Find the first model from the capability that's available
+    # Find the first model from the capability that's available, respecting placement constraints
+    refused_models = []
+    try:
+        machine = machine_fn()
+    except Exception:
+        # Fail open if machine profile is unavailable or corrupt (design test 12)
+        machine = None
+
     for model_name in models_for_capability:
         if model_present(available, model_name):
+            # Check placement constraints: skip 7B+ Ollama models on mac-mini-1
+            if machine == "mac-mini-1":
+                model_entry = reg.get(model_name)
+                if model_entry and model_entry.get("runtime") == "ollama":
+                    param_b = model_param_b(model_name)
+                    if param_b is not None and param_b >= 7.0:
+                        refused_models.append(model_name)
+                        continue
             return model_name
+
+    # If any candidates were refused for placement and no other models accepted, raise MiniPlacementRefusedError
+    if refused_models:
+        raise MiniPlacementRefusedError(capability, models_for_capability, refused_models, machine)
 
     # None available
     raise ModelUnavailableError(capability, models_for_capability, available, checked=checked)
@@ -114,7 +192,7 @@ class ModelRegistry:
                         "used_by": "paper-dive",
                         "reason": "logic auditing, competing ideas, argument mapper",
                         "last_used": None,
-                        "heavy": False,
+                        "heavy": True,
                         "runtime": "ollama",
                     },
                     "qwen2.5:3b": {
@@ -188,6 +266,15 @@ class ModelRegistry:
                         "last_used": None,
                         "heavy": True,
                         "runtime": "flux",
+                    },
+                    "Qwen2.5-7B-Instruct-Q4_K_M": {
+                        "size_gb": 4.7,
+                        "location": "mac-mini-2012:~/llm/models",
+                        "used_by": "box-research (HomePod root research, marvin#651)",
+                        "reason": "local research reader on the box: extracts quoted findings from fetched pages, CPU-only llama-server",
+                        "last_used": None,
+                        "heavy": True,
+                        "runtime": "llama-server",
                     },
                 },
                 "capabilities": {

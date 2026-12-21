@@ -119,6 +119,7 @@ function checkMergedElsewhere(repo, only = null) {
 }
 import { readRegistry, loadBoard, prsOfProjects, fetchBoardData, fetchCompletedData, withProjectStatus, defaultStagesFor, defaultLiveNumbers, getEvidence, clearCrossProjectCache, REGISTRY_PATH } from './boards.js'
 import { createRelationsService } from './relations_service.js'
+import { getStorageStatus, restoreItem, pinItem } from './storage_service.js'
 import { machineNames } from './machine_names.js'
 import { summarizeBoard, buildCompleted } from './board.js'
 import { createTriggerHub, createReconciler, refetchesGithub } from './triggers.js'
@@ -160,6 +161,7 @@ import { buildWorkingNow } from './working.js'
 import { listJobs } from './jobs.js'
 import { readTicketAgents, readTicketAgentsFresh } from './ticket_agents.js'
 import { getUsageReport } from './usage_report.js'
+import { getGithubTrafficReport } from './github_traffic.js'
 import { startRefreshServer, parseRefreshPort } from './refresh_server.js'
 import { isEvidenceCapture, hiddenCapture, installCaptureGuard } from './capture_mode.js'
 import { adoptLoginShellPath, adoptSharedGhToken, useGhGate } from './path.js'
@@ -445,6 +447,7 @@ function registerMetricsHandlers() {
   ipcMain.handle('metrics:subsystems', () => listSubsystems())
   ipcMain.handle('metrics:history', (_event, subsystem) => readHistory(subsystem))
   ipcMain.handle('metrics:usage', () => getUsageReport())
+  ipcMain.handle('metrics:githubTraffic', () => getGithubTrafficReport())
 }
 
 function registerDispatchHandlers() {
@@ -542,6 +545,20 @@ function registerHealthHandlers() {
     return { ...result, status: readHealthStatus() }
   })
   ipcMain.handle('health:readiness', () => readOnboardingPlans(readRegistry()))
+  // Storage panel: cold drive and catalog info
+  ipcMain.handle('storage:status', () => getStorageStatus())
+  ipcMain.handle('storage:restore', async (_event, itemId) => {
+    if (!itemId || typeof itemId !== 'string' || itemId.length === 0) {
+      return { success: false, error: 'Invalid item ID' }
+    }
+    return restoreItem(itemId)
+  })
+  ipcMain.handle('storage:pin', async (_event, itemId, pinned) => {
+    if (!itemId || typeof itemId !== 'string' || itemId.length === 0) {
+      return { error: 'Invalid item ID' }
+    }
+    return pinItem(itemId, Boolean(pinned))
+  })
   // Vitals > Accounts (marvin#974; the card itself waits on Gil's approval, #640): saved view first, then this
   // machine checked live; Renew opens a helper tab where the person approves or pastes the login.
   ipcMain.handle('accounts:list', (_event, opts) => accountsView.list({ fresh: !!opts?.fresh }))
@@ -1314,6 +1331,20 @@ function registerMrReviewHandlers() {
 // reached through the local refresh server's POST /show. lib/marvin_show.py is the CLI.
 function registerShowHandlers() {
   const projects = () => readCatalog({ deviceId: deviceId() })?.projects || []
+
+  // Open a ticket in the main window's Workshop tab
+  const openTicket = async (repo, number) => {
+    if (!mainWindow || mainWindow.isDestroyed()) createWindow()
+    const win = mainWindow
+    if (win.isMinimized()) win.restore()
+    win.show()
+    win.focus()
+    const send = () => { if (!win.isDestroyed()) win.webContents.send('show:openTicket', { repo, number }) }
+    if (win.webContents.isLoading()) win.webContents.once('did-finish-load', send)
+    else send()
+    return { ok: true }
+  }
+
   const originOf = createOriginOf()
   const focusChat = (id) => {
     const marvinSessionPy = join(homedir(), '.agents/lib/marvin_session.py')
@@ -1350,6 +1381,7 @@ function registerShowHandlers() {
     },
     readFileForView,
     fileFromBuffer,
+    openTicket,
     focusApp: hiddenCapture(process.env) ? () => {} : () => app.focus({ steal: true }),
     devOrigin: process.env['ELECTRON_RENDERER_URL'] || null,
     // Each project's earlier items (the history strip), per machine: ~/.agents/var/show-history.json.

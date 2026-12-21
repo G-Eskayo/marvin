@@ -570,3 +570,14 @@ def test_machine_role_comes_from_the_registry_entry(monkeypatch, kind, os_name, 
     monkeypatch.setattr(machine_profile, "registry_id", lambda: "me")
     monkeypatch.setattr(ju.host_os, "os_name", lambda: os_name)
     assert ju.machine_role() == want
+
+
+def test_a_job_someone_waits_on_is_not_throttled():
+    base = {"name": "x", "command": ["x"], "schedule": {"keep_alive": True}}
+    job = ju.validate({**base, "interactive": True})
+    assert ju.plist_dict(job, "/h")["ProcessType"] == "Interactive"
+    assert "CPUWeight=500" in ju.render_systemd(job, "/h")[0]
+    assert "ProcessType" not in ju.plist_dict(ju.validate(base), "/h")
+    for bad in ({"interactive": "yes"}, {"interactive": True, "low_priority": True}):
+        with pytest.raises(ju.JobError):
+            ju.validate({**base, **bad})

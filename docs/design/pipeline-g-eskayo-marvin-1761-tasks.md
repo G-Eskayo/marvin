@@ -1,0 +1,8 @@
+1. Add `dashboard/webhook-server/gh_label.js` exporting `addLabelOrCreate(exec, targetArgs, label)`: try `--add-label`; on an error containing "not found" (case-insensitive), run `gh label create` tolerating "already exists", then retry `--add-label`; any other error rethrows.
+2. Write `dashboard/test/gh_label.test.js` covering tests 10–15 above.
+3. In `draft_mockup.js`, change `draftMockupCheck`'s `page` logic to: `hasDesignPage = files.some(DESIGN_PAGE)` and `onlyDesignFiles = files.length > 0 && files.every(f => /^docs\/design\//.test(f?.path || ''))`; `mockup = marked || (hasDesignPage && onlyDesignFiles)`.
+4. Add tests 1, 3, 7, 8, 9 to `webhook_draft_check.test.js`'s `draftMockupCheck` describe block; confirm tests 2, 4, 5, 6 still pass unmodified.
+5. In `draft_mockup.js`'s `handleDraftMockupApproval`: import `addLabelOrCreate`; make the existing-label check case-insensitive (`l.name.toLowerCase() === 'approved-look'`); wrap the `issue view` (label read) and the `addLabelOrCreate` call in an inner try/catch that tags the error (`error.labelled = true`) with message `Couldn't label the ticket: ${error.message}`; in the outer catch, use the tagged message verbatim when present, else keep `Failed to process approved-look: ${error.message}`.
+6. Add tests 16–21 to `webhook_draft_check.test.js`'s `handleDraftMockupApproval` describe block; confirm the pre-existing tests (22) still pass unmodified.
+7. Run the full `dashboard` test suite (not just the new files) to catch any fallout in `pr_state.test.js` / `next_step_draft_mockup.test.js`, which also exercise mock-up/`approved-look` behavior.
+8. `marvin-show` the diff (or the updated `draft_mockup.js` + `gh_label.js`) before opening the PR, and link it from the PR body with `Closes #1761`.
