@@ -139,6 +139,24 @@ export function createBaseLookup({ exec, python = VENV_PYTHON, script = PROFILE_
 
 const PR_FIELDS = 'number,title,url,body,baseRefName,headRefName,headRefOid,mergeable,statusCheckRollup,isDraft,isCrossRepository'
 
+// marvin#1658: main's CI, plus whether a pending check is a re-run of one that failed on this same commit
+// (main-rerun.yml). GitHub's default read keeps only each check's latest run; ?filter=all keeps the earlier failed one
+// beside it. Read only while main is pending; unreadable or garbled is "not known to be a re-run" (main still just
+// waits, as for any pending CI).
+export async function fetchMainCi(exec, repo, headSha, opts) {
+  const state = await fetchMainCiStatus(exec, repo, headSha, opts)
+  if (state.state !== 'pending') return { ...state, rerunning: false }
+  try {
+    const { stdout } = await exec('gh', ['api', `repos/${repo}/commits/${headSha}/check-runs?filter=all`, '--paginate', '--jq', '.check_runs[] | {name, status, conclusion}'], { timeout: 30_000 })
+    const pending = new Set(state.pending)
+    const failed = (r) => ciState([{ __typename: 'CheckRun', name: r.name, status: String(r.status || '').toUpperCase(), conclusion: String(r.conclusion || '').toUpperCase() }]).state === 'failing'
+    const runs = String(stdout || '').split('\n').map((l) => l.trim()).filter(Boolean).map((l) => JSON.parse(l))
+    return { ...state, rerunning: runs.some((r) => pending.has(r.name) && failed(r)) }
+  } catch {
+    return { ...state, rerunning: false }
+  }
+}
+
 // load(repo) for the queue runner: { openPrs (enriched), mainState }. Throws when GitHub can't be read: the runner
 // then decides nothing (a queue never merges on a guess).
 export function createQueueLoader({ exec, unbuilt, baseOf, health = readMainHealth, repairs = readRepairFailures, rebase = readRebaseStatus, covers = () => gateCheckNames(), required = () => requiredCheckNames() }) {
@@ -156,6 +174,7 @@ export function createQueueLoader({ exec, unbuilt, baseOf, health = readMainHeal
     let headSha = null
     let mainCi = null
     let ciSince = null
+    let rerunning = false
     if (repo === engineRepo()) {
       // One read gives the head and its commit date (the silent-CI clock, marvin#1094). Either read failing: GitHub is
       // unreachable, and the queue waits with that reason instead of merging on an unknown main.
@@ -163,14 +182,16 @@ export function createQueueLoader({ exec, unbuilt, baseOf, health = readMainHeal
         const [sha, date] = String((await exec('gh', ['api', `repos/${repo}/commits/${base}`, '--jq', '.sha + " " + .commit.committer.date']))?.stdout || '').trim().split(/\s+/)
         headSha = sha || null
         ciSince = date || null
-        mainCi = (await fetchMainCiStatus(exec, repo, headSha, { required: required() })).state
+        const ci = await fetchMainCi(exec, repo, headSha, { required: required() })
+        mainCi = ci.state
+        rerunning = !!ci.rerunning
       } catch {
         mainCi = 'unreachable'
       }
     }
     return {
       openPrs: enrichForOrder(prs.filter((p) => !p.isCrossRepository).map((p) => ({ ...p, repo })), { repo, issues, unbuilt: unbuilt(), repairFailed: repairs(), rebaseStatus: rebase(), gateCovers: repo === engineRepo() ? covers() : null }),
-      mainState: mainStateFrom({ issues, health: repo === engineRepo() ? health() : null, base, headSha, mainCi, ciSince })
+      mainState: mainStateFrom({ issues, health: repo === engineRepo() ? health() : null, base, headSha, mainCi, ciSince, rerunning })
     }
   }
 }
