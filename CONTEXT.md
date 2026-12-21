@@ -2155,6 +2155,23 @@ another way.
 _Avoid_: "failed" for an approval that waits for memory; "idle" meaning the owner is away (here it means the machine
 runs no merge or test of its own and its memory is normal).
 
+## Schema migrations (in design, built 2026-12-08)
+
+One-time setup and schema changes are discovered, executed, and tracked via `lib/migration_runner.py`.
+
+- **Discovery**: migrations live in `lib/migrations/0NNN_*.py`, loaded by filename order (not a package import).
+  Each exports `ID`, `OS` (None or a set like `{"macos"}`), `SAFE` (bool), and an `execute(conn)` function.
+- **Ledger**: each migration's status (applied, skipped, failed, pending) is recorded in the `migrations_applied` table
+  of `~/.agents/var/marvin.db`. IDs are unique; executing a migration writes its result only once.
+- **Execution**: `migration_runner run` applies all SAFE=True migrations; `run --allow <id>` queues SAFE=False ones for
+  approval. A single `fcntl.flock` ensures one runner at a time. Stops on first failure, never continues. OS constraints
+  are respected: a migration with `OS = {"macos"}` is recorded as 'skipped' on Linux, never attempted. Instance.json not
+  existing is recorded as 'skipped', not 'failed'.
+- **Integration**: runs automatically after every pull/mirror on the engine repo via `code_sync.py`, detached (a stalled
+  migration never blocks sync). CLI: `migration_runner.py status` for Health, `migration_runner.py status --json` for
+  machine-to-machine probes. Currently tracks: gh-gate install, history store schema setup, ticket stage name migration,
+  and legacy add-on grant application.
+
 ## Cold store (built 2026-11-03, marvin#1081)
 
 - **Cold store**: big folders nobody is using, kept on the **cold host** (`config/cold_store.json`, today
