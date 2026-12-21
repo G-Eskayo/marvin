@@ -6,6 +6,8 @@ import path from 'path'
 import { createVoiceApiRouter, createVoiceApprovalHandler, voiceFraming } from '../mobile-backend/voice_api.js'
 import { createThreadStore } from '../mobile-backend/thread_store.js'
 import { createPendingActionsStore } from '../mobile-backend/pending_actions.js'
+import { createInstantSkills } from '../mobile-backend/voice_instant.js'
+import { createTimerStore } from '../mobile-backend/voice_timers.js'
 import { loadEndpoints } from '../mobile-backend/voice_endpoints.js'
 
 class MockRequest {
@@ -421,5 +423,54 @@ describe('voiceFraming', () => {
     const f = voiceFraming('dot', new Date('2026-12-20T23:58:00Z'))
     expect(f).toMatch(/Voice turn from the dot\. It is Sunday, December 20, 2026/)
     expect(f).toMatch(/\d{1,2}:\d{2}\s?(AM|PM)/)
+  })
+})
+
+describe('instant answers (marvin#1816)', () => {
+  let d
+  beforeEach(async () => { d = await mkdtemp(path.join(tmpdir(), 'voice-instant-')) })
+  afterEach(() => rm(d, { recursive: true, force: true }))
+  async function rig(fastBrain) {
+    const threadStore = createThreadStore({ path: path.join(d, 'thread.json') })
+    const pendingActionStore = createPendingActionsStore({ path: path.join(d, 'pending.json') })
+    const timers = createTimerStore({ path: path.join(d, 'timers.json') })
+    const instant = createInstantSkills({ timers, weather: async () => { throw new Error('offline') } })
+    const router = createVoiceApiRouter({
+      threadStore, pendingActionStore, instant, fastBrain, classify: null, runSession: deepReplying('Deep.'), logPath: path.join(d, 'log.jsonl'),
+      endpoints: { dot: { abilities: ['listen', 'speak', 'ring'] }, homepod: { abilities: ['listen', 'speak'] } }
+    })
+    const call = async (method, url, body) => { const res = new MockResponse(); await router(new MockRequest(method, url, body), res); return res }
+    return { call, threadStore, pendingActionStore }
+  }
+
+  it('the clock answers, no model is asked, and the small model never sees the exchange', async () => {
+    const histories = []
+    const { call, threadStore } = await rig(async function* ({ history }) { histories.push(history); yield 'Hello there, Gil.' })
+    const r = (await call('POST', '/voice', { text: 'What time is it?', source: 'dot' })).json()
+    expect(r.data).toMatchObject({ brain: 'instant', skill: 'time' })
+    expect(r.data.speech).toMatch(/^It's \d+:\d\d [AP]M\.$/)
+    expect(histories).toEqual([])
+    expect(threadStore.page({ limit: 5 })).toHaveLength(2) // still in the Thread on the phone
+    await call('POST', '/voice', { text: 'hello', source: 'dot' })
+    expect(histories).toEqual([[]])
+    expect(JSON.parse(readFileSync(path.join(d, 'log.jsonl'), 'utf-8').split('\n')[0])).toMatchObject({ brain: 'instant', skill: 'time' })
+  })
+
+  it('a timer runs without the phone, is listed for its device, and is forgotten once rung', async () => {
+    const { call, pendingActionStore } = await rig(fastReplying('x'))
+    const r = (await call('POST', '/voice', { text: 'Set a timer for 5 minutes', source: 'dot' })).json()
+    expect(r.data.timers).toHaveLength(1)
+    expect(pendingActionStore.list?.() ?? []).toEqual([])
+    const listed = async () => (await call('GET', '/voice/timers?source=dot')).json().data.timers
+    expect(await listed()).toEqual(r.data.timers)
+    expect((await call('POST', '/voice/timers/rang', { source: 'dot', id: r.data.timers[0].id })).json().data.found).toBe(true)
+    expect(await listed()).toEqual([])
+    expect((await call('GET', '/voice/timers?source=stranger')).statusCode).toBe(403)
+    expect((await call('POST', '/voice/timers/rang', { source: 'stranger', id: 'x' })).statusCode).toBe(403)
+  })
+
+  it('a device that cannot ring still sends a timer to the phone', async () => {
+    const { call } = await rig(fastReplying('x'))
+    expect((await call('POST', '/voice', { text: 'Set a timer for 5 minutes', source: 'homepod' })).json().data.brain).toBe('action')
   })
 })

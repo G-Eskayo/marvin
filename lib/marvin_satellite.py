@@ -33,6 +33,7 @@ import tempfile
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import uuid
 import wave
@@ -253,8 +254,10 @@ def whisper_stt(server_url: str, timeout: float = 20.0) -> SttFn:
     return stt
 
 
-def voice_endpoint(url: str, source: str = "dot", timeout: float = 30.0) -> AskFn:
-    """MARVIN's voice endpoint (ADR 0075). Returns the speech to say; error replies carry their own speech."""
+def voice_endpoint(url: str, source: str = "dot", timeout: float = 30.0,
+                   on_timers: Callable[[list[dict]], None] | None = None) -> AskFn:
+    """MARVIN's voice endpoint (ADR 0075). Returns the speech to say; error replies carry their own speech.
+    A turn that touched the timers also carries the device's whole list, which goes to `on_timers`."""
     async def ask(text: str) -> str:
         payload = json.dumps({"text": text, "source": source}).encode()
         req = urllib.request.Request(url, data=payload, headers={"Content-Type": "application/json"},
@@ -274,11 +277,99 @@ def voice_endpoint(url: str, source: str = "dot", timeout: float = 30.0) -> AskF
 
         body = await asyncio.to_thread(call)
         if body.get("ok"):
-            return (body.get("data") or {}).get("speech", "")
+            data = body.get("data") or {}
+            if on_timers and isinstance(data.get("timers"), list):
+                on_timers(data["timers"])
+            return data.get("speech", "")
         if body.get("speech"):
             return body["speech"]
         raise RuntimeError(body.get("error") or "voice endpoint refused the turn")
     return ask
+
+
+# ── Timers ───────────────────────────────────────────────────────────────────
+
+class TimerClock:
+    """Counts down one Dot's timers and tells the Dot when each ends (marvin #1816). The voice endpoint remembers
+    them; the Dot's controller makes the sound and handles stopping it (button, or the wake word and any word).
+
+    `send(event, timer)` reports STARTED, CANCELLED or FINISHED to the Dot, or raises if it isn't connected.
+    `rang(id)` tells the endpoint to forget one. A timer that ends while the Dot is away rings when it's back.
+    """
+
+    def __init__(self, send: Callable[[str, dict], None], rang: Callable[[str], Awaitable[None]],
+                 now: Callable[[], float] = time.time):
+        self.send, self.rang, self.now = send, rang, now
+        self.connected = asyncio.Event()
+        self._tasks: dict[str, asyncio.Task] = {}
+        self._done: set[str] = set()   # rung already, in case the endpoint missed being told
+
+    def update(self, timers: list[dict]) -> None:
+        """Takes the device's whole list: starts what is new and drops what is gone."""
+        want = {t["id"]: t for t in timers}
+        for gone in [i for i in self._tasks if i not in want]:
+            self._tasks.pop(gone).cancel()
+            self._try_send("CANCELLED", {"id": gone, "seconds": 0, "endsAt": 0})
+        for tid, t in want.items():
+            if tid not in self._tasks and tid not in self._done:
+                self._tasks[tid] = asyncio.get_running_loop().create_task(self._count(t))
+                self._try_send("STARTED", t)
+
+    def _try_send(self, event: str, timer: dict) -> None:
+        try:
+            self.send(event, timer)
+        except Exception as err:  # noqa: BLE001 - only the ring itself matters; the countdown goes on
+            log.debug("timer %s not reported: %s", event, err)
+
+    async def _count(self, t: dict) -> None:
+        # In short steps against the wall clock, so a Mac that slept rings on waking instead of late by the nap.
+        while (left := t["endsAt"] / 1000 - self.now()) > 0:
+            await asyncio.sleep(min(left, 30))
+        while True:
+            await self.connected.wait()
+            try:
+                self.send("FINISHED", t)
+                break
+            except Exception as err:  # noqa: BLE001 - the link dropped under us: ring when it's back
+                log.warning("timer couldn't ring yet: %s", err)
+                await asyncio.sleep(1)
+        log.info("timer rang: %s s %s", t["seconds"], t.get("name") or "")
+        self._done.add(t["id"])
+        self._tasks.pop(t["id"], None)
+        try:
+            await self.rang(t["id"])
+        except Exception as err:  # noqa: BLE001 - it rang; the endpoint drops it by itself in ten minutes
+            log.warning("couldn't tell the voice endpoint a timer rang: %s", err)
+
+
+def timer_calls(voice_url: str, source: str, timeout: float = 5.0):
+    """(fetch, rang) against the voice endpoint's /voice/timers."""
+    base = voice_url.rstrip("/") + "/timers"
+
+    async def fetch() -> list[dict]:
+        url = f"{base}?source={urllib.parse.quote(source)}"
+        raw = await asyncio.to_thread(lambda: urllib.request.urlopen(url, timeout=timeout).read())
+        return json.loads(raw)["data"]["timers"]
+
+    async def rang(timer_id: str) -> None:
+        req = urllib.request.Request(base + "/rang", data=json.dumps({"source": source, "id": timer_id}).encode(),
+                                     headers={"Content-Type": "application/json"}, method="POST")
+        await asyncio.to_thread(lambda: urllib.request.urlopen(req, timeout=timeout).read())
+
+    return fetch, rang
+
+
+async def restore_timers(clock: TimerClock, fetch: Callable[[], Awaitable[list[dict]]], tries: int = 30) -> bool:
+    """After a restart, picks the running timers back up. The voice endpoint may still be starting, so it retries."""
+    for i in range(tries):
+        try:
+            clock.update(await fetch())
+            return True
+        except Exception as err:  # noqa: BLE001
+            log.info("timers not read yet: %s", err)
+            await asyncio.sleep(min(2.0 * 2 ** i, 30.0))
+    log.error("could not read the timers from the voice endpoint; any set before the restart won't ring")
+    return False
 
 
 class TtsFiles:
@@ -334,11 +425,13 @@ class Satellite:
     """Holds the Home Assistant seat on one Dot's ESPHome port and runs each button-press turn."""
 
     def __init__(self, name: str, host: str, port: int, *, stt: SttFn, ask: AskFn, tts: TtsFn,
-                 endpointer: Callable[[], Endpointer] = Endpointer, wake_word: bool = True):
+                 endpointer: Callable[[], Endpointer] = Endpointer, wake_word: bool = True,
+                 timers: TimerClock | None = None):
         self.name, self.host, self.port = name, host, port
         self.wake_word = wake_word  # False = button only: wake-word turns are declined at once
         self.stt, self.ask, self.tts = stt, ask, tts
         self.new_endpointer = endpointer
+        self.timers = timers
         self.client = None
         self._turn: dict | None = None
 
@@ -346,6 +439,13 @@ class Satellite:
         from aioesphomeapi import VoiceAssistantEventType as ET
         log.debug("[%s] -> %s %s", self.name, event, data)
         self.client.send_voice_assistant_event(getattr(ET, "VOICE_ASSISTANT_" + event), data)
+
+    def send_timer(self, event: str, timer: dict) -> None:
+        from aioesphomeapi import VoiceAssistantTimerEventType as TT
+        left = max(0, round(timer["endsAt"] / 1000 - time.time()))
+        self.client.send_voice_assistant_timer_event(
+            getattr(TT, "VOICE_ASSISTANT_TIMER_" + event), timer["id"], timer.get("name"), int(timer["seconds"]),
+            left, event == "STARTED")
 
     async def handle_start(self, conversation_id, flags, audio_settings, wake_word_phrase, *rest):
         # The controller names the wake word that fired, and sends none for a button press.
@@ -410,11 +510,15 @@ class Satellite:
                                                       handle_audio=self.handle_audio)
                 log.info("[%s] connected to %s (%s:%d)", self.name, info.name, self.host, self.port)
                 delay = 1.0
+                if self.timers:
+                    self.timers.connected.set()
                 await disconnected.wait()
                 log.warning("[%s] disconnected", self.name)
             except Exception as err:  # noqa: BLE001 - keep the seat: retry whatever failed
                 log.warning("[%s] connect failed: %s (retrying in %.0fs)", self.name, err, delay)
             finally:
+                if self.timers:
+                    self.timers.connected.clear()
                 try:
                     await self.client.disconnect()
                 except Exception:  # noqa: BLE001
@@ -457,11 +561,18 @@ async def amain(cfg: dict) -> None:
     serve_directory(TTS_DIR, cfg["tts_bind"], int(cfg["tts_port"]))
     tts = TtsFiles(TTS_DIR, cfg["tts_base_url"], voice=cfg.get("tts_voice"))
     stt = whisper_stt(cfg["whisper_url"])
-    ask = voice_endpoint(cfg["voice_url"], source=cfg["source"])
-    sats = [Satellite(d["name"], cfg["controller_host"], int(d["port"]), stt=stt, ask=ask, tts=tts,
-                      wake_word=bool(d.get("wake_word", cfg["wake_word"])))
-            for d in cfg["devices"]]
-    await asyncio.gather(*(s.run() for s in sats))
+    jobs = []
+    for d in cfg["devices"]:
+        # Each Dot can name its own `source`, so a timer rings on the one that was asked.
+        source = d.get("source", cfg["source"])
+        fetch, rang = timer_calls(cfg["voice_url"], source)
+        clock = TimerClock(lambda event, timer: None, rang)
+        sat = Satellite(d["name"], cfg["controller_host"], int(d["port"]), stt=stt, tts=tts, timers=clock,
+                        ask=voice_endpoint(cfg["voice_url"], source=source, on_timers=clock.update),
+                        wake_word=bool(d.get("wake_word", cfg["wake_word"])))
+        clock.send = sat.send_timer
+        jobs += [sat.run(), restore_timers(clock, fetch)]
+    await asyncio.gather(*jobs)
 
 
 def main(argv: list[str] | None = None) -> int:

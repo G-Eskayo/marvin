@@ -4,9 +4,12 @@
 //
 //   POST /voice          { text, source, abilities?, sttMs?, stream? }
 //   POST /voice/timing   { turnId, firstSoundMs }
+//   GET  /voice/timers?source=<device>        the timers that device should be counting down
+//   POST /voice/timers/rang { source, id }    it rang; forget it
 //
 // Side effects never run on a voice request (ADR 0005, ADR 0043): the reply is the plan, and the request waits in
-// /pending-actions for the phone, where Face ID confirms it. The deep brain runs read-only when voice calls it.
+// /pending-actions for the phone, where Face ID confirms it. The one exception is a timer on the device that asked
+// (voice_instant.js): it changes nothing else. The deep brain runs read-only when voice calls it.
 import { appendFileSync, mkdirSync } from 'fs'
 import { homedir } from 'os'
 import path from 'path'
@@ -18,6 +21,7 @@ import { routeClassify } from './route_classify.js'
 import { chooseBrain, planFor } from './voice_router.js'
 import { loadEndpoints, resolveEndpoint } from './voice_endpoints.js'
 import { toSpeakable, capSpoken, createSentenceStream } from './speakable.js'
+import { createInstantSkills } from './voice_instant.js'
 import { ownerName } from '../electron/main/instance.js'
 
 export const VOICE_REQUEST_TOOL = 'VoiceRequest'
@@ -116,6 +120,7 @@ export function createVoiceApiRouter(opts = {}) {
   const classify = opts.classify === undefined ? routeClassify : opts.classify
   const fastBrain = opts.fastBrain || streamFastBrain
   const runSessionFn = opts.runSession || runSession
+  const instant = opts.instant || createInstantSkills()
   const logPath = opts.logPath || DEFAULT_VOICE_LOG
   const deepWaitMs = opts.deepWaitMs ?? 8000 // a non-streaming caller (a Siri Shortcut) waits this long for the deep brain
   const deepStreamMaxMs = opts.deepStreamMaxMs ?? 120000
@@ -150,15 +155,9 @@ export function createVoiceApiRouter(opts = {}) {
       emit({ type: 'sentence', text: sentence, ...extra })
     }
 
-    const history = threadStore.page({ limit: 6 }).reverse()
-    threadStore.append({ source: 'voice', role: 'user', text, meta: { device, turnId } })
-
-    const route = await chooseBrain(text, { classify })
-    marks.routing = performance.now()
-
     const finish = (result) => {
       const record = {
-        turnId, ts: new Date().toISOString(), device, brain: result.brain,
+        turnId, ts: new Date().toISOString(), device, brain: result.brain, ...(result.skill ? { skill: result.skill } : {}),
         sttMs: Number.isFinite(sttMs) ? sttMs : null,
         routingMs: ms(t0, marks.routing),
         firstTokenMs: ms(t0, marks.firstToken),
@@ -169,6 +168,28 @@ export function createVoiceApiRouter(opts = {}) {
       writeLog(logPath, record)
       return record
     }
+
+    // Instant answers stay out of the small model's history: it copied an old time from there (marvin#1816).
+    const history = threadStore.page({ limit: 6 }).reverse().filter((m) => m.meta?.brain !== 'instant')
+
+    const quick = await instant.answer({ text, device, canRing: endpoint.abilities.includes('ring') })
+    if (quick) {
+      marks.routing = performance.now()
+      const meta = { device, turnId, brain: 'instant' }
+      threadStore.append({ source: 'voice', role: 'user', text, meta })
+      emit({ type: 'turn', turnId, brain: 'instant' })
+      marks.firstSentence = performance.now()
+      emit({ type: 'sentence', text: quick.speech })
+      threadStore.append({ source: 'voice', role: 'assistant', text: quick.speech, meta })
+      return {
+        turnId, brain: 'instant', skill: quick.skill, speech: quick.speech,
+        ...(quick.timers ? { timers: quick.timers } : {}), timings: finish({ brain: 'instant', skill: quick.skill })
+      }
+    }
+    threadStore.append({ source: 'voice', role: 'user', text, meta: { device, turnId } })
+
+    const route = await chooseBrain(text, { classify })
+    marks.routing = performance.now()
 
     // ── a side effect: the plan, and the phone confirms ─────────────────────────────────────────────────────────
     if (route.kind === 'action') {
@@ -314,7 +335,12 @@ export function createVoiceApiRouter(opts = {}) {
 
   return async (req, res) => {
     const pathname = new URL(req.url, `http://${req.headers.host || 'localhost'}`).pathname
-    if (req.method !== 'POST' || (pathname !== '/voice' && pathname !== '/voice/timing')) return false
+    if (req.method === 'GET' && pathname === '/voice/timers') {
+      const endpoint = resolveEndpoint(getEndpoints(), new URL(req.url, 'http://localhost').searchParams.get('source'))
+      if (!endpoint) return sendJson(res, 403, { ok: false, error: 'unknown device' })
+      return sendJson(res, 200, { ok: true, data: { timers: instant.timers.pending(endpoint.name) } })
+    }
+    if (req.method !== 'POST' || (pathname !== '/voice' && pathname !== '/voice/timing' && pathname !== '/voice/timers/rang')) return false
 
     const { body, tooLarge } = await readBody(req)
     if (tooLarge) return sendJson(res, 413, { ok: false, error: 'body too large', speech: SAY.tooLong })
@@ -333,6 +359,12 @@ export function createVoiceApiRouter(opts = {}) {
       }
       writeLog(logPath, { turnId, ts: new Date().toISOString(), firstSoundMs: Math.round(firstSoundMs) })
       return sendJson(res, 200, { ok: true })
+    }
+
+    if (pathname === '/voice/timers/rang') {
+      const from = resolveEndpoint(getEndpoints(), payload.source)
+      if (!from) return sendJson(res, 403, { ok: false, error: 'unknown device' })
+      return sendJson(res, 200, { ok: true, data: { found: instant.timers.rang(from.name, String(payload.id)) } })
     }
 
     const endpoint = resolveEndpoint(getEndpoints(), payload.source, payload.abilities)
