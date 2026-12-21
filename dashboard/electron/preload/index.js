@@ -130,13 +130,6 @@ contextBridge.exposeInMainWorld('api', {
     setMergeFromDashboard: (repo, value) => ipcRenderer.invoke('health:setMergeFromDashboard', repo, value),
     setDispatch: (repo, value) => ipcRenderer.invoke('health:setDispatch', repo, value)
   },
-  disk: {
-    categories: (device) => ipcRenderer.invoke('disk:categories', device),
-    marvinTotals: (device) => ipcRenderer.invoke('disk:marvinTotals', device),
-    marvinTrend: (device, days) => ipcRenderer.invoke('disk:marvinTrend', device, days),
-    marvinFolders: (device, part) => ipcRenderer.invoke('disk:marvinFolders', device, part),
-    marvinAttribution: (part, date, device) => ipcRenderer.invoke('disk:marvinAttribution', part, date, device)
-  },
   loops: {
     status: () => ipcRenderer.invoke('loops:status'),
     fix: (id) => ipcRenderer.invoke('loops:fix', id)
@@ -144,6 +137,13 @@ contextBridge.exposeInMainWorld('api', {
   alerts: {
     status: () => ipcRenderer.invoke('alerts:status'),
     test: () => ipcRenderer.invoke('alerts:test')
+  },
+  disk: {
+    categories: (device) => ipcRenderer.invoke('disk:categories', device),
+    marvinTotals: (device) => ipcRenderer.invoke('disk:marvinTotals', device),
+    marvinTrend: (device, days) => ipcRenderer.invoke('disk:marvinTrend', device, days),
+    marvinFolders: (device, part) => ipcRenderer.invoke('disk:marvinFolders', device, part),
+    marvinAttribution: (part, date, device) => ipcRenderer.invoke('disk:marvinAttribution', part, date, device)
   },
   accounts: {
     list: (opts) => ipcRenderer.invoke('accounts:list', opts),
