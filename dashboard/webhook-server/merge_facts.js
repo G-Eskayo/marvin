@@ -39,25 +39,12 @@ export const readRepairFailures = () => {
 export async function fetchMainCiStatus(exec, repo, headSha, { required = requiredCheckNames() } = {}) {
   if (!headSha) throw new Error("main's head commit is unknown")
   const { stdout } = await exec('gh', ['api', `repos/${repo}/commits/${headSha}/check-runs`, '--paginate', '--jq', '.check_runs[] | {name, status, conclusion, completed_at}'], { timeout: 30_000 })
+  const runs = String(stdout || '').split('\n').map((l) => l.trim()).filter(Boolean).map((l) => JSON.parse(l))
   const want = new Set(Array.isArray(required) ? required : [])
-  const rollupOf = (out) => String(out || '').split('\n').map((l) => l.trim()).filter(Boolean).map((l) => JSON.parse(l))
+  const rollup = runs
     .filter((r) => r && typeof r === 'object' && (!want.size || want.has(r.name)))
     .map((r) => ({ __typename: 'CheckRun', name: r.name, status: String(r.status || '').toUpperCase(), conclusion: String(r.conclusion || '').toUpperCase(), completedAt: r.completed_at || null }))
-  const state = ciState(rollupOf(stdout))
-  return { ...state, rerunning: state.state === 'pending' ? await rerunningOn(exec, repo, headSha, state.pending, rollupOf) : false }
-}
-
-// marvin#1658: is a pending check on main a re-run of one that failed on this same commit (main-rerun.yml)? GitHub's
-// default read keeps only each check's latest run; ?filter=all keeps the earlier failed one beside it. Read only while
-// main is pending; unreadable or garbled is "not known to be a re-run" (main still just waits, as for any pending CI).
-async function rerunningOn(exec, repo, headSha, pendingNames, rollupOf) {
-  try {
-    const { stdout } = await exec('gh', ['api', `repos/${repo}/commits/${headSha}/check-runs?filter=all`, '--paginate', '--jq', '.check_runs[] | {name, status, conclusion, completed_at}'], { timeout: 30_000 })
-    const pending = new Set(pendingNames)
-    return rollupOf(stdout).some((r) => pending.has(r.name) && ciState([r]).state === 'failing')
-  } catch {
-    return false
-  }
+  return ciState(rollup)
 }
 
 // owner_decisions.py rows that are MARVIN's move: the owner answered, nothing replied, and no work commit came after.
@@ -146,6 +133,24 @@ export function createBaseLookup({ exec, python = VENV_PYTHON, script = PROFILE_
 
 const PR_FIELDS = 'number,title,url,body,baseRefName,headRefName,headRefOid,mergeable,statusCheckRollup,isDraft,isCrossRepository'
 
+// marvin#1658: main's CI, plus whether a pending check is a re-run of one that failed on this same commit
+// (main-rerun.yml). GitHub's default read keeps only each check's latest run; ?filter=all keeps the earlier failed one
+// beside it. Read only while main is pending; unreadable or garbled is "not known to be a re-run" (main still just
+// waits, as for any pending CI).
+export async function fetchMainCi(exec, repo, headSha, opts) {
+  const state = await fetchMainCiStatus(exec, repo, headSha, opts)
+  if (state.state !== 'pending') return { ...state, rerunning: false }
+  try {
+    const { stdout } = await exec('gh', ['api', `repos/${repo}/commits/${headSha}/check-runs?filter=all`, '--paginate', '--jq', '.check_runs[] | {name, status, conclusion}'], { timeout: 30_000 })
+    const pending = new Set(state.pending)
+    const failed = (r) => ciState([{ __typename: 'CheckRun', name: r.name, status: String(r.status || '').toUpperCase(), conclusion: String(r.conclusion || '').toUpperCase() }]).state === 'failing'
+    const runs = String(stdout || '').split('\n').map((l) => l.trim()).filter(Boolean).map((l) => JSON.parse(l))
+    return { ...state, rerunning: runs.some((r) => pending.has(r.name) && failed(r)) }
+  } catch {
+    return { ...state, rerunning: false }
+  }
+}
+
 // load(repo) for the queue runner: { openPrs (enriched), mainState }. Throws when GitHub can't be read: the runner
 // then decides nothing (a queue never merges on a guess).
 export function createQueueLoader({ exec, unbuilt, baseOf, health = readMainHealth, repairs = readRepairFailures, rebase = readRebaseStatus, covers = () => gateCheckNames(), required = () => requiredCheckNames() }) {
@@ -171,7 +176,7 @@ export function createQueueLoader({ exec, unbuilt, baseOf, health = readMainHeal
         const [sha, date] = String((await exec('gh', ['api', `repos/${repo}/commits/${base}`, '--jq', '.sha + " " + .commit.committer.date']))?.stdout || '').trim().split(/\s+/)
         headSha = sha || null
         ciSince = date || null
-        const ci = await fetchMainCiStatus(exec, repo, headSha, { required: required() })
+        const ci = await fetchMainCi(exec, repo, headSha, { required: required() })
         mainCi = ci.state
         rerunning = !!ci.rerunning
       } catch {

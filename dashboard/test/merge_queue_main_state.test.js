@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from 'vitest'
 import { mainStateFrom, healthCountsFor, MAIN_CI_SILENT_MS } from '../webhook-server/merge_order.js'
-import { createQueueLoader, fetchMainCiStatus } from '../webhook-server/merge_facts.js'
+import { createQueueLoader, fetchMainCi, fetchMainCiStatus } from '../webhook-server/merge_facts.js'
 import { engineRepo } from '../electron/main/instance.js'
 
 // 2026-11-02: every queued PR waited on "main is red" because the Mini's local health check from 10-31 (commit
@@ -176,34 +176,34 @@ describe('a re-run of a failed check on main is shown as such', () => {
   const pendingNow = run('Python tests', 'in_progress', null)
   it('pending now, failed earlier on the same commit -> rerunning', async () => {
     const e = exec({ latest: pendingNow, all: [pendingNow, run('Python tests', 'completed', 'failure')].join('\n') })
-    const out = await fetchMainCiStatus(e, 'o/r', HEAD, { required: ['Python tests'] })
+    const out = await fetchMainCi(e, 'o/r', HEAD, { required: ['Python tests'] })
     expect(out).toMatchObject({ state: 'pending', rerunning: true })
     expect(e.mock.calls[1][1][1]).toBe(`repos/o/r/commits/${HEAD}/check-runs?filter=all`)
   })
   it('pending for the first time -> not a re-run', async () => {
-    const out = await fetchMainCiStatus(exec({ latest: pendingNow, all: pendingNow }), 'o/r', HEAD, { required: [] })
+    const out = await fetchMainCi(exec({ latest: pendingNow, all: pendingNow }), 'o/r', HEAD, { required: [] })
     expect(out).toMatchObject({ state: 'pending', rerunning: false })
   })
   it('an earlier failure of a check that is NOT running again is no re-run', async () => {
     const all = [pendingNow, run('Rules', 'completed', 'failure')].join('\n')
-    expect((await fetchMainCiStatus(exec({ latest: pendingNow, all }), 'o/r', HEAD, { required: [] })).rerunning).toBe(false)
+    expect((await fetchMainCi(exec({ latest: pendingNow, all }), 'o/r', HEAD, { required: [] })).rerunning).toBe(false)
   })
   it('only the required checks count for a re-run too', async () => {
     const opt = run('Nightly extras', 'in_progress', null)
     const all = [opt, run('Nightly extras', 'completed', 'failure')].join('\n')
-    const out = await fetchMainCiStatus(exec({ latest: [opt, run('Rules', 'completed', 'success')].join('\n'), all }), 'o/r', HEAD, { required: ['Rules'] })
+    const out = await fetchMainCi(exec({ latest: [opt, run('Rules', 'completed', 'success')].join('\n'), all }), 'o/r', HEAD, { required: ['Rules'] })
     expect(out.rerunning).toBe(false)
   })
   it('passing or failing main reads GitHub once: the second read is only for a pending main', async () => {
     for (const latest of [run('Rules', 'completed', 'success'), run('Rules', 'completed', 'failure')]) {
       const e = exec({ latest, all: '' })
-      expect((await fetchMainCiStatus(e, 'o/r', HEAD, { required: [] })).rerunning).toBe(false)
+      expect((await fetchMainCi(e, 'o/r', HEAD, { required: [] })).rerunning).toBe(false)
       expect(e).toHaveBeenCalledTimes(1)
     }
   })
   it('the second read failing or garbled: still pending, never a guess either way', async () => {
     for (const all of [new Error('HTTP 502'), '{"name": "Py']) {
-      const out = await fetchMainCiStatus(exec({ latest: pendingNow, all }), 'o/r', HEAD, { required: [] })
+      const out = await fetchMainCi(exec({ latest: pendingNow, all }), 'o/r', HEAD, { required: [] })
       expect(out).toMatchObject({ state: 'pending', rerunning: false })
     }
   })
