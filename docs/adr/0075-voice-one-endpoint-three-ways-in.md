@@ -68,3 +68,10 @@ Facts that shape it (checked 2026-10-26):
 - The endpoint, its Thread and its confirmation path are written once and shared by all three ways in.
 - The Siri doorway cannot stream (a Shortcut waits for the whole reply), so it uses the fast brain's first answer and
   sends the deep brain's result to the phone when it takes longer than a few seconds.
+
+## Amendment, 2026-12-21: one Claude kept open for the speakers (ticket 1825)
+
+Point 5 sent small talk to the local model because a fresh Claude took about 14 s to its first word. One kept open takes
+about 1 s, so on a speaker (`voice_local.js`) it answers small talk too, and the local model covers when it can't. It has
+the same read-only tools as before: actions still go to the phone. A slow answer is spoken when it is ready, not sent to
+the Thread. A reply that ends in a question reopens the mic.

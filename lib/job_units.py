@@ -14,6 +14,8 @@ A job is defined once in config/jobs/<name>.json, with no machine's paths in it 
     env           optional environment
     low_priority  optional: yields CPU and disk to real work (launchd Background + LowPriorityIO + Nice 10;
                   systemd Nice=10 + idle IO)
+    interactive   optional: a person is waiting on it, so background work yields to it (launchd Interactive, where
+                  the default is throttled like background work; systemd CPUWeight)
     log           stdout to ~/.claude/logs/<log>.log, stderr to <log>-error.log (untracked logs, ADR 0069)
     reports_itself  optional: true when the script records its own job_events run (job_events.reported). Otherwise
                   a scheduled job runs under lib/job_report.py, so every run is recorded and a non-zero exit, a
@@ -50,7 +52,7 @@ import host_os  # noqa: E402
 JOBS_DIR = Path(__file__).resolve().parent.parent / "config" / "jobs"
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
 WEEKDAYS = ("Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat")   # launchd counts 0 = Sunday; systemd takes names
-KEYS = {"name", "description", "command", "schedule", "env", "low_priority", "log", "os", "reports_itself"}
+KEYS = {"name", "description", "command", "schedule", "env", "low_priority", "interactive", "log", "os", "reports_itself"}
 OSES = ("linux", "macos")
 REPORTER = ["~/.agents/venv/bin/python", "~/.agents/lib/job_report.py"]  # every run recorded in job_events (#1123)
 NICE = 10
@@ -126,8 +128,11 @@ def validate(job: dict) -> dict:
         _str(v, f"{name}: env {k}")
     if "reports_itself" in job and not isinstance(job["reports_itself"], bool):
         raise JobError(f"{name}: reports_itself must be true or false")
-    if "low_priority" in job and not isinstance(job["low_priority"], bool):
-        raise JobError(f"{name}: low_priority must be true or false")
+    for key in ("low_priority", "interactive"):
+        if key in job and not isinstance(job[key], bool):
+            raise JobError(f"{name}: {key} must be true or false")
+    if job.get("low_priority") and job.get("interactive"):
+        raise JobError(f"{name}: a job can't be both low_priority and interactive")
     log = job.get("log", name)
     if not isinstance(log, str) or not NAME_RE.match(log):
         raise JobError(f"{name}: log must be a file-safe name: {log!r}")
@@ -187,6 +192,8 @@ def plist_dict(job: dict, home: str) -> dict:
         out["EnvironmentVariables"] = {k: _expand(v, home) for k, v in job["env"].items()}
     if job.get("low_priority"):
         out.update({"ProcessType": "Background", "LowPriorityIO": True, "Nice": NICE})
+    elif job.get("interactive"):
+        out["ProcessType"] = "Interactive"
     sched = job["schedule"]
     if "keep_alive" in sched:
         out.update({"RunAtLoad": True, "KeepAlive": True, "ThrottleInterval": RESTART_S})
@@ -237,6 +244,8 @@ def render_systemd(job: dict, home: str) -> tuple[str, str | None]:
     svc.append("ExecStart=" + " ".join(_sd_word(a) for a in argv(job, home)))
     if job.get("low_priority"):
         svc += [f"Nice={NICE}", "IOSchedulingClass=idle"]
+    elif job.get("interactive"):
+        svc += ["CPUWeight=500"]
     svc += [f"StandardOutput=append:{_sd_escape(out_log)}", f"StandardError=append:{_sd_escape(err_log)}"]
     if keep:
         svc += ["Restart=always", f"RestartSec={RESTART_S}", "", "[Install]", "WantedBy=default.target"]

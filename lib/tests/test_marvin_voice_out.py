@@ -42,11 +42,14 @@ class Engine:
     def __init__(self):
         self.asked = []
 
-    def pcm(self, text, recipe):
+    def speak(self, text, recipe):
         self.asked.append((text, recipe["depth"]))
         if text == "boom":
             raise RuntimeError("gpu")
-        return b"" if text == "..." else b"\x01\x02"
+        if text != "...":
+            yield b"\x01\x02"
+        if text == "half":
+            raise RuntimeError("gpu")
 
 
 def test_over_http():
@@ -66,7 +69,50 @@ def test_over_http():
     for body in (b"", b"[]", b'{"text": 5}', b'{"text": "  "}', b'{"text": "x", "recipe": {"speed": 50}}',
                  json.dumps({"text": "x" * 2001}).encode()):
         assert post(body)[0] == 400, body
+    assert post(b'{"text": "half"}') == (200, b"\x01\x02")   # what was made is still heard
     assert post(b'{"text": "boom"}')[0] == 500 and post(b'{"text": "..."}')[0] == 500
     assert post(b"{}", "/other")[0] == 404
     assert json.loads(urllib.request.urlopen(base + "/health", timeout=5).read())["ok"] is True
     srv.shutdown()
+
+
+def test_a_sampled_voice_needs_its_files_and_nothing_else(tmp_path):
+    with pytest.raises(ValueError):
+        vo.clean_recipe({"sample": str(tmp_path)})
+    for f in ("sample.wav", "sample.txt"):
+        (tmp_path / f).write_text("x")
+    assert vo.clean_recipe({"sample": str(tmp_path)}) == {"sample": str(tmp_path)}
+    with pytest.raises(ValueError):
+        vo.clean_recipe({"sample": str(tmp_path), "speed": 1})
+
+
+def test_the_engine_loads_only_the_voice_in_use_once_and_frees_itself_when_interrupted():
+    made = []
+
+    class Sampled:
+        def __init__(self, folder):
+            made.append(folder)
+
+        def chunks(self, text):
+            yield b"1"
+            yield b"2"
+
+    def kokoro():
+        raise AssertionError("not asked for")
+    e = vo.Engine(kokoro, Sampled)
+    assert list(e.speak("x", {"sample": "a"})) == [b"1", b"2"]
+    cut = e.speak("x", {"sample": "a"})
+    next(cut)
+    cut.close()
+    assert list(e.speak("x", {"sample": "b"})) == [b"1", b"2"]   # would hang if the interrupted line kept the lock
+    assert made == ["a", "b"] and len(e._loaded) == 1
+
+
+def test_upsampling_in_chunks_matches_doing_it_whole():
+    np = pytest.importorskip("numpy")
+    pytest.importorskip("scipy")
+    x = np.sin(np.arange(2400) / 24000 * 2 * np.pi * 440)
+    whole = vo.Upsampler()(x)
+    up = vo.Upsampler()
+    assert np.allclose(np.concatenate([up(p) for p in np.array_split(x, 7)]), whole)
+    assert len(whole) == 4800 and 0.95 < np.abs(whole[1000:3800]).max() < 1.05   # same loudness

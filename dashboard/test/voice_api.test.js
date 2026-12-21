@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { mkdtemp, rm } from 'fs/promises'
 import { readFileSync, existsSync } from 'fs'
 import { tmpdir } from 'os'
@@ -479,5 +479,70 @@ describe('instant answers (marvin#1816)', () => {
   it('a device that cannot ring still sends a timer to the phone', async () => {
     const { call } = await rig(fastReplying('x'))
     expect((await call('POST', '/voice', { text: 'Set a timer for 5 minutes', source: 'homepod' })).json().data.brain).toBe('action')
+  })
+})
+
+describe('with a Claude kept open (marvin#1825)', () => {
+  const warmReplying = (words, { ready = true, after = null, fail = null } = {}) => {
+    const w = { asked: [], followed: [], ready: () => ready, follow: (id) => w.followed.push(id) }
+    w.run = async function* ({ message }) {
+      w.asked.push(message)
+      if (fail === 'before') throw new Error('died')
+      await after?.()
+      for (const text of words) yield { type: 'text', text }
+      if (fail === 'after') throw new Error('died')
+      yield { type: 'result', text: words.join(''), sessionId: 'open-1', isError: false }
+    }
+    return w
+  }
+  const ask = async (overrides, text = 'tell me a joke') =>
+    (await post(router(overrides), { text, source: 'homepod', stream: true })).res.events().filter((e) => e.type === 'sentence').map((e) => e.text)
+
+  it('small talk goes to it, and a quick answer needs no "Checking."', async () => {
+    const warm = warmReplying(['Two atoms ', 'walk into a bar.'])
+    expect(await ask({ warm })).toEqual(['Two atoms walk into a bar.'])
+    expect(threadStore.currentSession()).toBe('open-1')
+    expect(turnsLogged().at(-1)).toMatchObject({ brain: 'deep', open: true })
+  })
+
+  it('a slow one is held, reassured about, and still answered', async () => {
+    // The answer comes only once MARVIN has said it's still working.
+    const res = new MockResponse()
+    const after = () => vi.waitFor(() => { if (!res.chunks.join('').includes('still working')) throw new Error('not yet') })
+    const r = router({ warm: warmReplying(['Done.'], { after }), holdAfterMs: 20, patienceMs: 100 })
+    await r(new MockRequest('POST', '/voice', { text: 'tell me a joke', source: 'homepod', stream: true }), res)
+    const said = res.events().filter((e) => e.type === 'sentence').map((e) => e.text)
+    expect(said[0]).toBe('Checking.')
+    expect(said).toContain("I'm still working on it.")
+    expect(said.at(-1)).toBe('Done.')
+    expect(said.join(' ')).not.toMatch(/phone/)
+  })
+
+  it('breaking before a word falls back to a fresh Claude; after one, it does not start over', async () => {
+    const fresh = deepReplying('Main is green.')
+    const warm = warmReplying([], { fail: 'before' })
+    expect(await ask({ warm, runSession: fresh }, 'is main green')).toEqual(['Main is green.'])
+    expect(warm.followed).toEqual(['sess-1']) // and it catches up with the Thread
+    const other = deepReplying('Never said.')
+    expect(await ask({ warm: warmReplying(['Half an answer. '], { fail: 'after' }), runSession: other })).toEqual(['Half an answer.'])
+    expect(other.calls).toHaveLength(0)
+  })
+
+  it('when it is not ready, everything works as before', async () => {
+    const warm = warmReplying(['no'], { ready: false })
+    expect(await ask({ warm }, 'hello')).toEqual(['Hello Gil.'])
+    expect(warm.asked).toEqual([])
+  })
+
+  it('a side effect still needs the phone', async () => {
+    const warm = warmReplying(['Merged!'])
+    expect((await ask({ warm }, 'merge PR 657')).join(' ')).toMatch(/Confirm on your phone/)
+    expect(warm.asked).toEqual([])
+  })
+
+  it('a speaker can be given a longer reply', async () => {
+    const story = Array.from({ length: 9 }, (_, i) => `Line ${i + 1} of it. `)
+    expect(await ask({ warm: warmReplying(story), spokenCap: { maxSentences: 12, maxChars: 1500 } })).toHaveLength(9)
+    expect(await ask({ warm: warmReplying(story) })).toHaveLength(4) // three, and where the rest is
   })
 })

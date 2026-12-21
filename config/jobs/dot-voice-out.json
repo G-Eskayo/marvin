@@ -15,5 +15,6 @@
     "HF_HUB_OFFLINE": "1"
   },
   "log": "dot-voice-out",
-  "os": "macos"
+  "os": "macos",
+  "interactive": true
 }

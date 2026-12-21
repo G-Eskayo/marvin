@@ -1,15 +1,18 @@
 """MARVIN's voice out: text in, speech back, from a small local model kept warm (marvin #1813).
 
-Kokoro (82M, Apache-2.0) through mlx-audio. It runs in its own environment, because its libraries are large and pinned:
+Two engines through mlx-audio, both Apache-2.0: Qwen3-TTS speaks from a sample of a voice we designed; Kokoro (82M) from
+a blend of its stock voices. It runs in its own environment, because its libraries are large and pinned:
 
     marvin_voice_out.py setup          make ~/.local/share/marvin-satellite/kokoro/venv
     <that venv>/bin/python marvin_voice_out.py serve
 
-    POST /speak {"text", "recipe"?}  ->  audio/L16, 48 kHz mono, little-endian (what the Dots play)
+    POST /speak {"text", "recipe"?}  ->  audio/L16, 48 kHz mono, little-endian (what the Dots play), as it's made
     GET  /health
 
-A voice is a recipe, not a recording: ~/.claude/marvin-voice-out.json
-    {"mix": {"bm_george": 0.6, "am_michael": 0.4},   the engine's own stock voices, weighted
+Which voice: ~/.claude/marvin-voice-out.json
+    {"sample": "~/.claude/marvin-voice"}             a folder with sample.wav (a few seconds) and sample.txt (its words).
+                                                     Only a voice made from a description, or a consenting speaker's.
+ or {"mix": {"bm_george": 0.6, "am_michael": 0.4},   the engine's own stock voices, weighted
      "lang": "a" | "b",                              American or British pronunciation
      "speed": 0.95,                                  pace
      "depth": 1.5}                                   semitones lower (0 = as made); pace is kept
@@ -28,6 +31,10 @@ from pathlib import Path
 ENV = Path.home() / ".local" / "share" / "marvin-satellite" / "kokoro" / "venv"
 RECIPE_PATH = Path.home() / ".claude" / "marvin-voice-out.json"
 MODEL = "mlx-community/Kokoro-82M-bf16"
+SAMPLED_MODEL = "mlx-community/Qwen3-TTS-12Hz-0.6B-Base-8bit"
+CHUNK_S = 0.32          # how much speech the sampled voice hands over at a time
+STEADINESS = 0.6        # sampling temperature: lower wavers less between lines
+LEVEL = 0.7             # peak loudness, both engines
 PACKAGES = ["mlx-audio==0.6.12", "misaki[en]==0.9.4", "torch==2.8.*", "scipy",
             "en_core_web_sm @ https://github.com/explosion/spacy-models/releases/download/en_core_web_sm-3.8.0/"
             "en_core_web_sm-3.8.0-py3-none-any.whl"]
@@ -45,6 +52,13 @@ def clean_recipe(raw) -> dict:
     """A recipe with every field present and in range; raises ValueError naming what's wrong."""
     if not isinstance(raw, dict):
         raise ValueError("a recipe is a JSON object")
+    if "sample" in raw:
+        folder = Path(str(raw["sample"])).expanduser()
+        if set(raw) != {"sample"}:
+            raise ValueError("a sampled voice takes no other settings")
+        if not (folder / "sample.wav").is_file() or not (folder / "sample.txt").is_file():
+            raise ValueError(f"no sample.wav and sample.txt in {folder}")
+        return {"sample": str(folder)}
     r = {**DEFAULT_RECIPE, **raw}
     if set(r) - set(DEFAULT_RECIPE):
         raise ValueError(f"unknown recipe fields: {sorted(set(r) - set(DEFAULT_RECIPE))}")
@@ -108,8 +122,82 @@ class Kokoro:
         if not x.size:
             return b""
         x = resample_poly(x, round(OUT_RATE / rate * slow * 200), 200)
-        x = x / max(np.abs(x).max(), 1e-6) * 0.7
+        x = x / max(np.abs(x).max(), 1e-6) * LEVEL
         return (x * 32767).astype("<i2").tobytes()
+
+
+class Upsampler:
+    """24 kHz to 48 kHz a chunk at a time, with no click where chunks meet."""
+
+    def __init__(self):
+        import numpy as np
+        from scipy.signal import firwin
+        self.taps = firwin(63, 0.5) * 2
+        self.state = np.zeros(len(self.taps) - 1)
+
+    def __call__(self, x):
+        import numpy as np
+        from scipy.signal import lfilter
+        wide = np.zeros(len(x) * 2)
+        wide[::2] = x
+        out, self.state = lfilter(self.taps, 1.0, wide, zi=self.state)
+        return out
+
+
+class Sampled:
+    """Speaks in the voice of one short sample, so every line is the same voice."""
+
+    def __init__(self, folder: str):
+        import mlx.core as mx
+        import numpy as np
+        from mlx_audio.tts.utils import load_model
+        from mlx_audio.utils import load_audio
+        mx.set_cache_limit(CACHE_BYTES)
+        self.model = load_model(SAMPLED_MODEL)
+        if self.model.sample_rate * 2 != OUT_RATE:
+            raise RuntimeError(f"the model speaks at {self.model.sample_rate} Hz, not {OUT_RATE // 2}")
+        self.sample = load_audio(str(Path(folder) / "sample.wav"), sample_rate=self.model.sample_rate)
+        self.words = (Path(folder) / "sample.txt").read_text().strip()
+        self.gain = LEVEL / max(float(np.abs(np.array(self.sample)).max()), 1e-6)
+
+    def chunks(self, text: str):
+        import mlx.core as mx
+        import numpy as np
+        mx.random.seed(7)   # the same line comes out the same way
+        up, started = Upsampler(), False
+        # About 13 codes a second; speech runs near 15 letters a second. This stops a runaway, never a real line.
+        limit = 60 + 4 * len(text)
+        for r in self.model.generate(text=text, ref_audio=self.sample, ref_text=self.words, lang_code="English", stream=True,
+                                     streaming_interval=CHUNK_S, temperature=STEADINESS, max_tokens=limit):
+            x = np.array(r.audio).reshape(-1).astype(np.float64) * self.gain
+            if not started:   # silence before the first word is pure delay
+                loud = np.flatnonzero(np.abs(x) > 0.02)
+                if not loud.size:
+                    continue
+                x, started = x[max(0, loud[0] - self.model.sample_rate // 50):], True
+            yield (np.clip(up(x), -1, 1) * 32767).astype("<i2").tobytes()
+
+
+class Engine:
+    """Whichever engine the recipe asks for, loaded once. One line at a time: there's one GPU."""
+
+    def __init__(self, kokoro=Kokoro, sampled=Sampled):
+        self._make, self._loaded, self._lock = {"mix": kokoro, "sample": sampled}, {}, threading.Lock()
+
+    def speak(self, text: str, recipe: dict):
+        with self._lock:
+            if "sample" in recipe:
+                key = ("sample", recipe["sample"])
+                if key not in self._loaded:
+                    self._loaded = {k: v for k, v in self._loaded.items() if k[0] != "sample"}
+                    self._loaded[key] = self._make["sample"](recipe["sample"])
+                yield from self._loaded[key].chunks(text)
+            else:
+                if ("mix",) not in self._loaded:
+                    self._loaded[("mix",)] = self._make["mix"]()
+                pcm = self._loaded[("mix",)].pcm(text, recipe)
+                if pcm:
+                    yield pcm
 
 
 def make_server(engine, host: str = HOST, port: int = PORT, recipe=load_recipe) -> ThreadingHTTPServer:
@@ -141,14 +229,30 @@ def make_server(engine, host: str = HOST, port: int = PORT, recipe=load_recipe) 
             if not text or len(text) > MAX_CHARS:
                 return self._fail(400, f"text must be 1 to {MAX_CHARS} characters")
             t0 = time.monotonic()
+            speech = engine.speak(text, r)
             try:
-                pcm = engine.pcm(text, r)
+                chunk = next(speech, None)
             except Exception as err:  # noqa: BLE001 - the caller falls back to `say`
                 return self._fail(500, f"{type(err).__name__}: {err}")
-            if not pcm:
+            if not chunk:
                 return self._fail(500, "no speech came out")
-            print(f"spoke {len(text)} chars, {len(pcm) / 2 / OUT_RATE:.1f} s of audio, in {time.monotonic() - t0:.2f} s", flush=True)
-            self._send(200, pcm, f"audio/L16;rate={OUT_RATE}")
+            first, size = time.monotonic() - t0, 0
+            self.send_response(200)   # no length: the end of the speech is the end of the connection
+            self.send_header("Content-Type", f"audio/L16;rate={OUT_RATE}")
+            self.end_headers()
+            try:
+                while chunk:
+                    self.wfile.write(chunk)
+                    size += len(chunk)
+                    chunk = next(speech, None)
+            except (BrokenPipeError, ConnectionResetError):
+                pass   # interrupted
+            except Exception as err:  # noqa: BLE001 - the line is cut short; the next one starts clean
+                print(f"stopped mid-line: {type(err).__name__}: {err}", file=sys.stderr, flush=True)
+            finally:
+                speech.close()   # frees the engine for the next line
+            print(f"spoke {len(text)} chars, {size / 2 / OUT_RATE:.1f} s of audio, first sound {first:.2f} s, all in "
+                  f"{time.monotonic() - t0:.2f} s", flush=True)
 
         def log_message(self, *a):
             pass
@@ -169,8 +273,9 @@ def main(argv: list[str]) -> int:
     if argv != ["serve"]:
         print(__doc__)
         return 2
-    engine = Kokoro()
-    engine.pcm("Ready.", load_recipe())   # compiles the model now, not on the first question
+    engine = Engine()
+    for _ in engine.speak("Ready when you are.", load_recipe()):   # compiles the model now, not on the first question
+        pass
     server = make_server(engine)
     print(f"voice out on http://{HOST}:{PORT}/speak", flush=True)
     server.serve_forever()
