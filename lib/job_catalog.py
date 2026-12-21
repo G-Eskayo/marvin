@@ -38,6 +38,15 @@ GOALS = {
 }
 
 JOBS: dict[str, dict] = {
+    "dot-satellite": {"machine": "mini", "goal": "ns2", "reporter": "~/.claude/logs/dot-satellite.log",
+        "healthy": "connected to every Echo Dot in marvin-satellite.json",
+        "consumer": "the owner, talking to an Echo Dot"},
+    "dot-speech-to-text": {"machine": "mini", "goal": "ns2", "reporter": "~/.claude/logs/dot-speech-to-text.log",
+        "healthy": "answers on 127.0.0.1:8091",
+        "consumer": "dot-satellite"},
+    "dot-voice": {"machine": "mini", "goal": "ns2", "reporter": "~/.claude/logs/dot-voice.log",
+        "healthy": "answers on 127.0.0.1:7881, fast brain warm",
+        "consumer": "dot-satellite"},
     "claude-update-watch": {"machine": "both", "goal": "ns3", "reporter": "chat_restart.py (chat-restarts.jsonl)",
                             "healthy": "idle chats run the installed Claude Code within a minute of an update",
                             "consumer": "the person's chat tabs (marvin#1086)"},

@@ -13,7 +13,7 @@ import { fileURLToPath } from 'url'
 import { createThreadStore } from './thread_store.js'
 import { createPendingActionsStore } from './pending_actions.js'
 import { createVoiceApiRouter } from './voice_api.js'
-import { warmFastBrain } from './fast_brain.js'
+import { warmFastBrainWithRetry } from './fast_brain.js'
 
 export const LOCAL_HOST = '127.0.0.1'
 
@@ -43,5 +43,5 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   })
   // Load the fast brain now: the first turn's 1.5 s first-token budget can't cover a cold load (ADR 0075 point 5),
   // and a turn that times out cancels the load, so without this it never warms.
-  warmFastBrain().then((ok) => console.log(`Voice fast brain ${ok ? 'warm' : 'not reachable (turns will go to the deep brain)'}`))
+  warmFastBrainWithRetry().then((ok) => console.log(`Voice fast brain ${ok ? 'warm' : 'not reachable (turns will go to the deep brain)'}`))
 }
