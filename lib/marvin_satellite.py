@@ -8,13 +8,13 @@ Assistant normally takes; MARVIN takes it instead, as an aioesphomeapi client:
     -> our endpointer decides when Gil stopped talking
     -> speech to text (whisper.cpp's server, local)
     -> MARVIN's voice endpoint (ADR 0075, POST /voice, source "dot")
-    -> the reply as speech (`say` to a file; the Mini plays nothing itself)
-    -> TTS_END carries the file's URL; the controller fetches it and the Dot speaks it.
+    -> each sentence as speech (lib/marvin_voice_out.py, or macOS `say` if that's down; the Mini plays nothing itself)
+    -> TTS_END goes out with the first sentence. Its URL stays open and fills as the rest is written.
 
 Every failure is spoken, never silent: no speech, nothing understood, MARVIN unreachable, speech synthesis down.
 If even the fallback speech can't be made, the run ends with an ERROR event, which the Dot shows on its ring.
 
-The turn logic (Endpointer, answer, turn_events) is pure and tested without a network; Satellite wires it to
+The turn logic (Endpointer, speak_turn) is pure and tested without a network; Satellite wires it to
 aioesphomeapi, and main() runs one satellite per Dot from ~/.claude/marvin-satellite.json.
 """
 from __future__ import annotations
@@ -26,7 +26,7 @@ import json
 import logging
 import math
 import os
-import shutil
+import re
 import subprocess
 import sys
 import tempfile
@@ -38,10 +38,9 @@ import urllib.request
 import uuid
 import wave
 from dataclasses import dataclass, field
-from functools import partial
-from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Awaitable, Callable
+from typing import AsyncIterator, Awaitable, Callable
 
 log = logging.getLogger("marvin.satellite")
 
@@ -49,8 +48,9 @@ SAMPLE_RATE = 16000
 SAMPLE_WIDTH = 2  # 16-bit mono, what the controller sends over API audio
 
 CONFIG_PATH = Path.home() / ".claude" / "marvin-satellite.json"
-TTS_DIR = Path.home() / ".local" / "share" / "marvin-satellite" / "tts"
-TTS_KEEP = 20  # reply files kept for replays and debugging; older ones are deleted
+OUT_RATE = 48000  # what the Dot plays, so the controller passes it straight through
+REPLIES_KEPT = 8  # spoken replies held in memory; the controller fetches one within a second
+DRAFT_QUIET_MS = 300  # after this much quiet, transcribe what there is and see whether it's already a whole question
 
 # What the Dot says when a step fails. Short, plain, and never blames Gil.
 SAY = {
@@ -92,6 +92,11 @@ class Endpointer:
             return 0.0
         samples = array.array("h", pcm[: len(pcm) - len(pcm) % 2])
         return math.sqrt(sum(s * s for s in samples) / len(samples))
+
+    @property
+    def quiet_ms(self) -> float:
+        """How long it has been quiet since the last speech; 0 before any."""
+        return 0.0 if self.last_speech_ms is None else self.heard_ms - self.last_speech_ms
 
     def feed(self, chunk: bytes) -> str:
         """Returns "listening", "speech" (speech just started), "done" or "no_speech"."""
@@ -148,37 +153,66 @@ class BrainUnreachable(Exception):
 @dataclass
 class Answer:
     heard: str          # what speech-to-text made of it ("" when nothing)
-    speech: str         # what the Dot will say
+    speech: str         # what the Dot was given to say
     failure: str | None  # a SAY key when a step failed, else None
-    url: str | None      # the spoken reply's URL, None when it couldn't be made
+    spoke: bool         # False when not one sentence could be made into sound
     timings: dict = field(default_factory=dict)
 
 
-SttFn = Callable[[bytes], Awaitable[str]]   # 16 kHz mono WAV bytes -> text
-AskFn = Callable[[str], Awaitable[str]]     # text -> reply to speak
-TtsFn = Callable[[str], Awaitable[str]]     # text -> URL of the spoken reply
+SttFn = Callable[[bytes], Awaitable[str]]        # 16 kHz mono WAV bytes -> text
+AskFn = Callable[[str], AsyncIterator[str]]      # text -> the reply, a sentence at a time
+SayFn = Callable[[str], Awaitable[bytes]]        # a sentence -> 48 kHz mono 16-bit PCM
+
+SENTENCE_END = re.compile(r"(?<=[.!?])\s+(?=[A-Z])")
 
 
-async def answer(pcm: bytes, *, heard_speech: bool, stt: SttFn, ask: AskFn, tts: TtsFn) -> Answer:
-    """Turns one button-press of audio into a reply URL. Never raises: every failure becomes spoken words."""
+async def speak_turn(pcm: bytes, *, heard_speech: bool, stt: SttFn, ask: AskFn, say: SayFn,
+                     out: Callable[[str, str, bytes], None], heard: str | None = None) -> Answer:
+    """One turn: audio in, sentences of speech to `out(heard, sentence, pcm)` as each is ready. Never raises: every failure
+    becomes spoken words. `heard` is the text when the audio was transcribed already."""
     t0 = time.monotonic()
+    since = lambda: round((time.monotonic() - t0) * 1000)  # noqa: E731
     timings: dict = {}
-    heard, failure, speech = "", None, ""
+    said: list[str] = []
+    spoke = False
+    failure = None
+
+    async def speak(text: str) -> None:
+        nonlocal spoke
+        for sentence in SENTENCE_END.split(text.strip()):
+            if not sentence:
+                continue
+            said.append(sentence)
+            try:
+                sound = await say(sentence)
+            except Exception as err:  # noqa: BLE001 - lose a sentence, not the reply
+                log.error("text to speech failed: %s", err)
+                continue
+            if sound:
+                timings.setdefault("firstSoundMs", since())
+                spoke = True
+                out(heard, sentence, sound)
+
     if not heard_speech:
-        failure = "no_speech"
+        heard, failure = "", "no_speech"
     else:
-        try:
-            heard = (await stt(wav_bytes(pcm))).strip()
-        except Exception as err:  # noqa: BLE001 - any STT failure is "didn't catch that"
-            log.warning("speech to text failed: %s", err)
-            heard = ""
-        timings["sttMs"] = round((time.monotonic() - t0) * 1000)
+        if heard is None:
+            try:
+                heard = await stt(wav_bytes(pcm))
+            except Exception as err:  # noqa: BLE001 - any STT failure is "didn't catch that"
+                log.warning("speech to text failed: %s", err)
+                heard = ""
+        heard = heard.strip()
+        timings["sttMs"] = since()
         if not _meaningful(heard):
             failure = "not_understood"
         else:
             try:
-                speech = (await ask(heard)).strip()
-                if not speech:
+                async for text in ask(heard):
+                    if text.strip():
+                        timings.setdefault("firstWordsMs", since())
+                        await speak(text)
+                if not said:
                     failure = "brain_error"
             except BrainUnreachable as err:
                 log.warning("voice endpoint unreachable: %s", err)
@@ -186,16 +220,10 @@ async def answer(pcm: bytes, *, heard_speech: bool, stt: SttFn, ask: AskFn, tts:
             except Exception as err:  # noqa: BLE001
                 log.warning("voice endpoint failed: %s", err)
                 failure = "brain_error"
-            timings["askMs"] = round((time.monotonic() - t0) * 1000) - timings["sttMs"]
     if failure:
-        speech = SAY[failure]
-    url = None
-    try:
-        url = await tts(speech)
-    except Exception as err:  # noqa: BLE001
-        log.error("text to speech failed: %s", err)
-    timings["totalMs"] = round((time.monotonic() - t0) * 1000)
-    return Answer(heard=heard, speech=speech, failure=failure, url=url, timings=timings)
+        await speak(SAY[failure])
+    timings["totalMs"] = since()
+    return Answer(heard=heard, speech=" ".join(said), failure=failure, spoke=spoke, timings=timings)
 
 
 # whisper marks non-speech with bracketed tags like "[BLANK_AUDIO]" or "(wind blowing)".
@@ -208,24 +236,17 @@ def _meaningful(text: str) -> bool:
     return any(ch.isalnum() for ch in stripped)
 
 
-def turn_events(ans: Answer) -> list[tuple[str, dict]]:
-    """The ESPHome voice-assistant events that report a finished turn to the controller, in order.
+def opening_events(heard: str, first_sentence: str, url: str) -> list[tuple[str, dict]]:
+    """Sent with the first sentence: TTS_END is what makes the controller fetch the URL, which is still filling.
+    RUN_START, STT_START and STT_VAD_* went out live as the turn happened; RUN_END follows the last sentence."""
+    return [("STT_END", {"text": heard}), ("INTENT_START", {}), ("INTENT_END", {}),
+            ("TTS_START", {"text": first_sentence}), ("TTS_END", {"url": url})]
 
-    RUN_START, STT_START and STT_VAD_* are sent live as the turn happens; these come after the audio.
-    """
-    events: list[tuple[str, dict]] = [("STT_END", {"text": ans.heard})]
-    if ans.url is None:
-        events.append(("ERROR", {"code": "tts-failed", "message": "MARVIN couldn't make its reply into speech"}))
-        events.append(("RUN_END", {}))
-        return events
-    events += [
-        ("INTENT_START", {}),
-        ("INTENT_END", {}),
-        ("TTS_START", {"text": ans.speech}),
-        ("TTS_END", {"url": ans.url}),
-        ("RUN_END", {}),
-    ]
-    return events
+
+def silent_events(heard: str) -> list[tuple[str, dict]]:
+    """Not one sentence could be spoken: the Dot shows an error on its ring."""
+    return [("STT_END", {"text": heard}),
+            ("ERROR", {"code": "tts-failed", "message": "MARVIN couldn't make its reply into speech"})]
 
 
 # ── The real STT, brain and TTS ──────────────────────────────────────────────
@@ -254,37 +275,67 @@ def whisper_stt(server_url: str, timeout: float = 20.0) -> SttFn:
     return stt
 
 
-def voice_endpoint(url: str, source: str = "dot", timeout: float = 30.0,
+def voice_endpoint(url: str, source: str = "dot", timeout: float = 60.0,
                    on_timers: Callable[[list[dict]], None] | None = None) -> AskFn:
-    """MARVIN's voice endpoint (ADR 0075). Returns the speech to say; error replies carry their own speech.
-    A turn that touched the timers also carries the device's whole list, which goes to `on_timers`."""
-    async def ask(text: str) -> str:
-        payload = json.dumps({"text": text, "source": source}).encode()
+    """MARVIN's voice endpoint (ADR 0075), streamed: yields each sentence as it is written. Error replies carry their
+    own speech. A turn that touched the timers also carries the device's whole list, which goes to `on_timers`."""
+    async def ask(text: str) -> AsyncIterator[str]:
+        payload = json.dumps({"text": text, "source": source, "stream": True}).encode()
         req = urllib.request.Request(url, data=payload, headers={"Content-Type": "application/json"},
                                      method="POST")
+        loop = asyncio.get_running_loop()
+        lines: asyncio.Queue = asyncio.Queue()
 
-        def call() -> dict:
+        def read() -> None:
+            put = lambda item: loop.call_soon_threadsafe(lines.put_nowait, item)  # noqa: E731
             try:
-                with urllib.request.urlopen(req, timeout=timeout) as resp:
-                    return json.loads(resp.read())
-            except urllib.error.HTTPError as err:  # 4xx/5xx still carry a spoken line
                 try:
-                    return json.loads(err.read())
-                except ValueError:
-                    raise RuntimeError(f"voice endpoint HTTP {err.code}") from err
-            except (urllib.error.URLError, ConnectionError, TimeoutError, OSError) as err:
-                raise BrainUnreachable(str(err)) from err
+                    with urllib.request.urlopen(req, timeout=timeout) as resp:
+                        for line in resp:
+                            if line.strip():
+                                put(json.loads(line))
+                except urllib.error.HTTPError as err:  # 4xx/5xx still carry a spoken line
+                    try:
+                        put(json.loads(err.read()))
+                    except ValueError:
+                        put(RuntimeError(f"voice endpoint HTTP {err.code}"))
+                except (urllib.error.URLError, ConnectionError, TimeoutError, OSError) as err:
+                    put(BrainUnreachable(str(err)))
+                except ValueError as err:
+                    put(RuntimeError(f"voice endpoint sent something that isn't JSON: {err}"))
+            finally:
+                put(None)
 
-        body = await asyncio.to_thread(call)
-        if body.get("ok"):
-            data = body.get("data") or {}
-            if on_timers and isinstance(data.get("timers"), list):
-                on_timers(data["timers"])
-            return data.get("speech", "")
-        if body.get("speech"):
-            return body["speech"]
-        raise RuntimeError(body.get("error") or "voice endpoint refused the turn")
+        reading = loop.run_in_executor(None, read)
+        while (item := await lines.get()) is not None:
+            if isinstance(item, Exception):
+                raise item
+            if item.get("type") == "sentence":
+                yield item.get("text", "")
+            elif item.get("type") == "done":
+                if on_timers and isinstance(item.get("timers"), list):
+                    on_timers(item["timers"])
+            elif "ok" in item:   # a refusal: one JSON object, not a stream
+                if not item.get("speech"):
+                    raise RuntimeError(item.get("error") or "voice endpoint refused the turn")
+                yield item["speech"]
+        await reading
     return ask
+
+
+def whole_question(voice_url: str, source: str, timeout: float = 1.0) -> Callable[[str], Awaitable[bool]]:
+    """Asks the endpoint whether a half-heard question is already one it can answer at once. False when in doubt."""
+    async def ready(text: str) -> bool:
+        req = urllib.request.Request(voice_url.rstrip("/") + "/ready", method="POST",
+                                     data=json.dumps({"text": text, "source": source}).encode(),
+                                     headers={"Content-Type": "application/json"})
+        try:
+            raw = await asyncio.to_thread(lambda: urllib.request.urlopen(req, timeout=timeout).read())
+            return json.loads(raw)["data"]["ready"] is True
+        except Exception as err:  # noqa: BLE001 - then the turn just waits out the usual silence
+            log.debug("ready check failed: %s", err)
+            return False
+    return ready
 
 
 # ── Timers ───────────────────────────────────────────────────────────────────
@@ -372,51 +423,123 @@ async def restore_timers(clock: TimerClock, fetch: Callable[[], Awaitable[list[d
     return False
 
 
-class TtsFiles:
-    """Text to speech with macOS `say`, written as WAV files and served over HTTP for the controller to fetch.
+def _mac_say(text: str, voice: str | None) -> bytes:
+    """macOS `say`, to memory. Nothing plays on the Mini (the audio rule, feedback-mic-work-on-the-laptop)."""
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "say.wav"
+        subprocess.run(["say", f"--data-format=LEI16@{OUT_RATE}", "-o", str(path), *(["-v", voice] if voice else []),
+                        "--", text], check=True, capture_output=True, timeout=30)
+        with wave.open(str(path)) as w:
+            return w.readframes(w.getnframes())
 
-    Nothing plays on the Mini: `say -o` only writes the file (the audio rule, feedback-mic-work-on-the-laptop).
-    """
 
-    def __init__(self, directory: Path, base_url: str, voice: str | None = None, keep: int = TTS_KEEP):
-        self.dir = Path(directory)
-        self.dir.mkdir(parents=True, exist_ok=True)
+class Voice:
+    """Text to sound: MARVIN's own voice (lib/marvin_voice_out.py), or the Mac's if that isn't answering.
+    Remembers recent lines, so "Timer set for 5 minutes." is made once."""
+
+    def __init__(self, url: str | None, mac_voice: str | None = None, keep: int = 64,
+                 fallback: Callable[[str, str | None], bytes] = _mac_say):
+        self.url, self.mac_voice, self.keep, self.fallback = url, mac_voice, keep, fallback
+        self._made: dict[str, bytes] = {}
+
+    async def __call__(self, text: str) -> bytes:
+        if text in self._made:
+            return self._made[text]
+        if self.url:
+            try:
+                sound = await asyncio.to_thread(self._own, text)
+                if len(text) <= 80:
+                    self._made[text] = sound
+                    while len(self._made) > self.keep:
+                        self._made.pop(next(iter(self._made)))
+                return sound
+            except Exception as err:  # noqa: BLE001
+                log.warning("own voice unavailable, using the Mac's: %s", err)
+        return await asyncio.to_thread(self.fallback, text, self.mac_voice)
+
+    def _own(self, text: str) -> bytes:
+        req = urllib.request.Request(self.url, data=json.dumps({"text": text}).encode(),
+                                     headers={"Content-Type": "application/json"}, method="POST")
+        return urllib.request.urlopen(req, timeout=15).read()
+
+
+class Reply:
+    """A spoken reply that can be fetched while it is still being made."""
+
+    def __init__(self):
+        self.id = uuid.uuid4().hex
+        self._chunks: list[bytes] = []
+        self._ended = False
+        self._more = threading.Condition()
+
+    def add(self, sound: bytes) -> None:
+        with self._more:
+            self._chunks.append(sound)
+            self._more.notify_all()
+
+    def end(self) -> None:
+        with self._more:
+            self._ended = True
+            self._more.notify_all()
+
+    def read(self, patience_s: float = 120.0):
+        """Every chunk from the start, waiting for the next until the end."""
+        i = 0
+        while True:
+            with self._more:
+                if not self._more.wait_for(lambda: len(self._chunks) > i or self._ended, patience_s):
+                    return
+                if len(self._chunks) <= i:
+                    return
+                chunk = self._chunks[i]
+            i += 1
+            yield chunk
+
+
+# A WAV of unknown length: both sizes are the placeholder a streaming encoder writes.
+WAV_OPEN = (b"RIFF\xff\xff\xff\xffWAVEfmt " + (16).to_bytes(4, "little") + (1).to_bytes(2, "little")
+            + (1).to_bytes(2, "little") + OUT_RATE.to_bytes(4, "little") + (OUT_RATE * 2).to_bytes(4, "little")
+            + (2).to_bytes(2, "little") + (16).to_bytes(2, "little") + b"data\xff\xff\xff\xff")
+
+
+class Replies:
+    """Serves replies to the controller at <base_url>/<id>.wav."""
+
+    def __init__(self, host: str, port: int, base_url: str):
         self.base_url = base_url.rstrip("/")
-        self.voice = voice
-        self.keep = keep
-        for tool in ("say", "ffmpeg"):
-            if not shutil.which(tool):
-                raise RuntimeError(f"{tool} not found on PATH")
+        self._kept: dict[str, Reply] = {}
+        kept = self._kept
 
-    async def __call__(self, text: str) -> str:
-        name = f"{time.strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:8]}.wav"
-        out = self.dir / name
-        await asyncio.to_thread(self._render, text, out)
-        self._prune()
-        return f"{self.base_url}/{name}"
+        class H(BaseHTTPRequestHandler):
+            def do_GET(self):
+                reply = kept.get(self.path.strip("/").removesuffix(".wav"))
+                if not reply:
+                    return self.send_error(404)
+                self.send_response(200)   # no length: the end of the reply is the end of the connection (HTTP/1.0)
+                self.send_header("Content-Type", "audio/wav")
+                self.end_headers()
+                try:
+                    self.wfile.write(WAV_OPEN)
+                    for chunk in reply.read():
+                        self.wfile.write(chunk)
+                except (BrokenPipeError, ConnectionResetError):
+                    pass   # interrupted: the controller stopped listening
 
-    def _render(self, text: str, out: Path) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            aiff = Path(tmp) / "say.aiff"
-            cmd = ["say", "-o", str(aiff)] + (["-v", self.voice] if self.voice else []) + ["--", text]
-            subprocess.run(cmd, check=True, capture_output=True, timeout=30)
-            subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-i", str(aiff), "-ac", "1", "-ar", "48000",
-                            str(out)], check=True, capture_output=True, timeout=30)
+            def log_message(self, fmt, *args):
+                log.debug("replies: " + fmt, *args)
 
-    def _prune(self) -> None:
-        files = sorted(self.dir.glob("*.wav"))
-        for old in files[: max(0, len(files) - self.keep)]:
-            old.unlink(missing_ok=True)
+        self.server = ThreadingHTTPServer((host, port), H)
+        threading.Thread(target=self.server.serve_forever, name="replies", daemon=True).start()
 
+    def new(self) -> Reply:
+        reply = Reply()
+        self._kept[reply.id] = reply
+        while len(self._kept) > REPLIES_KEPT:
+            self._kept.pop(next(iter(self._kept)))
+        return reply
 
-def serve_directory(directory: Path, host: str, port: int) -> ThreadingHTTPServer:
-    class Quiet(SimpleHTTPRequestHandler):
-        def log_message(self, fmt, *args):  # noqa: D401 - keep the satellite's log readable
-            log.debug("tts http: " + fmt, *args)
-
-    server = ThreadingHTTPServer((host, port), partial(Quiet, directory=str(directory)))
-    threading.Thread(target=server.serve_forever, name="tts-http", daemon=True).start()
-    return server
+    def url(self, reply: Reply) -> str:
+        return f"{self.base_url}/{reply.id}.wav"
 
 
 # ── The satellite: one Dot, through the EchoMuse controller's ESPHome port ──
@@ -424,12 +547,13 @@ def serve_directory(directory: Path, host: str, port: int) -> ThreadingHTTPServe
 class Satellite:
     """Holds the Home Assistant seat on one Dot's ESPHome port and runs each button-press turn."""
 
-    def __init__(self, name: str, host: str, port: int, *, stt: SttFn, ask: AskFn, tts: TtsFn,
+    def __init__(self, name: str, host: str, port: int, *, stt: SttFn, ask: AskFn, say: SayFn, replies: Replies,
                  endpointer: Callable[[], Endpointer] = Endpointer, wake_word: bool = True,
-                 timers: TimerClock | None = None):
+                 timers: TimerClock | None = None,
+                 ready: Callable[[str], Awaitable[bool]] | None = None):
         self.name, self.host, self.port = name, host, port
         self.wake_word = wake_word  # False = button only: wake-word turns are declined at once
-        self.stt, self.ask, self.tts = stt, ask, tts
+        self.stt, self.ask, self.say, self.replies, self.ready = stt, ask, say, replies, ready
         self.new_endpointer = endpointer
         self.timers = timers
         self.client = None
@@ -457,7 +581,8 @@ class Satellite:
             self._send("RUN_END", {})
             return None
         log.info("[%s] turn started (%s)", self.name, trigger)
-        self._turn = {"pcm": bytearray(), "ep": self.new_endpointer(), "closed": False, "t0": time.monotonic()}
+        self._turn = {"pcm": bytearray(), "ep": self.new_endpointer(), "closed": False, "t0": time.monotonic(),
+                      "draft": None, "draft_at": None}
         self._send("RUN_START", {})
         self._send("STT_START", {})
         return 0  # 0 = send the audio over the API connection, not UDP
@@ -472,6 +597,22 @@ class Satellite:
             self._send("STT_VAD_START", {})
         elif state in ("done", "no_speech"):
             await self._finish(turn)
+        elif turn["ep"].quiet_ms >= DRAFT_QUIET_MS and turn["draft_at"] != turn["ep"].last_speech_ms:
+            turn["draft_at"] = turn["ep"].last_speech_ms
+            turn["draft"] = asyncio.create_task(self._draft(turn, bytes(turn["pcm"]), turn["draft_at"]))
+
+    async def _draft(self, turn: dict, pcm: bytes, at: float) -> str | None:
+        """Transcribes during the pause. A question that's already complete is answered now; otherwise the text is
+        kept, so the full wait doesn't transcribe again. Speech after the pause makes the draft worthless."""
+        try:
+            text = await self.stt(wav_bytes(pcm))
+        except Exception as err:  # noqa: BLE001 - the normal path tries again and reports it
+            log.debug("draft transcription failed: %s", err)
+            return None
+        still = lambda: not turn["closed"] and turn["ep"].last_speech_ms == at  # noqa: E731
+        if self.ready and still() and await self.ready(text) and still():
+            await self._finish(turn, heard=text)
+        return text
 
     async def handle_stop(self, abort: bool) -> None:
         turn = self._turn
@@ -484,17 +625,37 @@ class Satellite:
             return
         await self._finish(turn)
 
-    async def _finish(self, turn: dict) -> None:
+    async def _finish(self, turn: dict, heard: str | None = None) -> None:
         if turn["closed"]:
             return
         turn["closed"] = True
         self._send("STT_VAD_END", {})
-        heard_speech = turn["ep"].speech_started_ms is not None
-        ans = await answer(bytes(turn["pcm"]), heard_speech=heard_speech, stt=self.stt, ask=self.ask, tts=self.tts)
-        ans.timings["turnMs"] = round((time.monotonic() - turn["t0"]) * 1000)
+        ep = turn["ep"]
+        early = heard is not None
+        if not early and turn["draft"] and turn["draft_at"] == ep.last_speech_ms:
+            heard = await turn["draft"]
+        reply = self.replies.new()
+        opened = False
+
+        def out(text: str, sentence: str, sound: bytes) -> None:
+            nonlocal opened
+            reply.add(sound)
+            if not opened:
+                opened = True
+                for event, data in opening_events(text, sentence, self.replies.url(reply)):
+                    self._send(event, data)
+
+        try:
+            ans = await speak_turn(bytes(turn["pcm"]), heard_speech=ep.speech_started_ms is not None, stt=self.stt,
+                                   ask=self.ask, say=self.say, out=out, heard=heard)
+        finally:
+            reply.end()
+        if not ans.spoke:
+            for event, data in silent_events(ans.heard):
+                self._send(event, data)
+        self._send("RUN_END", {})
+        ans.timings.update(quietMs=round(ep.quiet_ms), early=early, turnMs=round((time.monotonic() - turn["t0"]) * 1000))
         log.info("[%s] heard %r -> %r (%s) %s", self.name, ans.heard, ans.speech, ans.failure or "ok", ans.timings)
-        for event, data in turn_events(ans):
-            self._send(event, data)
 
     async def run(self) -> None:
         """Connects, subscribes, and reconnects with backoff for as long as the process runs."""
@@ -543,7 +704,8 @@ DEFAULTS = {
     "tts_port": 8094,
     # Where the controller fetches replies from. It runs in Docker Desktop, which reaches the Mac this way.
     "tts_base_url": "http://host.docker.internal:8094",
-    "tts_voice": None,
+    "speak_url": "http://127.0.0.1:8092/speak",   # MARVIN's own voice; None = the Mac's
+    "tts_voice": None,                            # which Mac voice, when that one is used
     # Wake-word turns ("Hey Jarvis" today, "MARVIN" later, #1808). False = the action button only.
     "wake_word": True,
 }
@@ -557,9 +719,8 @@ def load_config(path: Path = CONFIG_PATH) -> dict:
 
 
 async def amain(cfg: dict) -> None:
-    TTS_DIR.mkdir(parents=True, exist_ok=True)
-    serve_directory(TTS_DIR, cfg["tts_bind"], int(cfg["tts_port"]))
-    tts = TtsFiles(TTS_DIR, cfg["tts_base_url"], voice=cfg.get("tts_voice"))
+    replies = Replies(cfg["tts_bind"], int(cfg["tts_port"]), cfg["tts_base_url"])
+    say = Voice(cfg.get("speak_url"), cfg.get("tts_voice"))
     stt = whisper_stt(cfg["whisper_url"])
     jobs = []
     for d in cfg["devices"]:
@@ -567,7 +728,8 @@ async def amain(cfg: dict) -> None:
         source = d.get("source", cfg["source"])
         fetch, rang = timer_calls(cfg["voice_url"], source)
         clock = TimerClock(lambda event, timer: None, rang)
-        sat = Satellite(d["name"], cfg["controller_host"], int(d["port"]), stt=stt, tts=tts, timers=clock,
+        sat = Satellite(d["name"], cfg["controller_host"], int(d["port"]), stt=stt, say=say, replies=replies, timers=clock,
+                        ready=whole_question(cfg["voice_url"], source),
                         ask=voice_endpoint(cfg["voice_url"], source=source, on_timers=clock.update),
                         wake_word=bool(d.get("wake_word", cfg["wake_word"])))
         clock.send = sat.send_timer

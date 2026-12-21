@@ -3,6 +3,7 @@
 // endpoint (Apple TV, a Dot) call it, naming themselves in `source`.
 //
 //   POST /voice          { text, source, abilities?, sttMs?, stream? }
+//   POST /voice/ready    { text, source }     is this already a whole question with an instant answer?
 //   POST /voice/timing   { turnId, firstSoundMs }
 //   GET  /voice/timers?source=<device>        the timers that device should be counting down
 //   POST /voice/timers/rang { source, id }    it rang; forget it
@@ -340,7 +341,7 @@ export function createVoiceApiRouter(opts = {}) {
       if (!endpoint) return sendJson(res, 403, { ok: false, error: 'unknown device' })
       return sendJson(res, 200, { ok: true, data: { timers: instant.timers.pending(endpoint.name) } })
     }
-    if (req.method !== 'POST' || (pathname !== '/voice' && pathname !== '/voice/timing' && pathname !== '/voice/timers/rang')) return false
+    if (req.method !== 'POST' || (pathname !== '/voice' && pathname !== '/voice/timing' && pathname !== '/voice/timers/rang' && pathname !== '/voice/ready')) return false
 
     const { body, tooLarge } = await readBody(req)
     if (tooLarge) return sendJson(res, 413, { ok: false, error: 'body too large', speech: SAY.tooLong })
@@ -359,6 +360,13 @@ export function createVoiceApiRouter(opts = {}) {
       }
       writeLog(logPath, { turnId, ts: new Date().toISOString(), firstSoundMs: Math.round(firstSoundMs) })
       return sendJson(res, 200, { ok: true })
+    }
+
+    if (pathname === '/voice/ready') {
+      const from = resolveEndpoint(getEndpoints(), payload.source)
+      if (!from) return sendJson(res, 403, { ok: false, error: 'unknown device' })
+      const ready = instant.complete({ text: String(payload.text ?? '').slice(0, MAX_TEXT_CHARS), canRing: from.abilities.includes('ring') })
+      return sendJson(res, 200, { ok: true, data: { ready } })
     }
 
     if (pathname === '/voice/timers/rang') {

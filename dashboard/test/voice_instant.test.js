@@ -122,3 +122,12 @@ describe('understanding a weather question', () => {
     expect(asked).toEqual(['aurora'])
   })
 })
+
+describe('is it a whole question yet', () => {
+  it.each([['What time is it', true], ['set a timer for 5 minutes', true], ["what's the weather today", true], ["what's the weather in aurora", true],
+    ['cancel the timer', true], ["what's the weather", false], ['set a timer', false], ['set a timer for', false], ['what', false], ['', false],
+    ['merge the pull request', false], ['cancel the meeting', false]])('%s: %s', (text, want) => {
+    expect(skills.complete({ text, canRing: true })).toBe(want)
+    expect(timers.pending('dot')).toEqual([]) // asking never sets one
+  })
+})
