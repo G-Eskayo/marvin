@@ -1,6 +1,7 @@
 """Tests for marvin_satellite (marvin #1810). They try to break the turn: silence, noise, odd chunk sizes, every
 failing step, a dead endpoint, a device that stops twice."""
 import asyncio
+import io
 import json
 import math
 import struct
@@ -687,3 +688,10 @@ def test_talk_mode_allows_a_minute(talk_mode, chat, cap):
         await sat.handle_start("c", 0, None, None)
         assert sat._turn["ep"].max_ms == cap
     asyncio.run(go())
+
+
+def test_line_breaks_from_speech_recognition_are_not_the_speakers(monkeypatch):
+    said = {"text": " what else do we have to work on for\n this?\n Probably that.\n"}
+    monkeypatch.setattr(ms.urllib.request, "urlopen", lambda *a, **k: io.BytesIO(json.dumps(said).encode()))
+    heard = asyncio.run(ms.whisper_stt("http://h")(b"RIFF"))
+    assert heard == "what else do we have to work on for this? Probably that."

@@ -307,7 +307,8 @@ def whisper_stt(server_url: str, timeout: float = 20.0) -> SttFn:
         req = urllib.request.Request(server_url.rstrip("/") + "/inference", data=body,
                                      headers={"Content-Type": ctype}, method="POST")
         raw = await asyncio.to_thread(lambda: urllib.request.urlopen(req, timeout=timeout).read())
-        return json.loads(raw).get("text", "")
+        # It starts a new line wherever its own timing segments end, often mid-sentence; those aren't the speaker's.
+        return " ".join(json.loads(raw).get("text", "").split())
     return stt
 
 
