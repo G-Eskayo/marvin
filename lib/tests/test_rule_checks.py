@@ -431,6 +431,37 @@ def test_ci_with_base_flags_only_lines_added_since_base(repo):
     assert "test_old.py" not in out
 
 
+def _pr_merge_ref(repo, pr_file):
+    """What GitHub checks out for a PR: main's tip with the PR merged in, while its base is an older main."""
+    base = _git(repo, "rev-parse", "HEAD").stdout.strip()
+    _git(repo, "checkout", "-q", "-b", "pr")
+    _stage(repo, pr_file, BARE)
+    _git(repo, "commit", "-q", "--no-verify", "-m", "the PR")
+    _git(repo, "checkout", "-q", "main")
+    _stage(repo, "lib/tests/test_mains.py", BARE)
+    _git(repo, "commit", "-q", "--no-verify", "-m", "main moved on")
+    _git(repo, "checkout", "-q", "--detach")
+    _git(repo, "merge", "-q", "--no-ff", "--no-edit", "pr")
+    return base
+
+
+def test_ci_never_blames_a_waiting_pr_for_what_main_did_meanwhile(repo):
+    base = rc.ci_base(repo, _pr_merge_ref(repo, "lib/tests/test_pr.py"), {"GITHUB_REF": "refs/pull/7/merge"})
+    code, out = rc.ci(repo, base, run_tests=lambda r: (True, ""), check_docs=lambda r, p: [])
+    assert "test_mains.py" not in out
+    assert code == 1 and "timing: lib/tests/test_pr.py:4:" in out       # the PR's own sleep is still caught
+
+
+def test_ci_base_changes_only_for_githubs_pr_merge_commit(repo):
+    base = _pr_merge_ref(repo, "lib/tests/test_pr.py")
+    for env in ({}, {"GITHUB_REF": "refs/heads/main"}, {"GITHUB_REF": "refs/pull/7/head"}, {"GITHUB_REF": "refs/heads/refs/pull/7/merge"}):
+        assert rc.ci_base(repo, base, env) == base, env
+    on_pr = {"GITHUB_REF": "refs/pull/7/merge"}
+    assert rc.ci_base(repo, None, on_pr) is None
+    _git(repo, "checkout", "-q", "pr")                                  # HEAD isn't a merge: nothing to read main from
+    assert rc.ci_base(repo, base, on_pr) == base
+
+
 def test_ci_with_base_reads_the_commit_not_the_working_tree(repo):
     base = _git(repo, "rev-parse", "HEAD").stdout.strip()
     _stage(repo, "lib/tests/test_new.py", BARE)

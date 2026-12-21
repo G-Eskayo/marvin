@@ -258,6 +258,16 @@ def style_problems(repo: Path, base: str | None, env=os.environ, run=_run_node) 
             f"(fix with: node dashboard/scripts/style_check.mjs --fix --base {base}):\n{out[-4000:]}"]
 
 
+def ci_base(repo: Path, base: str | None, env=os.environ) -> str | None:
+    """What a PR's changes are measured from in CI. GitHub checks out the PR merged into today's main (HEAD's first
+    parent), but the base it names can be a week-old main: measured from that, everything main did meanwhile looked
+    like the PR's, and each PR that had waited failed on main's old sleeps (2026-12-21, eight at once)."""
+    if not base or not re.fullmatch(r"refs/pull/\d+/merge", env.get("GITHUB_REF") or ""):
+        return base
+    parents = _git(repo, "rev-list", "--parents", "-n", "1", "HEAD").split()[1:]
+    return parents[0] if len(parents) == 2 else base
+
+
 def ci(repo: Path, base: str | None, run_tests=lambda r: run_rule_tests(r, full=True),
        check_docs=decisions_problems) -> tuple[int, str]:
     repo = Path(repo)
@@ -315,7 +325,7 @@ def main(argv: list[str]) -> int:
             return 1
         return 0
     if cmd == "ci":
-        code, report = ci(Path.cwd(), os.environ.get("MARVIN_BASE") or None)
+        code, report = ci(Path.cwd(), ci_base(Path.cwd(), os.environ.get("MARVIN_BASE") or None))
         print(report)
         return code
     if cmd == "install":
