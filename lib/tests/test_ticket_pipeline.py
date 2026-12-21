@@ -809,6 +809,93 @@ def test_a_ticket_with_a_person_is_never_sent_back_even_if_it_still_says_ready_f
             assert seen == [], names     # no paid repair attempt on a person's ticket either
 
 
+# ── an approved PR in the merge queue is MARVIN's to unstick, whoever its ticket is with ──
+
+# conftest swaps these out for every test; read at import, before it does.
+_REAL = {n: getattr(tp, n) for n in ("_flagged_before", "_mark_flagged", "_try_conflict_repair")}
+
+def _approved(monkeypatch, tmp_path, prs, repo="o/r", text=None):
+    path = tmp_path / "merge-queue.json"
+    path.write_text(text if text is not None else
+                    json.dumps({"repos": {repo: {"items": [{"url": p["url"], "number": p["number"]} for p in prs]}}}))
+    monkeypatch.setattr(tp, "MERGE_QUEUE_PATH", path)
+    monkeypatch.setattr(tp, "FLAGGED_PATH", tmp_path / "flagged.json")
+    monkeypatch.setattr(tp, "_flagged_before", _REAL["_flagged_before"])
+    monkeypatch.setattr(tp, "_mark_flagged", _REAL["_mark_flagged"])
+
+
+def _queued_pr(number, body, labels=()):
+    return {**_pr(number, "o/r#1", labels=labels), "body": body, "url": f"https://github.com/o/r/pull/{number}", "headRefOid": f"sha{number}"}
+
+
+def test_an_approved_pr_is_repaired_when_its_ticket_is_with_a_person_or_only_part_of_one(monkeypatch, tmp_path):
+    """2026-12-21: 11 approved PRs sat on conflicts for a week. Seven had ready-for-human tickets and four said "Part
+    of", so no scan ever tried them, while the dashboard said "MARVIN is fixing it"."""
+    prs = [_queued_pr(1, "Closes o/r#81"), _queued_pr(2, "Part of o/r#82"), _queued_pr(3, "no ticket at all")]
+    issues = [{"number": 81, "labels": [{"name": "ready-for-human"}]}, {"number": 82, "labels": []}]
+    calls = []
+    _approved(monkeypatch, tmp_path, prs)
+    seen = _repair(monkeypatch, {"outcome": "repaired", "detail": "both sides only added lines."})
+    monkeypatch.setattr(tp.subprocess, "run", _requeue(prs, issues, calls))
+    assert tp._requeue_conflicted_prs("o/r") == []
+    assert sorted(seen) == [1, 2, 3]
+    assert not any("needs-reengagement" in c for c in calls)
+
+
+def test_an_approved_pr_that_cant_be_repaired_is_said_once_and_never_sent_back(monkeypatch, tmp_path):
+    prs = [_queued_pr(1, "Closes o/r#81")]
+    issues = [{"number": 81, "labels": [{"name": "ready-for-human"}]}]
+    calls = []
+    _approved(monkeypatch, tmp_path, prs)
+    _repair(monkeypatch, {"outcome": "rebuild", "files": ["a.py"], "reason": "real"})
+    monkeypatch.setattr(tp.subprocess, "run", _requeue(prs, issues, calls))
+    assert tp._requeue_conflicted_prs("o/r") == [] and tp._requeue_conflicted_prs("o/r") == []
+    assert len([c for c in calls if "comment" in c]) == 1
+    assert not any("needs-reengagement" in c for c in calls)
+
+
+def test_a_hold_on_the_ticket_or_the_pr_still_stops_an_approved_pr(monkeypatch, tmp_path):
+    for hold in ("hold", "held", "pinned"):
+        prs = [_queued_pr(1, "Part of o/r#81"), _queued_pr(2, "Part of o/r#82", labels=[hold])]
+        issues = [{"number": 81, "labels": [{"name": hold}]}, {"number": 82, "labels": []}]
+        _approved(monkeypatch, tmp_path, prs)
+        seen = _repair(monkeypatch, {"outcome": "repaired"})
+        monkeypatch.setattr(tp.subprocess, "run", _requeue(prs, issues, []))
+        tp._requeue_conflicted_prs("o/r")
+        assert seen == [], hold
+
+
+def test_approved_prs_get_the_scans_repairs_first(monkeypatch, tmp_path):
+    waiting = [_pr(n, f"o/r#{n}") for n in (10, 11)]
+    approved = _queued_pr(1, "Part of o/r#81")
+    _approved(monkeypatch, tmp_path, [approved])
+    seen = _repair(monkeypatch, {"outcome": "repaired"})
+    monkeypatch.setattr(tp.subprocess, "run", _requeue([*waiting, approved], [{"number": n, "labels": []} for n in (10, 11, 81)], []))
+    tp._requeue_conflicted_prs("o/r")
+    assert seen[0] == 1
+
+
+def test_a_queue_file_that_cant_be_read_means_nothing_is_approved(monkeypatch, tmp_path):
+    prs = [_queued_pr(1, "Part of o/r#81")]
+    for text in ("", "not json", "[]", '{"repos": []}', '{"repos": {"o/r": {"items": [null, 3, {}]}}}'):
+        _approved(monkeypatch, tmp_path, prs, text=text)
+        seen = _repair(monkeypatch, {"outcome": "repaired"})
+        monkeypatch.setattr(tp.subprocess, "run", _requeue(prs, [{"number": 81, "labels": []}], []))
+        assert tp._requeue_conflicted_prs("o/r") == [] and seen == [], text
+
+
+def test_an_approved_prs_real_conflict_is_never_rewritten_by_a_model(monkeypatch):
+    """The owner approved what they saw. Code that keeps both sides leaves that intact; a model's rewrite would merge
+    without anyone looking at it."""
+    import conflict_repair
+    got = {}
+    monkeypatch.setattr(conflict_repair, "attempt", lambda repo, pr, budget, do_repair: got.update(do_repair.keywords) or {"outcome": "later"})
+    _REAL["_try_conflict_repair"]("o/r", _pr(1, "o/r#81"), use_model=False)
+    assert got["resolve_hunks"] is None
+    _REAL["_try_conflict_repair"]("o/r", _pr(1, "o/r#81"))
+    assert got["resolve_hunks"] is not None
+
+
 def test_a_ticket_with_a_person_is_never_dispatched_whatever_else_it_carries():
     issues = [_issue(218, "2026-01-01T00:00:00Z", labels=["ready-for-agent", "ready-for-human", "needs-reengagement"]),
               _issue(455, "2026-01-02T00:00:00Z", labels=["ready-for-agent", "needs-info"]),
@@ -1298,7 +1385,7 @@ def test_onboarding_pass_reports_skipped_count(monkeypatch):
 
 def _repair(monkeypatch, outcome):
     seen = []
-    def fake(repo, pr):
+    def fake(repo, pr, **_):
         seen.append(pr["number"])
         return outcome
     monkeypatch.setattr(tp, "_try_conflict_repair", fake)
