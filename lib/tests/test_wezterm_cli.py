@@ -211,7 +211,7 @@ def test_split_pane_returns_the_new_pane_and_passes_pane_direction_and_program()
     r = Rec({"split-pane": (0, "99\n", "")})
     pane = wz.Wezterm(binary="/x/w", socket="/s", run=r).split_pane(5, ["zsh", "-c", "echo hi"], direction="right")
     assert pane == 99
-    assert r.calls[0][3:] == ["split-pane", "--pane-id", "5", "--direction", "right", "--", "zsh", "-c", "echo hi"]
+    assert r.calls[0][3:] == ["split-pane", "--pane-id", "5", "--right", "--", "zsh", "-c", "echo hi"]
 
 
 def test_split_pane_includes_cwd_when_given():

@@ -44,6 +44,7 @@ from typing import AsyncIterator, Awaitable, Callable
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import listen_judge  # noqa: E402
+import live_words  # noqa: E402
 import marvin_talk  # noqa: E402
 import room_scenes  # noqa: E402
 
@@ -64,6 +65,9 @@ DRAFT_LIMIT_MS = 1600  # how long a turn is held open for that transcription, wh
 WAIT_MS = {"finished": 800, "unfinished": 2000}
 TALK_WAIT_MS = {"finished": 1800, "unfinished": 3000}
 TALK_MAX_MS = 60000
+LIVE_STEP_MS = 600     # live words: how much new sound is worth another reading
+LIVE_PAUSE_MS = 600    # quiet this long settles the words before it
+STILL_LISTENING = 2    # in talk mode, how many times the mic reopens when a question gets no answer (5 s each time)
 
 # What the Dot says when a step fails. Short, plain, and never blames Gil.
 SAY = {
@@ -604,7 +608,9 @@ class Satellite:
                  endpointer: Callable[[], Endpointer] = Endpointer, wake_word: bool = True,
                  timers: TimerClock | None = None,
                  ready: Callable[[str], Awaitable[bool]] | None = None,
-                 judge: Callable[[str, str], Awaitable[tuple[str, str]]] | None = None):
+                 judge: Callable[[str, str], Awaitable[tuple[str, str]]] | None = None,
+                 open_strip: Callable[[int, str | None], bool] = live_words.open_strip):
+        self.open_strip = open_strip
         self.judge = judge                # says if a line was meant for MARVIN; None = no follow-ups without the wake word
         self._said = ""                   # MARVIN's last reply, which a follow-up is judged against
         self._followup_until = 0.0        # a turn that starts before this is one nobody asked for: judge it first
@@ -618,6 +624,8 @@ class Satellite:
         self._turn: dict | None = None
         self._speaking = asyncio.Lock()   # one announcement at a time, in order
         self._scene: dict | None = None   # a room recording asked for at the keyboard (lib/room_scenes.py)
+        self.live = live_words.Live()     # the words being said, for the strip under the chat in talk mode
+        self._again = 0                   # how many more times to listen for an answer to the last question
         self._listen_until = 0.0          # a turn that starts before this answers a question we asked
 
     def _send(self, event: str, data: dict) -> None:
@@ -654,6 +662,11 @@ class Satellite:
                       "closed": False, "t0": time.monotonic(), "draft": None, "draft_at": None}
         self._send("RUN_START", {})
         self._send("STT_START", {})
+        if marvin_talk.current() and not (answering and self._scene):
+            self._turn["live"] = {"words": live_words.Words(), "from": 0, "read": 0, "task": None}
+            self.live.put("open")
+            if not self.live.followers and (spot := marvin_talk.where()):
+                asyncio.get_running_loop().run_in_executor(None, self.open_strip, *spot)
         if answering and self._scene and not self._scene["done"].is_set():
             self._turn["scene"] = self._scene
             self._send("STT_VAD_START", {})   # or the controller gives up on a quiet room after 5 s
@@ -669,6 +682,8 @@ class Satellite:
                 self._end_scene(turn)
             return
         state = turn["ep"].feed(data)
+        if turn.get("live") and state in ("speech", "listening"):
+            self._show_live(turn)
         if state == "speech":
             self._send("STT_VAD_START", {})
         elif state in ("done", "no_speech"):
@@ -681,6 +696,38 @@ class Satellite:
               and (turn["draft"] is None or turn["draft"].done())):   # one at a time: a long line takes a second
             turn["draft_at"] = turn["ep"].last_speech_ms
             turn["draft"] = asyncio.create_task(self._draft(turn, bytes(turn["pcm"]), turn["draft_at"]))
+
+    def _show_live(self, turn: dict) -> None:
+        """Reads the newest words when there's enough new sound, one reading at a time."""
+        live, ep = turn["live"], turn["ep"]
+        if ep.speech_started_ms is None or (live["task"] and not live["task"].done()):
+            return
+        byte = SAMPLE_RATE * SAMPLE_WIDTH // 1000
+        spoken = int(ep.last_speech_ms) * byte
+        pause = ep.quiet_ms >= LIVE_PAUSE_MS
+        if spoken > live["from"] and (pause or (spoken > live["read"] and len(turn["pcm"]) - live["read"] >= LIVE_STEP_MS * byte)):
+            live["task"] = asyncio.create_task(self._read_live(turn, len(turn["pcm"]), pause))
+
+    async def _read_live(self, turn: dict, upto: int, pause: bool) -> None:
+        live = turn["live"]
+        live["read"] = upto
+        try:
+            text = await self.stt(wav_bytes(bytes(turn["pcm"][live["from"]:upto])))
+        except Exception as err:  # noqa: BLE001 - only the picture of the words suffers; the turn has its own reading
+            log.debug("live words failed: %s", err)
+            text = ""
+        if pause:
+            live["from"] = upto
+        live["words"].hear(text if _meaningful(text) else "", pause)
+        if not turn["closed"]:
+            self.live.put("waiting" if pause else "open", live["words"].settled, live["words"].open)
+
+    async def _listen_again(self) -> None:
+        """Opens the mic once more after a question nobody has answered yet, without saying anything."""
+        try:
+            await self.announce("", listen=True, again=True)
+        except Exception as err:  # noqa: BLE001 - then it has simply stopped listening
+            log.warning("[%s] couldn't keep listening: %s", self.name, err)
 
     async def _draft(self, turn: dict, pcm: bytes, at: float) -> str | None:
         """Transcribes during the pause. A question that's already complete is answered now; otherwise the text is
@@ -720,6 +767,11 @@ class Satellite:
             if turn["answering"]:
                 log.info("[%s] asked, and nobody answered", self.name)   # nobody pressed anything: end without a word
             self._send("RUN_END", {})
+            if turn["answering"] and self._again > 0 and marvin_talk.current():
+                self._again -= 1
+                asyncio.create_task(self._listen_again())
+            elif turn.get("live"):
+                self.live.put("over", note="Stopped listening. Say \"Hey Jarvis\" to go on.")
             return
         early = heard is not None
         if not early and turn["draft"] and turn["draft_at"] == ep.last_speech_ms:
@@ -728,6 +780,8 @@ class Satellite:
             heard = await self._meant_for_marvin(turn, heard)
             if heard is None:
                 return
+        if turn.get("live"):
+            self.live.put("sending", turn["live"]["words"].settled, turn["live"]["words"].open)
         reply = self.replies.new()
         opened = False
 
@@ -744,6 +798,10 @@ class Satellite:
                                    ask=self.ask, say=self.say, out=out, heard=heard)
         finally:
             reply.end()
+        if turn.get("live"):
+            sent = ans.speech == marvin_talk.LINES["sent"]
+            self.live.put("missed" if ans.failure else "sent" if sent else "over", ans.heard,
+                          note="" if ans.failure or sent else ans.speech)
         if not ans.spoke:
             for event, data in silent_events(ans.heard):
                 self._send(event, data)
@@ -813,11 +871,15 @@ class Satellite:
         await self.announce("Got it.")
         return path
 
-    async def announce(self, text: str, listen: bool = False) -> bool:
+    async def announce(self, text: str, listen: bool = False, again: bool = False) -> bool:
         """Says something nobody asked the Dot for just now; with `listen`, opens the mic straight after."""
         async with self._speaking:
+            if not again:
+                self._again = STILL_LISTENING if listen else 0
             reply = self.replies.new()
-            for sentence in SENTENCE_END.split(text):
+            if again:
+                reply.add(b"\0\0" * (OUT_RATE // 10))   # a tenth of a second of nothing: the mic opens after a sound
+            for sentence in SENTENCE_END.split(text) if text else []:
                 async for sound in self.say(sentence):
                     reply.add(sound)
             reply.end()
@@ -875,6 +937,27 @@ def serve_talk(sat: Satellite, loop: asyncio.AbstractEventLoop, port: int, chat:
             self.send_header("Content-Length", str(len(raw)))
             self.end_headers()
             self.wfile.write(raw)
+
+        def do_GET(self):
+            """GET /live: the words being said, one JSON line per change, while talk mode is on (lib/live_words.py)."""
+            if self.path != "/live" or not self.headers.get(live_words.HEADER):
+                return self._reply(404, {"ok": False, "why": "not found"})
+            if not chat():
+                return self._reply(409, {"ok": False, "why": "talk mode is off"})
+            self.send_response(200)
+            self.send_header("Content-Type", "application/x-ndjson")
+            self.end_headers()
+            feed = sat.live.follow()
+            try:
+                for now in feed:
+                    if not chat():
+                        return
+                    self.wfile.write(json.dumps(now).encode() + b"\n")
+                    self.wfile.flush()
+            except (BrokenPipeError, ConnectionResetError):
+                pass   # the strip closed
+            finally:
+                feed.close()
 
         def do_POST(self):
             if self.path == "/record" and self.headers.get("Content-Type") == "application/json":

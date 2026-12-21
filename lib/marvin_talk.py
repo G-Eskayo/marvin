@@ -51,10 +51,23 @@ def current(path: Path = STATE, now: Callable[[], float] = time.time) -> str | N
         return None
 
 
-def tie(chat: str, path: Path = STATE, now: Callable[[], float] = time.time) -> None:
+def where(path: Path = STATE) -> tuple[int, str | None] | None:
+    """The WezTerm pane and socket of the chat being talked to, for the live words under it."""
+    try:
+        st = json.loads(path.read_text())
+        return int(st["pane"]), st.get("socket")
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def tie(chat: str, path: Path = STATE, now: Callable[[], float] = time.time, pane: str | None = None,
+        socket: str | None = None) -> None:
+    spot = {"pane": pane, "socket": socket} if pane else {}
+    if not spot and current(path, now) == chat and (at := where(path)):
+        spot = {"pane": at[0], "socket": at[1]}
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps({"chat": chat, "at": now()}))
+    tmp.write_text(json.dumps({"chat": chat, "at": now(), **spot}))
     tmp.replace(path)
 
 
@@ -148,7 +161,7 @@ def main(argv: list[str]) -> int:
         if not chat:
             print("This isn't a MARVIN chat in a WezTerm tab on this Mac, so there's nothing to talk to.")
             return 1
-        tie(chat)
+        tie(chat, pane=os.environ.get("WEZTERM_PANE"), socket=os.environ.get("WEZTERM_UNIX_SOCKET"))
         print("Talk mode is on: the Dot now talks to this chat.")
         return 0
     if cmd == "off" and not rest:

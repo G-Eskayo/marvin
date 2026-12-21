@@ -206,13 +206,15 @@ class Wezterm:
         return int(out)
 
     def split_pane(self, pane: int, program: list[str], cwd: Path | None = None, direction: str = "right",
-                   percent: int | None = None) -> int:
+                   percent: int | None = None, cells: int | None = None) -> int:
         """Split the given pane, returning the new pane id. direction is "right", "left", "top", "bottom"; cwd defaults to the pane's own."""
-        args = ["--pane-id", _pane(pane), "--direction", direction]
+        args = ["--pane-id", _pane(pane), f"--{direction}"]
         if cwd is not None:
             args.extend(["--cwd", str(cwd)])
         if percent is not None:
             args.extend(["--percent", str(percent)])
+        if cells is not None:
+            args.extend(["--cells", str(cells)])
         out = self._ok("split-pane", *args, "--", *program).strip()
         if not out.isdigit():
             raise WeztermError(f"wezterm cli split-pane didn't return a pane id: {out[:80]!r}")
@@ -223,6 +225,10 @@ class Wezterm:
 
     def activate_pane(self, pane: int) -> None:
         self._ok("activate-pane", "--pane-id", _pane(pane))
+
+    def focus_above(self, pane: int) -> None:
+        """Gives the keyboard to the pane above this one, without bringing their tab to the front."""
+        self._ok("activate-pane-direction", "--pane-id", _pane(pane), "Up")
 
     def get_text(self, pane: int) -> str:
         return self._ok("get-text", "--pane-id", _pane(pane))
