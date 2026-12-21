@@ -9,7 +9,12 @@ tags: [intent:communicate, type:skill]
 
 # Talk mode
 
-`~/.agents/bin/marvin-talk on` ties the Dot to this chat (`off` ends it). Then say hello with `say`.
+`~/.agents/bin/marvin-talk on --name "Echo Dot" --about "how the Dot listens and talks: pauses, live words"` connects this
+chat; then say hello with `say`. Pick a short name that's easy to say, and one plain line on the work open here, with the
+words the owner uses for it. Run it again when the work changes. `leave` disconnects this chat, `off` ends talk mode.
+
+Several chats can be connected. What's said is split by what it's about: each chat gets only its own part, and MARVIN
+answers everyday things (weather, reminders, general questions) itself. So a message here may be part of a longer ramble.
 
 ## Every message marked "[by voice, through the Dot]"
 
