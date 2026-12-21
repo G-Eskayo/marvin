@@ -98,6 +98,21 @@ def test_a_take_is_saved_whole_and_never_answered(rooms):
     assert [t for t, _ in s.client.said] == ["Recording.", "Got it."] and s._scene is None
 
 
+def test_a_silent_room_is_reported_as_nobody_speaking(rooms):
+    pytest.importorskip("aioesphomeapi")
+    s = satellite()
+
+    async def go():
+        take = asyncio.create_task(s.record_scene("far"))
+        await asyncio.to_thread(wait_until, lambda: bool(s.client.said), 5)
+        await s.handle_start("c", 0, None, None)
+        await s.handle_stop(False)   # what the controller sends when its 5 s run out
+        await take
+    with pytest.raises(RuntimeError, match="heard nobody"):
+        asyncio.run(go())
+    assert list(rooms.iterdir()) == [] and s._scene is None
+
+
 def test_someone_using_the_wake_word_meanwhile_is_not_recorded(rooms):
     pytest.importorskip("aioesphomeapi")
     s = satellite()

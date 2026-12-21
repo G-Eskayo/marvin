@@ -724,6 +724,8 @@ class Satellite:
         finally:
             self._scene = None
             self._listen_until = 0.0
+        if not scene["pcm"]:
+            raise RuntimeError("the Dot heard nobody speak in the first 5 seconds")
         if len(scene["pcm"]) < 2 * SAMPLE_RATE * SAMPLE_WIDTH:
             raise RuntimeError("the recording stopped almost at once")
         path = room_scenes.save(name, scene["pcm"], SAMPLE_RATE)
