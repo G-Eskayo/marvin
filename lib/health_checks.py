@@ -2373,11 +2373,6 @@ def check_cold_mover_backups() -> dict | None:
     return {"severity": "green", "detail": f"moved {status.get('moved', 0)} worktree(s) in last run"}
 
 
-def _mirror_health():
-    import mirror_health  # lib/mirror_health.py: the pull-only node's mirror, read from this Mac (marvin#910)
-    return mirror_health
-
-
 def check_migrations() -> dict:
     """Local machine: status of pending, applied, and failed migrations."""
     cid, label = "migrations:local", "Schema migrations"
@@ -2467,6 +2462,11 @@ def check_migrations_everywhere(reachability: dict[str, str]) -> list[dict]:
             ))
 
     return results
+
+
+def _mirror_health():
+    import mirror_health  # lib/mirror_health.py: the pull-only node's mirror, read from this Mac (marvin#910)
+    return mirror_health
 
 
 def default_checks(reach: dict[str, str] | None = None, reach_results: list[dict] | None = None) -> list[tuple]:
