@@ -3,7 +3,7 @@ import { mkdtemp, rm } from 'fs/promises'
 import { readFileSync, existsSync } from 'fs'
 import { tmpdir } from 'os'
 import path from 'path'
-import { createVoiceApiRouter, createVoiceApprovalHandler } from '../mobile-backend/voice_api.js'
+import { createVoiceApiRouter, createVoiceApprovalHandler, voiceFraming } from '../mobile-backend/voice_api.js'
 import { createThreadStore } from '../mobile-backend/thread_store.js'
 import { createPendingActionsStore } from '../mobile-backend/pending_actions.js'
 import { loadEndpoints } from '../mobile-backend/voice_endpoints.js'
@@ -413,5 +413,13 @@ describe('POST /voice — measurement', () => {
   it('a log that cannot be written never breaks the turn', async () => {
     const { res } = await post(router({ logPath: '/nonexistent-dir/x/voice.jsonl' }), { text: 'hello', source: 'homepod' })
     expect(res.json().data.speech).toBe('Hello Gil.')
+  })
+})
+
+describe('voiceFraming', () => {
+  it('gives the deep brain the current date and time, so it never guesses the clock', () => {
+    const f = voiceFraming('dot', new Date('2026-12-20T23:58:00Z'))
+    expect(f).toMatch(/Voice turn from the dot\. It is Sunday, December 20, 2026/)
+    expect(f).toMatch(/\d{1,2}:\d{2}\s?(AM|PM)/)
   })
 })

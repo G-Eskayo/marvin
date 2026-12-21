@@ -44,9 +44,12 @@ const HOLDING = {
   coding: 'Let me look at the code.'
 }
 
-function voiceFraming(device) {
+// The deep brain is a fresh session with no clock of its own: without the time it answered "what time is it" from
+// a Dot by guessing from the last sync (marvin #1810). The fast brain's prompt already carries it.
+export function voiceFraming(device, now = new Date()) {
+  const clock = now.toLocaleString('en-US', { dateStyle: 'full', timeStyle: 'long' })
   return [
-    `[Voice turn from the ${device}. Your reply is spoken aloud: answer in at most three short sentences of plain`,
+    `[Voice turn from the ${device}. It is ${clock}. Your reply is spoken aloud: answer in at most three short sentences of plain`,
     'speech, with no Markdown, lists, code or URLs. You cannot take actions from voice. If this asks for one, say',
     'what you would do and that it needs confirming on the phone.]'
   ].join(' ')
