@@ -1,5 +1,7 @@
 # Changelog
 
+- helper-tab and MARVIN's WezTerm setup work on Linux, proven on the box (mac-mini-2012) ([#1669](https://github.com/G-Eskayo/marvin/pull/1669))
+
 - Decisions ticked on GitHub move the ticket like the dashboard's Submit does (needs-info → ready-for-agent, plus the record comment) ([#1536](https://github.com/G-Eskayo/marvin/pull/1536))
 
 - Setup steps that each machine records as done (a migrations runner) ([#1641](https://github.com/G-Eskayo/marvin/pull/1641))
