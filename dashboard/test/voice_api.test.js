@@ -469,6 +469,13 @@ describe('instant answers (marvin#1816)', () => {
     expect((await call('POST', '/voice/timers/rang', { source: 'stranger', id: 'x' })).statusCode).toBe(403)
   })
 
+  it('/voice/ready says whether to stop listening, for a known device', async () => {
+    const { call } = await rig(fastReplying('x'))
+    const ready = async (text) => (await call('POST', '/voice/ready', { source: 'dot', text })).json().data.ready
+    expect([await ready('what time is it'), await ready('tell me about'), await ready(undefined)]).toEqual([true, false, false])
+    expect((await call('POST', '/voice/ready', { source: 'stranger', text: 'x' })).statusCode).toBe(403)
+  })
+
   it('a device that cannot ring still sends a timer to the phone', async () => {
     const { call } = await rig(fastReplying('x'))
     expect((await call('POST', '/voice', { text: 'Set a timer for 5 minutes', source: 'homepod' })).json().data.brain).toBe('action')

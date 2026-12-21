@@ -11,7 +11,7 @@ import health_checks as hc  # noqa: E402
 import job_units as ju  # noqa: E402
 import marvin_satellite as ms  # noqa: E402
 
-JOBS = ["dot-satellite", "dot-speech-to-text", "dot-voice"]
+JOBS = ["dot-satellite", "dot-speech-to-text", "dot-voice", "dot-voice-out"]
 
 
 @pytest.mark.parametrize("name", JOBS)
