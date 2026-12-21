@@ -1,5 +1,7 @@
 # Changelog
 
+- marvin-satellite: press the Dot's button, talk, and MARVIN answers from the Dot ([#1812](https://github.com/G-Eskayo/marvin/pull/1812))
+
 - marvin-mail-draft: open a ready-to-send email in Apple Mail from Gmail or iCloud (never sends) ([#1806](https://github.com/G-Eskayo/marvin/pull/1806))
 
 - Build and test temp folders never use the cold drive: temp_root() always writes to the Mini's internal disk ([#1802](https://github.com/G-Eskayo/marvin/pull/1802))
