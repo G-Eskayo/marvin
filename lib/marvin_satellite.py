@@ -42,6 +42,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import AsyncIterator, Awaitable, Callable
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import marvin_talk  # noqa: E402
+
 log = logging.getLogger("marvin.satellite")
 
 SAMPLE_RATE = 16000
@@ -557,7 +560,10 @@ class Satellite:
         self.new_endpointer = endpointer
         self.timers = timers
         self.client = None
+        self.connected = False
         self._turn: dict | None = None
+        self._speaking = asyncio.Lock()   # one announcement at a time, in order
+        self._listen_until = 0.0          # a turn that starts before this answers a question we asked
 
     def _send(self, event: str, data: dict) -> None:
         from aioesphomeapi import VoiceAssistantEventType as ET
@@ -581,7 +587,9 @@ class Satellite:
             self._send("RUN_END", {})
             return None
         log.info("[%s] turn started (%s)", self.name, trigger)
-        self._turn = {"pcm": bytearray(), "ep": self.new_endpointer(), "closed": False, "t0": time.monotonic(),
+        answering = not wake_word_phrase and time.monotonic() < self._listen_until
+        self._listen_until = 0.0
+        self._turn = {"answering": answering, "pcm": bytearray(), "ep": self.new_endpointer(), "closed": False, "t0": time.monotonic(),
                       "draft": None, "draft_at": None}
         self._send("RUN_START", {})
         self._send("STT_START", {})
@@ -631,6 +639,10 @@ class Satellite:
         turn["closed"] = True
         self._send("STT_VAD_END", {})
         ep = turn["ep"]
+        if turn["answering"] and ep.speech_started_ms is None:
+            log.info("[%s] asked, and nobody answered", self.name)   # nobody pressed anything: end without a word
+            self._send("RUN_END", {})
+            return
         early = heard is not None
         if not early and turn["draft"] and turn["draft_at"] == ep.last_speech_ms:
             heard = await turn["draft"]
@@ -657,6 +669,21 @@ class Satellite:
         ans.timings.update(quietMs=round(ep.quiet_ms), early=early, turnMs=round((time.monotonic() - turn["t0"]) * 1000))
         log.info("[%s] heard %r -> %r (%s) %s", self.name, ans.heard, ans.speech, ans.failure or "ok", ans.timings)
 
+    async def announce(self, text: str, listen: bool = False) -> bool:
+        """Says something nobody asked the Dot for just now; with `listen`, opens the mic straight after."""
+        async with self._speaking:
+            reply = self.replies.new()
+            for sentence in SENTENCE_END.split(text):
+                reply.add(await self.say(sentence))
+            reply.end()
+            if listen:
+                self._listen_until = time.monotonic() + 90   # the controller opens the mic when the speech ends
+            done = await self.client.send_voice_assistant_announcement_await_response(
+                self.replies.url(reply), 90.0, text, start_conversation=listen)
+            if not done.success:
+                self._listen_until = 0.0
+            return bool(done.success)
+
     async def run(self) -> None:
         """Connects, subscribes, and reconnects with backoff for as long as the process runs."""
         from aioesphomeapi import APIClient
@@ -671,6 +698,7 @@ class Satellite:
                                                       handle_audio=self.handle_audio)
                 log.info("[%s] connected to %s (%s:%d)", self.name, info.name, self.host, self.port)
                 delay = 1.0
+                self.connected = True
                 if self.timers:
                     self.timers.connected.set()
                 await disconnected.wait()
@@ -678,6 +706,7 @@ class Satellite:
             except Exception as err:  # noqa: BLE001 - keep the seat: retry whatever failed
                 log.warning("[%s] connect failed: %s (retrying in %.0fs)", self.name, err, delay)
             finally:
+                self.connected = False
                 if self.timers:
                     self.timers.connected.clear()
                 try:
@@ -686,6 +715,47 @@ class Satellite:
                     pass
             await asyncio.sleep(delay)
             delay = min(delay * 2, 60.0)
+
+
+def serve_talk(sat: Satellite, loop: asyncio.AbstractEventLoop, port: int, chat: Callable[[], str | None] = None):
+    """POST /say {"text", "listen"} from the chat in talk mode (lib/marvin_talk.py). This machine only, and only while
+    talk mode is on. JSON only, so a web page can't post here without the browser asking first (and being refused)."""
+    chat = chat or marvin_talk.current
+
+    class H(BaseHTTPRequestHandler):
+        def _reply(self, status: int, body: dict) -> None:
+            raw = json.dumps(body).encode()
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def do_POST(self):
+            if self.path != "/say" or self.headers.get("Content-Type") != "application/json":
+                return self._reply(404, {"ok": False, "why": "not found"})
+            try:
+                req = json.loads(self.rfile.read(min(int(self.headers.get("Content-Length") or 0), 65536)))
+                text = marvin_talk.speakable(req["text"])
+            except (ValueError, KeyError, TypeError):
+                return self._reply(400, {"ok": False, "why": "bad request"})
+            if not text:
+                return self._reply(400, {"ok": False, "why": "nothing to say"})
+            if not chat():
+                return self._reply(409, {"ok": False, "why": "talk mode is off"})
+            if not sat.connected:
+                return self._reply(503, {"ok": False, "why": "the Dot isn't connected"})
+            # Answered as soon as it's queued: the chat gets on with its work while the Dot speaks.
+            asyncio.run_coroutine_threadsafe(sat.announce(text, req.get("listen") is True), loop).add_done_callback(
+                lambda f: f.exception() and log.error("[%s] couldn't speak: %s", sat.name, f.exception()))
+            self._reply(200, {"ok": True})
+
+        def log_message(self, *a):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", port), H)
+    threading.Thread(target=server.serve_forever, name="talk", daemon=True).start()
+    return server
 
 
 async def _set(event: asyncio.Event) -> None:
@@ -706,6 +776,7 @@ DEFAULTS = {
     "tts_base_url": "http://host.docker.internal:8094",
     "speak_url": "http://127.0.0.1:8092/speak",   # MARVIN's own voice; None = the Mac's
     "tts_voice": None,                            # which Mac voice, when that one is used
+    "talk_port": 8095,                            # the chat in talk mode speaks through here (this machine only)
     # Wake-word turns ("Hey Jarvis" today, "MARVIN" later, #1808). False = the action button only.
     "wake_word": True,
 }
@@ -722,18 +793,21 @@ async def amain(cfg: dict) -> None:
     replies = Replies(cfg["tts_bind"], int(cfg["tts_port"]), cfg["tts_base_url"])
     say = Voice(cfg.get("speak_url"), cfg.get("tts_voice"))
     stt = whisper_stt(cfg["whisper_url"])
-    jobs = []
+    jobs, sats = [], []
     for d in cfg["devices"]:
         # Each Dot can name its own `source`, so a timer rings on the one that was asked.
         source = d.get("source", cfg["source"])
         fetch, rang = timer_calls(cfg["voice_url"], source)
         clock = TimerClock(lambda event, timer: None, rang)
+        ready = whole_question(cfg["voice_url"], source)
+        brain = voice_endpoint(cfg["voice_url"], source=source, on_timers=clock.update)
         sat = Satellite(d["name"], cfg["controller_host"], int(d["port"]), stt=stt, say=say, replies=replies, timers=clock,
-                        ready=whole_question(cfg["voice_url"], source),
-                        ask=voice_endpoint(cfg["voice_url"], source=source, on_timers=clock.update),
+                        ready=ready, ask=marvin_talk.talking(brain, ready),
                         wake_word=bool(d.get("wake_word", cfg["wake_word"])))
         clock.send = sat.send_timer
+        sats.append(sat)
         jobs += [sat.run(), restore_timers(clock, fetch)]
+    serve_talk(sats[0], asyncio.get_running_loop(), int(cfg["talk_port"]))   # the first Dot, until there are more
     await asyncio.gather(*jobs)
 
 
