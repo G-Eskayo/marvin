@@ -253,10 +253,10 @@
   </div>
 </div>
 
-<!-- Vendored locally (not a CDN reference) — this page loads via file://
-     in DesktopLive's WKWebView with no guaranteed network, and a CDN
-     timeout/404 shouldn't be able to blank the wallpaper. See
-     ~/.agents/docs/animation-tools-evaluation.md for why Motion specifically.
+<!-- Vendored locally (not a CDN reference) — this page loads over HTTP from
+     the map-server (127.0.0.1:8488) rather than via file://, so if the server
+     goes down, it shows a fallback frame instead of blanking the wallpaper (#176).
+     See ~/.agents/docs/animation-tools-evaluation.md for why Motion specifically.
      Exposes a global `Motion` object (Motion.spring, Motion.animate). -->
 <script src="./vendor/motion.12.42.2.js"></script>
 <script>

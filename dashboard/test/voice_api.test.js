@@ -1,11 +1,13 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { mkdtemp, rm } from 'fs/promises'
 import { readFileSync, existsSync } from 'fs'
 import { tmpdir } from 'os'
 import path from 'path'
-import { createVoiceApiRouter, createVoiceApprovalHandler } from '../mobile-backend/voice_api.js'
+import { createVoiceApiRouter, createVoiceApprovalHandler, voiceFraming } from '../mobile-backend/voice_api.js'
 import { createThreadStore } from '../mobile-backend/thread_store.js'
 import { createPendingActionsStore } from '../mobile-backend/pending_actions.js'
+import { createInstantSkills } from '../mobile-backend/voice_instant.js'
+import { createTimerStore } from '../mobile-backend/voice_timers.js'
 import { loadEndpoints } from '../mobile-backend/voice_endpoints.js'
 
 class MockRequest {
@@ -413,5 +415,134 @@ describe('POST /voice — measurement', () => {
   it('a log that cannot be written never breaks the turn', async () => {
     const { res } = await post(router({ logPath: '/nonexistent-dir/x/voice.jsonl' }), { text: 'hello', source: 'homepod' })
     expect(res.json().data.speech).toBe('Hello Gil.')
+  })
+})
+
+describe('voiceFraming', () => {
+  it('gives the deep brain the current date and time, so it never guesses the clock', () => {
+    const f = voiceFraming('dot', new Date('2026-12-20T23:58:00Z'))
+    expect(f).toMatch(/Voice turn from the dot\. It is Sunday, December 20, 2026/)
+    expect(f).toMatch(/\d{1,2}:\d{2}\s?(AM|PM)/)
+  })
+})
+
+describe('instant answers (marvin#1816)', () => {
+  let d
+  beforeEach(async () => { d = await mkdtemp(path.join(tmpdir(), 'voice-instant-')) })
+  afterEach(() => rm(d, { recursive: true, force: true }))
+  async function rig(fastBrain) {
+    const threadStore = createThreadStore({ path: path.join(d, 'thread.json') })
+    const pendingActionStore = createPendingActionsStore({ path: path.join(d, 'pending.json') })
+    const timers = createTimerStore({ path: path.join(d, 'timers.json') })
+    const instant = createInstantSkills({ timers, weather: async () => { throw new Error('offline') } })
+    const router = createVoiceApiRouter({
+      threadStore, pendingActionStore, instant, fastBrain, classify: null, runSession: deepReplying('Deep.'), logPath: path.join(d, 'log.jsonl'),
+      endpoints: { dot: { abilities: ['listen', 'speak', 'ring'] }, homepod: { abilities: ['listen', 'speak'] } }
+    })
+    const call = async (method, url, body) => { const res = new MockResponse(); await router(new MockRequest(method, url, body), res); return res }
+    return { call, threadStore, pendingActionStore }
+  }
+
+  it('the clock answers, no model is asked, and the small model never sees the exchange', async () => {
+    const histories = []
+    const { call, threadStore } = await rig(async function* ({ history }) { histories.push(history); yield 'Hello there, Gil.' })
+    const r = (await call('POST', '/voice', { text: 'What time is it?', source: 'dot' })).json()
+    expect(r.data).toMatchObject({ brain: 'instant', skill: 'time' })
+    expect(r.data.speech).toMatch(/^It's \d+:\d\d [AP]M\.$/)
+    expect(histories).toEqual([])
+    expect(threadStore.page({ limit: 5 })).toHaveLength(2) // still in the Thread on the phone
+    await call('POST', '/voice', { text: 'hello', source: 'dot' })
+    expect(histories).toEqual([[]])
+    expect(JSON.parse(readFileSync(path.join(d, 'log.jsonl'), 'utf-8').split('\n')[0])).toMatchObject({ brain: 'instant', skill: 'time' })
+  })
+
+  it('a timer runs without the phone, is listed for its device, and is forgotten once rung', async () => {
+    const { call, pendingActionStore } = await rig(fastReplying('x'))
+    const r = (await call('POST', '/voice', { text: 'Set a timer for 5 minutes', source: 'dot' })).json()
+    expect(r.data.timers).toHaveLength(1)
+    expect(pendingActionStore.list?.() ?? []).toEqual([])
+    const listed = async () => (await call('GET', '/voice/timers?source=dot')).json().data.timers
+    expect(await listed()).toEqual(r.data.timers)
+    expect((await call('POST', '/voice/timers/rang', { source: 'dot', id: r.data.timers[0].id })).json().data.found).toBe(true)
+    expect(await listed()).toEqual([])
+    expect((await call('GET', '/voice/timers?source=stranger')).statusCode).toBe(403)
+    expect((await call('POST', '/voice/timers/rang', { source: 'stranger', id: 'x' })).statusCode).toBe(403)
+  })
+
+  it('/voice/ready says whether to stop listening, for a known device', async () => {
+    const { call } = await rig(fastReplying('x'))
+    const ready = async (text) => (await call('POST', '/voice/ready', { source: 'dot', text })).json().data.ready
+    expect([await ready('what time is it'), await ready('tell me about'), await ready(undefined)]).toEqual([true, false, false])
+    expect((await call('POST', '/voice/ready', { source: 'stranger', text: 'x' })).statusCode).toBe(403)
+  })
+
+  it('a device that cannot ring still sends a timer to the phone', async () => {
+    const { call } = await rig(fastReplying('x'))
+    expect((await call('POST', '/voice', { text: 'Set a timer for 5 minutes', source: 'homepod' })).json().data.brain).toBe('action')
+  })
+})
+
+describe('with a Claude kept open (marvin#1825)', () => {
+  const warmReplying = (words, { ready = true, after = null, fail = null } = {}) => {
+    const w = { asked: [], followed: [], ready: () => ready, follow: (id) => w.followed.push(id) }
+    w.run = async function* ({ message }) {
+      w.asked.push(message)
+      if (fail === 'before') throw new Error('died')
+      await after?.()
+      for (const text of words) yield { type: 'text', text }
+      if (fail === 'after') throw new Error('died')
+      yield { type: 'result', text: words.join(''), sessionId: 'open-1', isError: false }
+    }
+    return w
+  }
+  const ask = async (overrides, text = 'tell me a joke') =>
+    (await post(router(overrides), { text, source: 'homepod', stream: true })).res.events().filter((e) => e.type === 'sentence').map((e) => e.text)
+
+  it('small talk goes to it, and a quick answer needs no "Checking."', async () => {
+    const warm = warmReplying(['Two atoms ', 'walk into a bar.'])
+    expect(await ask({ warm })).toEqual(['Two atoms walk into a bar.'])
+    expect(threadStore.currentSession()).toBe('open-1')
+    expect(turnsLogged().at(-1)).toMatchObject({ brain: 'deep', open: true })
+  })
+
+  it('a slow one is held, reassured about, and still answered', async () => {
+    // The answer comes only once MARVIN has said it's still working.
+    const res = new MockResponse()
+    const after = () => vi.waitFor(() => { if (!res.chunks.join('').includes('still working')) throw new Error('not yet') })
+    const r = router({ warm: warmReplying(['Done.'], { after }), holdAfterMs: 20, patienceMs: 100 })
+    await r(new MockRequest('POST', '/voice', { text: 'tell me a joke', source: 'homepod', stream: true }), res)
+    const said = res.events().filter((e) => e.type === 'sentence').map((e) => e.text)
+    expect(said[0]).toBe('Checking.')
+    expect(said).toContain("I'm still working on it.")
+    expect(said.at(-1)).toBe('Done.')
+    expect(said.join(' ')).not.toMatch(/phone/)
+  })
+
+  it('breaking before a word falls back to a fresh Claude; after one, it does not start over', async () => {
+    const fresh = deepReplying('Main is green.')
+    const warm = warmReplying([], { fail: 'before' })
+    expect(await ask({ warm, runSession: fresh }, 'is main green')).toEqual(['Main is green.'])
+    expect(warm.followed).toEqual(['sess-1']) // and it catches up with the Thread
+    const other = deepReplying('Never said.')
+    expect(await ask({ warm: warmReplying(['Half an answer. '], { fail: 'after' }), runSession: other })).toEqual(['Half an answer.'])
+    expect(other.calls).toHaveLength(0)
+  })
+
+  it('when it is not ready, everything works as before', async () => {
+    const warm = warmReplying(['no'], { ready: false })
+    expect(await ask({ warm }, 'hello')).toEqual(['Hello Gil.'])
+    expect(warm.asked).toEqual([])
+  })
+
+  it('a side effect still needs the phone', async () => {
+    const warm = warmReplying(['Merged!'])
+    expect((await ask({ warm }, 'merge PR 657')).join(' ')).toMatch(/Confirm on your phone/)
+    expect(warm.asked).toEqual([])
+  })
+
+  it('a speaker can be given a longer reply', async () => {
+    const story = Array.from({ length: 9 }, (_, i) => `Line ${i + 1} of it. `)
+    expect(await ask({ warm: warmReplying(story), spokenCap: { maxSentences: 12, maxChars: 1500 } })).toHaveLength(9)
+    expect(await ask({ warm: warmReplying(story) })).toHaveLength(4) // three, and where the rest is
   })
 })

@@ -20,10 +20,6 @@ import subprocess
 TIMEOUT = 60
 
 
-def _mentions(text: str, n: int) -> bool:
-    return bool(re.search(rf"#{n}(?!\d)", text or ""))
-
-
 # A merged PR is done-evidence only when it says it did the work. A bare mention ("Implemented by
 # #9", "Follow-on filed: #68") points forward, and a design PR full of those blocked the very
 # tickets it unblocked (clarity-captions PR #70).
@@ -32,6 +28,13 @@ _WORK = r"(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?|refs?|references|implements|a
 
 def _claims(text: str, n: int) -> bool:
     return bool(re.search(rf"\b{_WORK}\b\s*:?\s*#{n}(?!\d)", text or "", re.I))
+
+
+def _works_on(text: str, n: int) -> bool:
+    """An open PR is in-flight evidence for a ticket only when it says it works on it: a work verb or "Part of #n".
+    A bare mention ("see #259", "follow-ups filed: #331") points elsewhere, and on 2026-12-19 a results PR's
+    what's-left list held clarity-captions #259, #322, #331 and others undispatched as "in-flight"."""
+    return _claims(text, n) or bool(re.search(rf"\bpart\s+of\b\s*:?\s*#{n}(?!\d)", text or "", re.I))
 
 
 def _commit_claims(subject: str, n: int) -> bool:
@@ -48,7 +51,8 @@ def _commit_claims(subject: str, n: int) -> bool:
 
 
 def _named(ref: str, n: int) -> bool:
-    return bool(re.search(rf"[/-]{n}(?![\d])", ref))
+    # "/319-", "-319" and the pipeline's own "…/repo#319" (sandbox_orchestration._branch_for).
+    return bool(re.search(rf"[/#-]{n}(?![\d])", ref))
 
 
 def _pipeline_branch(repo: str | None, n: int) -> str | None:
@@ -95,7 +99,7 @@ def shipped_tickets(issues: list[dict], facts: dict | None) -> list[tuple[int, i
 def evidence_for(n: int, facts: dict) -> list[dict]:
     ev: list[dict] = []
     for pr in facts.get("prs", []):
-        if _mentions(pr.get("body"), n) or _named(pr.get("headRefName", ""), n):
+        if _works_on(pr.get("body"), n) or _named(pr.get("headRefName", ""), n):
             ev.append({"kind": "open-pr", "ref": f"PR #{pr['number']}", "detail": "open pull request", "branch": pr.get("headRefName")})
     for b in facts.get("branches", []):
         if _named(b, n):

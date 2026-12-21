@@ -103,3 +103,17 @@ export function warmFastBrain({ model = DEFAULT_FAST_MODEL, baseUrl = DEFAULT_OL
     req.end(body)
   })
 }
+
+// Warm the model, trying again while Ollama isn't answering: after a restart the voice service starts before Ollama
+// is up or the drive holding its models is mounted. True once warm; false after `attempts` tries (about 25 minutes).
+export async function warmFastBrainWithRetry({
+  warm = warmFastBrain,
+  attempts = 30,
+  sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+} = {}) {
+  for (let i = 0; i < attempts; i++) {
+    if (await warm()) return true
+    if (i < attempts - 1) await sleep(Math.min(5000 * 2 ** i, 60000))
+  }
+  return false
+}
