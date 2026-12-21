@@ -476,6 +476,14 @@ describe('instant answers (marvin#1816)', () => {
     expect((await call('POST', '/voice/ready', { source: 'stranger', text: 'x' })).statusCode).toBe(403)
   })
 
+  it('/voice/ready with finished says what has an instant answer, now that nothing more is coming', async () => {
+    const { call } = await rig(fastReplying('x'))
+    const ready = async (text, finished) => (await call('POST', '/voice/ready', { source: 'dot', text, finished })).json().data.ready
+    for (const t of ["What's the weather?", 'set a timer', 'what time is it']) expect([t, await ready(t, true)]).toEqual([t, true])
+    for (const t of ['fix the weather test', 'why did the timer test fail', 'stop', '', undefined]) expect([t, await ready(t, true)]).toEqual([t, false])
+    expect([await ready("What's the weather?"), await ready("What's the weather?", 'yes')]).toEqual([false, false])
+  })
+
   it('a device that cannot ring still sends a timer to the phone', async () => {
     const { call } = await rig(fastReplying('x'))
     expect((await call('POST', '/voice', { text: 'Set a timer for 5 minutes', source: 'homepod' })).json().data.brain).toBe('action')

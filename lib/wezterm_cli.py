@@ -230,8 +230,9 @@ class Wezterm:
         """Gives the keyboard to the pane above this one, without bringing their tab to the front."""
         self._ok("activate-pane-direction", "--pane-id", _pane(pane), "Up")
 
-    def get_text(self, pane: int) -> str:
-        return self._ok("get-text", "--pane-id", _pane(pane))
+    def get_text(self, pane: int, escapes: bool = False) -> str:
+        """What's on the pane's screen; with `escapes`, its colours too."""
+        return self._ok("get-text", "--pane-id", _pane(pane), *(["--escapes"] if escapes else []))
 
     def send_text(self, pane: int, text: str, paste: bool = True) -> None:
         """Raw: callers that send a person's or the dashboard's words must clean them first (marvin#1067)."""

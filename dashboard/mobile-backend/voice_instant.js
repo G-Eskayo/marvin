@@ -142,6 +142,13 @@ export function createInstantSkills({ now = Date.now, weather = createWeather(),
       const asked = parseWeather(t)
       return !!asked && !!(asked.place || WHEN.test(t))
     },
+    // Whether answer() would take this, once the speaker has finished: nothing more is coming, so "what's the weather"
+    // counts, and so does a timer with no length yet (the answer asks how long).
+    takes({ text, canRing = false }) {
+      const t = normalise(text)
+      if (!t) return false
+      return TIME.test(t) || DATE.test(t) || !!parseWeather(t) || (canRing && /timer/.test(t) && [SET_BARE, SET_FOR, SET_LONG, CANCEL, LEFT].some((re) => re.test(t)))
+    },
     // { skill, speech, timers? } or null: not one of ours, or we couldn't find out.
     async answer({ text, device, canRing = false }) {
       const t = normalise(text)

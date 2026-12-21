@@ -70,6 +70,40 @@ def on_screen_prompt(screen: str) -> bool:
     return bool(DIALOG.search(tail))
 
 
+_SGR = re.compile(r"\x1b\[([0-9;:]*)m")
+_RULE = re.compile(r"^\s*─{10,}")
+
+
+def half_typed(screen: str) -> bool:
+    """Whether the chat's own typing box holds something its owner wrote. `screen` comes with its colours: a dimmed
+    suggestion in an empty box isn't writing. Sending now would join the two and press Return on both."""
+    lines = screen.replace("\r", "").split("\n")
+    plain = [_SGR.sub("", line) for line in lines]
+    top = next((i for i in range(len(lines) - 1, 0, -1)
+                if plain[i].lstrip().startswith("❯") and _RULE.match(plain[i - 1])), None)
+    if top is None:
+        return False
+    box = []
+    for i in range(top, len(lines)):
+        if i > top and _RULE.match(plain[i]):
+            break
+        box.append(lines[i])
+    text, dim, cursor, at = "\n".join(box).replace("❯", "", 1), False, False, 0
+    for m in [*_SGR.finditer(text), None]:
+        seen = text[at:m.start() if m else len(text)].replace("\xa0", " ").strip()
+        if seen and not dim and not (cursor and len(seen) == 1 and "\x1b[2m" in text):   # the cursor sits on a suggestion's first letter
+            return True
+        if m:
+            at = m.end()
+            codes = m.group(1).split(";") if ":" not in m.group(1) else []
+            if "2" in codes and codes[0] not in ("38", "48"):
+                dim = True
+            if codes in (["0"], [""], ["22"]):
+                dim = False
+            cursor = "7" in codes or (cursor and not ({"27", "0", ""} & set(codes)))
+    return False
+
+
 def _append_log(entry: dict) -> None:
     try:
         LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
@@ -83,12 +117,6 @@ def _find(cid: str) -> dict | None:
     import session_work
     return next((c for c in session_work.list_chats() if c.get("id") == cid and c.get("mac") == session_work._mac()),
                 None)
-
-
-def ready(cid: str, find: Callable[[str], dict | None] = _find) -> bool | None:
-    """Whether the chat is waiting for its owner right now; None when it's gone. Cheap, and logs nothing."""
-    chat = find(cid)
-    return None if chat is None else unsafe(chat) is None
 
 
 def send(cid: str, text, find: Callable[[str], dict | None] = _find,
@@ -111,8 +139,11 @@ def send(cid: str, text, find: Callable[[str], dict | None] = _find,
         return result(False, why)
     wez = wezterm_for(chat)
     try:
-        if on_screen_prompt(wez.get_text(chat["pane"])):
+        screen = wez.get_text(chat["pane"], escapes=True)
+        if on_screen_prompt(_SGR.sub("", screen)):
             return result(False, "a permission or question prompt is on the chat's screen")
+        if half_typed(screen):
+            return result(False, "something is half-typed in that chat, and this would be joined to it")
         again = find(cid)                                      # right before typing: still the same idle chat?
         why = unsafe(again) or (None if again and again.get("pane") == chat["pane"] else "that chat changed")
         if why:
@@ -123,6 +154,22 @@ def send(cid: str, text, find: Callable[[str], dict | None] = _find,
     except (wezterm_cli.WeztermError, ValueError, KeyError) as exc:
         return result(False, f"WezTerm refused: {exc}")
     return result(True, sent=message)
+
+
+def ready(cid: str, find: Callable[[str], dict | None] = _find,
+          wezterm_for: Callable[[dict], "wezterm_cli.Wezterm"] = lambda c: wezterm_cli.Wezterm(socket=c.get("socket") or None)
+          ) -> bool | None:
+    """Whether the chat could take a message right now; None when it's gone. Sends and logs nothing."""
+    chat = find(cid)
+    if chat is None:
+        return None
+    if unsafe(chat):
+        return False
+    try:
+        screen = wezterm_for(chat).get_text(chat["pane"], escapes=True)
+    except (wezterm_cli.WeztermError, ValueError, KeyError):
+        return False
+    return not on_screen_prompt(_SGR.sub("", screen)) and not half_typed(screen)
 
 
 def main(argv: list[str]) -> int:

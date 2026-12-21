@@ -363,11 +363,11 @@ def voice_endpoint(url: str, source: str = "dot", timeout: float = 60.0,
     return ask
 
 
-def whole_question(voice_url: str, source: str, timeout: float = 1.0) -> Callable[[str], Awaitable[bool]]:
+def whole_question(voice_url: str, source: str, timeout: float = 1.0, finished: bool = False) -> Callable[[str], Awaitable[bool]]:
     """Asks the endpoint whether a half-heard question is already one it can answer at once. False when in doubt."""
     async def ready(text: str) -> bool:
         req = urllib.request.Request(voice_url.rstrip("/") + "/ready", method="POST",
-                                     data=json.dumps({"text": text, "source": source}).encode(),
+                                     data=json.dumps({"text": text, "source": source, **({"finished": True} if finished else {})}).encode(),
                                      headers={"Content-Type": "application/json"})
         try:
             raw = await asyncio.to_thread(lambda: urllib.request.urlopen(req, timeout=timeout).read())
@@ -812,7 +812,7 @@ class Satellite:
             reply.end()
         if turn.get("live"):
             sent = ans.speech == marvin_talk.LINES["sent"]
-            held = ans.speech in (marvin_talk.LINES["busy"], marvin_talk.LINES["prompt"])
+            held = ans.speech in [marvin_talk.LINES[k] for k in marvin_talk.HOLDS]
             self.live.put("missed" if ans.failure else "sent" if sent else "held" if held else "over", ans.heard,
                           note="" if ans.failure or sent or held else ans.speech)
         if not ans.spoke:
@@ -1081,7 +1081,7 @@ async def amain(cfg: dict) -> None:
         ready = whole_question(cfg["voice_url"], source)
         brain = voice_endpoint(cfg["voice_url"], source=source, on_timers=clock.update)
         sat = Satellite(d["name"], cfg["controller_host"], int(d["port"]), stt=stt, say=say, replies=replies, timers=clock,
-                        ready=ready, ask=marvin_talk.talking(brain, ready), judge=judge,
+                        ready=ready, ask=marvin_talk.talking(brain, whole_question(cfg["voice_url"], source, finished=True)), judge=judge,
                         wake_word=bool(d.get("wake_word", cfg["wake_word"])))
         clock.send = sat.send_timer
         sats.append(sat)

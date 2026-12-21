@@ -26,7 +26,7 @@ class FakeWez:
     def __init__(self, screen=IDLE_SCREEN, fail=None):
         self.screen, self.fail, self.sent = screen, fail, []
 
-    def get_text(self, pane):
+    def get_text(self, pane, escapes=False):
         return self.screen
 
     def send_text(self, pane, text, paste=True):
@@ -161,3 +161,36 @@ def test_the_cli_refuses_garbage_input(monkeypatch, capsys):
     monkeypatch.setattr(sys, "stdin", io.StringIO("not json"))
     assert cs.main(["send"]) == 1
     assert json.loads(capsys.readouterr().out)["ok"] is False
+
+
+# ── Something half-typed in the chat ─────────────────────────────────────────
+
+RULE = "\x1b[38:2::136:136:136m" + "─" * 60 + "\r\n"
+
+
+def box(inside):
+    return ("I said something.\r\n" + RULE + "\x1b[38:2::168:168:168m❯\xa0" + inside + "\r\n" + RULE
+            + "\r\n  \x1b[38:2::255:193:7m⏵⏵ auto mode on \x1b[38:2::168:168:168m· esc to interrupt\r\n")
+
+
+@pytest.mark.parametrize("inside", ["fix the", "\x1b[39mfix the\x1b[7m \x1b[27m", "\x1b[39m\r\n  second line", "x",
+                                    "\x1b[39m[Pasted text #1 +20 lines]"])
+def test_half_typed_words_are_never_joined_or_sent(inside):
+    assert cs.half_typed(box(inside))
+
+
+@pytest.mark.parametrize("screen", [
+    "", "no box here", box(""), box("\x1b[7m \x1b[27m"), box("\x1b[2mTry \"fix the tests\"\x1b[22m"),
+    box("\x1b[7mT\x1b[27m\x1b[2mry \"fix the tests\"\x1b[0m"),
+    "> ❯ quoted\r\n" + box("")])
+def test_an_empty_box_or_a_suggestion_is_free(screen):
+    assert not cs.half_typed(screen)
+
+
+def test_send_and_ready_both_wait_for_a_half_typed_message():
+    chat, wez = {"id": "c", "state": "your-turn", "title": "✳ Echo Dot", "pane": 1}, FakeWez(box("fix the"))
+    out = cs.send("c", "hello", find=lambda c: chat, wezterm_for=lambda c: wez, log=lambda e: None)
+    assert out["ok"] is False and "half-typed" in out["why"] and wez.sent == []
+    assert cs.ready("c", lambda c: chat, lambda c: wez) is False
+    wez.screen = box("")
+    assert cs.ready("c", lambda c: chat, lambda c: wez) is True

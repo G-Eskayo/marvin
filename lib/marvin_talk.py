@@ -36,9 +36,13 @@ LINES = {
     "off": "Okay. Talk mode is off.",
     "busy": "I'm still working, but I've got that. You're next.",
     "prompt": "There's a question on the screen that needs you at the keyboard. I'll pass that on after.",
+    "typing": "You've got something half typed there. I'll pass that on once it's sent or cleared.",
     "gone": "That chat has closed, so talk mode is off.",
     "failed": "I couldn't get that into the chat.",
 }
+
+
+HOLDS = ("busy", "prompt", "typing")   # not now, but later: what was said is kept until then
 
 
 def current(path: Path = STATE, now: Callable[[], float] = time.time) -> str | None:
@@ -89,6 +93,8 @@ def outcome(result: dict) -> str:
     why = result.get("why") or ""
     if "prompt is on" in why or "chat is waiting" in why:
         return "prompt"
+    if "half-typed" in why:
+        return "typing"
     if "isn't open" in why or "can't be reached" in why:
         return "gone"
     if "isn't waiting for you" in why or "says it's working" in why or "chat changed" in why:
@@ -142,7 +148,7 @@ class Held:
                     del self._lines[chat][:len(now)]
                     if current(self._path) == chat:
                         tie(chat, self._path)
-                elif did not in ("busy", "prompt"):
+                elif did not in HOLDS:
                     return
         finally:
             self._lines.pop(chat, None)
@@ -152,7 +158,8 @@ class Held:
 def talking(ask: Callable[[str], AsyncIterator[str]], ready: Callable[[str], Awaitable[bool]] | None,
             send: Callable[[str, str], dict] = _send, path: Path = STATE,
             free: Callable[[str], bool | None] = _ready, every_s: float = 2.0):
-    """Wraps a Dot's brain: while talk mode is on, what it hears goes to the chat instead."""
+    """Wraps a Dot's brain: while talk mode is on, what it hears goes to the chat instead, unless `ready` says it's
+    something MARVIN answers by itself at once."""
     import asyncio
     held = Held(send, free, path, every_s)
 
@@ -168,7 +175,7 @@ def talking(ask: Callable[[str], AsyncIterator[str]], ready: Callable[[str], Awa
             return
         # Something already waiting goes first, so this joins it rather than overtaking it.
         did = "busy" if held.lines(chat) else outcome(await asyncio.to_thread(send, chat, text))
-        if did in ("busy", "prompt"):
+        if did in HOLDS:
             held.keep(chat, text)
             tie(chat, path)
         elif did == "gone":

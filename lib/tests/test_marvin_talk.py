@@ -78,7 +78,7 @@ class Wez:
     def __init__(self, screen=""):
         self.screen, self.typed = screen, []
 
-    def get_text(self, pane):
+    def get_text(self, pane, escapes=False):
         return self.screen
 
     def send_text(self, pane, text, paste):
@@ -253,4 +253,9 @@ def test_a_chat_that_closed_stops_the_waiting(st):
 def test_ready_says_gone_busy_or_free():
     assert chat_send.ready("x", find=lambda c: None) is None
     assert chat_send.ready("x", find=lambda c: {**CHAT, "state": "working"}) is False
-    assert chat_send.ready("x", find=lambda c: CHAT) is True
+    assert chat_send.ready("x", find=lambda c: CHAT, wezterm_for=lambda c: Wez()) is True
+
+
+def test_a_half_typed_message_holds_what_was_said(st):
+    said, sent, left = while_busy(st, ["and the GPU"], [False], [{"ok": False, "why": "something is half-typed in that chat, and this would be joined to it"}])
+    assert said == [[mt.LINES["typing"]]] and sent == ["and the GPU"] * 2 and left == []
