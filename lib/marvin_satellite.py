@@ -44,6 +44,7 @@ from typing import AsyncIterator, Awaitable, Callable
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import marvin_talk  # noqa: E402
+import room_scenes  # noqa: E402
 
 log = logging.getLogger("marvin.satellite")
 
@@ -582,6 +583,7 @@ class Satellite:
         self.connected = False
         self._turn: dict | None = None
         self._speaking = asyncio.Lock()   # one announcement at a time, in order
+        self._scene: dict | None = None   # a room recording asked for at the keyboard (lib/room_scenes.py)
         self._listen_until = 0.0          # a turn that starts before this answers a question we asked
 
     def _send(self, event: str, data: dict) -> None:
@@ -612,6 +614,9 @@ class Satellite:
                       "draft": None, "draft_at": None}
         self._send("RUN_START", {})
         self._send("STT_START", {})
+        if answering and self._scene and not self._scene["done"].is_set():
+            self._turn["scene"] = self._scene
+            self._send("STT_VAD_START", {})   # or the controller gives up on a quiet room after 5 s
         return 0  # 0 = send the audio over the API connection, not UDP
 
     async def handle_audio(self, data: bytes, *rest) -> None:
@@ -619,6 +624,10 @@ class Satellite:
         if not turn or turn["closed"]:
             return
         turn["pcm"] += data
+        if turn.get("scene"):
+            if len(turn["pcm"]) >= room_scenes.TAKE_S * SAMPLE_RATE * SAMPLE_WIDTH:
+                self._end_scene(turn)
+            return
         state = turn["ep"].feed(data)
         if state == "speech":
             self._send("STT_VAD_START", {})
@@ -645,6 +654,8 @@ class Satellite:
         turn = self._turn
         if not turn or turn["closed"]:
             return
+        if turn.get("scene"):
+            return self._end_scene(turn)
         if abort:
             turn["closed"] = True
             log.info("[%s] turn aborted by the device", self.name)
@@ -691,6 +702,33 @@ class Satellite:
         self._send("RUN_END", {})
         ans.timings.update(quietMs=round(ep.quiet_ms), early=early, turnMs=round((time.monotonic() - turn["t0"]) * 1000))
         log.info("[%s] heard %r -> %r (%s) %s", self.name, ans.heard, ans.speech, ans.failure or "ok", ans.timings)
+
+    def _end_scene(self, turn: dict) -> None:
+        turn["closed"] = True
+        self._send("STT_VAD_END", {})
+        self._send("RUN_END", {})
+        turn["scene"]["pcm"] = bytes(turn["pcm"])
+        turn["scene"]["done"].set()
+
+    async def record_scene(self, name: str) -> Path:
+        """One take of the room, exactly as this Dot hears it. It says so first, and the ring is lit throughout."""
+        if self._scene:
+            raise RuntimeError("already recording")
+        scene = self._scene = {"done": asyncio.Event(), "pcm": b""}
+        try:
+            if not await self.announce("Recording.", listen=True):
+                raise RuntimeError("the Dot couldn't speak, so it didn't start")
+            await asyncio.wait_for(scene["done"].wait(), room_scenes.TAKE_S + 15)
+        except asyncio.TimeoutError:
+            raise RuntimeError("the Dot's mic didn't open") from None
+        finally:
+            self._scene = None
+            self._listen_until = 0.0
+        if len(scene["pcm"]) < 2 * SAMPLE_RATE * SAMPLE_WIDTH:
+            raise RuntimeError("the recording stopped almost at once")
+        path = room_scenes.save(name, scene["pcm"], SAMPLE_RATE)
+        await self.announce("Got it.")
+        return path
 
     async def announce(self, text: str, listen: bool = False) -> bool:
         """Says something nobody asked the Dot for just now; with `listen`, opens the mic straight after."""
@@ -756,6 +794,8 @@ def serve_talk(sat: Satellite, loop: asyncio.AbstractEventLoop, port: int, chat:
             self.wfile.write(raw)
 
         def do_POST(self):
+            if self.path == "/record" and self.headers.get("Content-Type") == "application/json":
+                return self._record()
             if self.path != "/say" or self.headers.get("Content-Type") != "application/json":
                 return self._reply(404, {"ok": False, "why": "not found"})
             try:
@@ -773,6 +813,21 @@ def serve_talk(sat: Satellite, loop: asyncio.AbstractEventLoop, port: int, chat:
             asyncio.run_coroutine_threadsafe(sat.announce(text, req.get("listen") is True), loop).add_done_callback(
                 lambda f: f.exception() and log.error("[%s] couldn't speak: %s", sat.name, f.exception()))
             self._reply(200, {"ok": True})
+
+        def _record(self):
+            try:
+                name = json.loads(self.rfile.read(min(int(self.headers.get("Content-Length") or 0), 65536)))["scene"]
+            except (ValueError, KeyError, TypeError):
+                name = None
+            if not isinstance(name, str) or name not in room_scenes.SCENES:
+                return self._reply(400, {"ok": False, "why": "no such scene"})
+            if not sat.connected:
+                return self._reply(503, {"ok": False, "why": "the Dot isn't connected"})
+            try:
+                path = asyncio.run_coroutine_threadsafe(sat.record_scene(name), loop).result(60)
+            except Exception as err:  # noqa: BLE001 - the keyboard hears why
+                return self._reply(500, {"ok": False, "why": str(err) or type(err).__name__})
+            self._reply(200, {"ok": True, "path": str(path)})
 
         def log_message(self, *a):
             pass
