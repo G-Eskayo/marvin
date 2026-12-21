@@ -334,6 +334,22 @@ starts with a holding line such as "Checking."), `{type:"pending", actionId, sum
 **Errors are spoken too**: every refusal or failure carries a `speech` field ("I didn't catch anything", "I can't reach
 my models right now"). The endpoint never answers with silence.
 
+### Instant answers (marvin#1816)
+
+Tried before either brain, with no model (`voice_instant.js`). A question must match end to end; anything else goes on
+to the brains, and so does weather when the forecast can't be read.
+
+- **Time and date**, from the clock.
+- **Weather** (`voice_weather.js`): now, today, tonight, tomorrow or a weekday, and the chance of rain. weather.gov for
+  the forecast and active warnings, Open-Meteo to find a named US city (the nearest sizeable one of that name). Home is
+  `~/.claude/voice-places.json`: `{"home": {"name", "lat", "lon"}}`.
+- **Timers** (`voice_timers.js`, `~/.claude/voice-timers.json`): set, how long is left, cancel. Only for an endpoint
+  with the `ring` ability. The device counts down and rings: the reply carries `timers`, `GET /voice/timers?source=`
+  lists them after a restart, and `POST /voice/timers/rang` `{source, id}` clears one. A timer is the one side effect
+  that doesn't wait for the phone: it stays on the device that asked and changes nothing else.
+
+Instant exchanges are in the Thread, but not in the fast brain's history: it copied an old time from there.
+
 ### Two brains
 
 - **Routing** (`voice_router.js`): a side-effect request becomes an `action`. Otherwise the route classifier
