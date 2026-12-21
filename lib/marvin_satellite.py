@@ -334,8 +334,9 @@ class Satellite:
     """Holds the Home Assistant seat on one Dot's ESPHome port and runs each button-press turn."""
 
     def __init__(self, name: str, host: str, port: int, *, stt: SttFn, ask: AskFn, tts: TtsFn,
-                 endpointer: Callable[[], Endpointer] = Endpointer):
+                 endpointer: Callable[[], Endpointer] = Endpointer, wake_word: bool = True):
         self.name, self.host, self.port = name, host, port
+        self.wake_word = wake_word  # False = button only: wake-word turns are declined at once
         self.stt, self.ask, self.tts = stt, ask, tts
         self.new_endpointer = endpointer
         self.client = None
@@ -347,7 +348,15 @@ class Satellite:
         self.client.send_voice_assistant_event(getattr(ET, "VOICE_ASSISTANT_" + event), data)
 
     async def handle_start(self, conversation_id, flags, audio_settings, wake_word_phrase, *rest):
-        log.info("[%s] turn started (button)", self.name)
+        # The controller names the wake word that fired, and sends none for a button press.
+        trigger = f"wake word {wake_word_phrase!r}" if wake_word_phrase else "button"
+        if wake_word_phrase and not self.wake_word:
+            # RUN_END with no RUN_START is how the controller knows a run was declined: it frees the mic at once.
+            log.info("[%s] declined a %s turn (button only)", self.name, trigger)
+            self._turn = None
+            self._send("RUN_END", {})
+            return None
+        log.info("[%s] turn started (%s)", self.name, trigger)
         self._turn = {"pcm": bytearray(), "ep": self.new_endpointer(), "closed": False, "t0": time.monotonic()}
         self._send("RUN_START", {})
         self._send("STT_START", {})
@@ -431,6 +440,8 @@ DEFAULTS = {
     # Where the controller fetches replies from. It runs in Docker Desktop, which reaches the Mac this way.
     "tts_base_url": "http://host.docker.internal:8094",
     "tts_voice": None,
+    # Wake-word turns ("Hey Jarvis" today, "MARVIN" later, #1808). False = the action button only.
+    "wake_word": True,
 }
 
 
@@ -447,7 +458,8 @@ async def amain(cfg: dict) -> None:
     tts = TtsFiles(TTS_DIR, cfg["tts_base_url"], voice=cfg.get("tts_voice"))
     stt = whisper_stt(cfg["whisper_url"])
     ask = voice_endpoint(cfg["voice_url"], source=cfg["source"])
-    sats = [Satellite(d["name"], cfg["controller_host"], int(d["port"]), stt=stt, ask=ask, tts=tts)
+    sats = [Satellite(d["name"], cfg["controller_host"], int(d["port"]), stt=stt, ask=ask, tts=tts,
+                      wake_word=bool(d.get("wake_word", cfg["wake_word"])))
             for d in cfg["devices"]]
     await asyncio.gather(*(s.run() for s in sats))
 

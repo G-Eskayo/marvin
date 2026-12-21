@@ -247,9 +247,9 @@ class FakeClient:
         self.events.append((et.name.replace("VOICE_ASSISTANT_", ""), data))
 
 
-def satellite(**kw):
+def satellite(wake_word=True, **kw):
     calls, f = fakes(**kw)
-    sat = ms.Satellite("dot", "h", 1, **f)
+    sat = ms.Satellite("dot", "h", 1, wake_word=wake_word, **f)
     sat.client = FakeClient()
     return sat, calls
 
@@ -345,3 +345,44 @@ def test_config_file_overrides_defaults(tmp_path):
     cfg = ms.load_config(p)
     assert cfg["voice_url"] == "http://x/voice" and cfg["devices"][0]["port"] == 16002
     assert cfg["whisper_url"] == ms.DEFAULTS["whisper_url"]
+
+
+def test_wake_word_turn_runs_when_wake_word_is_on():
+    pytest.importorskip("aioesphomeapi")
+    sat, calls = satellite(wake_word=True)
+
+    async def go():
+        assert await sat.handle_start("c", 0, None, "hey_jarvis") == 0
+        for c in chunks(silence(400, amp=40) + tone(1000, 6000) + silence(1000, amp=40)):
+            await sat.handle_audio(c, None)
+    run(go())
+    assert names(sat)[0] == "RUN_START" and calls["stt"] == 1
+
+
+def test_button_only_declines_wake_word_turns_without_listening():
+    pytest.importorskip("aioesphomeapi")
+    sat, calls = satellite(wake_word=False)
+
+    async def go():
+        assert await sat.handle_start("c", 0, None, "hey_jarvis") is None
+        await sat.handle_audio(tone(500, 6000), None)  # stray audio after a decline is ignored
+        await sat.handle_stop(False)
+    run(go())
+    assert names(sat) == ["RUN_END"] and calls["stt"] == 0 and calls["tts"] == []
+
+
+def test_button_only_still_answers_the_button():
+    pytest.importorskip("aioesphomeapi")
+    sat, calls = satellite(wake_word=False)
+
+    async def go():
+        assert await sat.handle_start("c", 0, None, None) == 0
+    run(go())
+    assert names(sat)[:2] == ["RUN_START", "STT_START"]
+
+
+def test_config_can_turn_the_wake_word_off_per_device(tmp_path):
+    p = tmp_path / "c.json"
+    p.write_text(json.dumps({"wake_word": True, "devices": [{"name": "Kitchen", "port": 16002, "wake_word": False}]}))
+    cfg = ms.load_config(p)
+    assert cfg["wake_word"] is True and cfg["devices"][0]["wake_word"] is False
