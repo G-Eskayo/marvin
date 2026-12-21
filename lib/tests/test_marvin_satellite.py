@@ -283,9 +283,9 @@ class FakeReplies:
         return f"http://h/{reply.id}.wav"
 
 
-def satellite(wake_word=True, ready=None, **kw):
+def satellite(wake_word=True, ready=None, judge=None, **kw):
     calls, f = fakes(**kw)
-    sat = ms.Satellite("dot", "h", 1, wake_word=wake_word, ready=ready, replies=FakeReplies(), **f)
+    sat = ms.Satellite("dot", "h", 1, wake_word=wake_word, ready=ready, judge=judge, replies=FakeReplies(), **f)
     sat.client = FakeClient()
     return sat, calls
 
@@ -428,7 +428,7 @@ def test_the_link_goes_out_with_the_first_sentence_and_the_run_ends_after_the_la
     sat, _ = satellite(reply=["Checking.", "Done."])
     talk(sat, silence(400, amp=40), tone(600, 6000), silence(1000, amp=40))
     assert names(sat).count("TTS_END") == 1 and names(sat)[-2:] == ["TTS_END", "RUN_END"]
-    assert dict(sat.client.events)["STT_END"] == {"text": "what time is it"}
+    assert dict(sat.client.events)["STT_END"] == {"text": ""}   # the controller stores what it's sent
     assert list(sat.replies.made[0].read()) == [b"Checking.", b"Done."]
 
 

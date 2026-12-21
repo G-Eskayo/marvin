@@ -43,6 +43,7 @@ from pathlib import Path
 from typing import AsyncIterator, Awaitable, Callable
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import listen_judge  # noqa: E402
 import marvin_talk  # noqa: E402
 import room_scenes  # noqa: E402
 
@@ -241,13 +242,13 @@ def _meaningful(text: str) -> bool:
 def opening_events(heard: str, first_sentence: str, url: str) -> list[tuple[str, dict]]:
     """Sent with the first sentence: TTS_END is what makes the controller fetch the URL, which is still filling.
     RUN_START, STT_START and STT_VAD_* went out live as the turn happened; RUN_END follows the last sentence."""
-    return [("STT_END", {"text": heard}), ("INTENT_START", {}), ("INTENT_END", {}),
-            ("TTS_START", {"text": first_sentence}), ("TTS_END", {"url": url})]
+    return [("STT_END", {"text": ""}), ("INTENT_START", {}), ("INTENT_END", {}),   # no words: the controller stores them
+            ("TTS_START", {"text": ""}), ("TTS_END", {"url": url})]
 
 
 def silent_events(heard: str) -> list[tuple[str, dict]]:
     """Not one sentence could be spoken: the Dot shows an error on its ring."""
-    return [("STT_END", {"text": heard}),
+    return [("STT_END", {"text": ""}),
             ("ERROR", {"code": "tts-failed", "message": "MARVIN couldn't make its reply into speech"})]
 
 
@@ -573,7 +574,11 @@ class Satellite:
     def __init__(self, name: str, host: str, port: int, *, stt: SttFn, ask: AskFn, say: SayFn, replies: Replies,
                  endpointer: Callable[[], Endpointer] = Endpointer, wake_word: bool = True,
                  timers: TimerClock | None = None,
-                 ready: Callable[[str], Awaitable[bool]] | None = None):
+                 ready: Callable[[str], Awaitable[bool]] | None = None,
+                 judge: Callable[[str, str], Awaitable[tuple[str, str]]] | None = None):
+        self.judge = judge                # says if a line was meant for MARVIN; None = no follow-ups without the wake word
+        self._said = ""                   # MARVIN's last reply, which a follow-up is judged against
+        self._followup_until = 0.0        # a turn that starts before this is one nobody asked for: judge it first
         self.name, self.host, self.port = name, host, port
         self.wake_word = wake_word  # False = button only: wake-word turns are declined at once
         self.stt, self.ask, self.say, self.replies, self.ready = stt, ask, say, replies, ready
@@ -609,8 +614,9 @@ class Satellite:
             return None
         log.info("[%s] turn started (%s)", self.name, trigger)
         answering = not wake_word_phrase and time.monotonic() < self._listen_until
-        self._listen_until = 0.0
-        self._turn = {"answering": answering, "pcm": bytearray(), "ep": self.new_endpointer(), "closed": False, "t0": time.monotonic(),
+        followup = not wake_word_phrase and not answering and time.monotonic() < self._followup_until
+        self._listen_until = self._followup_until = 0.0
+        self._turn = {"answering": answering, "followup": followup, "pcm": bytearray(), "ep": self.new_endpointer(), "closed": False, "t0": time.monotonic(),
                       "draft": None, "draft_at": None}
         self._send("RUN_START", {})
         self._send("STT_START", {})
@@ -669,13 +675,18 @@ class Satellite:
         turn["closed"] = True
         self._send("STT_VAD_END", {})
         ep = turn["ep"]
-        if turn["answering"] and ep.speech_started_ms is None:
-            log.info("[%s] asked, and nobody answered", self.name)   # nobody pressed anything: end without a word
+        if (turn["answering"] or turn["followup"]) and ep.speech_started_ms is None:
+            if turn["answering"]:
+                log.info("[%s] asked, and nobody answered", self.name)   # nobody pressed anything: end without a word
             self._send("RUN_END", {})
             return
         early = heard is not None
         if not early and turn["draft"] and turn["draft_at"] == ep.last_speech_ms:
             heard = await turn["draft"]
+        if turn["followup"]:
+            heard = await self._meant_for_marvin(turn, heard)
+            if heard is None:
+                return
         reply = self.replies.new()
         opened = False
 
@@ -699,9 +710,36 @@ class Satellite:
             # MARVIN asked something: the controller opens the mic when the speech ends, with no wake word.
             self._listen_until = time.monotonic() + 90
             self._send("INTENT_END", {"continue_conversation": "1"})
+        elif not ans.failure and self.judge and not marvin_talk.current():
+            # Not in talk mode: there, speech goes to a chat that can change things, so it always takes the wake word.
+            self._said, self._followup_until = ans.speech, time.monotonic() + 90
+            self._send("INTENT_END", {"continue_conversation": "1"})
         self._send("RUN_END", {})
         ans.timings.update(quietMs=round(ep.quiet_ms), early=early, turnMs=round((time.monotonic() - turn["t0"]) * 1000))
-        log.info("[%s] heard %r -> %r (%s) %s", self.name, ans.heard, ans.speech, ans.failure or "ok", ans.timings)
+        log.info("[%s] heard %d words, said %d (%s) %s", self.name, len(ans.heard.split()), len(ans.speech.split()),
+                 ans.failure or "ok", ans.timings)   # never the words themselves
+        log.debug("[%s] heard %r -> %r", self.name, ans.heard, ans.speech)
+
+    async def _meant_for_marvin(self, turn: dict, heard: str | None) -> str | None:
+        """The question to answer, or None: then the turn has ended without a word, and what was heard is gone."""
+        try:
+            if heard is None:
+                heard = await self.stt(wav_bytes(bytes(turn["pcm"])))
+            verdict, question = await self.judge(self._said, heard.strip()) if _meaningful(heard) else listen_judge.QUIET
+        except Exception as err:  # noqa: BLE001 - never speak up because something broke
+            log.warning("[%s] couldn't judge a follow-up: %s", self.name, err)
+            verdict, question = listen_judge.QUIET
+        log.info("[%s] follow-up: %s", self.name, verdict)
+        if verdict == "answer":
+            return question
+        self._send("STT_END", {"text": ""})
+        self._send("INTENT_START", {})
+        if verdict == "unsure":
+            # The ring lights as the mic reopens: "I heard something". "Yes, you" now answers what was just asked.
+            self._followup_until = time.monotonic() + 30
+        self._send("INTENT_END", {"continue_conversation": "1"} if verdict == "unsure" else {})
+        self._send("RUN_END", {})
+        return None
 
     def _end_scene(self, turn: dict) -> None:
         turn["closed"] = True
@@ -862,6 +900,9 @@ DEFAULTS = {
     "talk_port": 8095,                            # the chat in talk mode speaks through here (this machine only)
     # Wake-word turns ("Hey Jarvis" today, "MARVIN" later, #1808). False = the action button only.
     "wake_word": True,
+    # An add-on that says whether something heard was meant for MARVIN (lib/listen_judge.py), as a command. With it, the
+    # mic opens for a few seconds after each reply, with no wake word. None = off.
+    "judge_command": None,
 }
 
 
@@ -876,6 +917,9 @@ async def amain(cfg: dict) -> None:
     replies = Replies(cfg["tts_bind"], int(cfg["tts_port"]), cfg["tts_base_url"])
     say = Voice(cfg.get("speak_url"), cfg.get("tts_voice"))
     stt = whisper_stt(cfg["whisper_url"])
+    judge = listen_judge.Judge(cfg["judge_command"]) if cfg.get("judge_command") else None
+    if judge:
+        await judge.open()   # loading its model takes longer than a turn can wait
     jobs, sats = [], []
     for d in cfg["devices"]:
         # Each Dot can name its own `source`, so a timer rings on the one that was asked.
@@ -885,7 +929,7 @@ async def amain(cfg: dict) -> None:
         ready = whole_question(cfg["voice_url"], source)
         brain = voice_endpoint(cfg["voice_url"], source=source, on_timers=clock.update)
         sat = Satellite(d["name"], cfg["controller_host"], int(d["port"]), stt=stt, say=say, replies=replies, timers=clock,
-                        ready=ready, ask=marvin_talk.talking(brain, ready),
+                        ready=ready, ask=marvin_talk.talking(brain, ready), judge=judge,
                         wake_word=bool(d.get("wake_word", cfg["wake_word"])))
         clock.send = sat.send_timer
         sats.append(sat)
