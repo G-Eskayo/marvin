@@ -1,0 +1,46 @@
+## North-star fit
+
+- **Reuses**: the existing real-subprocess timing-test pattern already used in both files (`lib/tests/test_verify_slot_wait.py`'s `_child()`/`run()` helpers, `lib/tests/test_dispatch_fallback.py`'s `_run_wrapper()`/`_wait_for()`/`_gone()` helpers), and the repo's existing "repeat it many times in one test" stress idiom already present in `test_terminated_at_once_never_waits_for_the_job` (30 iterations in a loop). No new helper, fixture, fake-clock abstraction, or env-var knob is needed.
+- I looked for a reusable "scale timeouts for a loaded/slow machine" pattern (`sandbox_orchestration.py`'s `MARVIN_STEP_TIMEOUT_SCALE` / `box_build.py STEP_SCALE`) — that's a *static per-machine* classification (the 2012 Mac mini is permanently slower), not a *transient-load* buffer, so it doesn't fit here. A plain widened constant is the simpler form with the same effect (Colton check) and needs no new surface.
+- **Why simplest sufficient**: `evidence_capture.run_timed` is event-driven (deadlines recomputed from `time.monotonic()`, no polling) and correctly excludes slot-wait time — I read it in full and found no logic bug. The flakiness is that four assertions give too little real-time slack for process-startup/signal-delivery jitter under load (down to 0.1s and 0.8s budgets, "< 2s" quick-end checks). Widening those constants is a pure test-file change; no production code needs editing. Rewriting the whole mechanism to a fake clock would fight the module's own stated design ("real child processes... with timings kept small") for no extra correctness.
+- **Resources**: zero new dependencies, zero new files; adds a few seconds of wall time per affected test (negligible against pytest-timeout's 120s default, `pytest.ini:5`).
+- **Phone-OS direction**: N/A — pure CI reliability work.
+- **Machine**: fixes must be *verified* on the Mini itself (ticket's repro machine), both alone and "beside a full test run", per Done-when.
+- **User capability**: removes a false-failure source that silently sends back good PRs — directly serves "a test that fails without cause hides real failures" (ticket's own Purpose) and north star "reliability first."
+
+No recorded ADR/CONTEXT.md decision covers per-test timing margins; the only related decision is `CONTEXT.md:1698-1704` (#1658 "one re-run before red" / `flaky:<check>` labeling on main). That's a safety net for *main*, not a substitute for fixing these two local pytest files, so it doesn't apply here and isn't touched.
+
+## Root cause (read before fixing)
+
+Both failures are startup/scheduling jitter eating a too-thin real-time slack, not a logic bug:
+
+- `evidence_capture.py:148-207` (`run_timed`): budget clock only stops while the child's stderr shows the slot's `WAITING_RE`/`TOOK_RE` lines; everything else (process spawn, first-line flush/decode/read, final write + exit) counts against `timeout_s`.
+- `test_verify_slot_wait.py:182-184` (`test_a_run_that_exits_while_waiting_returns_its_code`): `timeout=0.1` — only process-spawn-to-first-stderr-line time counts, and 0.1s is routinely blown when the Mini is busy spawning other interpreters.
+- `test_verify_slot_wait.py:139-142` (`test_two_waits_in_one_run_are_both_left_out`): `timeout=0.8` against a nominal counted (non-wait) budget of only `0.2+0.2=0.4s`, leaving ~0.4s slack split across three startup/handoff points.
+- `test_dispatch_fallback.py:440-454` (`test_a_signal_to_the_wrapper_alone_ends_it_and_its_job_at_once[2-130]`, all 3 parametrizations): `p.wait(timeout=3)` and `assert ...- t < 2` assume signal delivery + bash trap + process-group teardown completes in 2s; under CPU contention (this runs during a full suite, i.e. alongside many other pytest-xdist workers) that's too tight.
+- Same fragile "< 2s" assumption, same `_run_wrapper` mechanism, exists in three sibling tests in the same file (`test_a_job_that_ignores_sigterm_still_lets_the_wrapper_end_and_clean_up:473-490`, `test_terminated_at_once_never_waits_for_the_job:493-510`, and `_gone`'s default `seconds=3.0` at `test_dispatch_fallback.py:425-436`). The ticket only caught one parametrization flaking, but the Done-when bar ("pass 20 times... beside a full test run") won't hold if I leave the other three on the same thin margin — fixing only the one named case would leave the same root cause live next door. This is a scope call I'm making myself (same mechanism, same fix, low risk), not something needing the owner's input.
+
+## Tests-first list
+
+This ticket has no "What to build" / "How we'll try to break it" section — it's a bug report about existing tests being flaky, not a new-behavior ticket. There is no new production code to drive with new tests. The "test" work here *is* the fix: the deliverable is corrected timing margins in the existing adversarial tests themselves, and the verification is running them under the exact conditions the ticket specifies. Adapting the TDD obligation to this shape, before touching any margin I will:
+
+1. Reproduce the failures first, to confirm they're load-induced and not a real logic bug: run each of the two named tests alone on the Mini several times (should pass most of the time) and then run `lib/tests/test_verify_slot_wait.py` / `lib/tests/test_dispatch_fallback.py` concurrently with a full `pytest lib` run (i.e. recreate "beside a full test run") to reproduce the reported timeouts.
+2. Only once reproduced, widen the margins (listed below) and re-run the same two conditions (alone, and beside a full run) 20 times each — this *is* the "repeats under load" adversarial case; it's already the pattern `test_terminated_at_once_never_waits_for_the_job` uses internally (30-iteration loop), reused rather than inventing a new stress harness.
+3. Confirm the widened margins don't silently defang the tests: for `test_two_waits_in_one_run_are_both_left_out`, keep `timeout` low enough that if the wait-exclusion logic were deliberately broken (comment out the `mark()` exclusion), the test would still fail — i.e. the new `timeout` must stay well below the real wall-clock total if waits weren't excluded. Same check for the signal-timing tests: the new "ends quickly" thresholds must stay well below the 30s job duration so a wrapper that genuinely waited for its job is still caught.
+4. No other misuse categories apply (no new external input, no new dependency, no new permission surface) — this is a pure internal-timing-margin correction confined to two test files.
+
+### Decisions
+None. Which tests to widen (the one named parametrized test plus its three siblings sharing the identical mechanism) is an ordinary low-risk scope call, not a design tradeoff for the owner to pick between.
+
+## Task List
+
+1. `lib/tests/test_verify_slot_wait.py:182-184` — bump `test_a_run_that_exits_while_waiting_returns_its_code`'s `timeout=0.1` to a generous value (e.g. `5.0`); this test has no "counted" phase at all (it exits mid-wait), so there's no meaningfulness trade-off to balance.
+2. `lib/tests/test_verify_slot_wait.py:139-142` — in `test_two_waits_in_one_run_are_both_left_out`, raise the two `WAIT`-phase `sleep:` durations (currently `0.9`) to give more excluded-time headroom, and raise `timeout=0.8` to a value that (a) comfortably covers the ~0.4s counted budget plus startup/handoff jitter, and (b) stays clearly below the real wall-clock total if wait-exclusion were broken, so the test still catches a real regression.
+3. `lib/tests/test_dispatch_fallback.py:425` — raise `_gone()`'s default `seconds=3.0` to a value consistent with step 4's new "ends quickly" threshold.
+4. `lib/tests/test_dispatch_fallback.py:448-449` — in `test_a_signal_to_the_wrapper_alone_ends_it_and_its_job_at_once` (all 3 `sig,code` parametrizations), raise `p.wait(timeout=3)` and the `< 2` "waited for its job" threshold to values well under the job's 30s sleep but generous enough for signal-delivery/scheduling jitter under load.
+5. `lib/tests/test_dispatch_fallback.py:481` — apply the same widened `p.wait(timeout=3)` in `test_a_job_that_ignores_sigterm_still_lets_the_wrapper_end_and_clean_up`, for the same mechanism.
+6. `lib/tests/test_dispatch_fallback.py:502-509` — apply the same widened `p.wait(timeout=5)` and `< 2` threshold in `test_terminated_at_once_never_waits_for_the_job`'s 30-iteration loop.
+7. Reproduce-first: run both affected files alone and once "beside a full `pytest lib` run" on the Mini, before any edit, to confirm the reported failures reproduce (sanity-checks the diagnosis before changing anything).
+8. Apply the margin edits (steps 1-6).
+9. Validate per Done-when: run each of the two files 20 times in a row alone, and 20 times in a row concurrently with a full test run, on the Mini. If any failure recurs, widen further and re-validate rather than declaring done early.
+10. Run the full `lib` and `dashboard` suites once clean to confirm no collateral breakage, open a PR against `main` referencing "Closes #1836" with the before/after margin values and the validation evidence (20x alone + 20x beside a full run), and show the owner the diff via `marvin-show`.

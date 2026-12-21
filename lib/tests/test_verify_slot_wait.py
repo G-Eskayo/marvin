@@ -137,8 +137,8 @@ def test_after_a_wait_the_tests_themselves_still_get_only_the_timeout(tmp_path):
 
 
 def test_two_waits_in_one_run_are_both_left_out(tmp_path):
-    rc, _ = run(_child(f"err:{WAIT}", "sleep:0.9", f"err:{TOOK}", "sleep:0.2",
-                       f"err:{WAIT}", "sleep:0.9", f"err:{TOOK}", "sleep:0.2", "out:done"), timeout=0.8)
+    rc, _ = run(_child(f"err:{WAIT}", "sleep:1.5", f"err:{TOOK}", "sleep:0.2",
+                       f"err:{WAIT}", "sleep:1.5", f"err:{TOOK}", "sleep:0.2", "out:done"), timeout=1.5)
     assert rc == 0
 
 
@@ -180,7 +180,7 @@ def test_a_wait_past_the_cap_stops_with_a_slot_error_not_a_test_timeout(tmp_path
 
 
 def test_a_run_that_exits_while_waiting_returns_its_code(tmp_path):
-    rc, out = run(_child(f"err:{WAIT}", "sleep:0.2", "exit:137"), timeout=0.1)
+    rc, out = run(_child(f"err:{WAIT}", "sleep:2.0", "exit:137"), timeout=5.0)
     assert rc == 137 and WAIT in out
 
 

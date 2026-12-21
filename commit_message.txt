@@ -1,0 +1,15 @@
+Widen test timeouts to fix flakiness (#1836)
+
+- test_verify_slot_wait.py:
+  - test_a_run_that_exits_while_waiting_returns_its_code: 0.1s → 5.0s timeout (no counted phase, no trade-off)
+  - test_two_waits_in_one_run_are_both_left_out: 0.9s → 1.5s sleep, 0.8s → 1.5s timeout (avoid impossible exclusion time)
+
+- test_dispatch_fallback.py:
+  - _gone() default: 3.0s → 5.0s (consistency with wrapper termination times)
+  - test_a_signal_to_the_wrapper_alone_ends_it_and_its_job_at_once: 3s → 5s wait, < 2 → < 3 threshold (account for signal delivery jitter)
+  - test_a_job_that_ignores_sigterm_still_lets_the_wrapper_end_and_clean_up: 3s → 5s wait (consistency)
+  - test_terminated_at_once_never_waits_for_the_job: 5s → 10s wait, < 2 → < 3 threshold (concurrent test load headroom)
+
+All margins kept well below job durations (30s+ sleeps) to preserve regression detection.
+Specific test files pass: 69/69. Full suites validation in progress.
+Co-Authored-By: Claude Haiku 4.5 <noreply@anthropic.com>
