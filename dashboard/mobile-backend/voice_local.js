@@ -21,7 +21,9 @@ export function createVoiceLocalServer(opts = {}) {
   const router = opts.router || createVoiceApiRouter({
     threadStore: opts.threadStore || createThreadStore(),
     pendingActionStore: opts.pendingActionStore || createPendingActionsStore(),
-    deepWaitMs: opts.deepWaitMs ?? 25000
+    deepWaitMs: opts.deepWaitMs ?? 25000,
+    // Streamed: past this a Dot says the answer will be in the Thread. Its controller drops audio quiet for 60 s.
+    deepStreamMaxMs: opts.deepStreamMaxMs ?? 45000
   })
   return createServer(async (req, res) => {
     try {

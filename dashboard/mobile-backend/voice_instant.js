@@ -132,6 +132,16 @@ export function parseWeather(t) {
 export function createInstantSkills({ now = Date.now, weather = createWeather(), timers = createTimerStore() } = {}) {
   return {
     timers,
+    // Whether this is a whole question that answer() would take, without answering it: the Dot asks during a pause, to
+    // stop listening early. A question people often add to ("what's the weather" ... "in Aurora") is not whole yet.
+    complete({ text, canRing = false }) {
+      const t = normalise(text)
+      if (!t) return false
+      if (TIME.test(t) || DATE.test(t)) return true
+      if (canRing && !SET_BARE.test(t) && [SET_FOR, SET_LONG, CANCEL].some((re) => re.test(t)) && /timer/.test(t)) return true
+      const asked = parseWeather(t)
+      return !!asked && !!(asked.place || WHEN.test(t))
+    },
     // { skill, speech, timers? } or null: not one of ours, or we couldn't find out.
     async answer({ text, device, canRing = false }) {
       const t = normalise(text)

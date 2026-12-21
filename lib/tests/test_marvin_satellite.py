@@ -97,10 +97,10 @@ def test_wav_bytes_round_trip_and_trim_odd_byte():
         assert (w.getframerate(), w.getnchannels(), w.getnframes()) == (RATE, 1, 2)
 
 
-# ── answer(): every failure is spoken ──────────────────────────────────────
+# ── speak_turn(): every failure is spoken ──────────────────────────────────
 
-def fakes(stt_text="what time is it", reply="It's four o'clock.", stt_exc=None, ask_exc=None, tts_exc=None):
-    calls = {"stt": 0, "ask": [], "tts": []}
+def fakes(stt_text="what time is it", reply="It's four o'clock.", stt_exc=None, ask_exc=None, say_exc=None):
+    calls = {"stt": 0, "ask": [], "say": []}
 
     async def stt(wav):
         calls["stt"] += 1
@@ -111,78 +111,86 @@ def fakes(stt_text="what time is it", reply="It's four o'clock.", stt_exc=None, 
 
     async def ask(text):
         calls["ask"].append(text)
+        for part in reply if isinstance(reply, list) else [reply]:
+            yield part
         if ask_exc:
             raise ask_exc
-        return reply
 
-    async def tts(text):
-        calls["tts"].append(text)
-        if tts_exc:
-            raise tts_exc
-        return "http://h/r.wav"
+    async def say(text):
+        calls["say"].append(text)
+        if say_exc:
+            raise say_exc
+        return text.encode()
 
-    return calls, dict(stt=stt, ask=ask, tts=tts)
+    return calls, dict(stt=stt, ask=ask, say=say)
+
+
+def turn(pcm=None, heard_speech=True, heard=None, **kw):
+    calls, f = fakes(**kw)
+    out = []
+    ans = run(ms.speak_turn(pcm or tone(500, 6000), heard_speech=heard_speech, heard=heard,
+                            out=lambda h, s, p: out.append((h, s, p)), **f))
+    return ans, calls, out
 
 
 def test_normal_turn_speaks_the_brains_reply():
-    calls, f = fakes()
-    ans = run(ms.answer(tone(500, 6000), heard_speech=True, **f))
-    assert (ans.heard, ans.speech, ans.failure, ans.url) == ("what time is it", "It's four o'clock.", None, "http://h/r.wav")
-    assert calls["ask"] == ["what time is it"] and calls["tts"] == ["It's four o'clock."]
+    ans, calls, out = turn()
+    assert (ans.heard, ans.speech, ans.failure, ans.spoke) == ("what time is it", "It's four o'clock.", None, True)
+    assert out == [("what time is it", "It's four o'clock.", b"It's four o'clock.")]
+
+
+def test_each_sentence_goes_out_by_itself_even_when_they_arrive_together():
+    ans, _, out = turn(reply=["Checking.", "It's 40 degrees now. Today, a high of 6.5. There's a warning."])
+    assert [s for _, s, _ in out] == ["Checking.", "It's 40 degrees now.", "Today, a high of 6.5.", "There's a warning."]
+    assert ans.speech.startswith("Checking. It's 40")
+
+
+def test_text_already_transcribed_is_not_transcribed_again():
+    ans, calls, _ = turn(heard="set a timer")
+    assert calls["stt"] == 0 and calls["ask"] == ["set a timer"] and ans.heard == "set a timer"
 
 
 def test_no_speech_skips_stt_and_the_brain():
-    calls, f = fakes()
-    ans = run(ms.answer(silence(500), heard_speech=False, **f))
+    ans, calls, _ = turn(pcm=silence(500), heard_speech=False)
     assert ans.failure == "no_speech" and ans.speech == ms.SAY["no_speech"]
     assert calls["stt"] == 0 and calls["ask"] == []
 
 
 @pytest.mark.parametrize("text", ["", "   ", "[BLANK_AUDIO]", "(wind blowing)", "*music*", "...", " [ Silence ] "])
 def test_stt_non_speech_is_not_sent_to_the_brain(text):
-    calls, f = fakes(stt_text=text)
-    ans = run(ms.answer(tone(500, 6000), heard_speech=True, **f))
+    ans, calls, _ = turn(stt_text=text)
     assert ans.failure == "not_understood" and calls["ask"] == []
 
 
 def test_stt_crash_is_not_understood_not_a_crash():
-    calls, f = fakes(stt_exc=RuntimeError("whisper down"))
-    ans = run(ms.answer(tone(500, 6000), heard_speech=True, **f))
-    assert ans.failure == "not_understood" and ans.url
+    ans, _, _ = turn(stt_exc=RuntimeError("whisper down"))
+    assert ans.failure == "not_understood" and ans.spoke
 
 
 def test_unreachable_brain_says_so():
-    _, f = fakes(ask_exc=ms.BrainUnreachable("refused"))
-    ans = run(ms.answer(tone(500, 6000), heard_speech=True, **f))
-    assert ans.failure == "brain_down" and ans.speech == ms.SAY["brain_down"] and ans.url
+    ans, _, _ = turn(reply=[], ask_exc=ms.BrainUnreachable("refused"))
+    assert ans.failure == "brain_down" and ans.speech == ms.SAY["brain_down"] and ans.spoke
 
 
-@pytest.mark.parametrize("reply,exc", [("", None), ("   ", None), ("x", ValueError("bad json"))])
+@pytest.mark.parametrize("reply,exc", [("", None), ("   ", None), ([], ValueError("bad json"))])
 def test_brain_error_or_empty_reply_is_spoken(reply, exc):
-    _, f = fakes(reply=reply, ask_exc=exc)
-    ans = run(ms.answer(tone(500, 6000), heard_speech=True, **f))
+    ans, _, _ = turn(reply=reply, ask_exc=exc)
     assert ans.failure == "brain_error" and ans.speech == ms.SAY["brain_error"]
 
 
-def test_tts_failure_leaves_no_url_and_never_raises():
-    _, f = fakes(tts_exc=OSError("say missing"))
-    ans = run(ms.answer(tone(500, 6000), heard_speech=True, **f))
-    assert ans.url is None and ans.speech == "It's four o'clock."
+def test_a_reply_that_breaks_off_says_so_after_what_was_said():
+    ans, _, _ = turn(reply=["Checking."], ask_exc=RuntimeError("died"))
+    assert ans.speech == "Checking. " + ms.SAY["brain_error"]
 
 
-# ── turn_events ─────────────────────────────────────────────────────────────
-
-def test_events_for_a_good_turn_end_with_tts_url_then_run_end():
-    ev = ms.turn_events(ms.Answer("hi", "Hello.", None, "http://h/a.wav"))
-    names = [e for e, _ in ev]
-    assert names == ["STT_END", "INTENT_START", "INTENT_END", "TTS_START", "TTS_END", "RUN_END"]
-    assert ev[0][1] == {"text": "hi"} and ev[4][1] == {"url": "http://h/a.wav"}
-    assert all(isinstance(v, str) for _, d in ev for v in d.values())  # the wire wants string values
+def test_tts_failure_never_raises():
+    ans, _, out = turn(say_exc=OSError("say missing"))
+    assert ans.spoke is False and out == [] and ans.speech == "It's four o'clock."
 
 
-def test_events_without_audio_report_an_error_then_end():
-    ev = ms.turn_events(ms.Answer("hi", "Hello.", None, None))
-    assert [e for e, _ in ev] == ["STT_END", "ERROR", "RUN_END"]
+def test_event_values_are_strings_as_the_wire_wants():
+    ev = ms.opening_events("hi", "Hello.", "http://h/a.wav") + ms.silent_events("hi")
+    assert all(isinstance(v, str) for _, d in ev for v in d.values())
 
 
 # ── voice_endpoint against a real local HTTP server ────────────────────────
@@ -195,7 +203,8 @@ class _Handler(BaseHTTPRequestHandler):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         _Handler.seen.append(body)
         status, payload = _Handler.responses.pop(0)
-        raw = json.dumps(payload).encode() if not isinstance(payload, bytes) else payload
+        raw = (payload if isinstance(payload, bytes) else b"".join(json.dumps(e).encode() + b"\n" for e in payload)
+               if isinstance(payload, list) else json.dumps(payload).encode())
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(raw)))
@@ -215,26 +224,41 @@ def endpoint():
     srv.shutdown()
 
 
-def test_voice_endpoint_sends_source_and_returns_speech(endpoint):
-    _Handler.responses = [(200, {"ok": True, "data": {"speech": "Four o'clock.", "turnId": "t"}})]
-    assert run(ms.voice_endpoint(endpoint)("what time")) == "Four o'clock."
-    assert _Handler.seen == [{"text": "what time", "source": "dot"}]
+def asked(url, text="hi", **kw):
+    async def go():
+        return [x async for x in ms.voice_endpoint(url, **kw)(text)]
+    return run(go())
+
+
+def test_voice_endpoint_sends_source_and_yields_sentences(endpoint):
+    _Handler.responses = [(200, [{"type": "turn", "brain": "deep"}, {"type": "sentence", "text": "Checking.", "holding": True},
+                                 {"type": "sentence", "text": "Two."}, {"type": "done", "speech": "Checking. Two."}])]
+    assert asked(endpoint, "what time") == ["Checking.", "Two."]
+    assert _Handler.seen == [{"text": "what time", "source": "dot", "stream": True}]
 
 
 def test_voice_endpoint_error_with_speech_is_spoken(endpoint):
     _Handler.responses = [(403, {"ok": False, "error": "unknown device: dot", "speech": "I don't know this device."})]
-    assert run(ms.voice_endpoint(endpoint)("hi")) == "I don't know this device."
+    assert asked(endpoint) == ["I don't know this device."]
 
 
-def test_voice_endpoint_error_without_speech_raises(endpoint):
-    _Handler.responses = [(500, b"not json")]
+@pytest.mark.parametrize("status,body", [(500, b"not json"), (200, b"not json"), (500, {"ok": False, "error": "x"})])
+def test_voice_endpoint_error_without_speech_raises(endpoint, status, body):
+    _Handler.responses = [(status, body)]
     with pytest.raises(RuntimeError):
-        run(ms.voice_endpoint(endpoint)("hi"))
+        asked(endpoint)
 
 
 def test_voice_endpoint_down_is_unreachable():
     with pytest.raises(ms.BrainUnreachable):
-        run(ms.voice_endpoint("http://127.0.0.1:9/voice", timeout=2)("hi"))
+        asked("http://127.0.0.1:9/voice", timeout=2)
+
+
+@pytest.mark.parametrize("status,body,want", [(200, {"ok": True, "data": {"ready": True}}, True), (500, b"x", False),
+                                              (200, {"ok": True, "data": {"ready": False}}, False), (200, b"{}", False)])
+def test_ready_check_is_false_when_in_doubt(endpoint, status, body, want):
+    _Handler.responses = [(status, body)]
+    assert run(ms.whole_question(endpoint, "dot")("what time is it")) is want
 
 
 # ── Satellite turn flow with a fake ESPHome client ─────────────────────────
@@ -247,9 +271,21 @@ class FakeClient:
         self.events.append((et.name.replace("VOICE_ASSISTANT_", ""), data))
 
 
-def satellite(wake_word=True, **kw):
+class FakeReplies:
+    def __init__(self):
+        self.made = []
+
+    def new(self):
+        self.made.append(ms.Reply())
+        return self.made[-1]
+
+    def url(self, reply):
+        return f"http://h/{reply.id}.wav"
+
+
+def satellite(wake_word=True, ready=None, **kw):
     calls, f = fakes(**kw)
-    sat = ms.Satellite("dot", "h", 1, wake_word=wake_word, **f)
+    sat = ms.Satellite("dot", "h", 1, wake_word=wake_word, ready=ready, replies=FakeReplies(), **f)
     sat.client = FakeClient()
     return sat, calls
 
@@ -318,25 +354,120 @@ def test_silent_press_speaks_no_speech_line():
         for c in chunks(silence(7000, amp=40)):
             await sat.handle_audio(c, None)
     run(go())
-    assert calls["tts"] == [ms.SAY["no_speech"]] and names(sat)[-1] == "RUN_END"
+    assert " ".join(calls["say"]) == ms.SAY["no_speech"] and names(sat)[-1] == "RUN_END"
 
 
-# ── TtsFiles prunes old replies ─────────────────────────────────────────────
+# ── Finishing early, and drafts ─────────────────────────────────────────────
 
-def test_tts_prune_keeps_the_newest(tmp_path, monkeypatch):
-    monkeypatch.setattr(ms.shutil, "which", lambda t: "/bin/" + t)
-    t = ms.TtsFiles(tmp_path, "http://h:1/", keep=2)
-    for i in range(4):
-        (tmp_path / f"2026-0{i}.wav").write_bytes(b"x")
-    t._prune()
-    assert sorted(p.name for p in tmp_path.glob("*.wav")) == ["2026-02.wav", "2026-03.wav"]
-    assert t.base_url == "http://h:1"
+def talk(sat, *parts):
+    """Plays audio in, letting drafts run between chunks as they do live."""
+    async def go():
+        await sat.handle_start("c", 0, None, None)
+        for c in chunks(b"".join(parts)):
+            await sat.handle_audio(c, None)
+            while sat._turn and sat._turn["draft"] and not sat._turn["draft"].done():
+                await asyncio.wait([sat._turn["draft"]])
+    run(go())
 
 
-def test_tts_refuses_to_start_without_its_tools(tmp_path, monkeypatch):
-    monkeypatch.setattr(ms.shutil, "which", lambda t: None)
-    with pytest.raises(RuntimeError):
-        ms.TtsFiles(tmp_path, "http://h")
+def test_a_whole_question_is_answered_during_the_pause():
+    pytest.importorskip("aioesphomeapi")
+    checked = []
+
+    async def ready(text):
+        checked.append(text)
+        return True
+    sat, calls = satellite(ready=ready)
+    talk(sat, silence(400, amp=40), tone(1000, 6000), silence(500, amp=40))   # never reaches the 800 ms wait
+    assert names(sat)[-1] == "RUN_END" and calls["ask"] == ["what time is it"]
+    assert checked == ["what time is it"] and calls["stt"] == 1
+
+
+def test_an_unfinished_question_waits_and_is_transcribed_whole():
+    pytest.importorskip("aioesphomeapi")
+
+    async def ready(text):
+        return False
+    sat, calls = satellite(ready=ready)
+    talk(sat, silence(400, amp=40), tone(600, 6000), silence(500, amp=40))
+    assert "RUN_END" not in names(sat) and calls["ask"] == []
+    talk(sat, silence(400, amp=40), tone(600, 6000), silence(500, amp=40), tone(600, 6000), silence(1000, amp=40))
+    assert calls["ask"] == ["what time is it"]
+    assert calls["stt"] == 3   # one draft in the first go; in the second, the pause's and the final, reused at the end
+
+
+def test_talking_again_while_the_draft_is_checked_keeps_listening():
+    pytest.importorskip("aioesphomeapi")
+    sat, calls = satellite()
+
+    async def ready(text):
+        sat._turn["ep"].last_speech_ms += 100   # speech arrived while we asked
+        return True
+    sat.ready = ready
+    talk(sat, silence(400, amp=40), tone(600, 6000), silence(320, amp=40))
+    assert calls["ask"] == []
+
+
+def test_a_failed_draft_is_tried_again_at_the_end():
+    pytest.importorskip("aioesphomeapi")
+    sat, calls = satellite()
+    good, tries = sat.stt, []
+
+    async def stt(wav):
+        tries.append(1)
+        if len(tries) == 1:
+            raise OSError("busy")
+        return await good(wav)
+    sat.stt = stt
+    talk(sat, silence(400, amp=40), tone(600, 6000), silence(1000, amp=40))
+    assert calls["ask"] == ["what time is it"]
+
+
+def test_the_link_goes_out_with_the_first_sentence_and_the_run_ends_after_the_last():
+    pytest.importorskip("aioesphomeapi")
+    sat, _ = satellite(reply=["Checking.", "Done."])
+    talk(sat, silence(400, amp=40), tone(600, 6000), silence(1000, amp=40))
+    assert names(sat).count("TTS_END") == 1 and names(sat)[-2:] == ["TTS_END", "RUN_END"]
+    assert dict(sat.client.events)["STT_END"] == {"text": "what time is it"}
+    assert list(sat.replies.made[0].read()) == [b"Checking.", b"Done."]
+
+
+def test_when_nothing_can_be_spoken_the_dot_gets_an_error():
+    pytest.importorskip("aioesphomeapi")
+    sat, _ = satellite(say_exc=OSError("no voice"))
+    talk(sat, silence(400, amp=40), tone(600, 6000), silence(1000, amp=40))
+    assert names(sat)[-3:] == ["STT_END", "ERROR", "RUN_END"]
+
+
+# ── Replies over real HTTP, and the voice's fallback ────────────────────────
+
+def test_a_reply_can_be_fetched_while_it_is_being_made_and_again_after():
+    import urllib.error
+    import urllib.request
+    replies = ms.Replies("127.0.0.1", 0, "http://x/")
+    reply = replies.new()
+    url = f"http://127.0.0.1:{replies.server.server_port}/{reply.id}.wav"
+    reply.add(b"\x01\x00" * 10)
+    resp = urllib.request.urlopen(url, timeout=5)
+    head = resp.read(44)
+    assert head == ms.WAV_OPEN and resp.read(20) == b"\x01\x00" * 10   # arrived before the reply was finished
+    reply.add(b"\x02\x00")
+    reply.end()
+    assert resp.read() == b"\x02\x00"
+    assert len(urllib.request.urlopen(url, timeout=5).read()) == 44 + 22
+    for _ in range(ms.REPLIES_KEPT):
+        replies.new()
+    with pytest.raises(urllib.error.HTTPError):
+        urllib.request.urlopen(url, timeout=5)
+    replies.server.shutdown()
+
+
+def test_voice_falls_back_to_the_mac_and_remembers_short_lines(endpoint):
+    down = ms.Voice("http://127.0.0.1:9/speak", "Samantha", fallback=lambda t, v: f"{v}:{t}".encode())
+    assert run(down("Hi.")) == b"Samantha:Hi." and down._made == {}   # the Mac's version isn't kept
+    _Handler.responses = [(200, b"PCM")]
+    own = ms.Voice(endpoint)
+    assert run(own("Hi.")) == b"PCM" and run(own("Hi.")) == b"PCM" and len(_Handler.seen) == 1
 
 
 def test_config_file_overrides_defaults(tmp_path):
@@ -368,7 +499,7 @@ def test_button_only_declines_wake_word_turns_without_listening():
         await sat.handle_audio(tone(500, 6000), None)  # stray audio after a decline is ignored
         await sat.handle_stop(False)
     run(go())
-    assert names(sat) == ["RUN_END"] and calls["stt"] == 0 and calls["tts"] == []
+    assert names(sat) == ["RUN_END"] and calls["stt"] == 0 and calls["say"] == []
 
 
 def test_button_only_still_answers_the_button():

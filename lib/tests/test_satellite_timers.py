@@ -134,7 +134,13 @@ def test_the_turn_reply_and_timer_calls_over_real_http():
 
         def do_POST(self):
             seen.append((self.path, json.loads(self.rfile.read(int(self.headers["Content-Length"])))))
-            self._reply({"speech": "Timer set.", "timers": [{"id": "x"}]} if self.path == "/voice" else {"found": True})
+            if self.path == "/voice":
+                self.send_response(200)
+                self.end_headers()
+                for e in ({"type": "sentence", "text": "Timer set."}, {"type": "done", "timers": [{"id": "x"}]}):
+                    self.wfile.write(json.dumps(e).encode() + b"\n")
+            else:
+                self._reply({"found": True})
 
         def log_message(self, *a):
             pass
@@ -144,7 +150,8 @@ def test_the_turn_reply_and_timer_calls_over_real_http():
     got = []
 
     async def go():
-        assert await ms.voice_endpoint(url, "dot", on_timers=got.append)("set a timer") == "Timer set."
+        said = [s async for s in ms.voice_endpoint(url, "dot", on_timers=got.append)("set a timer")]
+        assert said == ["Timer set."]
         fetch, rang = ms.timer_calls(url, "dot kitchen")
         assert await fetch() == [{"id": "x"}]
         await rang("x")
