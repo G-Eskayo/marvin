@@ -1,5 +1,7 @@
 # Changelog
 
+- Voice: talk to the open MARVIN chat through the Dot, with the terminal as the display ([#1835](https://github.com/G-Eskayo/marvin/pull/1835))
+
 - Voice: the Dot speaks at the first sentence, in a fast local voice ([#1822](https://github.com/G-Eskayo/marvin/pull/1822))
 
 - Voice: instant answers for time, date, timers and weather, with no model ([#1817](https://github.com/G-Eskayo/marvin/pull/1817))
