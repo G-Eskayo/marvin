@@ -113,6 +113,26 @@ def test_a_silent_room_is_reported_as_nobody_speaking(rooms):
     assert list(rooms.iterdir()) == [] and s._scene is None
 
 
+@pytest.mark.parametrize("scene,kept", [("tv", True), ("near", False)])
+def test_a_short_burst_is_kept_only_where_nobody_reads(rooms, scene, kept):
+    pytest.importorskip("aioesphomeapi")
+    s = satellite()
+
+    async def go():
+        take = asyncio.create_task(s.record_scene(scene))
+        await asyncio.to_thread(wait_until, lambda: bool(s.client.said), 5)
+        await s.handle_start("c", 0, None, None)
+        await s.handle_audio(b"\x01\x00" * 16000)
+        await s.handle_stop(False)
+        return await take
+    if kept:
+        assert asyncio.run(go()).exists()
+    else:
+        with pytest.raises(RuntimeError, match="almost at once"):
+            asyncio.run(go())
+    assert len(list(rooms.iterdir())) == int(kept)
+
+
 def test_someone_using_the_wake_word_meanwhile_is_not_recorded(rooms):
     pytest.importorskip("aioesphomeapi")
     s = satellite()
