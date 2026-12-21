@@ -50,6 +50,7 @@ export const ALLOWLIST = {
   'webhook-server/failure.js': { 'timeout-loop': [1, 'withRetry: bounded exponential backoff on a failed call, not a poll for change'] },
   'webhook-server/merge.js': { 'timeout-loop': [1, 'mergeableNow: GitHub computes mergeable lazily with no event; bounded 6 x 5 s'] },
   'mobile-backend/dashboard_gh_api.js': { interval: [1, `starts ${CHECK_WATCH}`] },
+  'mobile-backend/apns_sender.js': { ttl: [1, 'APNs provider-token reuse bound (50 min: Apple refuses refreshes under 20 min and expires tokens at 60), read on send; no timer, no polling'] },
   'mobile-backend/pending_actions.js': { 'timeout-loop': [1, 'waits on its own local store for an approval, bounded by the hook timeout; no network'] }
 }
 
