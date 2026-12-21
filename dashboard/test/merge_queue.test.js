@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { mkdtempSync, rmSync, readFileSync, writeFileSync } from 'fs'
 import { tmpdir } from 'os'
 import path from 'path'
@@ -175,7 +175,7 @@ describe('merge queue runner', () => {
     await queue.approve(REPO, url(973))
     expect(w.merged).toEqual([973])
     expect(store.forRepo(REPO).items.map((i) => i.number)).toEqual([972])
-    expect(queue.view(REPO).entries[url(972)].reason).toBe('conflicts with main after #973 · MARVIN is fixing it')
+    expect(queue.view(REPO).entries[url(972)].reason).toBe('Held: conflicts with main after #973 · MARVIN is fixing it')
     expect(resolver).toContain('sha972')
     w.prs.get(972).headRefOid = 'resolved'                  // the resolver's push
     await queue.kick(REPO)
@@ -548,6 +548,60 @@ describe('a conflict held too long is told once (#1183)', () => {
     now += DAY + 1
     await queue.approve(REPO, url(2))
     expect(w.merged).toEqual([2])
+  })
+
+  it('test #11: the real onStuck (createConflictTeller) tells notify and the PR comment the same message, with the right days', async () => {
+    const { createConflictTeller, conflictStuckComment } = await import('../webhook-server/merge_queue.js')
+    const DAY = 24 * 60 * 60 * 1000
+    let now = 1_000_000
+    const notified = []
+    const commented = []
+    const onStuck = createConflictTeller({
+      clock: () => now,
+      notify: (title, message, url) => notified.push({ title, message, url }),
+      comment: async (url, message) => { commented.push({ url, message }) }
+    })
+    const w = world([{ number: 942 }])
+    w.outcome = () => ({ body: { code: 'NOT_MERGEABLE', message: 'conflicts with main' } })
+    const { queue } = make(w, { clock: () => now, onStuck })
+    await queue.approve(REPO, url(942))
+    now += DAY + 1
+    await queue.kick(REPO)
+    await Promise.resolve()
+    const expected = conflictStuckComment(1)
+    expect(expected).toBe('1 day in the merge queue on a conflict: the hourly automatic resolution couldn\'t fix it. The conflict needs main merged in by hand, or the PR rebased.')
+    expect(notified).toEqual([{ title: '#942 is stuck on a conflict', message: expected, url: url(942) }])
+    expect(commented).toEqual([{ url: url(942), message: expected }])
+  })
+
+  it('the teller counts days from the conflict start on its own clock, rounding, never below one', async () => {
+    const { createConflictTeller } = await import('../webhook-server/merge_queue.js')
+    const DAY = 24 * 60 * 60 * 1000
+    const said = []
+    const tell = (age) => createConflictTeller({ clock: () => 10 * DAY, notify: (_t, m) => said.push(m), comment: async () => {} })(REPO, { number: 1, url: url(1) }, { since: 10 * DAY - age })
+    tell(0.2 * DAY)
+    tell(1.6 * DAY)
+    tell(3 * DAY)
+    expect(said.map((m) => m.split(' in the merge queue')[0])).toEqual(['1 day', '2 days', '3 days'])
+  })
+
+  it('a failing notifier still posts the comment, and a failing comment is logged, never thrown', async () => {
+    const { createConflictTeller } = await import('../webhook-server/merge_queue.js')
+    const logged = []
+    const commented = []
+    const ok = createConflictTeller({ clock: () => 0, notify: () => { throw new Error('no notifier') }, comment: async (u) => { commented.push(u) }, log: (m) => logged.push(m) })
+    expect(() => ok(REPO, { number: 7, url: url(7) }, { since: 0 })).not.toThrow()
+    expect(commented).toEqual([url(7)])
+    const bad = createConflictTeller({ clock: () => 0, notify: () => {}, comment: async () => { throw new Error('gh: HTTP 502') }, log: (m) => logged.push(m) })
+    bad(REPO, { number: 8, url: url(8) }, { since: 0 })
+    await vi.waitFor(() => expect(logged.some((m) => m.includes('#8') && m.includes('HTTP 502'))).toBe(true))
+  })
+
+  it('the webhook server wires onStuck through createConflictTeller, not its own copy', async () => {
+    const { readFileSync } = await import('fs')
+    const src = readFileSync(new URL('../webhook-server/index.js', import.meta.url), 'utf8')
+    expect(src).toMatch(/onStuck: createConflictTeller\(/)
+    expect(src).not.toMatch(/onStuck: \(repo, pr, \{ since \}\) =>/)
   })
 })
 

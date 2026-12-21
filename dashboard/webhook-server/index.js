@@ -32,6 +32,7 @@ import { listHelpers } from './chat_helpers.js'
 import { startChangeWatch, createGithubProbe, startCheckWatch, createCheckProbe } from './gh_watch.js'
 import { createGithubFeedWriter } from './github_feed_writer.js'
 import { gateCooldownUntil } from '../electron/main/github_state.js'
+import { createConflictTeller } from './merge_queue.js'
 import { readRegistry } from '../electron/main/boards.js'
 import { execFile } from 'child_process'
 import { promisify } from 'util'
@@ -535,15 +536,15 @@ const mergeQueue = createMergeQueue({
     }
   },
   // marvin#1183: held on one conflicting commit for a day, so the resolver couldn't fix it: tell the owner, once.
-  onStuck: (repo, pr, { since }) => {
-    const days = Math.max(1, Math.round((Date.now() - since) / 86_400_000))
-    const notify = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..', '..', 'lib', 'notify.py')
-    const venv = path.resolve(path.dirname(notify), '..', 'venv', 'bin', 'python')
-    const code = 'import sys; sys.path.insert(0, sys.argv[1]); import notify; notify.notify(sys.argv[2], sys.argv[3], sys.argv[4])'
-    execFile(venv, ['-c', code, path.dirname(notify), `#${pr.number} is stuck on a conflict`,
-      `${repo} #${pr.number} has waited ${days} day${days === 1 ? '' : 's'} in the merge queue on a conflict the resolver couldn't fix. It needs main merged in by hand.`,
-      pr.url], { timeout: 30_000 }, () => {})
-  },
+  onStuck: createConflictTeller({
+    notify: (title, message, url) => {
+      const notify = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..', '..', 'lib', 'notify.py')
+      const venv = path.resolve(path.dirname(notify), '..', 'venv', 'bin', 'python')
+      const code = 'import sys; sys.path.insert(0, sys.argv[1]); import notify; notify.notify(sys.argv[2], sys.argv[3], sys.argv[4])'
+      execFile(venv, ['-c', code, path.dirname(notify), title, message, url], { timeout: 30_000 }, () => {})
+    },
+    comment: (url, message) => execAsync('gh', ['pr', 'comment', url, '--body', message])
+  }),
   log: (m) => console.log(m)
 })
 // The check watch (marvin#555) for queued PRs only: their checks finishing is a trigger. Nothing queued: no requests.
