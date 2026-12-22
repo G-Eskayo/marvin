@@ -818,8 +818,12 @@ class Satellite:
         if turn.get("live"):
             sent = ans.speech == marvin_talk.LINES["sent"]
             held = ans.speech in [marvin_talk.LINES[k] for k in marvin_talk.HOLDS]
-            self.live.put("missed" if ans.failure else "sent" if sent else "held" if held else "over", ans.heard,
-                          note="" if ans.failure or sent or held else ans.speech)
+            went = getattr(self.ask, "went", [])
+            if went and not ans.failure and (len(went) > 1 or not (sent or held)):   # who got which part
+                self.live.put("over", "  ".join(f"→ {who}: {words}" for who, words in went), note=ans.speech)
+            else:
+                self.live.put("missed" if ans.failure else "sent" if sent else "held" if held else "over", ans.heard,
+                              note="" if ans.failure or sent or held else ans.speech)
         if not ans.spoke:
             for event, data in silent_events(ans.heard):
                 self._send(event, data)

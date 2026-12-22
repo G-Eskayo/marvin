@@ -1,7 +1,10 @@
 """Talk mode: speak to the open MARVIN chat through an Echo Dot; the terminal shows what's worth seeing (marvin #1819).
 
-    marvin-talk on             tie the Dots to the chat this is run in (typed there as /talk)
+    marvin-talk on [--name "Echo Dot" --about "how the Dot listens and talks"]
+                               connect the chat this is run in (typed there as /talk). Several can be connected: each part
+                               of what's said goes to the chat it's about, and everyday things to MARVIN (lib/voice_desk.py)
     marvin-talk say [--ask] "Three tests failed."      speak; --ask listens for the answer straight after
+    marvin-talk leave          disconnect just this chat
     marvin-talk off | status
 
 While it's on, what a Dot hears is pasted into that chat, unless it's a question with an instant answer ("what time is
@@ -39,6 +42,7 @@ LINES = {
     "typing": "You've got something half typed there. I'll pass that on once it's sent or cleared.",
     "gone": "That chat has closed, so talk mode is off.",
     "failed": "I couldn't get that into the chat.",
+    "lost": "I'm not sure which one you meant, so I've left it.",
 }
 
 
@@ -55,6 +59,15 @@ def current(path: Path = STATE, now: Callable[[], float] = time.time) -> str | N
         return None
 
 
+def connected(path: Path = STATE) -> dict[str, dict]:
+    """Every chat that's connected: id -> name, about, pane, socket."""
+    try:
+        chats = json.loads(path.read_text()).get("chats")
+        return {str(k): v for k, v in chats.items() if isinstance(v, dict)} if isinstance(chats, dict) else {}
+    except (OSError, ValueError, AttributeError):
+        return {}
+
+
 def where(path: Path = STATE) -> tuple[int, str | None] | None:
     """The WezTerm pane and socket of the chat being talked to, for the live words under it."""
     try:
@@ -65,18 +78,39 @@ def where(path: Path = STATE) -> tuple[int, str | None] | None:
 
 
 def tie(chat: str, path: Path = STATE, now: Callable[[], float] = time.time, pane: str | None = None,
-        socket: str | None = None) -> None:
-    spot = {"pane": pane, "socket": socket} if pane else {}
-    if not spot and current(path, now) == chat and (at := where(path)):
-        spot = {"pane": at[0], "socket": at[1]}
+        socket: str | None = None, name: str | None = None, about: str | None = None) -> None:
+    """Makes this the chat last talked to, and connects it if it wasn't. The others stay connected."""
+    chats = connected(path) if current(path, now) else {}
+    mine = chats.setdefault(chat, {})
+    if pane:
+        mine.update(pane=pane, socket=socket)
+    mine.update({k: v for k, v in (("name", name), ("about", about)) if v})
+    spot = {"pane": mine["pane"], "socket": mine.get("socket")} if mine.get("pane") else {}
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps({"chat": chat, "at": now(), **spot}))
+    tmp.write_text(json.dumps({"chat": chat, "at": now(), **spot, "chats": chats}))
     tmp.replace(path)
 
 
 def off(path: Path = STATE) -> None:
     path.unlink(missing_ok=True)
+
+
+def leave(chat: str, path: Path = STATE, now: Callable[[], float] = time.time) -> None:
+    """Disconnects one chat. Talk mode ends with the last one."""
+    try:
+        st = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return
+    chats = {k: v for k, v in connected(path).items() if k != chat}
+    if not chats:
+        return off(path)
+    if st.get("chat") == chat:
+        st["chat"] = next(reversed(chats))
+    st.update(chats=chats, **{k: chats[st["chat"]].get(k) for k in ("pane", "socket")})
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(st))
+    tmp.replace(path)
 
 
 def this_chat(chats: list[dict], env=os.environ) -> str | None:
@@ -124,6 +158,13 @@ class Held:
     def lines(self, chat: str) -> list[str]:
         return self._lines.get(chat, [])
 
+    def drop(self, chat: str, text: str) -> bool:
+        """Takes back something not delivered yet. False if the chat already has it."""
+        if text not in self._lines.get(chat, []):
+            return False
+        self._lines[chat].remove(text)
+        return True
+
     def keep(self, chat: str, text: str) -> None:
         import asyncio
         self._lines.setdefault(chat, []).append(text)
@@ -157,33 +198,88 @@ class Held:
 
 def talking(ask: Callable[[str], AsyncIterator[str]], ready: Callable[[str], Awaitable[bool]] | None,
             send: Callable[[str, str], dict] = _send, path: Path = STATE,
-            free: Callable[[str], bool | None] = _ready, every_s: float = 2.0):
-    """Wraps a Dot's brain: while talk mode is on, what it hears goes to the chat instead, unless `ready` says it's
-    something MARVIN answers by itself at once."""
+            free: Callable[[str], bool | None] = _ready, every_s: float = 2.0, sort=None, clock=time.monotonic):
+    """Wraps a Dot's brain: while talk mode is on, each part of what it hears goes to the chat it's about, and MARVIN
+    answers the everyday parts itself. After each turn, `went` holds who got what, for the strip."""
     import asyncio
+    import voice_desk
+    sort = sort or voice_desk.sort
     held = Held(send, free, path, every_s)
+    unsure = {"words": "", "until": 0.0}      # a part nobody could place, until the owner says whose it is
+    last: dict = {}                           # the last part sent to a chat, in case it was the wrong one
+
+    names: dict[str, str] = {}                # kept after a chat closes, to be able to say which one did
+
+    def name(chat: str) -> str:
+        names.update({cid: c["name"] for cid, c in connected(path).items() if c.get("name")})
+        return names.get(chat, "the chat")
+
+    async def deliver(chat: str, words: str) -> str:
+        # Something already waiting goes first, so this joins it rather than overtaking it.
+        did = "busy" if held.lines(chat) else outcome(await asyncio.to_thread(send, chat, words))
+        if did in HOLDS:
+            held.keep(chat, words)
+        if did in HOLDS or did == "sent":
+            tie(chat, path)
+            last.update(chat=chat, words=words, did=did)
+        elif did == "gone":
+            leave(chat, path)
+        return did
+
+    def told(chat: str, did: str, others: bool) -> str:
+        """What the Dot says about one part. With one chat connected, no name is needed."""
+        if not others:
+            return LINES[did]
+        return {"sent": f"{name(chat)} has that.", "busy": f"{name(chat)} is busy, so that's next.",
+                "typing": f"{name(chat)} gets that once what you've typed there is sent or cleared.",
+                "prompt": f"{name(chat)} needs you at the keyboard first. I'll pass that on after.",
+                "gone": f"{name(chat)} has closed."}.get(did, f"I couldn't get that to {name(chat)}.")
 
     async def routed(text: str) -> AsyncIterator[str]:
+        routed.went = []
         chat = current(path)
         if chat and STOP.match(re.sub(r"[^a-z ]", "", text.lower()).strip()):
             off(path)
             yield LINES["off"]
             return
-        if not chat or (ready and await ready(text)):
+        waiting, unsure["words"] = (unsure["words"] if clock() < unsure["until"] else ""), ""
+        if not chat or (not waiting and ready and await ready(text)):
             async for sentence in ask(text):
                 yield sentence
             return
-        # Something already waiting goes first, so this joins it rather than overtaking it.
-        did = "busy" if held.lines(chat) else outcome(await asyncio.to_thread(send, chat, text))
-        if did in HOLDS:
-            held.keep(chat, text)
-            tie(chat, path)
-        elif did == "gone":
-            off(path)
-        elif did == "sent":
-            tie(chat, path)
-        yield LINES[did]
-    routed.held = held
+        chats = connected(path) or {chat: {}}
+        name(chat)
+        both = len(chats) > 1
+        if waiting:
+            if (whose := voice_desk.named(text, chats)) and len(voice_desk.pieces(text)) == 1:
+                routed.went = [(name(whose), waiting)]
+                yield told(whose, await deliver(whose, waiting), both)
+                return
+            yield LINES["lost"]                # they went on to something else; that's what this turn is about
+        elif voice_desk.other(text) and last and len(chats) == 2 and last["chat"] in chats:
+            wrong, words = last["chat"], last["words"]
+            right = next(c for c in chats if c != wrong)
+            took_back = held.drop(wrong, words)
+            routed.went = [(name(right), words)]
+            line = told(right, await deliver(right, words), both)
+            yield line if took_back else f"{line} {name(wrong)} had already seen it."
+            return
+        for part in await asyncio.to_thread(sort, text, chats, chat):
+            if part.who == voice_desk.MARVIN:
+                routed.went.append(("MARVIN", part.words))
+                async for sentence in ask(part.words):
+                    yield sentence
+            elif part.who == voice_desk.UNSURE:
+                unsure["words"] = part.words
+            else:
+                routed.went.append((name(part.who), part.words))
+                yield told(part.who, await deliver(part.who, part.words), both)
+        if unsure["words"]:
+            unsure["until"] = clock() + 90
+            routed.went.append(("?", unsure["words"]))
+            all_of = [name(c) for c in chats if chats[c].get("name")]
+            yield f"Which one is that for: {', '.join(all_of[:-1])} or {all_of[-1]}?"   # a question reopens the mic
+    routed.held, routed.went = held, []
     return routed
 
 
@@ -217,15 +313,28 @@ def _say(text: str, listen: bool, url: str = SAY_URL) -> dict:
 
 def main(argv: list[str]) -> int:
     cmd, rest = (argv[0], argv[1:]) if argv else ("", [])
-    if cmd == "on" and not rest:
+    if cmd == "on":
+        import argparse
         import session_work
+        opts = argparse.ArgumentParser(prog="marvin-talk on")
+        opts.add_argument("--name", help="what to call this chat out loud")
+        opts.add_argument("--about", help="one line on the work in it, to tell its words from another chat's")
+        given = opts.parse_args(rest)
         chat = this_chat(session_work.list_chats())
         if not chat:
             print("This isn't a MARVIN chat in a WezTerm tab on this Mac, so there's nothing to talk to.")
             return 1
-        tie(chat, pane=os.environ.get("WEZTERM_PANE"), socket=os.environ.get("WEZTERM_UNIX_SOCKET"))
-        print("Talk mode is on: the Dot now talks to this chat.")
+        tie(chat, pane=os.environ.get("WEZTERM_PANE"), socket=os.environ.get("WEZTERM_UNIX_SOCKET"), name=given.name, about=given.about)
+        others = [c.get("name") or "another chat" for k, c in connected().items() if k != chat]
+        print("Talk mode is on: the Dot now talks to this chat" + (f", and to {' and '.join(others)}." if others else "."))
         return 0
+    if cmd == "leave" and not rest:
+        import session_work
+        chat = this_chat(session_work.list_chats())
+        if chat:
+            leave(chat)
+        print("This chat is disconnected from the Dot." if chat else "This isn't a MARVIN chat in a WezTerm tab on this Mac.")
+        return 0 if chat else 1
     if cmd == "off" and not rest:
         off()
         print("Talk mode is off.")
@@ -233,11 +342,18 @@ def main(argv: list[str]) -> int:
     if cmd == "status" and not rest:
         chat = current()
         print(f"on, chat {chat}" if chat else "off")
+        for cid, c in connected().items() if chat else ():
+            print(f"  {c.get('name') or 'no name'} ({cid}): {c.get('about') or 'has not said what it is about'}")
         return 0
     if cmd == "say":
         listen = rest[:1] == ["--ask"]
         text = speakable(" ".join(rest[1:] if listen else rest))
         chat = current()
+        if chat and text and len(chats := connected()) > 1:
+            import session_work
+            me = this_chat(session_work.list_chats())
+            if me in chats:      # with several connected, each says who it is; an answer to it comes back to it
+                chat, text = me, f"{chats[me].get('name') or 'One of your chats'}: {text}"
         if not chat or not text:
             print("Not spoken: " + ("nothing fit to be heard." if chat else "talk mode is off."))
             return 1
