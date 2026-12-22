@@ -56,7 +56,28 @@ and `CONTEXT.md` "Third node". Every file the box needs outside the repos is in 
   `builder/provision.sh` (Node, npm, corepack/pnpm, git, rg, gh, Claude Code pinned to the Macs' version, the MARVIN
   venv from `builder/requirements.txt` with CPU torch), refuses to freeze if any credential file is in it, then
   flattens it read-only into `/var/lib/libvirt/images/runs/golden/marvin-build.qcow2` (`golden/` is root's). Rebuild it
-  when the Claude Code pin, Node or the venv changes. `vm_run.py sweep` removes run VMs and disks a crashed run left.
+  when the Claude Code pin, Node, the venv or the Android tools change. `vm_run.py sweep` removes run VMs and disks a crashed run left.
+
+## 6a. Android builds for Seal Speak (marvin#1786)
+- **The box (measured 2026-12-22):** Intel Core i7-3615QM (4 cores, 8 threads, VT-x), 16 GB RAM, one 212 GB disk
+  (42 GB free), Kali rolling. `/dev/kvm` is there and nested virtualisation is on (`kvm_intel nested=Y`), and
+  `vm_run` starts VMs with `--cpu host-passthrough`, so a build VM can use KVM itself.
+- **What the image has:** Java 21 (Debian 13 has no 17; the Macs use 21; the Android Gradle plugin needs 17 or
+  newer), the Android SDK in `/opt/android-sdk` from Google's repository (cmdline-tools checked against the SHA-1 in
+  Google's index, platform-tools, platform 36, build-tools 36.1.0), and `/etc/profile.d/android.sh`. Building the
+  image also builds and unit-tests a minimal app (`builder/android-hello`, Gradle checked by SHA-256) and refuses to
+  freeze if that fails; nothing from that build stays in the image.
+- **No emulator by default.** A system image adds about 1.5 GB to every build VM's disk and no verify step uses one
+  yet. KVM is available (above), so `ANDROID_EMULATOR=1 bash build-builder-image.sh` installs it when a ticket
+  needs instrumented tests; it refuses if the VM has no `/dev/kvm`. RAM: a build VM takes 6 GB of the 16, and
+  3 GB stays free for the box (`config/dispatch.json` box_builds); an emulator inside that VM would need the VM
+  raised to about 8 GB, which leaves room for one box build at a time, not two.
+- **Room:** `build-builder-image.sh` refuses to start with under 30 GB free (`MIN_FREE_GB` overrides); inside the
+  VM, provisioning refuses to add the Android tools with under 4 GB free on its disk.
+- **Which tickets:** a project opts in with `"linux_ok": "labelled"` in its profile: only its tickets labelled
+  `linux-ok` go to the box, never on the text scan (Seal Speak's iPhone tickets don't use the Mac words it looks
+  for). The project's profile reaches the VM from the Mac (the VM has no private instance), with its `box` section
+  in place of the Macs' verify and setup: for Seal Speak, a Gradle build and unit tests of `Android/`.
 
 ## 7. Register (only after work tags are on main)
 Add to `~/.claude/marvin-network.json` on a Mac:
