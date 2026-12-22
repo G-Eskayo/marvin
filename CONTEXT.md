@@ -2019,8 +2019,8 @@ MARVIN-as-OS north star).
   firmware tables instead of macOS's `ioreg`, plus `os: linux`.
 - **Pull-only node** (decided 2026-10-16, ADR 0069): mac-mini-2012 receives code sync and never sends it. Its
   only way to change MARVIN's code is a **gated branch**: a PR pushed from a disposable marvin-test VM with a
-  credential handed in for that run, which then earns trust under ADR 0064's ramp. `main` is PR-only for everyone
-  except the Macs' code sync. The box's only scheduled job is the **mirror** (pull-only code sync,
+  credential handed in for that run, which then earns trust under ADR 0064's ramp. `main` is PR-only for every identity;
+  as of ticket #869, the Macs' code sync also takes the gated-PR path. The box's only scheduled job is the **mirror** (pull-only code sync,
   every 10 minutes). Its health is checked from the Macs, which already reach every registered device; Mac-only checks
   skip it. Everything else arrives as dispatched work. Pull-only is tracked as an explicit `pull_only` registry property
   (not derived from accepted work tags), so a future contributor can't recouple the two concepts.

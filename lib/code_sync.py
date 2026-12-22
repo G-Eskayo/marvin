@@ -1126,6 +1126,13 @@ def _excluded_pathspecs() -> list[str]:
     return [f":(exclude,glob){pat}" for pat in NEVER_COMMIT]
 
 
+def _requires_pr(repo: Path) -> bool:
+    """Check if this repo requires PRs for all pushes (ADR 0071 signal).
+    Returns True if bin/pre-push-guard exists, meaning the repo enforces gated pushes."""
+    guard = repo / "bin" / "pre-push-guard"
+    return guard.exists()
+
+
 def _guard_refusal(repo: Path) -> str | None:
     """ADR 0071: run the repo's own bin/pre-push-guard on what `push origin main` would publish.
 
@@ -1147,6 +1154,24 @@ def _guard_refusal(repo: Path) -> str | None:
 def _refuse_push(repo: Path, report: str, files: list[str] | None = None) -> None:
     _log(repo, "push", f"REFUSING to push — the push guard blocked it; committed locally, NOT pushed:\n{report}", files)
     notify("MARVIN code-sync BLOCKED", f"Push guard refused a push [{repo.name}] — check sync-log.md", open_target=str(LOG_PATH))
+
+
+def _create_auto_sync_pr(repo: Path, branch: str, exec=subprocess.run) -> bool:
+    """Create a PR from auto-sync branch to main. Returns True if created or already exists, False on error."""
+    try:
+        # gh pr create will error if the PR already exists; treat "already exists" as success
+        result = exec(["gh", "pr", "create", "--base", "main", "--head", branch,
+                       "--title", f"Code sync: auto-sync/{machine_label()}",
+                       "--body", "Automated code sync via code_sync.py"],
+                      cwd=repo, capture_output=True, text=True)
+        if result.returncode == 0:
+            return True
+        # Check if the PR already exists (reusing mr_raiser.py idiom)
+        if "already exists" in result.stderr or "pull request already exists" in result.stderr.lower():
+            return True
+        return False
+    except Exception:
+        return False
 
 
 def _merge_for(repo: Path) -> tuple[str, str, list[dict]]:
@@ -1201,6 +1226,21 @@ def _push(repo: Path, now: float | None) -> None:
         if refused:
             _refuse_push(repo, refused)
             return
+        if _requires_pr(repo):
+            # Push to auto-sync branch and create PR instead of direct push
+            branch = f"auto-sync/{machine_label()}"
+            push_ok, push_out = _git_ok(repo, ["push", "origin", f"HEAD:{branch}"])
+            if not push_ok:
+                _push_after_merge(repo, f"pushed {ahead} already-committed change(s) (merged remote changes first)", [],
+                                  "CONFLICT pushing to auto-sync branch while pushing pre-existing commits — needs manual resolution", [])
+                return
+            if _create_auto_sync_pr(repo, branch):
+                _log(repo, "push", f"pushed {ahead} already-committed change(s) found on a clean working tree (via PR {branch})")
+                notify("MARVIN code-sync", f"Pushed {ahead} pending commit(s) from {label} [{repo.name}] (via PR)")
+                return
+            # Failed to create PR
+            _log(repo, "push", f"push failed — could not create PR from {branch} to main")
+            return
         push_ok, push_out = _git_ok(repo, ["push", "origin", "main"])
         if push_ok:
             _log(repo, "push", f"pushed {ahead} already-committed change(s) found on a clean working tree")
@@ -1228,6 +1268,21 @@ def _push(repo: Path, now: float | None) -> None:
     refused = _guard_refusal(repo)
     if refused:
         _refuse_push(repo, refused, committed)
+        return
+    if _requires_pr(repo):
+        # Push to auto-sync branch and create PR instead of direct push
+        branch = f"auto-sync/{machine_label()}"
+        push_ok, push_out = _git_ok(repo, ["push", "origin", f"HEAD:{branch}"])
+        if not push_ok:
+            _push_after_merge(repo, f"committed + pushed {len(committed)} file(s) (merged remote changes first){_held_note(leased)}",
+                              committed, "CONFLICT pushing to auto-sync branch after commit — committed locally, NOT pushed "
+                              f"(origin/{branch} does not have it); local commit preserved, needs manual resolution:\n{push_out}", broken)
+            return
+        if _create_auto_sync_pr(repo, branch):
+            _pushed(repo, f"committed + pushed {len(committed)} file(s) (via PR){_held_note(leased)}", committed, broken)
+            return
+        # Failed to create PR
+        _log(repo, "push", f"push failed — could not create PR from {branch} to main", committed)
         return
     push_ok, push_out = _git_ok(repo, ["push", "origin", "main"])
     if push_ok:

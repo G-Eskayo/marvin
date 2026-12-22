@@ -30,7 +30,7 @@ work, and containers share the kernel with untrusted tools).
    Untrusted code runs only in disposable `quarantine` VMs. The host is the trusted control layer.
 3. **The push credential is handed in per run** by the dispatching Mac and dies with the VM. It is never
    stored on the box.
-4. **`main` is protected (PRs only)** for every identity. The Macs' code sync keeps a bypass.
+4. **`main` is protected (PRs only)** for every identity. As of ticket #869, the Macs also take the gated-PR path.
 5. **PRs from the box go through [[0064]]'s trust ramp:** none auto-merge until 5 clean PRs have been approved.
 6. **Dispatch routes by work tags.** Devices list the tags they accept, and untagged work counts as `general`,
    which only the Macs accept. When no accepting device is online the job fails loudly and never falls back
@@ -39,8 +39,9 @@ work, and containers share the kernel with untrusted tools).
 ## Consequences
 
 - The box can work tickets while a compromise there can't reach the Macs without passing PR review.
-- The bypass needs the box to push as an identity that is *not* a repo admin. A token minted as Gil inherits
+- The box must push as an identity that is *not* a repo admin. A token minted as Gil inherits
   the admin bypass, so the box needs its own GitHub identity (a machine-user account or a GitHub App).
+  As of #869, `enforce_admins: true` removed the bypass entirely for all identities, so the box identity rule still applies.
 - Changes made while sitting at the Kali box don't sync back. They're made from a Mac.
 - Results (bench numbers, test results, scan findings) return through dispatch output, not git.
 - Porting work is real: synced `settings.json` hard-codes `/Users/gileskayo`, Tailscale's path is hard-coded,

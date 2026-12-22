@@ -1152,6 +1152,50 @@ async function mergePrUnqueued(
     }
 
     await postGateStatus(prUrl, exec, gateCheckNames(ctx ? ctx.clone : REPO_PATH))   // marvin#1099: the gate is the check
+
+    if (!ctx && ticketNumber !== null) {
+      stage('versioning', 'started', '')
+      let bumpSha = null
+      try {
+        await applyVersionBump({ ticketNumber, prUrl, headRefName }, exec, REPO_PATH)
+        // Capture the bump commit SHA (the branch head after the version push)
+        try {
+          const { stdout } = await exec('git', ['rev-parse', `origin/${headRefName}`], { cwd: REPO_PATH })
+          bumpSha = String(stdout).trim()
+        } catch {
+          // If we can't get bumpSha, waitForRequiredChecks is skipped
+        }
+        stage('versioning', 'passed', '')
+        // Wait for required checks to pass on the bump commit
+        if (bumpSha) {
+          try {
+            await waitForRequiredChecks(prUrl, exec, requiredChecks(ctx ? ctx.clone : REPO_PATH), {
+              sha: bumpSha,
+              preSha: result.sha,
+              sleep: sleep ?? null
+            })
+          } catch (e) {
+            if (e instanceof MergeFailure) {
+              const code = e.payload?.code
+              if (code === 'CI_FAILED' && ticketNumber !== null) {
+                stage('versioning', 'failed', `CI_FAILED: ${e.payload.message}`)
+                recordFailureFn({ ticket: ticketNumber, code: 'CI_FAILED', message: e.payload.message, project: repo, prUrl, stage: 'versioning' })
+                const comment = `**CI: failing checks on version bump**\n\n${e.payload.message}\n\nFix what these report, then the ticket will be rebuilt.`
+                await reengage({ prUrl, ticketNumber, reasons: ['Regression/quality'], comment }, exec)
+                return { merged: false, reengaged: true, code: 'CI_FAILED', stage: 'versioning', action: 'reengage', reason: comment }
+              }
+              stage('versioning', 'failed', `${code || 'CI wait'}: ${e.payload?.message || ''}`.slice(0, 300))
+              recordFailureFn({ ticket: ticketNumber ?? prNumberOf(prUrl), code: code || 'CI_WAIT_FAILED', message: e.payload?.message || String(e.message || e), project: repo, prUrl, stage: 'versioning' })
+              throw e
+            }
+            throw e
+          }
+        }
+      } catch (e) {
+        stage('versioning', 'failed', `VERSION_BUMP_FAILED: ${String(e?.message || e).slice(0, 300)}`)
+        recordFailureFn({ ticket: ticketNumber, code: 'VERSION_BUMP_FAILED', message: String(e?.message || e), project: repo, prUrl, stage: 'versioning' })
+      }
+    }
   }
 
   // No code review here: it runs in the build loop before the PR opens (sandbox_orchestration.execute_ticket).
@@ -1206,16 +1250,6 @@ async function mergePrUnqueued(
   stage('merging', 'passed', '')
   progress('merging', 'done')
   progress('after', 'running')
-  if (!ctx && ticketNumber !== null) {
-    stage('versioning', 'started', '')
-    try {
-      await applyVersionBump({ ticketNumber, prUrl }, exec, REPO_PATH)
-      stage('versioning', 'passed', '')
-    } catch (e) {
-      stage('versioning', 'failed', `VERSION_BUMP_FAILED: ${String(e?.message || e).slice(0, 300)}`)
-      recordFailureFn({ ticket: ticketNumber, code: 'VERSION_BUMP_FAILED', message: String(e?.message || e), project: repo, prUrl, stage: 'versioning' })
-    }
-  }
   if (!ctx) {
     // marvin-only: the dashboard app is rebuilt when a merged PR touched dashboard/.
     stage('rebuilding', 'started', 'triggered if the PR touched dashboard/')
