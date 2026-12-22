@@ -107,3 +107,16 @@ def test_every_sdkmanager_call_goes_through_the_prompt_answerer_and_the_platform
     calls = [l for l in PROVISION.splitlines() if '"$sdkmanager"' in l]
     assert calls and all(l.strip().startswith("answer_yes ") for l in calls)
     assert 'test -d "$ANDROID_HOME/platforms/android-36"' in PROVISION
+
+
+def test_the_smoke_app_has_a_package_name_agp_accepts():
+    # AGP's manifest merger refuses a package name without a dot (the box's image build failed on "hello", 2026-12-22).
+    import re
+    app = BOX / "builder" / "android-hello" / "app"
+    gradle = (app / "build.gradle.kts").read_text()
+    names = re.findall(r'(?:namespace|applicationId) = "([^"]+)"', gradle)
+    assert len(names) == 2 and all("." in n for n in names)
+    for src in app.glob("src/*/java/**/*.java"):
+        pkg = re.search(r"^package ([\w.]+);", src.read_text(), re.M).group(1)
+        assert src.parent.relative_to(app / "src" / src.relative_to(app / "src").parts[0] / "java").as_posix() \
+            == pkg.replace(".", "/")

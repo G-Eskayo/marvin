@@ -1,4 +1,4 @@
-package hello;
+package box.hello;
 
 import static org.junit.Assert.assertEquals;
 import org.junit.Test;
