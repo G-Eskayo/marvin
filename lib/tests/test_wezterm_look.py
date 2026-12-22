@@ -489,3 +489,61 @@ assert(config.tab_max_width and config.tab_max_width >= 24, 'tabs cut titles too
 assert(config.use_fancy_tab_bar == false, 'tabs must use the terminal grid and font (retro bar), not the fancy bar')
 """)
     assert "LUA DONE" in out, out
+
+
+def test_is_macos_detects_darwin_target_triple(tmp_path):
+    out = _lua(tmp_path, """
+-- Simulate macOS (darwin in target_triple)
+assert(type(M.is_macos) == 'function', 'is_macos is not a function')
+-- The actual target_triple check: mock wezterm.target_triple to contain 'darwin'
+local original_target_triple = wezterm.target_triple
+wezterm.target_triple = 'x86_64-apple-darwin'
+assert(M.is_macos() == true, 'is_macos() should return true when target_triple contains darwin')
+wezterm.target_triple = 'x86_64-unknown-linux-gnu'
+assert(M.is_macos() == false, 'is_macos() should return false when target_triple does not contain darwin')
+wezterm.target_triple = original_target_triple
+""")
+    assert "LUA DONE" in out, out
+
+
+def test_font_size_is_25_on_macos_and_13_on_linux(tmp_path):
+    out = _lua(tmp_path, """
+-- Test macOS: mock is_macos to return true
+local original_is_macos = M.is_macos
+M.is_macos = function() return true end
+local config_mac = wezterm.config_builder()
+M.apply(config_mac)
+assert(config_mac.font_size == 25.0, 'font_size should be 25.0 on macOS, got ' .. tostring(config_mac.font_size))
+
+-- Test Linux: mock is_macos to return false
+M.is_macos = function() return false end
+local config_linux = wezterm.config_builder()
+M.apply(config_linux)
+assert(config_linux.font_size == 13.0, 'font_size should be 13.0 on Linux, got ' .. tostring(config_linux.font_size))
+
+-- Restore original
+M.is_macos = original_is_macos
+""")
+    assert "LUA DONE" in out, out
+
+
+def test_missing_font_logs_warning_but_does_not_break(tmp_path):
+    agents = _copy_agents(tmp_path)
+    (agents / "design" / "fonts" / "MarvinTermMono-Beam.ttf").unlink()
+    cfg = tmp_path / "wezterm_no_font.lua"
+    cfg.write_text(f"""local wezterm = require 'wezterm'
+local config = wezterm.config_builder()
+package.path = package.path .. ';{agents}/config/wezterm/?.lua'
+require('marvin').apply(config)
+-- Should still have fonts and config loaded even without the MARVIN font file
+assert(config.font, 'font is not set')
+assert(config.font_size, 'font_size is not set')
+wezterm.log_info('NO_FONT_OK')
+return config
+""")
+    r = subprocess.run([_wezterm(), "--config-file", str(cfg), "ls-fonts", "--text", "I"],
+                       capture_output=True, text=True, timeout=60)
+    assert "NO_FONT_OK" in r.stdout + r.stderr, f"NO_FONT_OK not found in output:\nstdout: {r.stdout}\nstderr: {r.stderr}"
+    # Verify that the warning about missing font appears
+    combined_output = r.stdout + r.stderr
+    assert "MARVIN Term Mono is missing from" in combined_output, f"Missing font warning not found in output:\nstdout: {r.stdout}\nstderr: {r.stderr}"

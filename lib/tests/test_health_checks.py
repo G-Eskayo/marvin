@@ -2087,3 +2087,80 @@ def test_box_lane_health_check_shows_red_while_lane_rests(tmp_path, monkeypatch)
     result = hc.check_box_build_lane()
     assert result["severity"] == "red"
     assert rest_reason in result["detail"]
+
+
+# ── Regression test for model registry update (marvin#1793) ────────────────
+
+def test_check_consistency_passes_after_qwen2p5_7b_refactor():
+    """check_consistency should pass after moving qwen2.5:7b from Mini to box (marvin#1793).
+
+    This regression test ensures the registry remains consistent after replacing
+    the Mini's ollama qwen2.5:7b entry with a box-based llama-server entry.
+    """
+    result = mr.check_consistency()
+    # No hard errors after the refactor
+    assert len(result.get("hard_errors", [])) == 0, \
+        f"Registry has hard errors: {result['hard_errors']}"
+
+
+def test_capability_points_to_registered_model_after_refactor():
+    """Each capability should point to registered models after the refactor."""
+    registry = mr.ModelRegistry()
+    data = registry.all()
+    models = data.get("models", {})
+    capabilities = data.get("capabilities", {})
+
+    for cap_name, model_list in capabilities.items():
+        for model_name in model_list:
+            assert model_name in models, \
+                f"Capability '{cap_name}' references unregistered model '{model_name}'"
+
+
+# ── Seal GPU pool (clarity-captions #339) ──
+
+def _gpu_status(tmp_path, jobs, generated_at, ok=True):
+    p = tmp_path / "status.json"
+    p.write_text(json.dumps({"generated_at": generated_at.isoformat(), "ok": ok, "error": None if ok else "401",
+                             "sources": {"kaggle": {"gpu": {"used_h": 2.0, "remaining_h": 28.0, "total_h": 30.0,
+                                                            "refresh_at": "2026-12-26T00:00:00+00:00"}}},
+                             "jobs": jobs}))
+    return p
+
+
+def test_seal_gpu_pool_absent_is_not_shown(tmp_path):
+    assert hc.check_seal_gpu_pool(tmp_path / "missing.json") is None
+
+
+def test_seal_gpu_pool_cut_job_is_red_and_quota_shown(tmp_path):
+    from datetime import datetime, timezone
+    now = datetime(2026, 12, 19, 12, tzinfo=timezone.utc)
+    p = _gpu_status(tmp_path, [{"name": "vi", "source": "kaggle", "severity": "red", "finished": False,
+                                "detail": "version 1 stopped (error) without finishing; resumed as version 2",
+                                "last_checkpoint_step": 300, "last_checkpoint_age_min": 12.0}], now)
+    rows = {r["id"]: r for r in hc.check_seal_gpu_pool(p, now=now)}
+    assert rows["seal:gpu-job:vi"]["severity"] == "red"
+    assert "step 300" in rows["seal:gpu-job:vi"]["detail"]
+    assert rows["seal:gpu-quota"]["value"] == 28.0 and "28.0 h of 30.0 h" in rows["seal:gpu-quota"]["detail"]
+
+
+def test_seal_gpu_pool_stale_sweep_never_stays_green(tmp_path):
+    from datetime import datetime, timedelta, timezone
+    now = datetime(2026, 12, 19, 12, tzinfo=timezone.utc)
+    p = _gpu_status(tmp_path, [{"name": "vi", "source": "kaggle", "severity": "green", "finished": False,
+                                "detail": "version 2 running"},
+                               {"name": "done", "source": "kaggle", "severity": "green", "finished": True,
+                                "detail": "finished"}], now - timedelta(hours=3))
+    rows = {r["id"]: r for r in hc.check_seal_gpu_pool(p, now=now)}
+    assert rows["seal:gpu-job:vi"]["severity"] == "yellow" and "no sweep" in rows["seal:gpu-job:vi"]["detail"]
+    assert rows["seal:gpu-job:done"]["severity"] == "green"
+
+
+def test_seal_gpu_pool_garbage_is_yellow_not_green(tmp_path):
+    p = tmp_path / "status.json"
+    p.write_text("{nope")
+    assert hc.check_seal_gpu_pool(p)[0]["severity"] == "yellow"
+    from datetime import datetime, timezone
+    now = datetime(2026, 12, 19, 12, tzinfo=timezone.utc)
+    p = _gpu_status(tmp_path, [{"name": "x", "severity": "purple"}], now, ok=False)
+    rows = {r["id"]: r for r in hc.check_seal_gpu_pool(p, now=now)}
+    assert rows["seal:gpu-job:x"]["severity"] == "yellow" and rows["seal:gpu-quota"]["severity"] == "yellow"

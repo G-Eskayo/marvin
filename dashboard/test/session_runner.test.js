@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach } from 'vitest'
 import { readFileSync } from 'fs'
 import path from 'path'
 import { fileURLToPath } from 'url'
-import { normaliseEvent, runSession } from '../mobile-backend/session_runner.js'
+import { createEventReader, normaliseEvent, runSession } from '../mobile-backend/session_runner.js'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const FIXTURES_DIR = path.join(__dirname, 'fixtures')
@@ -110,7 +110,15 @@ describe('session_runner', () => {
     it('handles stream_event with text_delta', () => {
       const raw = '{"type":"stream_event","delta":{"type":"text_delta","text":"partial "}}'
       const events = normaliseEvent(raw)
-      expect(events).toEqual([{ type: 'text', text: 'partial ' }])
+      expect(events).toEqual([{ type: 'text', text: 'partial ', partial: true }])
+    })
+
+    it('reads the CLI\'s real shape, and drops the finished copy of words already streamed', () => {
+      const read = createEventReader()
+      const delta = (text) => JSON.stringify({ type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'text_delta', text } } })
+      const whole = (text) => JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text }] } })
+      const lines = [delta('Hel'), delta('lo.'), whole('Hello.'), whole('Not streamed.'), delta('Bye.'), whole('Bye.')]
+      expect(lines.flatMap(read)).toEqual(['Hel', 'lo.', 'Not streamed.', 'Bye.'].map((text) => ({ type: 'text', text })))
     })
   })
 

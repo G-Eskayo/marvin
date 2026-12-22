@@ -1,5 +1,59 @@
 # Changelog
 
+- helper-tab and MARVIN's WezTerm setup work on Linux, proven on the box (mac-mini-2012) ([#1669](https://github.com/G-Eskayo/marvin/pull/1669))
+
+- Decisions ticked on GitHub move the ticket like the dashboard's Submit does (needs-info → ready-for-agent, plus the record comment) ([#1536](https://github.com/G-Eskayo/marvin/pull/1536))
+
+- Setup steps that each machine records as done (a migrations runner) ([#1641](https://github.com/G-Eskayo/marvin/pull/1641))
+
+- Main red: re-run failed checks once before blocking; a pass on re-run is a flaky test, not red main ([#1720](https://github.com/G-Eskayo/marvin/pull/1720))
+
+- Voice: talk to the open MARVIN chat through the Dot, with the terminal as the display ([#1835](https://github.com/G-Eskayo/marvin/pull/1835))
+
+- Voice: the Dot speaks at the first sentence, in a fast local voice ([#1822](https://github.com/G-Eskayo/marvin/pull/1822))
+
+- Voice: instant answers for time, date, timers and weather, with no model ([#1817](https://github.com/G-Eskayo/marvin/pull/1817))
+
+- Echo Dot: its three programs start on their own after a restart ([#1815](https://github.com/G-Eskayo/marvin/pull/1815))
+
+- marvin-satellite: press the Dot's button, talk, and MARVIN answers from the Dot ([#1812](https://github.com/G-Eskayo/marvin/pull/1812))
+
+- marvin-mail-draft: open a ready-to-send email in Apple Mail from Gmail or iCloud (never sends) ([#1806](https://github.com/G-Eskayo/marvin/pull/1806))
+
+- Build and test temp folders never use the cold drive: temp_root() always writes to the Mini's internal disk ([#1802](https://github.com/G-Eskayo/marvin/pull/1802))
+
+- Mini: memory pressure fills the disk with swap (Docker's 8 GB VM + Ollama's 5 GB model on 16 GB) ([#1790](https://github.com/G-Eskayo/marvin/pull/1790))
+
+- Cold drive: also move hand-made worktrees, build output, idle simulators and Ollama models off the Mini's internal disk ([#1791](https://github.com/G-Eskayo/marvin/pull/1791))
+
+- Pipeline skips tickets that an open PR merely mentions (Seal Speak looked stuck) ([#1800](https://github.com/G-Eskayo/marvin/pull/1800))
+
+- Approve on a code PR with a decision-aid page took the mock-up path and failed on a missing label ([#1797](https://github.com/G-Eskayo/marvin/pull/1797))
+
+- Act on owner decisions on PR #1790 ([#1795](https://github.com/G-Eskayo/marvin/pull/1795))
+
+- Main is red at 21b58fe: fix forward ([#1794](https://github.com/G-Eskayo/marvin/pull/1794))
+
+- Workshop lists page 10 at a time with a <<< segments 3/5 >>> pager on top (MARVIN style) ([#1768](https://github.com/G-Eskayo/marvin/pull/1768))
+
+- Failure containment: no network or DNS is a machine state that builds and helpers wait out, not a ticket failure ([#1637](https://github.com/G-Eskayo/marvin/pull/1637))
+
+- Clickable tickets, PRs and file paths, and quick select that knows MARVIN's ids ([#1586](https://github.com/G-Eskayo/marvin/pull/1586))
+
+- Ticket queue finishes before it starts: a finishing tier, oldest first within a tier, and a cap on unfinished work ([#1549](https://github.com/G-Eskayo/marvin/pull/1549))
+
+- CI: the macOS Python job is cancelled after 15 min without ever getting a runner ([#1638](https://github.com/G-Eskayo/marvin/pull/1638))
+
+- Stamped copies part 3: Health shows each copy's source and age (layout B) ([#1605](https://github.com/G-Eskayo/marvin/pull/1605))
+
+- Dashboard Storage view: what's on MARVIN-Cold, where it came from, restore and pin ([#1611](https://github.com/G-Eskayo/marvin/pull/1611))
+
+- Local suite red on main: portfolio parity test fails whenever the dev site was restyled after the capture (7 cases, Mini only) ([#1701](https://github.com/G-Eskayo/marvin/pull/1701))
+
+- Auto-restack: when a base PR gets new commits, its stacked PRs rebase onto it ([#1699](https://github.com/G-Eskayo/marvin/pull/1699))
+
+- MARVIN commands in the WezTerm command palette ([#1589](https://github.com/G-Eskayo/marvin/pull/1589))
+
 - Auto-merge mode: one source of truth on the Mini, not a stale copy per Mac ([#1728](https://github.com/G-Eskayo/marvin/pull/1728))
 
 - A command catalog, and a check that `--help` never runs the command ([#1560](https://github.com/G-Eskayo/marvin/pull/1560))

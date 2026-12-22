@@ -1,0 +1,4 @@
+#!/bin/bash
+# marvin-mail-draft: open a ready-to-send email in Apple Mail from Gmail or iCloud; it never sends (marvin#1805).
+# See lib/mail_draft.py and docs/agents/email-drafts.md.
+exec "$HOME/.agents/venv/bin/python" "$HOME/.agents/lib/mail_draft.py" "$@"

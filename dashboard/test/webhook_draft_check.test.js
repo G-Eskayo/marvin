@@ -35,6 +35,26 @@ describe('draftMockupCheck: is this Approve a build start or a merge?', () => {
     const out = await draftMockupCheck(PR, exec)
     expect(out.refuse).toMatchObject({ status: 503, body: { merged: false, dependency_failure: true } })
   })
+
+  it('files with design page but other files too: not a mockup (only design files allowed)', async () => {
+    expect(await draftMockupCheck(PR, view({ isDraft: true, body: 'x', files: [{ path: 'docs/design/729/index.html' }, { path: 'README.md' }] })))
+      .toEqual({ mockup: false })
+  })
+
+  it('empty files array: not a mockup', async () => {
+    expect(await draftMockupCheck(PR, view({ isDraft: true, body: 'x', files: [] })))
+      .toEqual({ mockup: false })
+  })
+
+  it('only design files but no index.html: not a mockup', async () => {
+    expect(await draftMockupCheck(PR, view({ isDraft: true, body: 'x', files: [{ path: 'docs/design/729/styles.css' }] })))
+      .toEqual({ mockup: false })
+  })
+
+  it('only design files with index.html: build start', async () => {
+    expect(await draftMockupCheck(PR, view({ isDraft: true, body: 'x', files: [{ path: 'docs/design/729/index.html' }, { path: 'docs/design/729/styles.css' }] })))
+      .toEqual({ mockup: true })
+  })
 })
 
 describe('handleDraftMockupApproval: starts the build once', () => {
@@ -84,5 +104,73 @@ describe('handleDraftMockupApproval: starts the build once', () => {
     w.trigger.mockImplementation(() => { throw new Error('no pipeline') })
     await handleDraftMockupApproval(PR, 'you', w.reply, { exec: w.exec, trigger: w.trigger })
     expect(w.reply.result).toHaveBeenCalledWith(200, expect.anything())
+  })
+
+  it('label check is case-insensitive: mixed case label already set', async () => {
+    const w = world({ labels: ['Approved-Look'] })
+    await handleDraftMockupApproval(PR, 'you', w.reply, { exec: w.exec, trigger: w.trigger })
+    expect(w.calls.some((c) => c.startsWith('issue edit') || c.startsWith('pr comment'))).toBe(false)
+    expect(w.reply.result).toHaveBeenCalledWith(200, expect.objectContaining({ buildStarted: true }))
+  })
+
+  it('issue view read fails (stale ticket): error includes "Couldn\'t label the ticket" prefix', async () => {
+    const exec = vi.fn(async (cmd, args) => {
+      if (args[0] === 'pr' && args[1] === 'view') return { stdout: JSON.stringify({ body: 'Part of G-Eskayo/marvin#729', isDraft: true }) }
+      if (args[0] === 'issue' && args[1] === 'view') throw new Error('repository or issue not found')
+      return { stdout: '' }
+    })
+    const reply = { result: vi.fn() }
+    await handleDraftMockupApproval(PR, 'you', reply, { exec })
+    expect(reply.result).toHaveBeenCalledWith(500, expect.objectContaining({ error: expect.stringContaining("Couldn't label the ticket") }))
+  })
+
+  it('label not found: creates it via addLabelOrCreate', async () => {
+    const calls = []
+    const exec = vi.fn(async (cmd, args) => {
+      calls.push(args.join(' '))
+      if (args[0] === 'pr' && args[1] === 'view') return { stdout: JSON.stringify({ body: 'Part of G-Eskayo/marvin#729', isDraft: true }) }
+      if (args[0] === 'issue' && args[1] === 'view') return { stdout: JSON.stringify({ labels: [] }) }
+      // Simulate label not found, then success on retry
+      if (args[0] === 'issue' && args[1] === 'edit' && calls.filter((c) => c.startsWith('issue edit')).length === 1) {
+        throw new Error('label not found')
+      }
+      return { stdout: '' }
+    })
+    const w = world()
+    w.exec = exec
+    w.calls = calls
+    await handleDraftMockupApproval(PR, 'you', w.reply, { exec: w.exec, trigger: w.trigger })
+    // Should attempt create and retry
+    expect(calls.filter((c) => c.startsWith('label create')).length).toBe(1)
+    expect(w.reply.result).toHaveBeenCalledWith(200, expect.anything())
+  })
+
+  it('label operation error is tagged and shown with "Couldn\'t label" prefix', async () => {
+    const exec = vi.fn(async (cmd, args) => {
+      if (args[0] === 'pr' && args[1] === 'view') return { stdout: JSON.stringify({ body: 'Part of G-Eskayo/marvin#729', isDraft: true }) }
+      if (args[0] === 'issue' && args[1] === 'view') return { stdout: JSON.stringify({ labels: [] }) }
+      if (args[0] === 'issue' && args[1] === 'edit') throw new Error('repository not found')
+      return { stdout: '' }
+    })
+    const reply = { result: vi.fn() }
+    await handleDraftMockupApproval(PR, 'you', reply, { exec })
+    expect(reply.result).toHaveBeenCalledWith(500, expect.objectContaining({ error: expect.stringContaining("Couldn't label the ticket") }))
+  })
+
+  it('PR comment fails after label succeeds: error includes "Failed to process" not "Couldn\'t label"', async () => {
+    const exec = vi.fn(async (cmd, args) => {
+      if (args[0] === 'pr' && args[1] === 'view') return { stdout: JSON.stringify({ body: 'Part of G-Eskayo/marvin#729', isDraft: true }) }
+      if (args[0] === 'issue' && args[1] === 'view') return { stdout: JSON.stringify({ labels: [] }) }
+      if (args[0] === 'pr' && args[1] === 'comment') throw new Error('comment rate limit exceeded')
+      return { stdout: '' }
+    })
+    const reply = { result: vi.fn() }
+    await handleDraftMockupApproval(PR, 'you', reply, { exec })
+    expect(reply.result).toHaveBeenCalledWith(500, expect.objectContaining({
+      error: expect.stringContaining('Failed to process approved-look')
+    }))
+    expect(reply.result).not.toHaveBeenCalledWith(500, expect.objectContaining({
+      error: expect.stringContaining("Couldn't label the ticket")
+    }))
   })
 })

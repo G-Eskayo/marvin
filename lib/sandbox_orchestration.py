@@ -182,22 +182,27 @@ def _default_executor(worktree_path: Path, ticket_ref: str, feedback: dict | Non
     # implementing and locally verifying.
     _preflight_worktree(worktree_path, ticket_ref)
 
-    # Set up build_tmpdir for the executor's TMPDIR
+    # marvin#1801: the executor's TMPDIR (builds, compiled models, test homes) is a folder of its own, on the cold
+    # drive when it's usable, removed when this function returns. TMPDIR is always set on macOS, so it's replaced,
+    # not defaulted; a caller's explicit env without one gets it too.
     import build_cache_root
-    import shutil
     build_tmpdir = None
     try:
-        build_tmpdir = build_cache_root.temp_root("build_tmpdir", drive=None, catalog=None)
-    except Exception:
-        pass  # Fall back to whatever TMPDIR is already set
+        build_tmpdir, _ = build_cache_root.place("build_tmpdir")
+    except Exception as e:  # noqa: BLE001 (no folder of its own: the run keeps the TMPDIR it has)
+        print(f"[sandbox] build_tmpdir unavailable ({e}); keeping the inherited TMPDIR", file=sys.stderr)
 
-    if env is None:
-        env = dict(os.environ)
-    else:
-        env = dict(env)
+    env = dict(os.environ if env is None else env)
     if build_tmpdir:
-        env.setdefault("TMPDIR", str(build_tmpdir))
+        env["TMPDIR"] = str(build_tmpdir)
+    try:
+        return _plan_and_execute(worktree_path, ticket_ref, feedback, profile, clone, env)
+    finally:
+        build_cache_root.remove(build_tmpdir)   # planning failing, the executor failing or timing out: always
 
+
+def _plan_and_execute(worktree_path: Path, ticket_ref: str, feedback: dict | None, profile: dict | None,
+                      clone: Path | None, env: dict) -> str:
     autonomy_note = (
         f"Your shell starts in {worktree_path}, this ticket's own git worktree (checked before you were launched). "
         "You are operating fully autonomously and headlessly -- there is no "
@@ -292,20 +297,12 @@ def _default_executor(worktree_path: Path, ticket_ref: str, feedback: dict | Non
     )
     if reuse:
         exec_prompt += _round_feedback(feedback)
-    try:
-        _, exec_cost = _launch(
-            "ticket-executor", exec_prompt, ticket_ref=ticket_ref, model=HAIKU_MODEL, allowed_tools=allowed_tools,
-            disallowed_tools=disallowed_tools or None, cwd=worktree_path, timeout=step_timeout(EXEC_TIMEOUT_S), env=env,
-        )
-        _stage(ticket_ref, "executing", "passed", "execution call", cost_usd=exec_cost)
-        return plan
-    finally:
-        # Clean up the build_tmpdir
-        if build_tmpdir and build_tmpdir.exists():
-            try:
-                shutil.rmtree(build_tmpdir)
-            except Exception:
-                pass  # Best effort cleanup
+    _, exec_cost = _launch(
+        "ticket-executor", exec_prompt, ticket_ref=ticket_ref, model=HAIKU_MODEL, allowed_tools=allowed_tools,
+        disallowed_tools=disallowed_tools or None, cwd=worktree_path, timeout=step_timeout(EXEC_TIMEOUT_S), env=env,
+    )
+    _stage(ticket_ref, "executing", "passed", "execution call", cost_usd=exec_cost)
+    return plan
 
 
 

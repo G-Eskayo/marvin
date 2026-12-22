@@ -415,3 +415,22 @@ def test_the_cli_never_prints_a_private_value(tmp_path):
                          capture_output=True, text=True, timeout=60)
     assert "4477" not in out.stdout + out.stderr
     assert json.loads(out.stdout)["mismatches"] == 1
+
+
+# ── the synthetic "(all)" field (#1243): only for rules that name it exactly ──────────────────────────────────────
+
+def test_all_is_only_for_rules_that_name_it():
+    s = {"id": "site", "public": True}
+    assert pp._applies({"id": "r", "fields": ["(all)"]}, s, "(all)")
+    for rule in ({"id": "r"}, {"id": "r", "fields": None}, {"id": "r", "fields": ["*"]}, {"id": "r", "fields": ["(*"]},
+                 {"id": "r", "fields": ["bio"]}):
+        assert not pp._applies(rule, s, "(all)"), rule
+    assert pp._applies({"id": "r"}, s, "bio") and pp._applies({"id": "r", "fields": None}, s, "bio")
+    assert pp._applies({"id": "r", "fields": ["*"]}, s, "bio") and not pp._applies({"id": "r", "fields": ["name"]}, s, "bio")
+
+
+def test_all_is_added_to_the_texts_only_when_a_rule_names_it():
+    texts = {"bio": "a", "name": "b"}
+    assert pp._with_all({"rules": [{"id": "r", "fields": ["*"]}, {"id": "q", "fields": None}, {"id": "p"}]}, texts) == texts
+    assert pp._with_all({"rules": [{"id": "r", "fields": ["bio", "(all)"]}]}, texts) == {**texts, "(all)": "a b"}
+    assert pp._with_all({}, texts) == texts

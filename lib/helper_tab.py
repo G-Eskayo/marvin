@@ -29,6 +29,7 @@ SEP = " · "
 MARKS = {"running": "●", "done": "✓", "failed": "✗"}
 HERE = Path(__file__).resolve()
 sys.path.insert(0, str(HERE.parent))
+import host_os  # noqa: E402
 import wezterm_cli  # noqa: E402  every wezterm cli call goes through it (marvin#1059)
 PY = Path.home() / ".agents" / "venv" / "bin" / "python"
 LUA = HERE.parents[1] / "config" / "wezterm" / "helper_tabs_marvin.lua"
@@ -146,6 +147,26 @@ def _list_panes() -> list[dict] | None:
 
 
 DISK_REFUSED_RC = 2
+NETWORK_REFUSED_RC = 4
+
+
+def network_ok(group: str, title: str) -> bool:
+    """Check network connectivity before a helper starts. If the network is not ready within a timeout, the helper
+    is refused. HELPER_TAB_SKIP_NETWORK_CHECK=1 skips it on purpose."""
+    if os.environ.get("HELPER_TAB_SKIP_NETWORK_CHECK") == "1":
+        return True
+    sys.path.insert(0, str(HERE.parent))
+    try:
+        import network_reachability
+        if network_reachability.ready():
+            return True
+    except Exception:  # noqa: BLE001 -- network check failure should not block the helper
+        return True
+    print(f"helper-tab: network not ready ({network_reachability.unreachable_message()})", file=sys.stderr)
+    if not os.environ.get("HELPER_TAB_QUIET"):
+        import notify
+        notify.notify(f"{group}: network not ready", title)
+    return False
 
 
 def disk_ok(group: str, title: str) -> bool:
@@ -168,6 +189,7 @@ def disk_ok(group: str, title: str) -> bool:
 
 
 MEMORY_REFUSED_RC = 3
+NO_GRAPHICAL_SESSION_RC = 4
 HELPER_TAB_BIN = HERE.parents[1] / "bin" / "helper-tab"
 
 
@@ -195,12 +217,21 @@ def launch(group: str, title: str, command: list[str], cwd: str, on_exit: str | 
         return DISK_REFUSED_RC
     if not memory_ok(group, title, command, cwd, on_exit, keep_claude_env):
         return MEMORY_REFUSED_RC
+    if not network_ok(group, title):
+        return NETWORK_REFUSED_RC
     argv = ["zsh", "-lc", wrapper_script(command, group, title, on_exit, keep_claude_env)]
     panes = _list_panes()
     window = pick_window(panes or [])
     if window is None:
         before = {p["pane_id"] for p in panes or []}
-        subprocess.run(["open", "-a", "WezTerm", "--args", "start", "--cwd", cwd, "--", *argv], check=True)
+        if host_os.os_name() == "macos":
+            subprocess.run(["open", "-a", "WezTerm", "--args", "start", "--cwd", cwd, "--", *argv], check=True)
+        else:
+            env = host_os.graphical_session_env()
+            if not env.get("DISPLAY"):
+                print("helper-tab: no graphical session found (need DISPLAY)", file=sys.stderr)
+                return NO_GRAPHICAL_SESSION_RC
+            _wezterm().start(Path(cwd), argv, env={**os.environ, **env})
         pane_id = None
         for _ in range(60):  # bounded wait for the GUI we just started to come up, not a standing watcher
             time.sleep(0.5)

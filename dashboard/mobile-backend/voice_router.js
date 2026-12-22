@@ -18,7 +18,7 @@ const ACTION_VERBS = new Set([
 const QUESTION_START = /^(?:what|what's|whats|which|when|where|who|whose|why|how|did|does|do|has|have|had|is|are|was|were|tell me|show me|list|any|anything)\b/i
 
 // Things the fast brain can't know: MARVIN's own state, or the world right now. Those need the deep brain's tools.
-const NEEDS_TOOLS = /\b(?:prs?|pull requests?|tickets?|issues?|main|builds?|board|merged?|pipeline|queue|ci|tests?|deploy(?:ed|s)?|brief|calendar|emails?|inbox|health|vitals|mini|laptop|repo|branch|weather|rain|snow|forecast|temperature|news|score|price|stock|today's|tomorrow|tonight|yesterday|this week|last week|latest|status)\b/i
+const NEEDS_TOOLS = /\b(?:prs?|pull requests?|tickets?|issues?|main|builds?|board|merged?|pipeline|queue|ci|tests?|deploy(?:ed|s)?|brief|calendar|emails?|inbox|health|vitals|mini|laptop|repo|branch|weather|rain|snow|forecast|temperature|news|score|price|stock|today's|tomorrow|tonight|yesterday|this week|last week|latest|status|time in|time is it in)\b/i
 
 const FAST_MAX_WORDS = 14
 

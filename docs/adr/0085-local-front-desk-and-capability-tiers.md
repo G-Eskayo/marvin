@@ -58,3 +58,7 @@ anything is measured) and both surfaces at once (twice the risk, the same learni
 - The evidence is `docs/research/local-models-review-2026-11-11.md`. Tuning a 4B model fits on a 16 GB Mac.
   A 9B model is tight, and anything bigger needs an NVIDIA GPU.
 - Training data (Gil, 2026-11-11): **only MARVIN's own outcomes** (review verdicts, merges and send-backs, Gil's own edits and answers), no Claude-written text. Anthropic's Consumer Terms (§3) forbid using the service to build competing models, and this data is clean either way.
+
+## Amendment (2026-12-18)
+
+Point 6 revised: the Mini is excluded from the local tier for 7B+ models due to swap-growth incidents (PR #1790/#1788). A guard in `resolve_or_raise()` refuses 7B+ Ollama models on mac-mini-1, escalating to the box or raising `MiniPlacementRefusedError`. The Qwen3.5-9B starting point for the local tier moves to the laptop or box; the Mini's fallback remains Qwen3.5-4B or smaller models.

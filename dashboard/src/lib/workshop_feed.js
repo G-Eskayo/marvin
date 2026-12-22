@@ -109,27 +109,27 @@ export function save(storage, value, events = new Map(), now = Date.now()) {
   writeSaved(storage, SAVED_KEY, { ...slimmed, events: [...events] }, now)
 }
 
-// Each section's open/closed state and whether it shows every row, per viewer (owner, PR #1030: "for long lists make
-// them collapsable so not to overwhelm the length of the page"). Storage may be missing or throwing.
+// Per viewer; storage may be missing or throwing. (Was collapse state, PR #1030; pages replaced it in #1766.)
 export const SECTION_STATE_KEY = 'workshop.now.sections'
-export const SHOWN_ROWS = 10
+// Each section's saved state (#1766): the page it's on and the key of that page's first row (its anchor), so Back
+// and a refreshed list return to the same place. `collapsed` only applies to the waiting line now.
 export function readSectionState(storage) {
   const v = readSaved(storage, SECTION_STATE_KEY)?.value
   if (!v || typeof v !== 'object' || Array.isArray(v)) return {}
   const out = {}
-  for (const [k, s] of Object.entries(v)) if (s && typeof s === 'object') out[k] = { collapsed: s.collapsed === true, all: s.all === true }
+  for (const [k, s] of Object.entries(v)) {
+    if (!s || typeof s !== 'object') continue
+    const page = Number.isInteger(s.page) && s.page > 0 ? s.page : 0
+    out[k] = { collapsed: s.collapsed === true, page, anchor: typeof s.anchor === 'string' ? s.anchor : null }
+  }
   return out
 }
 export function writeSectionState(storage, state) {
   writeSaved(storage, SECTION_STATE_KEY, state)
 }
-// The rows a section shows: all of them when asked, else the first SHOWN_ROWS.
-export function shownRows(list, all) {
-  return all || list.length <= SHOWN_ROWS ? list : list.slice(0, SHOWN_ROWS)
-}
-// One click's change to the saved state: the header flips `collapsed`, "Show all"/"Show fewer" flips `all`.
+// One change to the saved state: the waiting line flips `collapsed`; the pager sets `page` and `anchor`.
 export function patchSectionState(state, id, patch) {
-  return { ...state, [id]: { collapsed: false, all: false, ...state?.[id], ...patch } }
+  return { ...state, [id]: { collapsed: false, page: 0, anchor: null, ...state?.[id], ...patch } }
 }
 
 // Search and filter support (#862, #1198): cache searchable blobs per item using WeakMap so repeated searches don't rebuild.

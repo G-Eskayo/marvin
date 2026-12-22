@@ -69,6 +69,11 @@ end
 -- grid; 11 pt smeared them (Gil, 2026-12-09: "the text in the tab is hard to read").
 M.TAB_FONT_SIZE = 12.5
 
+function M.is_macos()
+  local triple = wezterm.target_triple
+  return triple and triple:find('darwin') ~= nil or false
+end
+
 function M.frame_font()
   return wezterm.font_with_fallback({ 'MARVIN Term Mono', 'IBM 3270', 'Menlo' })
 end
@@ -151,9 +156,18 @@ function M.apply(config)
   config.font_dirs = dirs
   config.font = wezterm.font_with_fallback({ 'MARVIN Term Mono', 'IBM 3270', 'Menlo' })
   -- MARVIN Term is drawn on a pixel grid: 25 pt puts each font pixel on exactly two screen pixels on a Retina
-  -- display, the size it was reviewed at. Other crisp sizes come with the readability keys (#1073).
-  config.font_size = 25.0
+  -- display (macOS Retina), the size it was reviewed at. Linux uses a smaller size; other crisp sizes come with the
+  -- readability keys (#1073).
+  config.font_size = M.is_macos() and 25.0 or 13.0
   config.line_height = 1.0
+  local font_path = AGENTS .. 'design/fonts/MarvinTermMono-Beam.ttf'
+  local font_file = io.open(font_path, 'r')
+  if not font_file then
+    -- names the folder, not the file: the font tests read the file's name in WezTerm's output as 'this font was used'
+    wezterm.log_warn('MARVIN Term Mono is missing from ' .. AGENTS .. 'design/fonts; falling back to system fonts')
+  else
+    font_file:close()
+  end
 
   config.scrollback_lines = math.max(config.scrollback_lines or 0, 10000)
 
@@ -184,6 +198,31 @@ function M.apply(config)
     local text = (ok_status and pane) and status_line.text(window, pane) or ''
     pcall(function() window:set_right_status(text .. (tick and ' ' or '')) end)
   end)
+  local ok, links = pcall(function() return require('links') end)
+  if ok and links then
+    config.hyperlink_rules = links.rules(config.hyperlink_rules or wezterm.default_hyperlink_rules())
+    config.quick_select_patterns = links.quick_select_patterns()
+    wezterm.on('open-uri', function(window, pane, uri)
+      -- Extract cwd from the pane: get_current_working_dir() returns a Url object; extract .file_path for local panes
+      local cwd = os.getenv('HOME')
+      local url = pane:get_current_working_dir()
+      if url and url.file_path then
+        cwd = url.file_path
+      end
+      local result = links.resolve_uri(uri, cwd)
+      if result.intercept then
+        local argv = result.argv
+        -- Pass the pane's cwd to marvin-show so it runs in the right directory
+        if result.cwd then
+          table.insert(argv, '--cwd')
+          table.insert(argv, result.cwd)
+        end
+        wezterm.background_child_process(argv)
+        return false
+      end
+      return true
+    end)
+  end
   -- Keybindings for chat helpers (marvin#1077)
   local keys = config.keys or {}
   table.insert(keys, { key = 'd', mods = 'CMD', action = wezterm.action.SplitPane { direction = 'Right' } })
@@ -197,6 +236,7 @@ function M.apply(config)
   config.keys = keys
 
   pcall(function() require('helper_tabs_marvin') end)
+  pcall(function() require('command_palette_marvin') end)   -- command palette actions (marvin#1076)
   pcall(function() require('readability').apply(config, t, {
     size_keys = 'B',      -- new dedicated keys (CMD+SHIFT+= and CMD+SHIFT+-)
     toggle_key = 'A',     -- CMD+SHIFT+G (Glass)

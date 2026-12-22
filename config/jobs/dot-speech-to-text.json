@@ -1,0 +1,23 @@
+{
+  "name": "dot-speech-to-text",
+  "description": "Speech to text for the Echo Dots (whisper.cpp, base.en), on this machine only",
+  "command": [
+    "/opt/homebrew/bin/whisper-server",
+    "-m",
+    "~/.local/share/marvin-satellite/models/ggml-base.en.bin",
+    "--host",
+    "127.0.0.1",
+    "--port",
+    "8091"
+  ],
+  "schedule": {
+    "keep_alive": true
+  },
+  "env": {
+    "HOME": "~",
+    "PATH": "~/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+  },
+  "log": "dot-speech-to-text",
+  "os": "macos",
+  "interactive": true
+}

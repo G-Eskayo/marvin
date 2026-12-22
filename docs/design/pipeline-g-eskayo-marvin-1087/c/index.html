@@ -1,0 +1,108 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Model Usage - Option C: Cost-Focused Matrix</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body { font-family: system-ui, -apple-system, sans-serif; background: #0a0a0a; color: #e5e7eb; padding: 20px; }
+    .max-w-5xl { max-width: 56rem; margin: 0 auto; }
+    .mb-3 { margin-bottom: 0.75rem; }
+    .text-xs { font-size: 0.75rem; }
+    .text-neutral-500 { color: #a3a3a3; }
+    .text-neutral-400 { color: #d4d4d8; }
+    .text-sm { font-size: 0.875rem; }
+    .text-neutral-200 { color: #e4e4e7; }
+    .mt-6 { margin-top: 1.5rem; }
+    .rounded-lg { border-radius: 0.5rem; }
+    .border { border: 1px solid #262626; }
+    .border-neutral-800 { border-color: #262626; }
+    .bg-neutral-900 { background-color: #171717; }
+    .p-3 { padding: 0.75rem; }
+    .text-xl { font-size: 1.25rem; }
+    .font-semibold { font-weight: 600; }
+    .text-white { color: #fff; }
+    .grid { display: grid; }
+    .gap-3 { gap: 0.75rem; }
+    .h-2 { height: 0.5rem; }
+    .rounded-sm { border-radius: 0.125rem; }
+    .w-full { width: 100%; }
+    table { width: 100%; font-size: 0.875rem; }
+    thead { background: transparent; }
+    th { text-align: left; padding: 0.5rem; font-weight: normal; color: #a3a3a3; font-size: 0.75rem; border: 1px solid #262626; }
+    td { padding: 0.5rem; border: 1px solid #262626; }
+    .text-right { text-align: right; }
+    .text-neutral-300 { color: #d4d4d8; }
+    .font-mono { font-family: monospace; }
+    .truncate { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .text-neutral-600 { color: #71717a; }
+    .bg-green-900 { background-color: rgba(20, 83, 45, 0.3); }
+    .bg-yellow-900 { background-color: rgba(78, 70, 30, 0.3); }
+    .bg-red-900 { background-color: rgba(127, 29, 29, 0.3); }
+  </style>
+</head>
+<body>
+  <div class="max-w-5xl">
+    <h1 style="font-size: 1.875rem; margin-bottom: 1rem;">Models Dashboard (Option C: Cost-Focused Matrix)</h1>
+    <p class="mb-3 text-xs text-neutral-500">
+      <strong class="text-neutral-400">Option C</strong> shows a matrix of kinds vs. models with color-coded cost efficiency. Green = cheap + sufficient volume; yellow = candidate move; red = expensive or low volume. Best for: identifying optimization opportunities at a glance.
+      <!-- marvin:mockup option=c kind=cost-matrix -->
+    </p>
+
+    <div class="mt-6">
+      <h3 class="text-sm font-semibold text-neutral-200">Model Cost Efficiency by Kind (last 30 days)</h3>
+      <p class="mb-2 text-xs text-neutral-600">Green: efficient use. Yellow: candidate move. Red: inefficient or low volume. Click a cell for details.</p>
+      <div class="rounded-lg border border-neutral-800 bg-neutral-900 p-3 overflow-x-auto">
+        <table>
+          <thead>
+            <tr>
+              <th>Kind</th>
+              <th>Haiku (cheapest)</th>
+              <th>Sonnet (balanced)</th>
+              <th>Opus (most capable)</th>
+              <th>Quality</th>
+            </tr>
+          </thead>
+          <tbody class="font-mono text-neutral-300">
+            <tr>
+              <td style="font-weight: 600;">coding</td>
+              <td class="bg-yellow-900" style="cursor: pointer; title='Candidate: 25% of usage'">25% ⭐<br><span style="font-size: 0.7rem;">150 msgs</span></td>
+              <td class="bg-green-900">75% ✓<br><span style="font-size: 0.7rem;">450 msgs</span></td>
+              <td class="text-neutral-600">—</td>
+              <td class="text-neutral-500">ok (95%)</td>
+            </tr>
+            <tr>
+              <td style="font-weight: 600;">research</td>
+              <td class="text-neutral-600">—</td>
+              <td class="bg-green-900">20%<br><span style="font-size: 0.7rem;">10 msgs</span></td>
+              <td class="bg-yellow-900">80%<br><span style="font-size: 0.7rem;">40 msgs</span></td>
+              <td class="text-neutral-500">none</td>
+            </tr>
+            <tr>
+              <td style="font-weight: 600;">review</td>
+              <td class="text-neutral-600">—</td>
+              <td class="bg-green-900">100%<br><span style="font-size: 0.7rem;">200 msgs</span></td>
+              <td class="text-neutral-600">—</td>
+              <td class="text-neutral-500">none</td>
+            </tr>
+            <tr>
+              <td style="font-weight: 600;">embeddings_search</td>
+              <td class="bg-green-900">100% ✓<br><span style="font-size: 0.7rem;">500 msgs</span></td>
+              <td class="text-neutral-600">—</td>
+              <td class="text-neutral-600">—</td>
+              <td class="text-neutral-500">none</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="mt-3 text-xs text-neutral-600">
+        <p><strong>Legend:</strong></p>
+        <p style="margin-top: 0.5rem;"><span class="bg-green-900" style="display: inline-block; width: 1rem; height: 1rem; border-radius: 2px;"></span> Efficient: cheap model with sufficient volume (✓) or appropriate for the kind</p>
+        <p style="margin-top: 0.25rem;"><span class="bg-yellow-900" style="display: inline-block; width: 1rem; height: 1rem; border-radius: 2px;"></span> Candidate move (⭐): cheaper option holds quality, worth migrating</p>
+        <p style="margin-top: 0.25rem;"><span class="bg-red-900" style="display: inline-block; width: 1rem; height: 1rem; border-radius: 2px;"></span> Inefficient: expensive for the kind, or too few messages to decide</p>
+      </div>
+    </div>
+  </div>
+</body>
+</html>

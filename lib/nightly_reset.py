@@ -349,6 +349,12 @@ def restart(script: Path = ROOT_SCRIPT, dry_run: bool = False, device: str | Non
         go_token().write_text(datetime.now().astimezone().isoformat())
         if not dry_run:
             (announce or globals()["announce"])(device, cfg or load_config())
+            # Announce shutdown to peer-care watchers (best-effort, non-blocking)
+            try:
+                import peer_care
+                peer_care.announce("shutting-down", cfg or load_config())
+            except Exception:
+                pass  # Telling must never break the restart
     try:
         r = runner(restart_command(dry_run, Path(script)), capture_output=True, text=True, errors="replace", timeout=60)
     except (OSError, subprocess.SubprocessError) as e:

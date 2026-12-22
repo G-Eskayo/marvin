@@ -306,6 +306,26 @@ Thread with `source: "voice"` and `meta.device`, so a question asked on a HomePo
 - `deepPending: true`: the deep brain didn't finish within 8 s. `speech` says the answer will come to the Thread,
   and it lands there when ready.
 
+### Siri doorway (ADR 0075)
+
+A native iOS/macOS Shortcut that acts as the voice input layer for MARVIN on iPhone, Apple Watch, and HomePod (via Siri Personal Requests). The Shortcut captures voice input, sends it to the `/voice` endpoint over Tailscale, speaks the reply aloud, and loops until the user says "that's all".
+
+**Setup**: The user builds the Shortcut in the iOS/macOS Shortcuts app using a step-by-step specification (`docs/siri-doorway-shortcut-spec.md`). The Shortcut requires:
+- Tailscale address or DNS name (e.g., `100.x.x.x` or `marvin.ts.net`)
+- Dashboard port (default `8788`)
+- Device name (`iphone`, `watch`, or `homepod`)
+
+**Configuration** lives in three Text actions inside the Shortcut (address, port, device), never in run-time prompts, which a "Hey Siri" or HomePod run couldn't answer. Whoever builds it types them in. A shared iCloud link asks for them once, at import, through Import Questions. Then add it to Siri (Shortcuts app → ⓘ → Add to Siri) with a phrase such as "MARVIN".
+
+**Enabling Personal Requests**: Before building, enable Siri's "Personal Requests" on your device:
+- **iPhone**: Settings > Siri & Search > Personal Requests (enable toggle)
+- **HomePod**: Home app > tap HomePod > Settings > Personal Requests (enable toggle)
+- **Apple Watch**: Watch app > Siri > Personal Requests (enable toggle)
+
+**Install link** (Decision): After the Shortcut is built and exported, an iCloud link is generated and provided here, allowing any user to import and configure the Shortcut for their own Tailscale network.
+
+**Device gate**: The Tailscale device-gate check applies before the `/voice` endpoint. If the caller's Tailscale peer is not in `~/.claude/mobile-allowlist.json`, the request is refused with `403 { "ok": false, "error": "not allowlisted" }`. The Shortcut speaks a helpful error message in this case.
+
 **Response (`stream: true`, for the Mac loop and the phone)**: `application/x-ndjson`, one event per line:
 `{type:"turn", turnId, brain}`, then `{type:"sentence", text, holding?}` as each sentence finishes (a deep turn
 starts with a holding line such as "Checking."), `{type:"pending", actionId, summary}` for an action, and finally
@@ -313,6 +333,22 @@ starts with a holding line such as "Checking."), `{type:"pending", actionId, sum
 
 **Errors are spoken too**: every refusal or failure carries a `speech` field ("I didn't catch anything", "I can't reach
 my models right now"). The endpoint never answers with silence.
+
+### Instant answers (marvin#1816)
+
+Tried before either brain, with no model (`voice_instant.js`). A question must match end to end; anything else goes on
+to the brains, and so does weather when the forecast can't be read.
+
+- **Time and date**, from the clock.
+- **Weather** (`voice_weather.js`): now, today, tonight, tomorrow or a weekday, and the chance of rain. weather.gov for
+  the forecast and active warnings, Open-Meteo to find a named US city (the nearest sizeable one of that name). Home is
+  `~/.claude/voice-places.json`: `{"home": {"name", "lat", "lon"}}`.
+- **Timers** (`voice_timers.js`, `~/.claude/voice-timers.json`): set, how long is left, cancel. Only for an endpoint
+  with the `ring` ability. The device counts down and rings: the reply carries `timers`, `GET /voice/timers?source=`
+  lists them after a restart, and `POST /voice/timers/rang` `{source, id}` clears one. A timer is the one side effect
+  that doesn't wait for the phone: it stays on the device that asked and changes nothing else.
+
+Instant exchanges are in the Thread, but not in the fast brain's history: it copied an old time from there.
 
 ### Two brains
 
