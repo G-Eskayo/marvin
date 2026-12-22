@@ -1,5 +1,7 @@
 # Changelog
 
+- Approved PRs stuck on a conflict are never repaired, while the dashboard says MARVIN is fixing them ([#1850](https://github.com/G-Eskayo/marvin/pull/1850))
+
 - Rules check: a hand-resolved merge is blamed for lines main already had ([#1848](https://github.com/G-Eskayo/marvin/pull/1848))
 
 - Act on owner decisions on PR #1735 ([#1781](https://github.com/G-Eskayo/marvin/pull/1781))
