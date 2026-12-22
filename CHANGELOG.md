@@ -1,5 +1,7 @@
 # Changelog
 
+- Merge gate waits for itself: rerunning one flaky test freezes every test run on the machine ([#1854](https://github.com/G-Eskayo/marvin/pull/1854))
+
 - Approved PRs stuck on a conflict are never repaired, while the dashboard says MARVIN is fixing them ([#1850](https://github.com/G-Eskayo/marvin/pull/1850))
 
 - Rules check: a hand-resolved merge is blamed for lines main already had ([#1848](https://github.com/G-Eskayo/marvin/pull/1848))
@@ -224,7 +226,7 @@
 
 - Pipeline: research tickets get their own lane, one at a time, next to builds ([#1472](https://github.com/G-Eskayo/marvin/pull/1472))
 
-- Cold store: park can re-park a folder whose parts were fetched back, so ensure → job → park frees the disk again ([#1469](https://github.com/G-Eskayo/marvin/pull/1469))
+- Cold store: park can re-park a folder whose parts were fetched back, so ensure → job �� park frees the disk again ([#1469](https://github.com/G-Eskayo/marvin/pull/1469))
 
 - Ticket view loads a cross-project ticket from the board's repo instead of its own ([#1451](https://github.com/G-Eskayo/marvin/pull/1451))
 
