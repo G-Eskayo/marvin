@@ -68,13 +68,19 @@ mkdir -p "$ANDROID_HOME/cmdline-tools"
 mv "$tmp/ct/cmdline-tools" "$ANDROID_HOME/cmdline-tools/latest"
 sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
 export JAVA_HOME="$java_home" ANDROID_HOME
-yes | "$sdkmanager" --licenses >/dev/null
-"$sdkmanager" --install "${ANDROID_PACKAGES[@]}" >/dev/null
+# Answer any licence prompt with yes. Current cmdline-tools no longer ask and exit at once, so `yes` dies of SIGPIPE:
+# pipefail is off inside, and only the tool's own exit code counts.
+answer_yes() {
+  ( set +o pipefail; yes | "$@" >/dev/null )
+}
+answer_yes "$sdkmanager" --licenses
+answer_yes "$sdkmanager" --install "${ANDROID_PACKAGES[@]}"
+test -d "$ANDROID_HOME/platforms/android-36" || { echo "sdkmanager did not install platforms;android-36" >&2; exit 1; }
 # The emulator only with KVM inside the VM (nested virtualisation) and only when asked: a system image is ~1.5 GB and
 # no verify step uses it yet (config/mac-mini-2012/README.md says what the box has).
 if [ "${ANDROID_EMULATOR:-0}" = 1 ]; then
   if [ -e /dev/kvm ]; then
-    "$sdkmanager" --install emulator "$ANDROID_SYSTEM_IMAGE" >/dev/null
+    answer_yes "$sdkmanager" --install emulator "$ANDROID_SYSTEM_IMAGE"
   else
     echo "ANDROID_EMULATOR=1 but this VM has no /dev/kvm: no emulator installed" >&2; exit 1
   fi

@@ -81,3 +81,29 @@ def test_the_image_build_refuses_to_start_without_room(tmp_path, free, minimum, 
     assert called is starts, r.stderr
     if not starts:
         assert r.returncode != 0 and "Nothing started" in r.stderr
+
+
+def test_answering_sdkmanager_prompts_cannot_fail_the_build_by_sigpipe(tmp_path):
+    # Current cmdline-tools exit at once on --licenses; `yes` then dies of SIGPIPE (141) and, under pipefail, that
+    # killed the whole image build on the box (2026-12-22). Only sdkmanager's own exit code may count.
+    import subprocess
+    fn = PROVISION[PROVISION.index("answer_yes()"):]
+    fn = fn[:fn.index("\n}\n") + 3]
+    quick = tmp_path / "quick"
+    quick.write_text("#!/bin/sh\nexit 0\n")
+    quick.chmod(0o755)
+    failing = tmp_path / "failing"
+    failing.write_text("#!/bin/sh\nexit 3\n")
+    failing.chmod(0o755)
+    run = lambda tool: subprocess.run(["bash", "-c", f"set -euo pipefail\n{fn}\nanswer_yes {tool}\necho done"],
+                                      capture_output=True, text=True)
+    ok = run(quick)
+    assert ok.returncode == 0 and "done" in ok.stdout
+    bad = run(failing)
+    assert bad.returncode == 3 and "done" not in bad.stdout
+
+
+def test_every_sdkmanager_call_goes_through_the_prompt_answerer_and_the_platform_is_checked():
+    calls = [l for l in PROVISION.splitlines() if '"$sdkmanager"' in l]
+    assert calls and all(l.strip().startswith("answer_yes ") for l in calls)
+    assert 'test -d "$ANDROID_HOME/platforms/android-36"' in PROVISION
