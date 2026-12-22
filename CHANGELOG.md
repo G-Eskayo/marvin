@@ -1,5 +1,7 @@
 # Changelog
 
+- Daily hub: day planner that proposes a realistic plan (hard/soft time and tasks) ([#1859](https://github.com/G-Eskayo/marvin/pull/1859))
+
 - Daily hub: read-only calendar duplicate check ([#1858](https://github.com/G-Eskayo/marvin/pull/1858))
 
 - Merge gate waits for itself: rerunning one flaky test freezes every test run on the machine ([#1854](https://github.com/G-Eskayo/marvin/pull/1854))
