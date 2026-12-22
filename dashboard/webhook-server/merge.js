@@ -553,24 +553,32 @@ function testFileOf(name) {
 
 // Runs the named failing tests once more in the gate's checkout. A Python failure stopped the run before the dashboard
 // suite started (_defaultRunTests runs pytest, then vitest), so after a Python rerun the whole dashboard suite runs too.
-export async function rerunFailingTests(cwd, names, exec = execFileAsync, progress = noProgress) {
+export async function rerunFailingTests(cwd, names, exec = execFileAsync, progress = noProgress, holdSlot = holdTestSlot) {
   const parsed = (names || []).map(testFileOf)
   if (!parsed.length || parsed.some((p) => p === null)) return false
   const ids = names.filter((_, i) => parsed[i].runner === 'pytest')
   const vitestFiles = [...new Set(parsed.filter((p) => p.runner === 'vitest').map((p) => p.file))]
+  // The merge's own slot, as in _defaultRunTests. Without it the dashboard suite queued as anyone's run would: behind
+  // the merge that was waiting for it. Every rerun hung until its 20-minute limit, and everything else on the machine
+  // waited with it (2026-12-21).
+  const slot = await holdSlot(['hold', '--merge', '--what', 'merge gate (rerun)'])
+  const env = { ...process.env, MARVIN_MERGE_GATE: '1', MARVIN_TEST_SLOT: 'merge gate (rerun)' }
+  const dashboard = { cwd: path.join(cwd, 'dashboard'), env }
   try {
     if (ids.length) {
       progress('tests', 'running', { detail: `rerunning ${ids.length} failing Python test(s) once`, logDetail: true })
-      await exec(VENV_PYTHON, ['-m', 'pytest', '-q', '-p', 'no:cacheprovider', ...ids], { cwd, env: { ...process.env, MARVIN_MERGE_GATE: '1' } })
+      await exec(VENV_PYTHON, ['-m', 'pytest', '-q', '-p', 'no:cacheprovider', ...ids], { cwd, env })
       progress('tests', 'running', { detail: 'Dashboard', logDetail: true })
-      await exec('npx', ['vitest', 'run'], { cwd: path.join(cwd, 'dashboard') })
+      await exec('npx', ['vitest', 'run'], dashboard)
     } else {
       progress('tests', 'running', { detail: `rerunning ${vitestFiles.length} failing dashboard test file(s) once`, logDetail: true })
-      await exec('npx', ['vitest', 'run', ...vitestFiles], { cwd: path.join(cwd, 'dashboard') })
+      await exec('npx', ['vitest', 'run', ...vitestFiles], dashboard)
     }
     return true
   } catch {
     return false
+  } finally {
+    await slot?.release?.()
   }
 }
 
