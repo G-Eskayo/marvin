@@ -1,5 +1,7 @@
 # Changelog
 
+- Rules check: a hand-resolved merge is blamed for lines main already had ([#1848](https://github.com/G-Eskayo/marvin/pull/1848))
+
 - Act on owner decisions on PR #1735 ([#1781](https://github.com/G-Eskayo/marvin/pull/1781))
 
 - helper-tab and MARVIN's WezTerm setup work on Linux, proven on the box (mac-mini-2012) ([#1669](https://github.com/G-Eskayo/marvin/pull/1669))
