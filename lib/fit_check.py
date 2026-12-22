@@ -69,6 +69,78 @@ def incident_record_check(body: str | None, labels: list[str] | None = None) -> 
                   + ": add them so a regression is watched daily and first aid runs before it's reopened (a suggestion)")
 
 
+def new_dependency_check(worktree: Path, base: str = "origin/main", body: str | None = None) -> dict | None:
+    """If this PR adds a new outside dependency, check that the fit section names it.
+    Returns None if no new dependency was added, or a check dict."""
+    import ast
+
+    def git(cmd: str) -> str:
+        result = subprocess.run(["git", "-C", str(worktree), *cmd.split()],
+                               capture_output=True, text=True, timeout=30, check=True)
+        return result.stdout
+
+    try:
+        old_content = git(f"show {base}:lib/outside_dependencies.py")
+        new_content = Path(worktree / "lib" / "outside_dependencies.py").read_text()
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired, FileNotFoundError):
+        return None
+
+    def extract_id_label_map(content: str) -> dict[str, str]:
+        try:
+            tree = ast.parse(content)
+            id_to_label = {}
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Assign):
+                    for target in node.targets:
+                        if isinstance(target, ast.Name) and target.id == "DEPENDENCIES":
+                            if isinstance(node.value, ast.List):
+                                for elt in node.value.elts:
+                                    for field in ast.walk(elt):
+                                        if isinstance(field, ast.Call) and isinstance(field.func, ast.Name):
+                                            if field.func.id == "Dependency":
+                                                dep_id = None
+                                                dep_label = None
+                                                for kw in field.keywords:
+                                                    if kw.arg == "id" and isinstance(kw.value, ast.Constant):
+                                                        dep_id = kw.value.value
+                                                    elif kw.arg == "label" and isinstance(kw.value, ast.Constant):
+                                                        dep_label = kw.value.value
+                                                if dep_id and dep_label:
+                                                    id_to_label[dep_id] = dep_label
+            return id_to_label
+        except (SyntaxError, AttributeError):
+            return {}
+
+    old_id_map = extract_id_label_map(old_content)
+    new_id_map = extract_id_label_map(new_content)
+    old_ids = set(old_id_map.keys())
+    new_ids = set(new_id_map.keys())
+    added = new_ids - old_ids
+
+    if not added:
+        return None
+
+    fit = fit_section(body) if body else None
+    fit_lower = (fit or "").lower()
+
+    # Check if fit section names each new dependency by id or label (case-insensitive)
+    names_all = True
+    for dep_id in added:
+        # Match by id (case-insensitive substring)
+        match_found = dep_id.lower() in fit_lower
+        if not match_found and dep_id in new_id_map:
+            # Also check by label (case-insensitive word-boundary match)
+            label_lower = new_id_map[dep_id].lower()
+            match_found = bool(re.search(rf"\b{re.escape(label_lower)}\b", fit_lower, re.IGNORECASE))
+        if not match_found:
+            names_all = False
+            break
+
+    if names_all:
+        return _check("New outside dependency", True, f"fit section names: {', '.join(sorted(added))}")
+    return _check("New outside dependency", False, f"fit section doesn't name new dependency/dependencies: {', '.join(sorted(added))}")
+
+
 def is_test(path: str) -> bool:
     name = Path(path).name
     return bool(re.search(r"(^|/)(tests?|Tests)/", path) or name.startswith("test_")
@@ -115,10 +187,11 @@ def _check(name: str, ok: bool, detail: str) -> dict:
     return {"name": name, "ok": ok, "detail": detail}
 
 
-def run_checks(facts: dict, fit: str | None, cost_usd: float, outcome: dict | None = None) -> list[dict]:
+def run_checks(facts: dict, fit: str | None, cost_usd: float, outcome: dict | None = None,
+               new_dep: dict | None = None, incident: dict | None = None) -> list[dict]:
     new_src = facts["new_source_files"]
     net = facts["lines_added"] - facts["lines_removed"]
-    return [*([outcome] if outcome else []),
+    checks = [*([outcome] if outcome else []),
         _check("North-star fit stated", bool(fit), "on the ticket" if fit else "the ticket has no North-star fit section"),
         _check("Reuse before adding", len(new_src) <= MAX_NEW_SOURCE_FILES,
                f"{len(new_src)} new source file(s)" + (f": {', '.join(new_src[:5])}" if new_src else "")),
@@ -128,6 +201,11 @@ def run_checks(facts: dict, fit: str | None, cost_usd: float, outcome: dict | No
                f"{facts['test_files_changed']} test file(s) changed with {facts['source_files_changed']} source file(s)"),
         _check("Token cost", cost_usd <= MAX_TICKET_COST_USD, f"${cost_usd:.2f} of model runs for this ticket"),
     ]
+    if incident is not None:
+        checks.insert(1 if checks and checks[0]["name"] == "Outcome check" else 0, incident)
+    if new_dep is not None:
+        checks.append(new_dep)
+    return checks
 
 
 def render(checks: list[dict], verdict: str | None = None) -> str:
@@ -167,9 +245,10 @@ def report(ticket_ref: str, worktree: Path, body: str | None, base: str = "origi
            judge: Callable[[str], str] = _default_judge, title: str = "", labels: list[str] | None = None) -> str:
     facts = diff_facts(worktree, base)
     fit = fit_section(body)
-    checks = run_checks(facts, fit, ticket_cost(ticket_ref), outcome_check(body, title, labels))
-    if (incident := incident_record_check(body, labels)) is not None:
-        checks.insert(1 if checks and checks[0]["name"] == "Outcome check" else 0, incident)
+    checks = run_checks(facts, fit, ticket_cost(ticket_ref),
+                        outcome=outcome_check(body, title, labels),
+                        new_dep=new_dependency_check(worktree, base, body),
+                        incident=incident_record_check(body, labels))
     return render(checks, judge_if_flagged(checks, fit, facts, judge=judge))
 
 
