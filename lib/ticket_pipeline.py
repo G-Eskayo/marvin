@@ -451,6 +451,16 @@ def _failing_checks(rollup) -> list[str]:
 
 _REPAIR_BUDGET = None
 FLAGGED_PATH = Path.home() / ".claude" / "logs" / "conflict-flagged.json"
+MERGE_QUEUE_PATH = Path.home() / ".claude" / "logs" / "merge-queue.json"   # written by the merge server on this machine
+
+
+def _approved_urls(repo: str) -> set[str]:
+    """The PRs the owner approved that are waiting in the merge queue. Unreadable = none: never act on a guess."""
+    try:
+        items = json.loads(MERGE_QUEUE_PATH.read_text())["repos"][repo]["items"]
+        return {i["url"] for i in items if isinstance(i, dict) and isinstance(i.get("url"), str)}
+    except (OSError, ValueError, KeyError, TypeError, IndexError):
+        return set()
 
 
 def _resolve_hunks_with_model(scratch_dir: str, prompt: str) -> dict:
@@ -467,8 +477,9 @@ def _resolve_hunks_with_model(scratch_dir: str, prompt: str) -> dict:
     return {"cost_usd": result.cost_usd, "text": result.text, "exit_code": result.exit_code}
 
 
-def _try_conflict_repair(repo: str, pr: dict) -> dict:
-    """The cheap fix before any rebuild (conflict_repair.py): rebase resolving only safe conflicts, test, push."""
+def _try_conflict_repair(repo: str, pr: dict, use_model: bool = True) -> dict:
+    """The cheap fix before any rebuild (conflict_repair.py): rebase resolving only safe conflicts, test, push.
+    use_model=False: only what code can resolve by keeping both sides."""
     global _REPAIR_BUDGET
     import conflict_repair
     if _REPAIR_BUDGET is None:
@@ -481,7 +492,7 @@ def _try_conflict_repair(repo: str, pr: dict) -> dict:
         # from 10-10 to 10-21 (523 times), so each conflict fell through to a full rebuild. The tests are looked
         # up at call time so a test can swap them; bound as repair()'s default they never could be.
         return conflict_repair.attempt(repo, pr, _REPAIR_BUDGET,
-                                      do_repair=functools.partial(conflict_repair.repair, resolve_hunks=resolve_hunks,
+                                      do_repair=functools.partial(conflict_repair.repair, resolve_hunks=resolve_hunks if use_model else None,
                                                                   run_tests=conflict_repair.default_tests))
     except Exception as e:  # noqa: BLE001 -- a broken repair falls back to today's behaviour
         return {"outcome": "rebuild", "files": [], "reason": f"repair crashed: {e}", "cost_usd": 0.0}
@@ -523,12 +534,34 @@ def _still_needs_sending_back(gh, repo: str, pr: dict, red: list) -> bool:
     return cur.get("mergeable") == "CONFLICTING"
 
 
+def _repair_approved(gh, repo: str, pr: dict) -> None:
+    """An approved PR that conflicts, whose ticket no other path here would touch: it is with a person, or the PR says
+    "Part of" or names no ticket. The owner's part is done, so the conflict is MARVIN's. The ticket is never sent back,
+    and no model rewrites code that would then merge without anyone looking at it. A failure is said once per commit."""
+    url, sha, n = pr["url"], pr.get("headRefOid") or "", str(pr["number"])
+    if _flagged_before(url, sha):
+        return
+    fix = _try_conflict_repair(repo, pr, use_model=False)
+    if fix["outcome"] == "repaired":
+        gh("pr", "comment", n, "--repo", repo, "--body",
+           f"Conflict with main resolved automatically: {fix.get('detail', '')} Still approved, so it merges in its turn.")
+        print(f"{LOG_PREFIX} {repo}: approved PR #{n} conflict repaired ({fix.get('detail', '')})", file=sys.stderr)
+    elif fix["outcome"] != "later":
+        files = fix.get("files") or []
+        gh("pr", "comment", n, "--repo", repo, "--body",
+           f"This approved PR conflicts with main{' in ' + ', '.join(files) if files else ''}, and it couldn't be resolved by "
+           f"keeping both sides. It stays approved but can't merge until someone combines them: ask MARVIN to.")
+        _mark_flagged(url, sha)
+        print(f"{LOG_PREFIX} {repo}: approved PR #{n} still conflicts: {str(fix.get('reason', ''))[:200]}", file=sys.stderr)
+
+
 def _requeue_conflicted_prs(repo: str) -> list[int]:
     """A PR that GitHub says CONFLICTS with its base can never be merged as it stands, and the first anyone
     learned was a human clicking Approve (finance-os #9, clarity #48). So the pipeline sends the ticket back
     by itself: label `needs-reengagement` + a comment saying why, and the existing sent-back loop rebuilds it
     on the current main. Tickets already sent back, protected by `pinned`/`held`, or with a person
-    (ticket_policy.NEEDS_PERSON_LABELS) are left alone, and any
+    (ticket_policy.NEEDS_PERSON_LABELS) are left alone, except that an approved PR in the merge queue still gets its
+    conflict repaired (_repair_approved), and before any other, since each scan has few repairs. Any
     gh failure just means 'try again next scan'. Review-findings PRs (draft PRs from code review rounds)
     are skipped and never sent back (they stay in draft until manually finished)."""
     def gh(*args):
@@ -544,7 +577,8 @@ def _requeue_conflicted_prs(repo: str) -> list[int]:
     except (ValueError, KeyError, TypeError):
         return []
     sent: list[int] = []
-    for pr in pr_list:
+    approved = _approved_urls(repo)
+    for pr in sorted(pr_list, key=lambda p: p.get("url") not in approved):   # stable: the approved ones first
         # Check for both "Closes" and "Part of" (review-findings PRs use "Part of")
         m_closes = _CLOSES.search(pr.get("body") or "")
         m_part_of = _PART_OF.search(pr.get("body") or "")
@@ -559,6 +593,14 @@ def _requeue_conflicted_prs(repo: str) -> list[int]:
         m = m_part_of if is_review_findings else m_closes
 
         red = _failing_checks(pr.get("statusCheckRollup"))
+        if pr.get("url") in approved and pr.get("mergeable") == "CONFLICTING" and not is_review_findings:
+            ref = m_closes or m_part_of
+            ticket = labels_of.get(int(ref.group(1)), set()) if ref else set()
+            if (ticket | pr_labels) & HOLD_LABELS:
+                continue
+            if not m or ticket_policy.needs_person(ticket):
+                _repair_approved(gh, repo, pr)
+                continue
         if not m or not (pr.get("mergeable") == "CONFLICTING" or red):
             continue
         n = int(m.group(1))
