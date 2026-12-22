@@ -1,0 +1,55 @@
+## North-star fit
+
+**Reuses before adding anything new:**
+- `dashboard/webhook-server/merge.js:683` — the `git push --force-with-lease` idiom already used for pushing gate branches. I reuse this exact flag for the new GitHub-ref CAS instead of inventing a GitHub REST API client.
+- `dashboard/webhook-server/restack.js:100` — the `git ls-remote origin refs/...` idiom for reading a ref's current sha without a full clone.
+- `dashboard/test/restack.test.js` — the "small in-memory git/gh world + fake `exec`" test pattern that enforces real git rules (fast-forward, ancestor checks) instead of a dumb mock. I extend that same fake world with real force-with-lease CAS semantics rather than mocking `exec` calls return-value-only (which is exactly the kind of mock that would hide the bug the review found).
+- `dashboard/webhook-server/index.js:227-228` (`GET /inflight`) + `index.js:597-604` (`takeInterruptedMerges()` → `queueStore.resume()`) — the existing "this PR was running when the process died, so move it to the front and clear stale hold/failed" recovery path. A cross-machine takeover is the same situation (a run interrupted mid-flight) as a same-machine restart, so `onClaimLease` reuses `resume()` the same way, instead of trusting `replace()` alone.
+- `dashboard/webhook-server/merge_host_announce.js` (`announceMergeHost`) — the existing "tell the dashboard which Mac is running merges" trigger, already wired for startup. I reuse it (injected, not re-implemented) to satisfy the "owner notification on takeover" defect instead of building a second notification path.
+- `dashboard/test/*.test.js` + `../webhook-server/...` import convention — every other webhook-server module's tests live in `dashboard/test/`, not beside the source. `merge_lease.test.js` was placed in `dashboard/webhook-server/` itself, breaking that convention; I move it.
+
+**Why this is the simplest sufficient approach:** the owner's answer ("combination of B and falling back on to the behavior of A") is also the minimal fix for Defect 1. B (ask-the-holder-first) stays the cheap, trigger-based steady-state path — no GitHub call on ordinary approvals that forward or renew locally. A's atomic ref CAS is invoked only at the moment of actual risk: becoming the new holder. That is also precisely the one place the review found a real bug, so the fallback isn't new machinery bolted on for its own sake (Watts check) — it replaces the one unsafe step with the one safe primitive the owner named.
+
+**Where it spends/saves:** spends a small, trigger-based GitHub push only at claim time (first claim, lapsed-takeover, unreachable-takeover) and a throttled push on renew (no more than once per `ttlMs/3`) so a taking-over machine's lapsed-check has an authoritative ref to read — not a timer, not polling. Saves by not adding a second storage system (no iCloud sync, no new REST client): the existing repo clone and existing git CLI calls carry it.
+
+**User impact:** this is pure backend/infra (merge failover) — no UI, no end-user behavior change; it makes the existing automated merge pipeline correctly avoid double-merges during a real network partition, which is what keeps `main` green without a person watching it.
+
+**Decisions:** none needed from the owner. The lease-authority answer is already concrete enough to implement directly (B as the fast path, A's ref-CAS as the authority at the moment of becoming holder). No new ambiguous choice is introduced by the fixes themselves.
+
+## Tests to write first
+
+Mapped to the review's findings and the ticket's "how we'll try to break it":
+
+1. **Split-brain across machines (Defect 1 / core review finding):** laptop's local lease file is empty while the Mini's local file still shows it holding — assert the laptop's claim attempt is refused because the GitHub ref CAS push fails (fake-exec world has the ref already at the Mini's sha); assert only one of two "simultaneous" claims (laptop and Mini racing) wins the ref push, and the loser gets `refuse`, in the fake-exec world.
+2. **First-ever claim (ref doesn't exist yet):** claiming when the ref has never been pushed succeeds (CAS against "must not exist").
+3. **Genuine takeover (Mini fresh-but-unreachable-to-laptop only):** GitHub ref shows the Mini renewed recently even though the laptop's probe to the Mini fails — assert **refuse**, not takeover (this is the exact scenario the owner's rationale for A targets: Mini can still merge via GitHub even if it can't talk to the laptop).
+4. **Genuine takeover (Mini actually down):** GitHub ref is also lapsed (no recent renew) — assert the laptop's CAS push succeeds and `decideApproval` returns `local`.
+5. **Non-network probe error (Defect 3 + its inverted test, Defect 4):** `probeResult = { ok:false, unreachable:false }` (invalid URL, error-after-started) → assert `refuse`, lease holder unchanged, and fix the existing test's wrong `'forward'` assertion.
+6. **Network-unreachable probe error:** `probeResult = { ok:false, unreachable:true }` → still takes the claim path (existing behavior, keep green).
+7. **Connect-timeout/connected-but-no-response hang (probe_unreachable.js, already-fixed in this PR per the diff — verify, don't regress):** a peer that accepts the TCP connection but never responds still resolves via the timeout handler; response is consumed/destroyed on success to avoid a socket leak.
+8. **In-flight continuity on takeover (Defect 5/6):** old holder's mirrored queue is given alongside an in-flight PR url; assert `onClaimLease` calls `queueStore.resume(repo, url)` for it (reusing the startup-recovery call), not just `replace()`. Also: mirrored queue that does **not** include the in-flight PR at all (old holder's response raced with the mirror fetch) — still resumed via the explicit in-flight param, not silently dropped.
+9. **Owner notification (Defect 5, "notification tests never call the notifier"):** inject a fake `notify` fn; assert it's called exactly once when the holder actually changes (claim via ref succeeds), and **not** called when `onClaimLease` is invoked for a no-op (same holder, e.g. a stale re-trigger) — replacing the old placebo test that only checked lease-store fields.
+10. **Same-machine concurrent requests no longer race on the local file (Defect 2, by elimination):** two concurrent `decideApproval` calls from the same machine both attempting to become holder — assert only one GitHub CAS push can logically win in the fake-exec world and the local cache ends up consistent with whichever won; the local file's own `claim()`/`change()` is no longer the thing that decides correctness.
+11. **Pull-only machine (ADR 0069, existing, must not regress):** `mac-mini-2012` is still refused by both the local guard and never attempts a ref push.
+12. **Health gate (existing, must not regress):** unhealthy holder is refused on claim/renew; releases its lease.
+13. **Malformed/oversized/corrupt local lease file:** still recovers cleanly (existing coverage, keep).
+14. **GitHub unreachable at push time (a dependency failing):** `exec('git', ['push', ...])` rejects with a network error (not a lease-mismatch rejection) — assert this is treated as `refuse`, not as "I won" or "I lost cleanly"; the machine must not assume holder status it never confirmed.
+15. **Malformed ref content:** the ref's blob content is not valid JSON (corrupted by a hand-edit or a half-finished push) — read falls back to "no holder" rather than throwing.
+16. **Repeated takeover attempts (retry/misuse):** calling the claim path twice in a row after a successful takeover (e.g., a retried webhook trigger) doesn't push twice or double-notify — the second call sees itself already as holder via the now-updated local cache and just renews.
+
+## Task List
+
+1. Move `dashboard/webhook-server/merge_lease.test.js` to `dashboard/test/merge_lease.test.js`, fixing its imports to `../webhook-server/...`, matching the existing convention (`merge_queue.test.js`, `restack.test.js`).
+2. Write the tests above first (red), including extending a small fake-exec "git world" (modeled on `restack.test.js`'s `world()`/`fakeExec`) with real `ls-remote` + `push --force-with-lease=<ref>:<expect>` CAS semantics for `refs/marvin/merge-lease`.
+3. Add `dashboard/webhook-server/merge_lease_ref.js`: a `createGithubLeaseRef({ exec = execFileAsync, repoPath, ref = 'refs/marvin/merge-lease' })` with `read()` (ls-remote + fetch blob content → `{holder, since, version}` or null) and `casClaim(ownerId, payload, expectedSha)` (build a blob/tree/commit via plumbing, push with `--force-with-lease=<ref>:<expectedSha-or-empty>`), returning `{ok, sha?}`/`{ok:false, reason}` — never touching the working tree/index of `repoPath`.
+4. Edit `merge_lease_handler.js`:
+   - `decideApproval`: on "no holder", "lapsed", and "unreachable" branches, replace the direct `store.claim(...)` with: read the GitHub ref; if it shows a holder still fresh within `ttlMs`, refuse; else attempt `githubRef.casClaim(...)`; on success, write the result into the local store as a cache (no local CAS gate needed) and return `local`; on failure, `refuse`.
+   - Fix the probe-result branch order: `unreachable` → maybe-takeover; `!ok` (non-network) → `refuse`; else → `forward`.
+   - `onClaimLease(mirrorRepo, mirrorQueue, mirrorInflightUrl = null)`: keep `queueStore.replace(...)`, then if `mirrorInflightUrl` is given, call `queueStore.resume(mirrorRepo, mirrorInflightUrl)` too (reusing the startup-recovery call). Guard notification on an actual holder change; call the injected `notify` (defaulting to a no-op, with `announceMergeHost` as the real implementation the caller supplies) exactly once on real takeover.
+   - Throttle renew's GitHub push (only push if more than `ttlMs/3` has elapsed since the last push recorded in the local cache).
+5. Fix `merge_lease.test.js`'s inverted "refuses approval on non-network probe errors" assertion (`'forward'` → `'refuse'`) as part of the moved file, and replace the two placebo "owner notification" tests with real ones against the injected `notify` fn.
+6. Run the full pytest + vitest suite (not just the affected files) before replying, per the hand-merge rule.
+7. Rewrite `MERGE_LEASE_FIXES.md` and `TEST_CASES_MAPPING.md` to reflect what's actually fixed now (or delete them if they add no value once the code and tests speak for themselves — lean toward deleting, since their prior claims were shown false by the review and they're root-level scratch notes, not referenced docs).
+8. Push the fixes as new commits on `pipeline/g-eskayo/marvin#1275` (same branch, not a new PR — the work belongs here).
+9. Reply on PR #1608 with the `<!-- marvin:decisions-addressed -->` marker: name the chosen option acted on, the commit(s) that did it, and state explicitly "no screenshots retaken — this is backend/no-UI work, same as the PR's existing Dev Environment Evidence."
+10. Mark the PR ready for review (undraft) once tests and metrics are green again, so it re-enters the normal review/merge-gate path.
