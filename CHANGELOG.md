@@ -1,5 +1,7 @@
 # Changelog
 
+- Act on owner decisions on PR #1735 ([#1781](https://github.com/G-Eskayo/marvin/pull/1781))
+
 - helper-tab and MARVIN's WezTerm setup work on Linux, proven on the box (mac-mini-2012) ([#1669](https://github.com/G-Eskayo/marvin/pull/1669))
 
 - Decisions ticked on GitHub move the ticket like the dashboard's Submit does (needs-info → ready-for-agent, plus the record comment) ([#1536](https://github.com/G-Eskayo/marvin/pull/1536))
