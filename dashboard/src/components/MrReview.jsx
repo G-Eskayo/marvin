@@ -118,7 +118,8 @@ function DenyModal({ pr, onClose, onDenied }) {
       const result = await window.api.mr.deny({
         number: pr.number,
         url: pr.url,
-        ticketNumber: pr.ticketNumber,
+        // Feedback goes to the ticket that would be reworked; Drop closes a ticket, so only one the PR says it closes.
+        ticketNumber: action === 'send_feedback' ? pr.reworkTicket ?? pr.ticketNumber : pr.ticketNumber,
         action,
         reasons: selected,
         comment
@@ -344,8 +345,8 @@ export function ApproveDenyActions({ pr, onApproved, onDenied, inDetail = false 
   async function sendBackForOptions() {
     setOptionsAsk('working')
     try {
-      await window.api.mr.sendBackForOptions({ url: pr.url, ticketNumber: pr.ticketNumber ?? pr.ticketRef ?? null, reasons: pr.vague?.reasons || pr.decisions?.problems || [] })
-      setOptionsAsk('done')
+      const r = await window.api.mr.sendBackForOptions({ url: pr.url, ticketNumber: pr.reworkTicket ?? null, reasons: pr.vague?.reasons || pr.decisions?.problems || [] })
+      setOptionsAsk(r.sentBack ? 'done' : 'commented')
     } catch (err) {
       setOptionsAsk({ failed: cleanIpcError(err) })
     }
@@ -420,7 +421,9 @@ export function ApproveDenyActions({ pr, onApproved, onDenied, inDetail = false 
             {optionsAsk === 'working' ? (
               <span className="text-neutral-500">Sending…</span>
             ) : optionsAsk === 'done' ? (
-              <span className="text-emerald-400">Sent back: the author will restate the questions with options.</span>
+              <span className="text-emerald-400">Sent back: its ticket is queued for rework, to restate the questions with options.</span>
+            ) : optionsAsk === 'commented' ? (
+              <span className="text-amber-400">Only a comment was posted: this PR has no ticket that can be reworked, so nothing will pick it up by itself.</span>
             ) : (
               <button onClick={sendBackForOptions} className="rounded-md border border-sky-700 px-3 py-1 text-sm text-sky-300 hover:bg-sky-950">{a.label}</button>
             )}
