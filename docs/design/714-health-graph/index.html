@@ -1,0 +1,117 @@
+<!doctype html>
+<!-- marvin#714 Health graph mock-up: modules, their checks, and why a check failed. For approval; the real dashboard is
+     unchanged. Chrome won't load its two modules from a file:// page: serve the folder, or run shoot.mjs, which also
+     writes a one-file copy that opens from Finder. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Health graph</title>
+<style>
+  :root { color-scheme: dark; font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", sans-serif; }
+  * { box-sizing: border-box; min-width: 0; }
+  body { margin: 0; background: #0a0a0a; color: #e5e5e5; font-size: 15px; line-height: 1.45; }
+  main { padding: 24px; max-width: 1200px; margin: auto; }
+  h1 { font-size: 24px; margin: 0; } h2 { font-size: 17px; margin: 0; }
+  header { display: flex; flex-wrap: wrap; gap: 12px 24px; align-items: center; justify-content: space-between; }
+  .sum { margin: 4px 0 0; color: #b5b5b5; }
+  .days { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; color: #a3a3a3; font-size: 13px; }
+  button { font: inherit; color: inherit; background: none; border: 0; text-align: left; cursor: pointer; }
+  button:focus-visible { outline: 2px solid #7dd3fc; outline-offset: 2px; }
+  .day { padding: 5px 10px; border-radius: 6px; } .day[aria-pressed=true] { background: #2b2b2b; color: #fff; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: 12px; margin-top: 20px; grid-auto-flow: dense; }
+  .card { border: 1px solid; border-radius: 10px; padding: 14px; width: 100%; }
+  .card .name { display: flex; gap: 8px; font-weight: 600; font-size: 16px; color: #fff; }
+  .card .count { margin-top: 4px; font-size: 14px; }
+  .card[aria-expanded=true] { box-shadow: 0 0 0 2px #7dd3fc; }
+  .mark { width: 18px; flex: none; text-align: center; font-weight: 700; }
+  .red { background: #3a0c0c; border-color: #8f2a2a; } .red .mark, .red .count, .red-t { color: #fca5a5; }
+  .yellow { background: #33200a; border-color: #85571a; } .yellow .mark, .yellow .count, .yellow-t { color: #fcd34d; }
+  .green { background: #0b211a; border-color: #1c5a45; } .green .mark, .green .count, .green-t { color: #6ee7b7; }
+  .other { background: #1c1f24; border-color: #434a55; } .other .mark, .other .count, .other-t { color: #c3c9d4; }
+  .open { grid-column: 1 / -1; background: #141414; border: 1px solid #333; border-radius: 10px; padding: 18px; }
+  .open h3 { font-size: 14px; margin: 16px 0 6px; } .open h3:first-of-type { margin-top: 10px; }
+  .row { display: grid; grid-template-columns: 18px minmax(0, 2fr) minmax(0, 2fr) 120px; gap: 10px; width: 100%; padding: 9px 12px; border-width: 1px; border-style: solid; border-radius: 8px; margin-top: 5px; }
+  .row .what { color: #fff; font-weight: 500; } .row .ago { color: #b5b5b5; text-align: right; }
+  .detail { margin: 6px 0 12px 14px; padding: 4px 0 4px 18px; border-left: 2px solid #7dd3fc; }
+  .steps { display: flex; flex-wrap: wrap; gap: 6px; list-style: none; padding: 0; margin: 8px 0 14px; }
+  .steps li { border: 1px solid #434343; border-radius: 6px; padding: 5px 10px; font-size: 14px; }
+  .steps .ok { color: #6ee7b7; } .steps .bad { background: #3a0c0c; border-color: #8f2a2a; color: #fca5a5; font-weight: 600; } .steps .not { color: #9a9a9a; border-style: dashed; }
+  .detail p { margin: 4px 0; } .detail h4 { font-size: 14px; margin: 14px 0 4px; }
+  .runs { list-style: none; padding: 0; margin: 0; display: grid; gap: 2px; color: #cfcfcf; font-size: 14px; }
+  .empty { text-align: center; padding: 60px 20px; color: #b5b5b5; }
+  .sample { margin-top: 24px; font-size: 13px; color: #a3a3a3; }
+  @media (max-width: 899px) { main { padding: 16px; } .row { grid-template-columns: 18px minmax(0, 1fr); } .row .why, .row .ago { grid-column: 2; text-align: left; } }
+  @media (max-width: 560px) { .grid { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<main id="root"></main>
+<script type="module">
+import { FIXTURES, NOW } from './sample_data.js'
+import { classifyNode, groupByModule, timelineBySeverity, moduleCountsLine, getEmptyState, failuresByCause, sayAgo,
+  STATE_STYLE, STATE_GROUP_LABEL } from './health_graph_view.js'
+
+const q = new URLSearchParams(location.search)
+const known = (k) => (Object.hasOwn(FIXTURES, k ?? '') ? k : 'normal')
+const at = { day: known(q.get('fixture')), module: q.get('module'), check: q.get('check') }
+const MARK = { red: '✕', yellow: '!', green: '✓', other: '?' }
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]))
+
+function why(node) {
+  const label = STATE_STYLE[classifyNode(node, NOW).state].label
+  const top = failuresByCause(node.runs)[0]
+  if (node.outcome === 'failed' && top) return `${node.cause || top.cause}${top.times > 1 && top.cause === node.cause ? `, ${top.times} times` : ''}`
+  return node.called === false && node.trigger ? `Didn't run after ${node.trigger}` : label
+}
+
+function detail(node) {
+  const runs = node.runs || []
+  const failed = node.outcome === 'failed' ? runs[0] : null
+  const stuck = failed && node.steps ? node.steps.indexOf(failed.step) : -1
+  const steps = stuck >= 0 ? `<h4>Where it stopped</h4><ol class="steps">${node.steps.map((s, i) => `<li class="${i < stuck ? 'ok' : i === stuck ? 'bad' : 'not'}">${i < stuck ? '✓' : i === stuck ? '✕' : ''} ${esc(s)}${i > stuck ? ' (not reached)' : ''}</li>`).join('')}</ol>` : ''
+  const causes = failuresByCause(runs)
+  const repeats = causes.length ? `<h4>Why it has failed</h4>${causes.map((c) => `<p><b class="red-t">${esc(c.cause)}</b>, ${c.times === 1 ? 'once' : `${c.times} times`}${c.step ? `, at “${esc(c.step)}”` : ''}</p>`).join('')}` : ''
+  const list = runs.length ? `<h4>Latest runs</h4><ul class="runs">${runs.map((r) => `<li><span class="${r.result === 'failed' ? 'red-t' : 'green-t'}">${r.result === 'failed' ? '✕ Failed' : '✓ Worked'}</span> ${esc(sayAgo(r.at, NOW))}, started by ${esc(r.by)}</li>`).join('')}</ul>` : '<p>It has never run.</p>'
+  return `<div class="detail">${steps}${repeats}${list}</div>`
+}
+
+const row = (n, tier) => {
+  const on = at.check === n.id
+  return `<button class="row ${tier}" data-check="${esc(n.id)}" aria-expanded="${on}"><span class="mark">${MARK[tier]}</span><span class="what">${esc(n.title || n.id)}</span><span class="why ${tier}-t">${esc(why(n))}</span><span class="ago">${esc(sayAgo(n.runs?.[0]?.at, NOW))}</span></button>${on ? detail(n) : ''}`
+}
+
+const card = (m) => {
+  const tier = m.groups[0]?.severity || 'other'
+  const on = at.module === m.module
+  const open = on ? `<section class="open"><h2>${esc(m.module)}</h2>${m.groups.map((g) => `<h3 class="${g.severity}-t">${STATE_GROUP_LABEL[g.severity]}</h3>${g.nodes.map((n) => row(n, g.severity)).join('')}`).join('')}</section>` : ''
+  return `<button class="card ${tier}" data-module="${esc(m.module)}" aria-expanded="${on}"><span class="name"><span class="mark">${MARK[tier]}</span>${esc(m.module)}</span><div class="count">${esc(moduleCountsLine(m.groups))}</div></button>${open}`
+}
+
+function render() {
+  const nodes = FIXTURES[at.day].nodes
+  const modules = groupByModule(nodes, NOW)
+  const none = getEmptyState()
+  document.getElementById('root').innerHTML = `
+    <header><div><h1>Health</h1><p class="sum">${esc(moduleCountsLine(timelineBySeverity(nodes, NOW)))}</p></div>
+      <div class="days">Sample: ${Object.entries(FIXTURES).filter(([, f]) => f.title).map(([k, f]) => `<button class="day" data-day="${esc(k)}" aria-pressed="${k === at.day}">${esc(f.title)}</button>`).join('')}</div></header>
+    ${modules.length ? `<div class="grid">${modules.map(card).join('')}</div>` : `<div class="empty"><h2>${esc(none.message)}</h2><p>${esc(none.detail)}</p></div>`}
+    <p class="sample">Mock-up with sample data.</p>`
+  window.__ready = true
+}
+
+document.getElementById('root').addEventListener('click', (e) => {
+  const b = e.target.closest('button')
+  if (!b) return
+  const { day, module, check } = b.dataset
+  if (day) Object.assign(at, { day, module: null, check: null })
+  else if (module) Object.assign(at, { module: at.module === module ? null : module, check: null })
+  else if (check) at.check = at.check === check ? null : check
+  render()
+  const back = [...document.querySelectorAll('button')].find((x) => (day && x.dataset.day === day) || (module && x.dataset.module === module) || (check && x.dataset.check === check))
+  back?.focus({ preventScroll: true })
+})
+render()
+</script>
+</body>
+</html>
