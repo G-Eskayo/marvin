@@ -71,6 +71,48 @@ def test_only_a_project_that_opted_in_with_a_real_true(profile):
     assert not ok and "opted in" in why
 
 
+# ── label-only opt-in (marvin#1786): Seal Speak's Android tickets, and only those, may go to the box ──────────────
+
+LABELLED = {"linux_ok": "labelled"}
+
+
+def test_labelled_opt_in_sends_a_linux_ok_ticket_to_the_box():
+    assert route(profile=LABELLED, repo="G-Eskayo/clarity-captions") == (True, None)
+
+
+def test_labelled_opt_in_keeps_an_unlabelled_ticket_on_a_mac_even_when_the_text_scan_would_pass():
+    # Only Python files named, no Mac word: `true` sends this to the box on the scan alone. "labelled" must not,
+    # because an iPhone ticket says "iPhone" and "Apple", never the Mac words the scan looks for.
+    t = ticket(labels=("ready-for-agent",), title="Tidy the scorer", body="`scripts/score.py`")
+    assert route(t, profile={"linux_ok": True})[0] is True
+    ok, why = route(t, profile=LABELLED, repo="G-Eskayo/clarity-captions")
+    assert not ok and why.startswith("#7 ") and "linux-ok" in why
+
+
+def test_labelled_opt_in_keeps_an_iphone_ticket_on_a_mac():
+    t = ticket(labels=("ready-for-agent", "priority:p1"), title="Captions fade on the iPhone",
+               body="Change the fade on iPhone and iPad.")
+    ok, why = route(t, profile=LABELLED, repo="G-Eskayo/clarity-captions")
+    assert not ok and why.startswith("#7 ")
+
+
+def test_labelled_opt_in_still_obeys_a_mac_label_on_a_linux_ok_ticket():
+    ok, why = route(ticket(labels=("linux-ok", "ios")), profile=LABELLED, repo="G-Eskayo/clarity-captions")
+    assert not ok and "needs a Mac" in why
+
+
+def test_the_box_wide_checks_still_apply_under_labelled():
+    ok, why = route(profile=LABELLED, online=(), repo="G-Eskayo/clarity-captions")
+    assert not ok and "offline" in why
+
+
+@pytest.mark.parametrize("value", [False, None, "yes", "Labelled", "LABELLED", " labelled", "label", 1, 0, [], ["labelled"],
+                                   {"labelled": True}, "true", "True"])
+def test_any_other_opt_in_value_is_no_opt_in(value):
+    ok, why = route(profile={"linux_ok": value}, repo="G-Eskayo/clarity-captions")
+    assert not ok and "opted in" in why
+
+
 def test_an_unlabelled_ticket_that_only_touches_python_is_auto_routed():
     # AC 2 test 4: unlabelled tickets that only name Python files are auto-routed to the box (marvin#1276).
     # The old behavior required explicit linux-ok; now auto_linux_reason is consulted when no label is present.
@@ -1092,3 +1134,94 @@ def test_second_vm_refused_memory_when_first_already_took_headroom():
         except OSError:
             pass
         lock.close()
+
+
+# ── the project's profile goes to the VM (marvin#1786): the VM has no private instance, so without it a project's
+# ticket ends "has no execution profile" ────────────────────────────────────────────────────────────────────────
+
+import base64  # noqa: E402
+
+CC_PROFILE = {"repo": "G-Eskayo/clarity-captions", "linux_ok": "labelled", "clone_mode": "pipeline",
+              "verify": [{"id": "caption-core", "command": ["swift", "test"], "requires": ["swift", "xcode"], "required": True}],
+              "box": {"verify": [{"id": "android", "command": ["bash", "-c", "true"], "requires": ["android-sdk"],
+                                  "required": True}], "setup": []}}
+
+
+def _b64(profile):
+    return base64.b64encode(json.dumps(profile).encode()).decode()
+
+
+def run_cc(ssh, profile=CC_PROFILE, **kw):
+    kw.setdefault("plan_limited", lambda: False)
+    settled = []
+    r = bb.run("G-Eskayo/clarity-captions#259", "abc123def456", settings=ON, ssh=ssh, sha=SHA,
+               settle=lambda n, outcome, findings, **k: settled.append(outcome) or outcome,
+               record_failure=lambda n, reason, **k: None, label_pr=lambda url, result: None,
+               load_profile=lambda repo: profile, **kw)
+    return r, settled
+
+
+def test_a_projects_box_profile_goes_on_stdin_after_the_secrets_never_on_the_command_line():
+    ssh = FakeSSH(box_says(outcome={"raised": True, "pr_url": PR, "reason": None, "findings": []}))
+    run_cc(ssh)
+    cmd, stdin = ssh.calls[0]
+    flat = " ".join(cmd)
+    assert "--with-profile" in flat and "caption-core" not in flat and "android" not in flat
+    bot, oauth, line, rest = stdin.split("\n")
+    assert (bot, oauth, rest) == (BOT, OAUTH, "")
+    sent = json.loads(base64.b64decode(line))
+    assert [t["id"] for t in sent["verify"]] == ["android"] and "box" not in sent and sent["required_checks"] is False
+
+
+def test_marvins_own_tickets_send_no_profile():
+    ssh = FakeSSH(box_says(outcome={"raised": True, "pr_url": PR, "reason": None, "findings": []}))
+    run_box(ssh, load_profile=lambda repo: pytest.fail("marvin has no profile"))
+    cmd, stdin = ssh.calls[0]
+    assert "--with-profile" not in " ".join(cmd) and stdin == f"{BOT}\n{OAUTH}\n"
+
+
+@pytest.mark.parametrize("profile", [None, {"repo": "G-Eskayo/clarity-captions", "verify": [], "box": "junk"}])
+def test_a_project_without_a_usable_profile_is_not_sent_to_the_box(profile):
+    ssh = FakeSSH()
+    _, settled = run_cc(ssh, profile=profile)
+    assert ssh.calls == [] and not settled[0]["raised"] and "profile" in settled[0]["reason"]
+
+
+def box_cc(vm=None, profile=CC_PROFILE, line=None, **kw):
+    line = _b64(profile) if line is None else line
+    return bb.box_vm("G-Eskayo/clarity-captions#259", SHA, "abc123def456", "CLAUDE_CODE_OAUTH_TOKEN", timeout=3600,
+                     memory_mb=6144, vcpus=4, min_disk_gb=15, reserve_mb=3072,
+                     stdin=io.StringIO(f"{BOT}\n{OAUTH}\n{line}\n"), vm=vm or FakeVM(vm_outcome()),
+                     meminfo=lambda: {"MemTotal": 16000, "MemAvailable": 12000}, disk_free_gb=lambda: 100.0,
+                     sampler=NoSampler(), with_profile=True, **kw)
+
+
+def test_the_box_hands_the_profile_to_the_vm_as_an_environment_value():
+    vm = FakeVM(vm_outcome())
+    r = box_cc(vm)
+    _, command, kw = vm.calls[0]
+    assert kw["secrets"]["MARVIN_BOX_PROFILE"] == _b64(CC_PROFILE) and r["outcome"]["raised"]
+    assert kw["secrets"]["GH_TOKEN"] == BOT
+
+
+@pytest.mark.parametrize("line", ["", "not base64!!", base64.b64encode(b"[1, 2]").decode(),
+                                  base64.b64encode(b"{not json").decode(),
+                                  _b64({"repo": "G-Eskayo/marvin", "verify": []}),          # another repo's profile
+                                  _b64({"repo": "G-Eskayo/clarity-captions"}),               # no verify list
+                                  _b64({**CC_PROFILE, "pad": "x" * 70000})],                 # too big
+                         ids=["empty", "not-base64", "a-list", "not-json", "other-repo", "no-verify", "too-big"])
+def test_a_bad_profile_line_is_refused_before_any_vm(line):
+    vm = FakeVM()
+    r = box_cc(vm, line=line)
+    assert r["refused"] == "bad-profile" and vm.calls == []
+
+
+def test_a_bad_profile_rests_the_lane_like_any_refusal_that_isnt_the_tickets():
+    assert "bad-profile" in bb.REST_S
+
+
+def test_the_vm_writes_the_profile_into_its_instance_before_the_build():
+    cmd = bb.vm_command("G-Eskayo/clarity-captions#259", SHA, "abc123def456")
+    assert "MARVIN_BOX_PROFILE" in cmd and "instance/config/projects" in cmd
+    assert cmd.index("instance/config/projects") < cmd.index("run_ticket.py --build-only")
+    assert cmd.index(f"checkout -q --detach {SHA}") < cmd.index("instance/config/projects")

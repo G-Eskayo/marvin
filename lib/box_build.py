@@ -18,13 +18,15 @@ Box side
                            one MARVIN_BOX_RESULT line
 
 Routing (`routes`): the project opted in (`"linux_ok": true` in its profile), the ticket passes the auto-linux-safety
-check (or is labelled `linux-ok`), nothing about it says macOS, the box accepts `box-build` work (registry), the lane
+check (or is labelled `linux-ok`; with `"linux_ok": "labelled"` only the label counts, marvin#1786), nothing about it says macOS, the box accepts `box-build` work (registry), the lane
 isn't resting after a failure, the box is online, a slot is free and this Mac holds both tokens. Anything else: the
 ticket goes to the Macs as before.
 """
 from __future__ import annotations
 
 import argparse
+import base64
+import binascii
 import fcntl
 import json
 import os
@@ -43,6 +45,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 BOX = "mac-mini-2012"
 NEED = "box-build"                 # the registry tag the box must accept (ADR 0069 point 6)
 LINUX_LABEL = "linux-ok"           # a person (or triage) says this ticket builds on Linux
+LABELLED_ONLY = "labelled"         # profile linux_ok value: only linux-ok tickets, never the text scan (#1786)
 PR_LABEL = "from-box"              # informational: trust is by author (MARVIN-bot-gil), never by this label
 CLAIM_LABEL = BOX                  # claimed:mac-mini-2012
 IMAGE = "marvin-build"
@@ -67,7 +70,14 @@ SSH_OPTS = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "ServerAlive
 
 # How long the lane rests after a failure that isn't the ticket's, so a broken box can't fail every ticket in turn.
 REST_S = {"memory": 600, "busy": 0, "disk": 3600, "no-image": 6 * 3600, "no-secret": 6 * 3600,
-          "bot-token-rejected": 6 * 3600, "engine-sha": 3600, "no-token-here": 6 * 3600, "infra": 1800}
+          "bot-token-rejected": 6 * 3600, "engine-sha": 3600, "no-token-here": 6 * 3600, "infra": 1800,
+          "bad-profile": 3600}
+
+# A project's ticket needs its profile in the VM, which has no private instance (marvin#1786). The Mac sends
+# project_profile.for_box(profile) as one base64 line on ssh's stdin after the two secrets; the box checks it and hands
+# it to the VM as this environment value; the VM writes it into its instance before run_ticket runs.
+PROFILE_ENV = "MARVIN_BOX_PROFILE"
+PROFILE_MAX_CHARS = 65536
 
 # A ticket labelled any of these needs a Mac, even when it's also labelled linux-ok. The ticket's text is not scanned:
 # linux-ok is a deliberate call, and the old word scan vetoed every labelled ticket on passing mentions ("dashboard",
@@ -251,9 +261,14 @@ def routes(repo: str, ticket: dict, settings: dict, *, load_profile=None, regist
         profile = load_profile(repo)
     except Exception:  # noqa: BLE001 -- an unreadable profile is no opt-in
         profile = None
-    if not (isinstance(profile, dict) and profile.get("linux_ok") is True):
+    opt_in = profile.get("linux_ok") if isinstance(profile, dict) else None
+    if not (opt_in is True or opt_in == LABELLED_ONLY):
         return False, f"{repo.split('/')[-1]} hasn't opted in to box builds (linux_ok in its profile)"
     labels = _label_names(ticket)
+    if opt_in == LABELLED_ONLY and LINUX_LABEL not in labels:
+        # marvin#1786: the project's iPhone tickets say "iPhone" and "Apple", not the Mac words the scan looks for, so
+        # only a deliberate linux-ok label sends one of its tickets to the box.
+        return False, f"#{ticket.get('number')} stays on a Mac: this project sends only {LINUX_LABEL} tickets to the box"
     if LINUX_LABEL not in labels:
         # No explicit label: check if the ticket text looks Mac-only. If so, refuse (conservative default).
         # An explicit label (linux-ok OR mac-only) always wins; this scan only runs when both are absent.
@@ -444,7 +459,8 @@ def ssh_holding_stdin(cmd: list[str], input: str, timeout: float, **_kw):
     return subprocess.CompletedProcess(cmd, proc.returncode, "".join(out), "".join(err))
 
 
-def _box_command(ref: str, sha: str, run_id: str, login: str, s: dict, box_agents: str) -> str:
+def _box_command(ref: str, sha: str, run_id: str, login: str, s: dict, box_agents: str,
+                 with_profile: bool = False) -> str:
     """The remote command line: names and numbers only, never a secret. Every value is checked before it gets here."""
     if not _BOX_AGENTS.match(box_agents):
         raise ValueError(f"bad box engine path {box_agents!r}")
@@ -453,12 +469,40 @@ def _box_command(ref: str, sha: str, run_id: str, login: str, s: dict, box_agent
     return (f"timeout -k 15 {int(s['timeout_s']) + 600} \"$HOME/.agents/venv/bin/python\" {script} vm "
             f"{shlex.quote(ref)} --sha {sha} --run-id {run_id} --login {login} --timeout {int(s['timeout_s'])} "
             f"--memory-mb {int(s['memory_mb'])} --vcpus {int(s['vcpus'])} --min-disk-gb {float(s['min_disk_gb']):g} "
-            f"--reserve-mb {int(s['reserve_mb'])}")
+            f"--reserve-mb {int(s['reserve_mb'])}" + (" --with-profile" if with_profile else ""))
+
+
+def profile_line_for(repo: str, load_profile=None) -> tuple[str | None, str | None]:
+    """(the for_box profile as one base64 line, None) or (None, why there is none). Never raises."""
+    import project_profile as pp
+    try:
+        profile = (load_profile or pp.load_profile)(repo)
+        if not isinstance(profile, dict):
+            return None, f"{repo} has no execution profile on this Mac"
+        line = base64.b64encode(json.dumps(pp.for_box(profile), separators=(",", ":")).encode()).decode()
+    except Exception as exc:  # noqa: BLE001 -- a bad profile is a refusal, never a crash
+        return None, f"{repo}'s profile can't be sent to the box: {exc}"
+    if len(line) > PROFILE_MAX_CHARS:
+        return None, f"{repo}'s profile is too big to send to the box ({len(line)} characters)"
+    return line, None
+
+
+def profile_from_line(line: str, repo: str) -> tuple[str | None, str | None]:
+    """The box's check of the profile line the Mac sent: (the line, None) or (None, why). O(len(line))."""
+    if not line or len(line) > PROFILE_MAX_CHARS:
+        return None, "the project's profile line was empty or too big"
+    try:
+        data = json.loads(base64.b64decode(line, validate=True))
+    except (binascii.Error, ValueError, UnicodeDecodeError):
+        return None, "the project's profile line isn't base64 JSON"
+    if not isinstance(data, dict) or data.get("repo") != repo or not isinstance(data.get("verify"), list):
+        return None, f"the profile sent isn't a profile for {repo}"
+    return line, None
 
 
 def run(ref: str, run_id: str, *, settings: dict | None = None, ssh=ssh_holding_stdin, settle=None, sha: str | None = None,
         box_agents: str = "$HOME/.agents", label_pr=None, record_failure=None, records_dir: Path | None = None,
-        host: str = BOX, credit_ready=None, plan_limited=None) -> dict:
+        host: str = BOX, credit_ready=None, plan_limited=None, load_profile=None) -> dict:
     """One box build, start to settle. Never raises; returns the settled outcome plus the box's numbers."""
     import dispatch_concurrency
     import run_ticket
@@ -477,6 +521,7 @@ def run(ref: str, run_id: str, *, settings: dict | None = None, ssh=ssh_holding_
     secrets: list[str] = []
     result: dict = {}
     kind = None
+    profile_line: str | None = None   # another project's for_box profile, base64 (marvin#1786); marvin sends none
 
     def _dispatch_and_classify(login: str, key_file: Path, mode: str, why_msg: str, retry: bool = False) -> tuple[dict, list[str], str | None, dict]:
         """Single VM dispatch and result classification. Returns (outcome, findings, kind, result)."""
@@ -489,9 +534,11 @@ def run(ref: str, run_id: str, *, settings: dict | None = None, ssh=ssh_holding_
             return ({"raised": False, "pr_url": None, "env_missing": True,
                     "reason": f"Box build not started: this Mac can't read {missing}"}, [],
                    "no-token-here", {})
-        cmd = ["ssh", *SSH_OPTS, host, _box_command(ref, sha_to_use, run_id, login, s, box_agents)]
+        cmd = ["ssh", *SSH_OPTS, host, _box_command(ref, sha_to_use, run_id, login, s, box_agents,
+                                                   with_profile=profile_line is not None)]
+        stdin_text = f"{bot}\n{key}\n" + (f"{profile_line}\n" if profile_line is not None else "")
         try:
-            proc = ssh(cmd, input=f"{bot}\n{key}\n", capture_output=True, text=True,
+            proc = ssh(cmd, input=stdin_text, capture_output=True, text=True,
                        timeout=int(s["timeout_s"]) + 900)
             rc, out, err, late = proc.returncode, proc.stdout or "", proc.stderr or "", False
         except subprocess.TimeoutExpired as exc:
@@ -510,7 +557,14 @@ def run(ref: str, run_id: str, *, settings: dict | None = None, ssh=ssh_holding_
         login, key_file, mode, why = choose_login(others, settings, credit_ready=credit_ready, plan_limited=plan_limited)
         secrets = [_read_secret(BOT_TOKEN), _read_secret(key_file)]
 
-        outcome, findings, kind, result = _dispatch_and_classify(login, key_file, mode, why, retry=False)
+        no_profile = None
+        if repo != run_ticket.REPO:
+            profile_line, no_profile = profile_line_for(repo, load_profile)
+        if no_profile:
+            outcome, findings, kind, result = ({"raised": False, "pr_url": None, "env_missing": True,
+                                                "reason": f"Box build not started: {no_profile}"}, [], "bad-profile", {})
+        else:
+            outcome, findings, kind, result = _dispatch_and_classify(login, key_file, mode, why, retry=False)
         original_outcome = outcome
 
         if (outcome.get("model_unavailable") and mode == "plan" and
@@ -646,6 +700,10 @@ def vm_command(ref: str, sha: str, run_id: str, workers: int = 4) -> str:
         'GIT_AUTHOR_EMAIL="$uid+$login@users.noreply.github.com" GIT_COMMITTER_EMAIL="$uid+$login@users.noreply.github.com"',
         f'cd "$HOME/.agents" && git fetch -q origin {sha} && git checkout -q --detach {sha} || '
         f'{{ echo "{REFUSED_PREFIX}engine-sha"; exit 0; }}',
+        # another project's profile (marvin#1786): the VM has no private instance, so it is written in from the Mac's
+        f'if [ -n "${{{PROFILE_ENV}:-}}" ]; then mkdir -p "$HOME/.agents/instance/config/projects" && '
+        f'printf %s "${PROFILE_ENV}" | base64 -d > "$HOME/.agents/instance/config/projects/box-ticket.json" || '
+        f'{{ echo "{REFUSED_PREFIX}bad-profile"; exit 0; }}; fi',
         f'"$HOME/.agents/venv/bin/python" lib/run_ticket.py --build-only {shlex.quote(ref)}; rc=$?',
         # the model steps' own records (kind, exit cause, duration, tokens), for whoever reads the run log on the Mac
         'tail -n 6 "$HOME/.claude/logs/launches.jsonl" 2>/dev/null | sed "s/^/LAUNCH /"; exit $rc',
@@ -750,7 +808,7 @@ def _watch_for_hangup(stdin, kill=os.kill) -> threading.Thread:
 
 def box_vm(ref: str, sha: str, run_id: str, login: str, *, timeout: float, memory_mb: int, vcpus: int,
            min_disk_gb: float, reserve_mb: int, stdin=None, vm=None, meminfo=_meminfo, disk_free_gb=None,
-           lock_dir: Path | None = None, sampler=None, watch_stdin: bool = False) -> dict:
+           lock_dir: Path | None = None, sampler=None, watch_stdin: bool = False, with_profile: bool = False) -> dict:
     """Run one ticket build in a fresh VM on this box. Returns the result `vm` prints. Never raises.
     Acquires one of dispatch_concurrency.BOX_MAX_SLOTS slots via non-blocking flock. With multiple slots,
     memory and disk checks are atomic with VM start to prevent overcommit when multiple builds race."""
@@ -759,6 +817,7 @@ def box_vm(ref: str, sha: str, run_id: str, login: str, *, timeout: float, memor
     import dispatch_concurrency
     stdin = stdin or sys.stdin
     gh_token, key = stdin.readline().rstrip("\n"), stdin.readline().rstrip("\n")   # read first: never left in a pipe
+    profile_line = stdin.readline().rstrip("\n") if with_profile else None
     if login not in LOGINS:
         return {"refused": "no-secret", "why": f"unknown login {login!r}"}
     try:
@@ -767,6 +826,13 @@ def box_vm(ref: str, sha: str, run_id: str, login: str, *, timeout: float, memor
         return {"refused": "engine-sha", "why": str(exc)}
     if not gh_token or not key:
         return {"refused": "no-secret", "why": "the bot token or the Claude login was missing on stdin"}
+    extra: dict[str, str] = {}
+    if with_profile:
+        repo = ref.split("#", 1)[0]
+        checked, why = profile_from_line(profile_line or "", repo)
+        if checked is None:
+            return {"refused": "bad-profile", "why": why}
+        extra[PROFILE_ENV] = checked
     if watch_stdin:
         _watch_for_hangup(stdin)
     lock_dir = lock_dir or (Path.home() / ".cache" / "marvin" / "box-build-slots")
@@ -804,7 +870,7 @@ def box_vm(ref: str, sha: str, run_id: str, login: str, *, timeout: float, memor
             started = time.monotonic()
             with (sampler or Sampler(meminfo=meminfo)) as smp:
                 r = vm.run(IMAGE, command, timeout=timeout, memory_mb=memory_mb, vcpus=vcpus,
-                           secrets={"GH_TOKEN": gh_token, login: key})
+                           secrets={"GH_TOKEN": gh_token, login: key, **extra})
             out = scrub(r.output or "", [gh_token, key])
             result = {"vm_ok": r.ok, "vm_error": scrub(r.error or "", [gh_token, key])[:300], "exit_code": r.exit_code,
                       "vm_wall_s": round(time.monotonic() - started, 1), "host_peak_used_mb": smp.peak_used,
@@ -1030,6 +1096,7 @@ def main(argv: list[str] | None = None) -> int:
     v.add_argument("--vcpus", type=int, required=True)
     v.add_argument("--min-disk-gb", type=float, required=True)
     v.add_argument("--reserve-mb", type=int, required=True)
+    v.add_argument("--with-profile", action="store_true", help="a third stdin line holds the project's profile")
     sub.add_parser("status")
     a = ap.parse_args(argv)
     if a.cmd == "start":
@@ -1047,7 +1114,7 @@ def main(argv: list[str] | None = None) -> int:
         for sig in (signal.SIGTERM, signal.SIGHUP):
             signal.signal(sig, vm_run._terminate_cleanly)   # GNU timeout's TERM still runs the VM's cleanup
         r = box_vm(a.ref, a.sha, a.run_id, a.login, timeout=a.timeout, memory_mb=a.memory_mb, vcpus=a.vcpus,
-                   min_disk_gb=a.min_disk_gb, reserve_mb=a.reserve_mb, watch_stdin=True)
+                   min_disk_gb=a.min_disk_gb, reserve_mb=a.reserve_mb, watch_stdin=True, with_profile=a.with_profile)
         tail = r.pop("tail", "")
         if tail:
             print(tail)

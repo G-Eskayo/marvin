@@ -280,6 +280,8 @@ def with_required_checks(profile: dict, repo_dir: Path) -> dict:
     """The profile with its required verify steps taken from the repo's own list (.github/required-checks.json,
     lib/required_checks.py, marvin#826), each run through the runner CI uses. Optional steps the list doesn't name are
     kept; a required step the list no longer has is dropped. A repo with no list keeps its profile as it is."""
+    if profile.get("required_checks") is False:   # a box build's own steps (for_box): the repo's list is the Macs'
+        return profile
     import required_checks
     checks = required_checks.load(Path(repo_dir))
     if checks is None:
@@ -290,6 +292,31 @@ def with_required_checks(profile: dict, repo_dir: Path) -> dict:
     ids = {t["id"] for t in listed}
     kept = [t for t in profile["verify"] if t["id"] not in ids and not t["required"]]
     return {**profile, "verify": listed + kept}
+
+
+def for_box(profile: dict) -> dict:
+    """The profile a box build runs with (marvin#1786): its `box` section's verify and setup replace the Macs' (the
+    Macs' need Xcode, which a Linux VM never has), its env entries are added, and the repo's required-check list is
+    not folded in (it is the Macs' list). No `box` section: the profile as it is. A malformed section raises
+    ValueError. Never mutates the argument."""
+    p = copy.deepcopy(profile)
+    box = p.pop("box", None)
+    if box is not None:
+        if not isinstance(box, dict):
+            raise ValueError("profile: box must be an object")
+        for key in ("verify", "setup"):
+            if key in box and not (isinstance(box[key], list) and all(isinstance(t, dict) for t in box[key])):
+                raise ValueError(f"profile: box.{key} must be a list of steps")
+        if "env" in box and not isinstance(box["env"], dict):
+            raise ValueError("profile: box.env must be an object")
+        for key in ("verify", "setup"):
+            if key in box:
+                p[key] = copy.deepcopy(box[key])
+        if box.get("env"):
+            p["env"] = {**(p.get("env") or {}), **copy.deepcopy(box["env"])}
+        if "verify" in box:
+            p["required_checks"] = False
+    return _validate(p, "profile (box)")
 
 
 def load_profile(repo: str, directory: Path | None = None) -> dict | None:
@@ -404,11 +431,16 @@ def build_env(profile: dict, base_env: dict | None = None) -> dict:
     process tree, so `swift test` finds XCTest without anyone running `sudo xcode-select` (which would
     change the whole machine)."""
     env = dict(base_env if base_env is not None else os.environ)
-    spec = (profile.get("env") or {}).get("DEVELOPER_DIR")
-    if isinstance(spec, dict):
-        for cand in spec.get("first_existing", []):
-            if Path(cand).expanduser().is_dir():
-                env["DEVELOPER_DIR"] = str(Path(cand).expanduser())
+    # Every {"first_existing": [...]} entry, not only DEVELOPER_DIR (ANDROID_HOME and JAVA_HOME too, marvin#1786):
+    # the first folder that exists on this machine wins; none found leaves the caller's own value alone.
+    specs = profile.get("env") if isinstance(profile.get("env"), dict) else {}
+    for name, spec in specs.items():
+        cands = spec.get("first_existing") if isinstance(spec, dict) else None
+        if not isinstance(name, str) or not isinstance(cands, list):
+            continue
+        for cand in cands:
+            if isinstance(cand, str) and cand and Path(cand).expanduser().is_dir():
+                env[name] = str(Path(cand).expanduser())
                 break
     parts = env.get("PATH", "").split(":")
     for extra in ("/opt/homebrew/bin", "/usr/local/bin"):
@@ -439,6 +471,15 @@ def have(capability: str, env: dict, which=shutil.which) -> bool:
             return any(r.get("name", "").startswith("iOS") for r in runtimes)
         except (subprocess.SubprocessError, json.JSONDecodeError, OSError):
             return False
+    if capability == "android-sdk":
+        # An SDK with at least one platform installed, and a Java to run Gradle with (marvin#1786).
+        sdk = env.get("ANDROID_HOME")
+        platforms = Path(sdk) / "platforms" if sdk else None
+        if not (platforms and platforms.is_dir() and any(platforms.iterdir())):
+            return False
+        java_home = env.get("JAVA_HOME")
+        return bool(java_home and (Path(java_home) / "bin" / "java").exists()) or \
+            which("java", path=env.get("PATH")) is not None
     if capability in ("swift", "xcodegen"):
         return which(capability, path=env.get("PATH")) is not None
     return which(capability, path=env.get("PATH")) is not None
