@@ -3,6 +3,7 @@
 """
 from __future__ import annotations
 import json
+import pytest
 import sys
 from pathlib import Path
 
@@ -554,3 +555,78 @@ def test_a_profile_with_dispatch_on_but_no_machines_is_not_runnable(tmp_path):
     assert pp.runnable_repos(directory=d2) == ["G-Eskayo/proj"] and pp.unrunnable_repos(directory=d2) == []
     d3 = write_profile(tmp_path, dispatch="off", machines=[])
     assert pp.runnable_repos(directory=d3) == [] and pp.unrunnable_repos(directory=d3) == []
+
+
+# ── Android on the box (marvin#1786) ────────────────────────────────────────
+
+def test_every_first_existing_env_entry_is_applied_not_only_developer_dir(tmp_path):
+    # The clarity-captions profile sets ANDROID_HOME and JAVA_HOME this way; only DEVELOPER_DIR used to be read.
+    sdk, jdk = tmp_path / "sdk", tmp_path / "jdk"
+    sdk.mkdir()
+    jdk.mkdir()
+    profile = {"env": {"ANDROID_HOME": {"first_existing": ["/nope/sdk", str(sdk)]},
+                       "JAVA_HOME": {"first_existing": [str(jdk), "/nope/jdk"]},
+                       "UNSET_ONE": {"first_existing": ["/nope"]}}}
+    env = pp.build_env(profile, base_env={"PATH": "/usr/bin", "UNSET_ONE": "kept"})
+    assert env["ANDROID_HOME"] == str(sdk) and env["JAVA_HOME"] == str(jdk)
+    assert env["UNSET_ONE"] == "kept"   # nothing found: the caller's own value stays
+
+
+def test_a_malformed_env_entry_is_ignored_not_a_crash(tmp_path):
+    for spec in ("a string", ["list"], {"first_existing": "not a list"}, {"first_existing": [None, 3]}, None):
+        env = pp.build_env({"env": {"ANDROID_HOME": spec}}, base_env={"PATH": "/usr/bin"})
+        assert "ANDROID_HOME" not in env
+
+
+def test_android_sdk_capability_needs_an_sdk_with_a_platform_and_a_java(tmp_path):
+    sdk, jdk = tmp_path / "sdk", tmp_path / "jdk"
+    (sdk / "platforms" / "android-36").mkdir(parents=True)
+    (jdk / "bin").mkdir(parents=True)
+    (jdk / "bin" / "java").write_text("")
+    none = lambda n, path=None: None  # noqa: E731
+    assert pp.have("android-sdk", {"ANDROID_HOME": str(sdk), "JAVA_HOME": str(jdk)}, which=none) is True
+    assert pp.have("android-sdk", {"ANDROID_HOME": str(sdk)}, which=none) is False            # no Java at all
+    assert pp.have("android-sdk", {"ANDROID_HOME": str(sdk)}, which=lambda n, path=None: "/usr/bin/java") is True
+    assert pp.have("android-sdk", {"JAVA_HOME": str(jdk)}, which=none) is False               # no SDK
+    assert pp.have("android-sdk", {"ANDROID_HOME": str(tmp_path / "gone"), "JAVA_HOME": str(jdk)}, which=none) is False
+    (tmp_path / "empty").mkdir()
+    assert pp.have("android-sdk", {"ANDROID_HOME": str(tmp_path / "empty"), "JAVA_HOME": str(jdk)}, which=none) is False
+
+
+BOXED = {"repo": "o/p", "verify": [{"id": "unit", "command": ["swift", "test"], "requires": ["swift"], "required": True}],
+         "setup": [{"id": "model", "command": ["fetch-500-mb"]}],
+         "env": {"DEVELOPER_DIR": {"first_existing": ["/Applications/Xcode.app/Contents/Developer"]}},
+         "box": {"verify": [{"id": "android", "command": ["bash", "-c", "gradle"], "requires": ["android-sdk"],
+                             "required": True}],
+                 "setup": [],
+                 "env": {"ANDROID_HOME": {"first_existing": ["/opt/android-sdk"]}}}}
+
+
+def test_for_box_swaps_in_the_box_steps_and_keeps_the_rest():
+    original = json.loads(json.dumps(BOXED))
+    p = pp.for_box(BOXED)
+    assert [t["id"] for t in p["verify"]] == ["android"] and p["setup"] == []
+    assert set(p["env"]) == {"DEVELOPER_DIR", "ANDROID_HOME"} and "box" not in p
+    assert p["required_checks"] is False   # the repo's iPhone-only list must not come back on the box
+    assert BOXED == original               # never mutates the loaded profile
+
+
+def test_for_box_without_a_box_section_is_the_profile_as_it_is():
+    p = {"repo": "o/p", "verify": []}
+    assert pp.for_box(p) == pp._validate(json.loads(json.dumps(p)), "t")
+
+
+@pytest.mark.parametrize("box", ["junk", ["verify"], {"verify": "nope"}, {"setup": {"id": "x"}}, {"env": ["x"]}])
+def test_a_malformed_box_section_is_refused(box):
+    with pytest.raises(ValueError):
+        pp.for_box({**BOXED, "box": box})
+
+
+def test_a_box_profile_never_takes_the_repos_required_check_list(tmp_path):
+    (tmp_path / ".github").mkdir()
+    (tmp_path / ".github" / "required-checks.json").write_text(json.dumps({"checks": [
+        {"id": "unit", "name": "Unit", "command": ["swift", "test"], "requires": ["swift", "xcode"]}]}))
+    boxed = pp.for_box(BOXED)
+    assert pp.with_required_checks(boxed, tmp_path)["verify"] == boxed["verify"]
+    plain = pp._validate(json.loads(json.dumps({k: v for k, v in BOXED.items() if k != "box"})), "t")
+    assert [t["id"] for t in pp.with_required_checks(plain, tmp_path)["verify"]] == ["unit"]
