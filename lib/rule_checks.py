@@ -74,16 +74,16 @@ def _patterns(path: Path) -> list[re.Pattern]:
     return out
 
 
-def _added_lines(repo: Path, base: str | None = None) -> list[tuple[str, int, str]]:
+def _added_lines(repo: Path, base: str | None = None, against: tuple[str, ...] = ()) -> list[tuple[str, int, str]]:
     """(path, line number, text) for each line the staged changes add.
 
-    If base is None, use --cached (pre-commit). Otherwise use base..HEAD range (CI).
+    If base is None, use --cached (pre-commit), compared with HEAD or with `against`. Otherwise use base..HEAD (CI).
     """
     out, path, n = [], None, 0
     if base:
         args = ["diff", "-U0", "--no-color", "--no-ext-diff", "--diff-filter=ACMR", base, "HEAD"]
     else:
-        args = ["diff", "--cached", "-U0", "--no-color", "--no-ext-diff", "--diff-filter=ACMR"]
+        args = ["diff", "--cached", "-U0", "--no-color", "--no-ext-diff", "--diff-filter=ACMR", *against]
 
     for line in _git(repo, *args).splitlines():
         if line.startswith("+++ "):
@@ -95,6 +95,24 @@ def _added_lines(repo: Path, base: str | None = None) -> list[tuple[str, int, st
             out.append((path, n, line[1:]))
             n += 1
     return out
+
+
+def _new_lines(repo: Path) -> list[tuple[str, int, str]]:
+    """The staged lines this commit really writes. While a conflicted merge is being committed, "added since HEAD" is
+    everything the other branch did, so main's old sleeps were blamed on whoever resolved the conflict and no such
+    merge could be committed. A line is new only if no side of the merge had it. A merge head git can't read clears
+    nothing. For the timing rule only: the secret scan still reads every added line."""
+    added = _added_lines(repo)
+    where = _git(repo, "rev-parse", "--git-path", "MERGE_HEAD").strip()
+    try:
+        heads = (Path(repo) / where).read_text().split() if where else []
+    except OSError:
+        return added          # not merging
+    for head in heads:
+        if _git(repo, "rev-parse", "--verify", "--quiet", f"{head}^{{commit}}").strip():
+            since = {(path, n) for path, n, _ in _added_lines(repo, against=(head,))}
+            added = [line for line in added if line[:2] in since]
+    return added
 
 
 def secret_hits(repo: Path, private: Path = PRIVATE) -> list[str]:
@@ -196,7 +214,7 @@ def pre_commit(repo: Path, env=os.environ, private: Path = PRIVATE, run_tests=ru
         return True, "nothing staged"
     problems = [f"secret: {h}" for h in secret_hits(repo, private)]
     if env.get("MARVIN_COMMIT_KIND") != "auto-sync":
-        problems += [f"timing: {t}" for t in timing_hits(repo, _added_lines(repo), read_file=_blob_reader(repo, ""))]
+        problems += [f"timing: {t}" for t in timing_hits(repo, _new_lines(repo), read_file=_blob_reader(repo, ""))]
         problems += [f"decisions: {d}" for d in decisions_problems(repo, staged)]
         if env.get("MARVIN_RULES_SKIP_TESTS") != "1":
             ok, out = run_tests(repo)
@@ -238,6 +256,16 @@ def style_problems(repo: Path, base: str | None, env=os.environ, run=_run_node) 
         return []
     return [f"style: the lines this branch adds to dashboard JS/JSX break the dashboard style "
             f"(fix with: node dashboard/scripts/style_check.mjs --fix --base {base}):\n{out[-4000:]}"]
+
+
+def ci_base(repo: Path, base: str | None, env=os.environ) -> str | None:
+    """What a PR's changes are measured from in CI. GitHub checks out the PR merged into today's main (HEAD's first
+    parent), but the base it names can be a week-old main: measured from that, everything main did meanwhile looked
+    like the PR's, and each PR that had waited failed on main's old sleeps (2026-12-21, eight at once)."""
+    if not base or not re.fullmatch(r"refs/pull/\d+/merge", env.get("GITHUB_REF") or ""):
+        return base
+    parents = _git(repo, "rev-list", "--parents", "-n", "1", "HEAD").split()[1:]
+    return parents[0] if len(parents) == 2 else base
 
 
 def ci(repo: Path, base: str | None, run_tests=lambda r: run_rule_tests(r, full=True),
@@ -297,7 +325,7 @@ def main(argv: list[str]) -> int:
             return 1
         return 0
     if cmd == "ci":
-        code, report = ci(Path.cwd(), os.environ.get("MARVIN_BASE") or None)
+        code, report = ci(Path.cwd(), ci_base(Path.cwd(), os.environ.get("MARVIN_BASE") or None))
         print(report)
         return code
     if cmd == "install":

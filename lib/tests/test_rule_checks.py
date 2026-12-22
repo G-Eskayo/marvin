@@ -363,6 +363,50 @@ def test_untouched_old_sleep_is_grandfathered_and_a_new_one_is_caught(repo, tmp_
     assert "lib/tests/test_x.py:8: bare time.sleep()" in report and "test_x.py:4:" not in report
 
 
+# ── a merge: only what neither side already had is new ──────────────────────
+
+def _conflicted_merge(repo, main_adds: dict, resolution: str) -> None:
+    """A branch and main both change README.md; main also adds `main_adds`. Left mid-merge with README resolved."""
+    _git(repo, "checkout", "-q", "-b", "work")
+    _stage(repo, "README.md", "branch\n")
+    _git(repo, "commit", "-q", "--no-verify", "-m", "branch side")
+    _git(repo, "checkout", "-q", "main")
+    _stage(repo, "README.md", "main\n")
+    for rel, text in main_adds.items():
+        _stage(repo, rel, text)
+    _git(repo, "commit", "-q", "--no-verify", "-m", "main side")
+    _git(repo, "checkout", "-q", "work")
+    assert _git(repo, "merge", "main").returncode != 0      # a real conflict: git stops, so the hook runs on commit
+    _stage(repo, "README.md", resolution)
+
+
+def test_a_merge_is_not_blamed_for_sleeps_main_already_had(repo, tmp_path):
+    _conflicted_merge(repo, {"lib/tests/test_mains.py": BARE}, "branch\nmain\n")
+    assert _pre(repo, tmp_path) == (True, "rules pass")
+
+
+def test_a_sleep_written_while_resolving_a_merge_is_still_caught(repo, tmp_path):
+    _conflicted_merge(repo, {"lib/tests/test_mains.py": BARE}, "branch\nmain\n")
+    _stage(repo, "lib/tests/test_mains.py", BARE + "\n\ndef test_y():\n    time.sleep(1)\n")
+    _stage(repo, "lib/tests/test_mine.py", BARE)
+    ok, report = _pre(repo, tmp_path)
+    assert not ok
+    assert "test_mains.py:8:" in report and "test_mine.py:4:" in report and "test_mains.py:4:" not in report
+
+
+def test_a_merge_never_loosens_the_secret_scan(repo, tmp_path):
+    _conflicted_merge(repo, {"notes.txt": KEY + "\n"}, "branch\nmain\n")
+    ok, report = _pre(repo, tmp_path)
+    assert not ok and "secret: notes.txt:1" in report
+
+
+def test_an_unreadable_merge_head_judges_every_line(repo, tmp_path):
+    _stage(repo, "lib/tests/test_new.py", BARE)
+    (repo / ".git" / "MERGE_HEAD").write_text("0" * 40 + "\nnot a commit\n")
+    ok, report = _pre(repo, tmp_path)
+    assert not ok and "test_new.py:4:" in report
+
+
 def test_pre_commit_judges_the_staged_file_not_the_working_tree(repo, tmp_path):
     """A partly staged file: the commit holds the sleep at line 4 even though the working copy moved and removed it."""
     _stage(repo, "lib/tests/test_p.py", BARE)
@@ -385,6 +429,37 @@ def test_ci_with_base_flags_only_lines_added_since_base(repo):
     code, out = rc.ci(repo, base, run_tests=lambda r: (True, ""), check_docs=lambda r, p: [])
     assert code == 1 and "timing: lib/tests/test_new.py:4: bare time.sleep()" in out
     assert "test_old.py" not in out
+
+
+def _pr_merge_ref(repo, pr_file):
+    """What GitHub checks out for a PR: main's tip with the PR merged in, while its base is an older main."""
+    base = _git(repo, "rev-parse", "HEAD").stdout.strip()
+    _git(repo, "checkout", "-q", "-b", "pr")
+    _stage(repo, pr_file, BARE)
+    _git(repo, "commit", "-q", "--no-verify", "-m", "the PR")
+    _git(repo, "checkout", "-q", "main")
+    _stage(repo, "lib/tests/test_mains.py", BARE)
+    _git(repo, "commit", "-q", "--no-verify", "-m", "main moved on")
+    _git(repo, "checkout", "-q", "--detach")
+    _git(repo, "merge", "-q", "--no-ff", "--no-edit", "pr")
+    return base
+
+
+def test_ci_never_blames_a_waiting_pr_for_what_main_did_meanwhile(repo):
+    base = rc.ci_base(repo, _pr_merge_ref(repo, "lib/tests/test_pr.py"), {"GITHUB_REF": "refs/pull/7/merge"})
+    code, out = rc.ci(repo, base, run_tests=lambda r: (True, ""), check_docs=lambda r, p: [])
+    assert "test_mains.py" not in out
+    assert code == 1 and "timing: lib/tests/test_pr.py:4:" in out       # the PR's own sleep is still caught
+
+
+def test_ci_base_changes_only_for_githubs_pr_merge_commit(repo):
+    base = _pr_merge_ref(repo, "lib/tests/test_pr.py")
+    for env in ({}, {"GITHUB_REF": "refs/heads/main"}, {"GITHUB_REF": "refs/pull/7/head"}, {"GITHUB_REF": "refs/heads/refs/pull/7/merge"}):
+        assert rc.ci_base(repo, base, env) == base, env
+    on_pr = {"GITHUB_REF": "refs/pull/7/merge"}
+    assert rc.ci_base(repo, None, on_pr) is None
+    _git(repo, "checkout", "-q", "pr")                                  # HEAD isn't a merge: nothing to read main from
+    assert rc.ci_base(repo, base, on_pr) == base
 
 
 def test_ci_with_base_reads_the_commit_not_the_working_tree(repo):
