@@ -1,0 +1,48 @@
+## North-star fit
+
+Reuses the margin already used three lines away in the same file: `lib/tests/test_dispatch_fallback.py:402` and `:461` already wait `p.wait(timeout=10)` for an identical "did the wrapper's EXIT trap finish" check; the two signal-test call sites at `:448` and `:481` are the only outliers still on `timeout=3`. No new helper, module, or abstraction — this ticket is exactly two test files with timing margins that are too tight for a loaded Mini, not a production defect (`run_timed`'s clock-stop logic for slot waits is correct; every failure in the ticket is a budget the real work can blow past under contention, never a wrong result). Simplest sufficient approach is widening those budgets, confirmed safe by checking each regression the original tight number was guarding against still has enough separation to fail if reintroduced (test_two_waits_in_one_run's real counted time is ~0.4s; a regression that let a wait count would add a further ~1.8s — the new timeout must stay below ~2.2s to still catch that). Costs nothing at runtime beyond a few hundred extra milliseconds on three tests (a timeout/wait ceiling is only reached when something is actually wrong); saves pipeline time and send-backs by removing false negatives that currently re-queue good PRs. Runs wherever `pytest lib` runs today (the Mini, since that's where ADR-relevant load lives); no machine change. Leaves the user strictly more capable: a red CI run goes back to meaning "something is actually broken," per the ticket's own purpose statement — nothing here trades correctness for speed.
+
+No existing ADR or CONTEXT.md decision covers test timing margins specifically; `b47c8fe16` (#1659, `lib/timing_check.py`) only forbids *new* bare `time.sleep()` statements in test files and reads of wall-clock minutes/seconds — it doesn't apply here since the `sleep:N` tokens in `test_verify_slot_wait.py` are DSL strings consumed by a child-process code generator (`_child()`), not real `time.sleep()` calls in the test function, and the rule only scans lines being added in a diff, never a file's untouched lines. Widening existing numeric literals on those lines doesn't trip it.
+
+## Root cause (read before implementing)
+
+1. **`lib/tests/test_verify_slot_wait.py::test_two_waits_in_one_run_are_both_left_out`** (`timeout=0.8`, two `WAIT`→sleep 0.9→`TOOK` rounds, each followed by a counted 0.2s sleep): only 0.8 − 0.4 = 0.4s of margin covers subprocess spawn (`host_os.low_priority_cmd` adds a `taskpolicy`/`nice` exec hop — `lib/host_os.py:129`), two pipe-read/decode/`mark()` round trips, and final exit detection — all four of which lengthen under Mini CPU contention. The reported failure's last partial line was already past the second `TOOK`, i.e. the final counted segment (sleep 0.2 + "done" + exit) alone ran past the leftover budget.
+2. **`test_a_run_that_exits_while_waiting_returns_its_code`** (`timeout=0.1`): the main loop's very first deadline check, before any `WAIT` line has been read by the pump thread, still uses the full `timeout_s` (`lib/evidence_capture.py:202-207`). 0.1s is often less than real subprocess-spawn latency alone under load, so the run can be killed with `TestTimedOut` before the child even gets credit for starting its wait.
+3. **`test_dispatch_fallback.py::test_a_signal_to_the_wrapper_alone_ends_it_and_its_job_at_once[2-130]`** (`p.wait(timeout=3)` at line 448): the wrapper's `EXIT` trap (`lib/task_dispatch.py:468-473`) runs three more subprocess spawns (`dispatch_concurrency`, `memory_guard.py`, `job_hooks.py`) before the shell actually exits; under a loaded Mini that chain alone can exceed 3s, independent of any bug in `_marvin_end`'s signal handling.
+
+None of these is a production bug — `run_timed` and `_build_wrapper_script`'s signal trap are doing the right thing; the tests just don't give real work on a busy machine enough room before declaring it broken.
+
+## Tests-first (ticket has no "How we'll try to break it"/Attacks list — built from "Done when" plus the misuse checklist)
+
+Since this ticket is itself a test-flakiness fix, "tests first" here means the verification harness I'll run *before and after* touching anything, not new test cases added to the suite (the fix widens existing assertions' margins; it doesn't add new behavior to cover):
+
+1. **Baseline repro, alone**: run `test_two_waits_in_one_run_are_both_left_out`, `test_a_run_that_exits_while_waiting_returns_its_code`, and `test_a_signal_to_the_wrapper_alone_ends_it_and_its_job_at_once` 20× each, alone, on the Mini — confirm current flake rate first so the fix isn't aimed at a problem that already stopped reproducing.
+2. **Baseline repro, under load**: same 20× loop while a full `pytest lib` run is going in parallel (reproduces the ticket's "machine load 2.4/core" condition) — this is the condition that actually broke all three.
+3. **Regression-catching check (bad input)**: temporarily revert the fix to "if a slot wait counted toward the timeout" (e.g. monkeypatch `test_slot.WAITING_RE`/`TOOK_RE` to never match, or stub `mark()` to no-op) and confirm `test_two_waits_in_one_run_are_both_left_out` still fails fast with the new, wider timeout — proves the new margin isn't so loose it silently stops testing the thing marvin#1113 built.
+4. **Dependency failing**: for the dispatch-wrapper test, confirm the fix still fails if `_marvin_end` is reverted to the pre-#1139 behavior (job inherits the signal and the wrapper waits the full 30s) — the new `p.wait(timeout=10)` must still be well under 30s.
+5. **Concurrency / wrong order**: rerun all three target tests together with the rest of `lib/tests/test_dispatch_fallback.py` and `test_verify_slot_wait.py` in the same pytest invocation (not file-isolated) 20× — some of the file's own tests spawn many subprocesses (e.g. the loop at line ~497) and are a plausible secondary load source.
+6. **Stale state / a person's mistake**: confirm tests still pass when run back-to-back with no gap (no fixture leaks a held slot or a lingering process group) — rerun the full `test_verify_slot_wait.py` file 20× in one pytest session, not 20 separate invocations, to catch slot-dir or process-group leakage between cases.
+7. **Full suite sanity**: run all of `lib/` (the merge-gate requires full-suite runs before any hand-merge per memory `feedback-full-suites-before-hand-merge`) once after the change to confirm nothing else regressed from the two edited lines plus the one removed assertion.
+
+Verify fails if any of these margins change without their corresponding assertion changing (e.g. widening `timeout=0.8` without rerunning step 3's regression check) — the fix is "done" only once steps 1–7 all pass clean.
+
+## Decisions
+<!-- marvin:decisions -->
+### twin_signal_test: Also widen `test_a_job_that_ignores_sigterm_still_lets_the_wrapper_end_and_clean_up`'s `p.wait(timeout=3)` (line 481)?
+It has the exact same root cause (same EXIT-trap subprocess chain) as the reported `test_a_signal_to_the_wrapper_alone_ends_it_and_its_job_at_once`, but wasn't named as currently failing in this ticket.
+- [ ] A: Yes — fix it now in this same PR, same margin, since it's the same landmine and cheap to fix alongside
+- [ ] B: No — stay strictly scoped to the two tests this ticket names; file a separate ticket if it ever flakes
+
+### redundant_assert: Drop the now-redundant `assert time.monotonic() - t < 2` at line 449?
+Once `p.wait(timeout=10)` replaces `p.wait(timeout=3)`, a successful `p.wait` already proves elapsed time is under 10s — the separate `< 2` assert either duplicates that (if raised to match) or becomes its own new flake source (if left at 2).
+- [ ] A: Remove it — `p.wait(timeout=10)`'s own success is the real assertion ("the wrapper waited for its job" would show up as `TimeoutExpired`, not a `< 2` failure)
+- [ ] B: Keep it but raise it to match (e.g. `< 10`) for an explicit, self-documenting bound at the call site
+
+## Task List
+
+1. Read current contents of `lib/tests/test_verify_slot_wait.py:139-143` and `:182-184`, and `lib/tests/test_dispatch_fallback.py:439-454`, and confirm line numbers haven't shifted since this read.
+2. Run the baseline-repro loops (tests-first items 1–2) on the Mini and record the actual flake rate before touching anything, so the fix's effect is measurable.
+3. Widen `test_two_waits_in_one_run_are_both_left_out`'s `timeout=0.8` to a value empirically tuned to sit comfortably above observed jitter (step 2's data) and comfortably below the ~2.2s regression floor (tests-first item 3); same for `test_a_run_that_exits_while_waiting_returns_its_code`'s `timeout=0.1`.
+4. Bump both `p.wait(timeout=3)` call sites touched by this ticket's named failure (line 448) to `timeout=10`, matching the existing convention at lines 402/461 in the same file; apply the Decisions answers for the twin test (line 481) and the redundant assert (line 449).
+5. Re-run tests-first items 1–7 (20× alone, 20× under a full `pytest lib` load, the two regression-catching reverts, concurrent/same-session reruns, and the full `lib/` suite) and confirm all pass clean before calling this done.
+6. Open the PR naming `Closes #1836`, carrying the Decisions section above (unanswered boxes, so it can't be approved until the owner picks), and show the before/after flake-rate numbers from steps 2 and 5 in the PR body as the evidence this actually fixed it rather than just moved the number around.
