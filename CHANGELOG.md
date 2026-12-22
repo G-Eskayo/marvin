@@ -1,5 +1,7 @@
 # Changelog
 
+- Daily hub: read-only calendar duplicate check ([#1858](https://github.com/G-Eskayo/marvin/pull/1858))
+
 - Merge gate waits for itself: rerunning one flaky test freezes every test run on the machine ([#1854](https://github.com/G-Eskayo/marvin/pull/1854))
 
 - Approved PRs stuck on a conflict are never repaired, while the dashboard says MARVIN is fixing them ([#1850](https://github.com/G-Eskayo/marvin/pull/1850))
