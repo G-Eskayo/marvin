@@ -1,6 +1,6 @@
 # Skills
 
-34 skills. Generated from each skill's own `SKILL.md` by `lib/skill_index.py`: edit the skill, not this file.
+35 skills. Generated from each skill's own `SKILL.md` by `lib/skill_index.py`: edit the skill, not this file.
 
 ## Quality and debugging
 
@@ -34,6 +34,12 @@
 | [`creative`](../skills/creative/SKILL.md) | Creative work that escapes safe, predictable, or generic outputs through constraint-based thinking, unexpected angles, and iterative divergence. |
 | [`prototype`](../skills/prototype/SKILL.md) | Build a throwaway prototype to flesh out a design before committing to it. |
 | [`resume-tailor`](../skills/resume-tailor/SKILL.md) | Maintain a master resume and generate tailored 1-page application packages from job descriptions. |
+
+## Security and analysis
+
+| Skill | What it does and when it fires |
+|---|---|
+| [`reverse-engineering`](../skills/reverse-engineering/SKILL.md) | Static and dynamic binary analysis on owned/authorized targets. Wraps Ghidra headless, radare2, and Frida for agent-automatable RE. |
 
 ## Continuity and self-improvement
 

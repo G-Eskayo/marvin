@@ -2284,3 +2284,24 @@ machine), power cycle once a smart plug is listed in `config/peer_care.json` und
    ~/.agents/bin/marvin-peer-unlock-setup <peer> <user>@<lan-ip>`). It installs the unlock script, adds
    a sudoers rule, and stores the peer's FileVault password in the System keychain. The locked fix then has what it
    needs to send the unlock command.
+
+## Reverse-engineering authorization allowlist
+
+- **Allowlist file**: `~/.authorized_targets.json` (expected location, used by `reverse-engineering` skill)
+- **Purpose**: Gate agent-automatable binary analysis (Ghidra headless, radare2, Frida) to authorized targets only
+- **Gate mechanism**: path + content hash (SHA256), both must match an entry for analysis to proceed
+- **Schema**:
+  ```json
+  {
+    "/absolute/path/to/binary": {
+      "hash": "abc123def456...",
+      "reason": "my own app"
+    },
+    "/path/to/pentest/binary": {
+      "hash": "xyz789...",
+      "reason": "pentest engagement, authorized until 2026-12-31"
+    }
+  }
+  ```
+- **Hash computation**: SHA256 of file bytes (match the binary before authorization, re-verify on each analysis)
+- **Reason field**: human-readable note (optional, for audit trail and documentation)

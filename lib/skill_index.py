@@ -18,6 +18,7 @@ GROUPS = [
     ("Research and reading", ["research", "paper-dive", "research-colony", "zoom-out"]),
     ("Writing and creating", ["readme", "writing-style", "portfolio-page", "creative", "prototype", "resume-tailor"]),
     ("Continuity and self-improvement", ["handoff", "index", "self-improve", "architecture-review", "improve", "lexicon", "write-a-skill", "variable-tracker"]),
+    ("Security and analysis", ["reverse-engineering"]),
     ("Project work and routing", ["setup-matt-pocock-skills", "triage", "to-issues", "to-prd", "to-tasklist", "route", "caveman"]),
 ]
 
