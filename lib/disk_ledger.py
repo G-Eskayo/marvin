@@ -127,6 +127,25 @@ def du_many(paths: list[Path]) -> dict[str, int | str]:
     return out
 
 
+def _find_dirs_named(root: Path, name: str) -> list[Path]:
+    """Locate directories named `name` under `root`, without descending into matches.
+    Uses same pruning-walk pattern as complement()."""
+    result = []
+    try:
+        names = sorted(os.listdir(root))
+    except OSError:
+        return result
+    for item in names:
+        p = root / item
+        if p.is_symlink():
+            continue
+        if item == name and p.is_dir():
+            result.append(p)
+        elif p.is_dir():
+            result.extend(_find_dirs_named(p, name))
+    return result
+
+
 def complement(root: Path, covered: set[Path]):
     """The paths under root that no covered path includes, as large as possible and never nested: a folder holding a
     covered path is opened one level, anything else is taken whole. Symlinks are skipped (their target is counted
@@ -195,6 +214,34 @@ def _default_du_kb(path: Path) -> int | str:
     """du exits 1 when any subfolder is unreadable but still prints the total, so the total is kept whatever the exit
     code; and a 5 s timeout read big folders as 0. Both hid ~/Library/Developer (33 GB) as 0 (2026-10-14)."""
     return du_kb(path)
+
+
+def code_tracked_kb(repo_root: Path = None) -> int:
+    """Sum of `git ls-files` byte sizes in ~/.agents (tracked files only), converted to KB.
+    Precise "tracked files," not a `du` approximation. Used by marvin size tracking."""
+    repo_root = repo_root or HOME / ".agents"
+    if not repo_root.exists():
+        return 0
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(repo_root), "ls-files", "-z"],
+            capture_output=True, timeout=30
+        )
+        if proc.returncode != 0:
+            return 0
+        total_bytes = 0
+        for path_bytes in proc.stdout.split(b"\0"):
+            if not path_bytes:
+                continue
+            try:
+                path = repo_root / path_bytes.decode("utf-8", errors="replace")
+                if path.exists():
+                    total_bytes += path.stat().st_size
+            except (OSError, AttributeError):
+                pass
+        return total_bytes // 1024
+    except (OSError, subprocess.SubprocessError):
+        return 0
 
 
 SYSTEM_PATHS = {"applications": Path("/Applications"), "homebrew": Path("/opt/homebrew"),
@@ -298,6 +345,89 @@ def measure_categories(du: callable = None, not_measured: list | None = None, df
     except Exception:
         pass
     return result
+
+
+def measure_marvin_breakdown(categories: dict[str, int], du_batch: callable = None, not_measured: list | None = None
+                             ) -> tuple[dict[str, int | str], dict[str, dict[str, int | str]]]:
+    """Measure MARVIN-specific disk usage breakdown: venv, node_modules dirs, graphify-out, ~/.claude/* folders.
+    Returns (parts: dict[str,int], folders: dict[str, dict[str,int]]) where:
+    - parts: KB per part (venv, node_modules, graphify_out, transcripts, chroma, logs, sync_repo, worktrees_clones,
+      worktrees_pipeline), or a "not measured (...)" reason when any of its folders failed: never a 0 that isn't one.
+      An absent folder is an honest 0. Borrowed models are never a part (design test 5): the caller files them under
+      marvin.borrowed.
+    - folders: detailed folder breakdown per part for drill-down, each a KB number or its reason.
+    Each failed path is also appended to `not_measured` ({"path", "reason"}), as measure_categories does.
+
+    Reuses categories["worktrees"] and categories["models"] already measured by the caller (not re-measured).
+    Uses one batched du_many call for efficiency."""
+
+    claude_root = HOME / ".claude"
+    projects_root = claude_root / "projects"
+    chroma_root = claude_root / "chroma"
+    logs_root = claude_root / "logs"
+
+    parts: dict[str, int] = {}
+    folders: dict[str, dict[str, int]] = {}
+
+    # Plan: collect all paths to measure in one batch
+    measure_plan: list[tuple[str, str, Path]] = []  # (part, label, path)
+
+    # venv
+    measure_plan.append(("venv", "venv", HOME / ".agents" / "venv"))
+
+    # node_modules directories anywhere under ~/.agents
+    node_modules_dirs = _find_dirs_named(HOME / ".agents", "node_modules")
+    for nd in node_modules_dirs:
+        measure_plan.append(("node_modules", str(nd.relative_to(HOME)), nd))
+
+    # graphify-out
+    measure_plan.append(("graphify_out", "graphify-out", HOME / ".agents" / "graphify-out"))
+
+    # ~/.claude subfolders (projects, chroma, logs)
+    if projects_root.exists():
+        measure_plan.append(("transcripts", "projects", projects_root))
+    if chroma_root.exists():
+        measure_plan.append(("chroma", "chroma", chroma_root))
+    if logs_root.exists():
+        measure_plan.append(("logs", "logs", logs_root))
+
+    # ~/.claude/worktrees (agent worktrees separate from pipeline ones in categories["worktrees"])
+    claude_worktrees = claude_root / "worktrees"
+    if claude_worktrees.exists():
+        measure_plan.append(("worktrees_clones", "claude/worktrees", claude_worktrees))
+
+    # sync_repo
+    sync_git = HOME / ".claude-sync.git"
+    if sync_git.exists():
+        measure_plan.append(("sync_repo", "sync.git", sync_git))
+
+    # Measure all paths in one batch
+    paths = [p for _, _, p in measure_plan]
+    sizes = (du_batch or du_many)(paths)
+
+    # Accumulate into parts and folders. One failed folder makes its whole part "not measured": a sum missing a folder
+    # would understate the part and draw a drop that never happened.
+    for part, label, path in measure_plan:
+        kb = sizes.get(str(path), 0)
+        folders.setdefault(part, {})[label] = kb
+        if not isinstance(kb, int):
+            reason = str(kb or NOT_MEASURED_FAILED)
+            folders[part][label] = reason
+            parts[part] = reason
+            if not_measured is not None:
+                not_measured.append({"path": str(path), "reason": reason})
+        elif isinstance(parts.get(part, 0), int):
+            parts[part] = parts.get(part, 0) + kb
+
+    # Reused from the caller's categories (not re-measured); absent there means it wasn't measured, not that it's empty.
+    worktrees = categories.get("worktrees")
+    parts["worktrees_pipeline"] = worktrees if isinstance(worktrees, int) else NOT_MEASURED_FAILED
+
+    # A part whose folders don't exist (no chroma yet, no agent worktrees) was looked for and is empty.
+    for part in ("venv", "node_modules", "graphify_out", "transcripts", "chroma", "logs", "sync_repo", "worktrees_clones"):
+        parts.setdefault(part, 0)
+
+    return parts, folders
 
 
 def with_other(categories: dict[str, int], used_kb: int) -> dict[str, int]:
@@ -452,10 +582,21 @@ def run_daily_ledger() -> dict:
         free_kb = (stat.f_bavail * stat.f_frsize) // 1024
         categories = with_other(categories, total_kb - free_kb)
 
+        # Measure MARVIN-specific breakdown
+        marvin_parts, marvin_folders = measure_marvin_breakdown(categories, not_measured=not_measured)
+
         now = datetime.now(timezone.utc)
         cold = cold_drive_or_none()
+        extra_data = {
+            "home_breakdown": breakdown,
+            "swap_used_kb": swap_used_kb(),
+            **found,
+            "marvin": {"parts": marvin_parts, "folders": marvin_folders, "borrowed": {
+                "models": categories.get("models", 0)
+            }}
+        }
         append_entry(categories, free_kb, total_kb, device=None, now=now, path=LEDGER_PATH, not_measured=not_measured,
-                     cold_drive=cold, extra={"home_breakdown": breakdown, "swap_used_kb": swap_used_kb(), **found})
+                     cold_drive=cold, extra=extra_data)
 
         return {
             "timestamp": now.isoformat(),
@@ -465,6 +606,7 @@ def run_daily_ledger() -> dict:
             "categories": categories,
             "not_measured": not_measured,
             "cold_drive": cold,
+            "marvin": extra_data.get("marvin"),
         }
 
 

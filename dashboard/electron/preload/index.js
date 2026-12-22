@@ -144,6 +144,13 @@ contextBridge.exposeInMainWorld('api', {
     status: () => ipcRenderer.invoke('alerts:status'),
     test: () => ipcRenderer.invoke('alerts:test')
   },
+  disk: {
+    categories: (device) => ipcRenderer.invoke('disk:categories', device),
+    marvinTotals: (device) => ipcRenderer.invoke('disk:marvinTotals', device),
+    marvinTrend: (device, days) => ipcRenderer.invoke('disk:marvinTrend', device, days),
+    marvinFolders: (device, part) => ipcRenderer.invoke('disk:marvinFolders', device, part),
+    marvinAttribution: (part, date, device) => ipcRenderer.invoke('disk:marvinAttribution', part, date, device)
+  },
   accounts: {
     list: (opts) => ipcRenderer.invoke('accounts:list', opts),
     renew: (id, machine) => ipcRenderer.invoke('accounts:renew', id, machine)
