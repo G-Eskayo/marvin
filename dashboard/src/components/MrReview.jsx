@@ -9,6 +9,9 @@ import { describePrState, queueLineFor } from '../lib/prState.js'
 import StageStrip from './StageStrip.jsx'
 import MrDetail from './MrDetail.jsx'
 import { useScrollPlace } from './ScrollPlaces.jsx'
+import { useReturnFlash } from './ReturnFlash.jsx'
+import { useBackControl } from './BackControl.jsx'
+import { nextReturnFlash } from '../lib/return_flash.js'
 import CheckProgress from './CheckProgress.jsx'
 import MergeProgress from './MergeProgress.jsx'
 import { opForHead } from '../lib/merge_progress.js'
@@ -546,12 +549,13 @@ function PrCard({ pr, parity, onOpenTicket, onApproved, onDenied, onSelect, wait
   // While GitHub confirms a merge, the card's border is the brand blue (round 2 on #761).
   return (
     <div
-      onClick={() => onSelect(pr)}
+      onClick={() => { nextReturnFlash(`pr:${pr.repo}#${pr.number}`); onSelect(pr) }}
       role="button"
       tabIndex={0}
       onKeyDown={(e) => {
-        if (e.key === 'Enter' || e.key === ' ') onSelect(pr)
+        if (e.key === 'Enter' || e.key === ' ') { nextReturnFlash(`pr:${pr.repo}#${pr.number}`); onSelect(pr) }
       }}
+      data-return-anchor={`pr:${pr.repo}#${pr.number}`}
       data-waiting={waiting ? '1' : undefined}
       className={`cursor-pointer rounded-lg border bg-neutral-900 p-4 transition-colors hover:bg-neutral-800/50 ${waiting ? '' : 'border-neutral-800 hover:border-neutral-700'}`}
       style={waiting ? { borderColor: BLUE.core } : undefined}
@@ -624,6 +628,7 @@ export default function MrReview(props) {
   const [historyError, setHistoryError] = useState(null)
   const [openCount, setOpenCount] = useState(null)
   const [proposalCount, setProposalCount] = useState(null)
+  const { ref: mergedFlashRef } = useReturnFlash(historyPr === null && view === 'merged' ? 'merged-prs' : null)
   useEffect(() => {
     let live = true
     window.api.proposals?.list?.().then((r) => { if (live && r?.ok) setProposalCount(r.proposals.length) }).catch(() => {})
@@ -650,7 +655,7 @@ export default function MrReview(props) {
       ) : view === 'open' ? (
         <div className="min-h-0 flex-1"><OpenPrs {...props} onCount={setOpenCount} /></div>
       ) : (
-        <div className="p-6">
+        <div ref={mergedFlashRef} className="p-6">
           {historyError && <div role="alert" className="mb-3 rounded-lg border border-red-700 bg-red-950/50 px-4 py-3 text-sm text-red-200">{historyError}</div>}
           <MrHistory onOpen={openRow} />
         </div>
@@ -696,6 +701,7 @@ function OpenPrs({ nav, onOpenDocs, onOpenBoard, onOpenTicket, onCount }) {
   const [error, setError] = useState(null)
   const [selected, setSelected] = useState(null)
   const [parity, setParity] = useState(null)
+  const { ref: flashContainerRef } = useReturnFlash(selected === null ? 'open-prs' : null)
   // Auto-merge's shadow report (ADR 0064, #341): a banner once it's ready, until Gil switches it on.
   const [amReport, setAmReport] = useState(null)
   // By project (marvin#848, the owner's answers on #767): opens on By project every time; "All" is the same cards in
@@ -875,7 +881,7 @@ function OpenPrs({ nav, onOpenDocs, onOpenBoard, onOpenTicket, onCount }) {
       <ParitySummary parity={parity} />
       <MotionChip chip={motion.chip} onDone={motion.nextChip} />
       {/* The motion holds your place itself (scrollPlan), so the browser's own scroll anchoring is off here. */}
-      <div style={{ overflowAnchor: 'none' }} className={groups ? 'flex flex-col gap-3' : undefined}>
+      <div ref={flashContainerRef} style={{ overflowAnchor: 'none' }} className={groups ? 'flex flex-col gap-3' : undefined}>
         {groups
           ? groups.map((g) => (
             <ProjectGroup key={g.id} group={g} collapsed={isCollapsed(g, collapsedSaved, COLLAPSE_RULE)} onToggle={toggle}

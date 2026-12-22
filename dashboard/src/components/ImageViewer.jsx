@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { fitScale, stepScale, toggleScale, zoomScroll, wheelZoomFactor, viewerKey, clampScale } from '../lib/image_zoom.js'
+import { markModalOpen, markModalClosed } from '../lib/modal_guard.js'
 
 // The one full-size image viewer (G-Eskayo/marvin#402), used by MR Review (PrImages), Docs, Files and the Portfolio
 // zoom. Owner, 2026-10-21: "the only way I can get out of images is like with esc and not the x or clicking outside the
@@ -74,6 +75,11 @@ export default function ImageViewer({ items, index = 0, onIndex, onClose }) {
   useEffect(() => {
     setNatural(null)
   }, [i, item.src])
+
+  useEffect(() => {
+    markModalOpen('image-viewer')
+    return () => markModalClosed('image-viewer')
+  }, [])
 
   const onLoad = () => {
     const img = imgRef.current

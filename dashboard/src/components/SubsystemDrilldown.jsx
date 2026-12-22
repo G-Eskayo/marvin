@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { LineChart, Line, XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid } from 'recharts'
+import { useBackControl } from './BackControl.jsx'
 
 function formatTick(iso) {
   try {
@@ -60,6 +61,7 @@ function MetricChart({ name, points, higherIsBetter }) {
 }
 
 export default function SubsystemDrilldown({ subsystem, onBack }) {
+  useBackControl(onBack)
   const [history, setHistory] = useState(null)
   const [error, setError] = useState(null)
 

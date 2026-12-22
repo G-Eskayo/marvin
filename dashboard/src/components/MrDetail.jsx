@@ -8,6 +8,7 @@ import MockupLauncher from './MockupLauncher.jsx'
 import { imageRefsFor } from '../lib/decision_refs.js'
 import Decisions from './Decisions.jsx'
 import IssueBodyView from './IssueBody.jsx'
+import { useBackControl } from './BackControl.jsx'
 
 // Full evidence-schema drill-down for one MR (G-Eskayo/marvin#72, ADR
 // 0024) plus its linked ticket/parent-PRD requirements, design, and
@@ -188,6 +189,7 @@ export const GALLERY = 'pr-image'
 export const GALLERY_LIMIT = 6
 
 export default function MrDetail({ pr, onBack, onApproved, onDenied, onOpenDocs, onOpenBoard, onOpenTicket, onChanged, notice = null }) {
+  useBackControl(onBack)
   const rel = useRelated(() => window.api.relations.pr(pr.repo, pr.number), [pr.repo, pr.number])
   const [context, setContext] = useState(null)
   const [error, setError] = useState(null)
