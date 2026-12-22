@@ -1,0 +1,9 @@
+{
+  "name": "context-sweep",
+  "description": "Quarterly sweep of the context database (CONTEXT.md, docs/, memory/) for contradictions, redundancy, and QA gaps",
+  "command": ["~/.agents/venv/bin/python", "~/.agents/skills/context-sweep/scripts/background_context_sweep.py"],
+  "schedule": {"every_s": 7776000},
+  "env": {"HOME": "~", "PATH": "~/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:~/.agents/venv/bin"},
+  "low_priority": true,
+  "log": "context-sweep"
+}

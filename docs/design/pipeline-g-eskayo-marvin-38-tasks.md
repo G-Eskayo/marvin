@@ -1,0 +1,13 @@
+1. Create `skills/context-sweep/SKILL.md` (frontmatter + scope: context-DB contradiction/redundancy/QA-gap sweep, quarterly, not user-triggered, points at `architecture-review`'s entry format instead of duplicating it).
+2. Write `skills/context-sweep/scripts/background_context_sweep.py`:
+   - `target_roots()` / file enumeration reusing `supersession._files()` over `CONTEXT.md`, `docs/`, `skills/`, `instance/docs/`, `host_os.memory_dir()`.
+   - Checkpoint load/save (`~/.claude/context-sweep/checkpoint.json`) with file-lock, corrupt-file tolerance, and `covered`/`skipped` maps keyed by path→mtime.
+   - `pending_files()` (freshness diff) and a fixed-size `next_chunk()`.
+   - Per-file size/encoding probe that routes unreadable/huge files into `skipped` (logged, excluded) instead of `pending`.
+   - Review prompt template (contradictions/redundancy/QA-gaps, staging-file destination) modeled on `background_architecture_review.py`'s `REVIEW_PROMPT_TEMPLATE`/`INBOX_DESTINATION`.
+   - `run_once(runner=None)`: picks the next pending chunk (or logs "nothing to sweep" and returns), calls `marvin_launcher.launch(..., runner=runner)`, scrubs staged findings against `rule_checks._patterns()`, imports the clean remainder via `inbox.import_text`, advances the checkpoint only on success, logs a "full sweep complete" line when pending hits empty.
+   - `main()` wrapped in `@job_events.reported("context-sweep", "Context DB sweep")`, same failure-logging shape as `background_architecture_review.py`'s `_fail()`.
+3. Write `skills/context-sweep/scripts/tests/test_background_context_sweep.py` covering the 14 cases above, with `inbox.default_root` and the checkpoint path monkeypatched to a tmp dir (mirroring `test_background_architecture_review.py`'s `isolated_claude_home` fixture) and a fake `runner` passed into `marvin_launcher.launch`.
+4. Add `config/jobs/context-sweep.json` (`every_s: 7776000` ≈ quarterly, `low_priority: true`, command pointing at the new script).
+5. Add a `"context-sweep"` entry to `lib/job_catalog.JOBS` (`machine: "mini"`, `goal: "ns1"`, `reporter: "the inbox's suggestions pile"`, `healthy: "last run exit 0"`, `consumer: "the session-start report (suggestion count)"`).
+6. Run the new test file plus the existing `lib/tests/test_job_units.py`, `skills/architecture-review/scripts/tests/test_background_architecture_review.py`, and `lib/tests/test_rule_checks.py` to confirm no regressions in the shared pieces being reused.
