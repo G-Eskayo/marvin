@@ -44,6 +44,8 @@ from typing import AsyncIterator, Awaitable, Callable
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import listen_judge  # noqa: E402
+import live_words  # noqa: E402
+import mac_mic  # noqa: E402
 import marvin_talk  # noqa: E402
 import room_scenes  # noqa: E402
 
@@ -64,6 +66,13 @@ DRAFT_LIMIT_MS = 1600  # how long a turn is held open for that transcription, wh
 WAIT_MS = {"finished": 800, "unfinished": 2000}
 TALK_WAIT_MS = {"finished": 1800, "unfinished": 3000}
 TALK_MAX_MS = 60000
+LIVE_STEP_MS = 600     # live words: how much new sound is worth another reading
+LIVE_PAUSE_MS = 600    # quiet this long settles the words before it
+HOLD_TONGUE_S = 60     # how long the Dot waits to speak while the owner dictates; after that the line is dropped
+MIC_CHECK_S = 0.5
+HUSH_CHECK_S = 0.1     # while it speaks: how soon it goes silent once the owner presses the voice button
+SPEAKER_KEY = 1        # the Dot's speaker, as the controller numbers it
+STILL_LISTENING = 2    # in talk mode, how many times the mic reopens when a question gets no answer (5 s each time)
 
 # What the Dot says when a step fails. Short, plain, and never blames Gil.
 SAY = {
@@ -80,6 +89,8 @@ SAY = {
 # count without a question mark. Particles ("turn it on") are left out: waiting on those would slow plain commands.
 _NEVER_LAST = frozenset("and but or because if the a an my your our their um uh er hmm".split())
 _RARELY_LAST = frozenset("to of for with from than so which when while about".split())
+# "Why the chat has been?": a question that never got to its verb. "Where have you been?" is whole.
+_OPEN_QUESTION = re.compile(r"\b(?:why|how|what|when|where|who|if) (?:the|a|an|my|your|this|that|it|he|she|they|we|you|i)\b.*\b(?:has|have|had|been|being)$")
 _OPEN_TAIL = re.compile(r"\b(we|i|you|they|it|he|she) (could|should|would|can|might|want|need)$")
 
 
@@ -93,7 +104,7 @@ def sounds_unfinished(text: str) -> bool:
     if re.search(r"(,|\.\.\.|…|-|–|—)$", line) or words[-1] in _NEVER_LAST:
         return True
     if line.endswith("?"):
-        return False
+        return bool(_OPEN_QUESTION.search(" ".join(words)))
     return words[-1] in _RARELY_LAST or bool(_OPEN_TAIL.search(" ".join(words)))
 
 
@@ -303,7 +314,8 @@ def whisper_stt(server_url: str, timeout: float = 20.0) -> SttFn:
         req = urllib.request.Request(server_url.rstrip("/") + "/inference", data=body,
                                      headers={"Content-Type": ctype}, method="POST")
         raw = await asyncio.to_thread(lambda: urllib.request.urlopen(req, timeout=timeout).read())
-        return json.loads(raw).get("text", "")
+        # It starts a new line wherever its own timing segments end, often mid-sentence; those aren't the speaker's.
+        return " ".join(json.loads(raw).get("text", "").split())
     return stt
 
 
@@ -355,11 +367,11 @@ def voice_endpoint(url: str, source: str = "dot", timeout: float = 60.0,
     return ask
 
 
-def whole_question(voice_url: str, source: str, timeout: float = 1.0) -> Callable[[str], Awaitable[bool]]:
+def whole_question(voice_url: str, source: str, timeout: float = 1.0, finished: bool = False) -> Callable[[str], Awaitable[bool]]:
     """Asks the endpoint whether a half-heard question is already one it can answer at once. False when in doubt."""
     async def ready(text: str) -> bool:
         req = urllib.request.Request(voice_url.rstrip("/") + "/ready", method="POST",
-                                     data=json.dumps({"text": text, "source": source}).encode(),
+                                     data=json.dumps({"text": text, "source": source, **({"finished": True} if finished else {})}).encode(),
                                      headers={"Content-Type": "application/json"})
         try:
             raw = await asyncio.to_thread(lambda: urllib.request.urlopen(req, timeout=timeout).read())
@@ -604,7 +616,12 @@ class Satellite:
                  endpointer: Callable[[], Endpointer] = Endpointer, wake_word: bool = True,
                  timers: TimerClock | None = None,
                  ready: Callable[[str], Awaitable[bool]] | None = None,
-                 judge: Callable[[str, str], Awaitable[tuple[str, str]]] | None = None):
+                 judge: Callable[[str, str], Awaitable[tuple[str, str]]] | None = None,
+                 open_strip: Callable[[int, str | None], bool] = live_words.open_strip,
+                 mac_mic_in_use: Callable[[], bool] = mac_mic.in_use):
+        self.mac_mic_in_use = mac_mic_in_use   # the owner is dictating, or on a call: not the time to speak up
+        self._hushed = False
+        self.open_strip = open_strip
         self.judge = judge                # says if a line was meant for MARVIN; None = no follow-ups without the wake word
         self._said = ""                   # MARVIN's last reply, which a follow-up is judged against
         self._followup_until = 0.0        # a turn that starts before this is one nobody asked for: judge it first
@@ -618,6 +635,8 @@ class Satellite:
         self._turn: dict | None = None
         self._speaking = asyncio.Lock()   # one announcement at a time, in order
         self._scene: dict | None = None   # a room recording asked for at the keyboard (lib/room_scenes.py)
+        self.live = live_words.Live()     # the words being said, for the strip under the chat in talk mode
+        self._again = 0                   # how many more times to listen for an answer to the last question
         self._listen_until = 0.0          # a turn that starts before this answers a question we asked
 
     def _send(self, event: str, data: dict) -> None:
@@ -654,6 +673,17 @@ class Satellite:
                       "closed": False, "t0": time.monotonic(), "draft": None, "draft_at": None}
         self._send("RUN_START", {})
         self._send("STT_START", {})
+        if answering and not self._scene and await asyncio.to_thread(self.mac_mic_in_use):
+            # They're answering by dictation instead. Listening here too would put the same words in the chat twice.
+            log.info("[%s] not listening: a microphone on this Mac is in use", self.name)
+            self._turn, self._again = None, 0
+            self._send("RUN_END", {})
+            return None
+        if marvin_talk.current() and not (answering and self._scene):
+            self._turn["live"] = {"words": live_words.Words(), "from": 0, "read": 0, "task": None}
+            self.live.put("open")
+            if not self.live.followers and (spot := marvin_talk.where()):
+                asyncio.get_running_loop().run_in_executor(None, self.open_strip, *spot)
         if answering and self._scene and not self._scene["done"].is_set():
             self._turn["scene"] = self._scene
             self._send("STT_VAD_START", {})   # or the controller gives up on a quiet room after 5 s
@@ -669,6 +699,8 @@ class Satellite:
                 self._end_scene(turn)
             return
         state = turn["ep"].feed(data)
+        if turn.get("live") and state in ("speech", "listening"):
+            self._show_live(turn)
         if state == "speech":
             self._send("STT_VAD_START", {})
         elif state in ("done", "no_speech"):
@@ -681,6 +713,38 @@ class Satellite:
               and (turn["draft"] is None or turn["draft"].done())):   # one at a time: a long line takes a second
             turn["draft_at"] = turn["ep"].last_speech_ms
             turn["draft"] = asyncio.create_task(self._draft(turn, bytes(turn["pcm"]), turn["draft_at"]))
+
+    def _show_live(self, turn: dict) -> None:
+        """Reads the newest words when there's enough new sound, one reading at a time."""
+        live, ep = turn["live"], turn["ep"]
+        if ep.speech_started_ms is None or (live["task"] and not live["task"].done()):
+            return
+        byte = SAMPLE_RATE * SAMPLE_WIDTH // 1000
+        spoken = int(ep.last_speech_ms) * byte
+        pause = ep.quiet_ms >= LIVE_PAUSE_MS
+        if spoken > live["from"] and (pause or (spoken > live["read"] and len(turn["pcm"]) - live["read"] >= LIVE_STEP_MS * byte)):
+            live["task"] = asyncio.create_task(self._read_live(turn, len(turn["pcm"]), pause))
+
+    async def _read_live(self, turn: dict, upto: int, pause: bool) -> None:
+        live = turn["live"]
+        live["read"] = upto
+        try:
+            text = await self.stt(wav_bytes(bytes(turn["pcm"][live["from"]:upto])))
+        except Exception as err:  # noqa: BLE001 - only the picture of the words suffers; the turn has its own reading
+            log.debug("live words failed: %s", err)
+            text = ""
+        if pause:
+            live["from"] = upto
+        live["words"].hear(text if _meaningful(text) else "", pause)
+        if not turn["closed"]:
+            self.live.put("waiting" if pause else "open", live["words"].settled, live["words"].open)
+
+    async def _listen_again(self) -> None:
+        """Opens the mic once more after a question nobody has answered yet, without saying anything."""
+        try:
+            await self.announce("", listen=True, again=True)
+        except Exception as err:  # noqa: BLE001 - then it has simply stopped listening
+            log.warning("[%s] couldn't keep listening: %s", self.name, err)
 
     async def _draft(self, turn: dict, pcm: bytes, at: float) -> str | None:
         """Transcribes during the pause. A question that's already complete is answered now; otherwise the text is
@@ -720,6 +784,11 @@ class Satellite:
             if turn["answering"]:
                 log.info("[%s] asked, and nobody answered", self.name)   # nobody pressed anything: end without a word
             self._send("RUN_END", {})
+            if turn["answering"] and self._again > 0 and marvin_talk.current():
+                self._again -= 1
+                asyncio.create_task(self._listen_again())
+            elif turn.get("live"):
+                self.live.put("over", note="Stopped listening. Say \"Hey Jarvis\" to go on.")
             return
         early = heard is not None
         if not early and turn["draft"] and turn["draft_at"] == ep.last_speech_ms:
@@ -728,6 +797,8 @@ class Satellite:
             heard = await self._meant_for_marvin(turn, heard)
             if heard is None:
                 return
+        if turn.get("live"):
+            self.live.put("sending", turn["live"]["words"].settled, turn["live"]["words"].open)
         reply = self.replies.new()
         opened = False
 
@@ -744,6 +815,11 @@ class Satellite:
                                    ask=self.ask, say=self.say, out=out, heard=heard)
         finally:
             reply.end()
+        if turn.get("live"):
+            sent = ans.speech == marvin_talk.LINES["sent"]
+            held = ans.speech in [marvin_talk.LINES[k] for k in marvin_talk.HOLDS]
+            self.live.put("missed" if ans.failure else "sent" if sent else "held" if held else "over", ans.heard,
+                          note="" if ans.failure or sent or held else ans.speech)
         if not ans.spoke:
             for event, data in silent_events(ans.heard):
                 self._send(event, data)
@@ -813,18 +889,63 @@ class Satellite:
         await self.announce("Got it.")
         return path
 
-    async def announce(self, text: str, listen: bool = False) -> bool:
+    async def _hush_for_dictation(self) -> None:
+        """Silences the Dot the moment the owner starts dictating, so MARVIN's voice doesn't end up in their words."""
+        while not await asyncio.to_thread(self.mac_mic_in_use):
+            await asyncio.sleep(HUSH_CHECK_S)
+        self._hushed = True
+        self._mute(True)
+        log.info("[%s] went silent: a microphone on this Mac is in use", self.name)
+
+    def _mute(self, on: bool) -> None:
+        """The controller remembers the volume and puts it back."""
+        from aioesphomeapi import MediaPlayerCommand
+        try:
+            self.client.media_player_command(SPEAKER_KEY, command=MediaPlayerCommand.MUTE if on else MediaPlayerCommand.UNMUTE)
+        except Exception as err:  # noqa: BLE001 - a Dot that dropped off; never let it break a turn
+            log.warning("[%s] couldn't %s: %s", self.name, "go silent" if on else "turn the sound back on", err)
+
+    async def _nobody_dictating(self, patience_s: float) -> bool:
+        """Waits for the owner to let go of the voice button. False if they were still going after `patience_s`."""
+        give_up = time.monotonic() + patience_s
+        while await asyncio.to_thread(self.mac_mic_in_use):
+            if time.monotonic() >= give_up:
+                log.info("[%s] not spoken: a microphone on this Mac is in use", self.name)
+                return False
+            await asyncio.sleep(MIC_CHECK_S)
+        return True
+
+    async def announce(self, text: str, listen: bool = False, again: bool = False) -> bool:
         """Says something nobody asked the Dot for just now; with `listen`, opens the mic straight after."""
         async with self._speaking:
+            if not await self._nobody_dictating(0 if again else HOLD_TONGUE_S):
+                self._again = 0
+                if marvin_talk.current():
+                    self.live.put("over", note="Not said out loud: you were using a microphone on this Mac.")
+                return False
+            if not again:
+                self._again = STILL_LISTENING if listen else 0
             reply = self.replies.new()
-            for sentence in SENTENCE_END.split(text):
+            if again:
+                reply.add(b"\0\0" * (OUT_RATE // 10))   # a tenth of a second of nothing: the mic opens after a sound
+            for sentence in SENTENCE_END.split(text) if text else []:
                 async for sound in self.say(sentence):
                     reply.add(sound)
             reply.end()
             if listen:
                 self._listen_until = time.monotonic() + 90   # the controller opens the mic when the speech ends
-            done = await self.client.send_voice_assistant_announcement_await_response(
-                self.replies.url(reply), 90.0, text, start_conversation=listen)
+            hush = asyncio.create_task(self._hush_for_dictation())
+            try:
+                done = await self.client.send_voice_assistant_announcement_await_response(
+                    self.replies.url(reply), 90.0, text, start_conversation=listen)
+            finally:
+                hush.cancel()
+                await asyncio.gather(hush, return_exceptions=True)
+                hushed, self._hushed = self._hushed, False
+                if hushed:
+                    self._mute(False)
+            if hushed and marvin_talk.current():
+                self.live.put("over", note="I stopped talking: you started using a microphone on this Mac.")
             if not done.success:
                 self._listen_until = 0.0
             return bool(done.success)
@@ -875,6 +996,27 @@ def serve_talk(sat: Satellite, loop: asyncio.AbstractEventLoop, port: int, chat:
             self.send_header("Content-Length", str(len(raw)))
             self.end_headers()
             self.wfile.write(raw)
+
+        def do_GET(self):
+            """GET /live: the words being said, one JSON line per change, while talk mode is on (lib/live_words.py)."""
+            if self.path != "/live" or not self.headers.get(live_words.HEADER):
+                return self._reply(404, {"ok": False, "why": "not found"})
+            if not chat():
+                return self._reply(409, {"ok": False, "why": "talk mode is off"})
+            self.send_response(200)
+            self.send_header("Content-Type", "application/x-ndjson")
+            self.end_headers()
+            feed = sat.live.follow()
+            try:
+                for now in feed:
+                    if not chat():
+                        return
+                    self.wfile.write(json.dumps(now).encode() + b"\n")
+                    self.wfile.flush()
+            except (BrokenPipeError, ConnectionResetError):
+                pass   # the strip closed
+            finally:
+                feed.close()
 
         def do_POST(self):
             if self.path == "/record" and self.headers.get("Content-Type") == "application/json":
@@ -970,7 +1112,7 @@ async def amain(cfg: dict) -> None:
         ready = whole_question(cfg["voice_url"], source)
         brain = voice_endpoint(cfg["voice_url"], source=source, on_timers=clock.update)
         sat = Satellite(d["name"], cfg["controller_host"], int(d["port"]), stt=stt, say=say, replies=replies, timers=clock,
-                        ready=ready, ask=marvin_talk.talking(brain, ready), judge=judge,
+                        ready=ready, ask=marvin_talk.talking(brain, whole_question(cfg["voice_url"], source, finished=True)), judge=judge,
                         wake_word=bool(d.get("wake_word", cfg["wake_word"])))
         clock.send = sat.send_timer
         sats.append(sat)

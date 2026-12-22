@@ -4,6 +4,7 @@
 //
 //   POST /voice          { text, source, abilities?, sttMs?, stream? }
 //   POST /voice/ready    { text, source }     is this already a whole question with an instant answer?
+//                        { finished: true }   the speaker is done: does it have an instant answer?
 //   POST /voice/timing   { turnId, firstSoundMs }
 //   GET  /voice/timers?source=<device>        the timers that device should be counting down
 //   POST /voice/timers/rang { source, id }    it rang; forget it
@@ -410,7 +411,7 @@ export function createVoiceApiRouter(opts = {}) {
     if (pathname === '/voice/ready') {
       const from = resolveEndpoint(getEndpoints(), payload.source)
       if (!from) return sendJson(res, 403, { ok: false, error: 'unknown device' })
-      const ready = instant.complete({ text: String(payload.text ?? '').slice(0, MAX_TEXT_CHARS), canRing: from.abilities.includes('ring') })
+      const ready = instant[payload.finished === true ? 'takes' : 'complete']({ text: String(payload.text ?? '').slice(0, MAX_TEXT_CHARS), canRing: from.abilities.includes('ring') })
       return sendJson(res, 200, { ok: true, data: { ready } })
     }
 

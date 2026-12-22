@@ -34,11 +34,15 @@ STOP = re.compile(r"^(please )?(stop|end|turn off|exit|leave) (talk mode|talking
 LINES = {
     "sent": "On it.",
     "off": "Okay. Talk mode is off.",
-    "busy": "I'm still working on the last thing.",
-    "prompt": "There's a question on the screen that needs you at the keyboard.",
+    "busy": "I'm still working, but I've got that. You're next.",
+    "prompt": "There's a question on the screen that needs you at the keyboard. I'll pass that on after.",
+    "typing": "You've got something half typed there. I'll pass that on once it's sent or cleared.",
     "gone": "That chat has closed, so talk mode is off.",
     "failed": "I couldn't get that into the chat.",
 }
+
+
+HOLDS = ("busy", "prompt", "typing")   # not now, but later: what was said is kept until then
 
 
 def current(path: Path = STATE, now: Callable[[], float] = time.time) -> str | None:
@@ -51,10 +55,23 @@ def current(path: Path = STATE, now: Callable[[], float] = time.time) -> str | N
         return None
 
 
-def tie(chat: str, path: Path = STATE, now: Callable[[], float] = time.time) -> None:
+def where(path: Path = STATE) -> tuple[int, str | None] | None:
+    """The WezTerm pane and socket of the chat being talked to, for the live words under it."""
+    try:
+        st = json.loads(path.read_text())
+        return int(st["pane"]), st.get("socket")
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def tie(chat: str, path: Path = STATE, now: Callable[[], float] = time.time, pane: str | None = None,
+        socket: str | None = None) -> None:
+    spot = {"pane": pane, "socket": socket} if pane else {}
+    if not spot and current(path, now) == chat and (at := where(path)):
+        spot = {"pane": at[0], "socket": at[1]}
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps({"chat": chat, "at": now()}))
+    tmp.write_text(json.dumps({"chat": chat, "at": now(), **spot}))
     tmp.replace(path)
 
 
@@ -76,6 +93,8 @@ def outcome(result: dict) -> str:
     why = result.get("why") or ""
     if "prompt is on" in why or "chat is waiting" in why:
         return "prompt"
+    if "half-typed" in why:
+        return "typing"
     if "isn't open" in why or "can't be reached" in why:
         return "gone"
     if "isn't waiting for you" in why or "says it's working" in why or "chat changed" in why:
@@ -88,10 +107,61 @@ def _send(chat: str, text: str) -> dict:
     return chat_send.send(chat, text, note=NOTE)
 
 
+def _ready(chat: str) -> bool | None:
+    import chat_send
+    return chat_send.ready(chat)
+
+
+class Held:
+    """What was said while the chat was busy, in memory, until the chat can take it: in order, as one message."""
+
+    def __init__(self, send, ready, path: Path, every_s: float = 2.0, patience_s: float = 6 * 3600):
+        self._send, self._ready, self._path = send, ready, path
+        self._every, self._patience = every_s, patience_s
+        self._lines: dict[str, list[str]] = {}
+        self._tasks: dict[str, object] = {}
+
+    def lines(self, chat: str) -> list[str]:
+        return self._lines.get(chat, [])
+
+    def keep(self, chat: str, text: str) -> None:
+        import asyncio
+        self._lines.setdefault(chat, []).append(text)
+        if chat not in self._tasks:
+            self._tasks[chat] = asyncio.create_task(self._deliver(chat))
+
+    async def _deliver(self, chat: str) -> None:
+        """Looks at the chat's state only while something is held; it ends with the last line delivered."""
+        import asyncio
+        give_up = time.monotonic() + self._patience
+        try:
+            while self._lines.get(chat) and time.monotonic() < give_up:
+                await asyncio.sleep(self._every)
+                free = await asyncio.to_thread(self._ready, chat)
+                if free is None:
+                    return   # the chat has closed
+                if not free:
+                    continue
+                now = list(self._lines[chat])
+                did = outcome(await asyncio.to_thread(self._send, chat, "\n".join(now)))
+                if did == "sent":
+                    del self._lines[chat][:len(now)]
+                    if current(self._path) == chat:
+                        tie(chat, self._path)
+                elif did not in HOLDS:
+                    return
+        finally:
+            self._lines.pop(chat, None)
+            self._tasks.pop(chat, None)
+
+
 def talking(ask: Callable[[str], AsyncIterator[str]], ready: Callable[[str], Awaitable[bool]] | None,
-            send: Callable[[str, str], dict] = _send, path: Path = STATE):
-    """Wraps a Dot's brain: while talk mode is on, what it hears goes to the chat instead."""
+            send: Callable[[str, str], dict] = _send, path: Path = STATE,
+            free: Callable[[str], bool | None] = _ready, every_s: float = 2.0):
+    """Wraps a Dot's brain: while talk mode is on, what it hears goes to the chat instead, unless `ready` says it's
+    something MARVIN answers by itself at once."""
     import asyncio
+    held = Held(send, free, path, every_s)
 
     async def routed(text: str) -> AsyncIterator[str]:
         chat = current(path)
@@ -103,12 +173,17 @@ def talking(ask: Callable[[str], AsyncIterator[str]], ready: Callable[[str], Awa
             async for sentence in ask(text):
                 yield sentence
             return
-        did = outcome(await asyncio.to_thread(send, chat, text))
-        if did == "gone":
+        # Something already waiting goes first, so this joins it rather than overtaking it.
+        did = "busy" if held.lines(chat) else outcome(await asyncio.to_thread(send, chat, text))
+        if did in HOLDS:
+            held.keep(chat, text)
+            tie(chat, path)
+        elif did == "gone":
             off(path)
         elif did == "sent":
             tie(chat, path)
         yield LINES[did]
+    routed.held = held
     return routed
 
 
@@ -148,7 +223,7 @@ def main(argv: list[str]) -> int:
         if not chat:
             print("This isn't a MARVIN chat in a WezTerm tab on this Mac, so there's nothing to talk to.")
             return 1
-        tie(chat)
+        tie(chat, pane=os.environ.get("WEZTERM_PANE"), socket=os.environ.get("WEZTERM_UNIX_SOCKET"))
         print("Talk mode is on: the Dot now talks to this chat.")
         return 0
     if cmd == "off" and not rest:
