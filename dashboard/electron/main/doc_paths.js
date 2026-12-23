@@ -4,6 +4,8 @@
 // Every .md anywhere under docs/ (it used to be docs/adr/ only, which hid audits, guides and write-ups). A path with a
 // hidden segment (docs/.cache/...) or a parent reference is never a doc.
 
+import { join } from 'path'
+
 export const DOC_MD = /^docs\/(?:[^/.][^/]*\/)*[^/.][^/]*\.md$/
 
 export function isDocMarkdown(p) {
@@ -23,4 +25,15 @@ export function groupDocSections(paths) {
     section: dir,
     items: byDir.get(dir).sort((a, b) => a.localeCompare(b)).map((p) => ({ path: p, label: p.slice(dir.length) }))
   }))
+}
+
+// Watch targets for a repo root, one per meaningful doc or ref change. Used to wire triggerHub.watchFiles
+// into watchSources() in index.js so the four inline watch() calls can be replaced with a loop.
+export function docsWatchTargets(dir) {
+  return [
+    { dir, match: (n) => n === 'CONTEXT.md' || n === 'README.md' },
+    { dir: join(dir, 'docs'), match: (n) => isDocMarkdown(`docs/${n}`), recursive: true },
+    { dir: join(dir, '.git', 'refs', 'heads'), match: () => true },
+    { dir: join(dir, '.git', 'refs', 'remotes', 'origin'), match: () => true }
+  ]
 }

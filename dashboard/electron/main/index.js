@@ -129,6 +129,7 @@ import { appendError } from './error_log.js'
 import { listOpenPrsAcrossRepos, prListArgs, normalizeSeen, canMergeFromDashboard, repoFromPrUrl, MARVIN_REPO, pendingCheckHeads } from './mr_repos.js'
 import { createIndexer, buildDocsIndex, loadIndex } from './docs_search.js'
 import { createDocsService, MASTER_ID } from './docs_service.js'
+import { docsWatchTargets } from './doc_paths.js'
 import { createCloneFreshener } from './clone_freshen.js'
 import { createPdfText } from './pdf_text.js'
 import { createSavedDocs } from './docs_saved.js'
@@ -815,19 +816,18 @@ function registerDocsHandlers() {
   // master doc. Never `.git/index`: `git status` rewrites it, which would feed a refresh loop.
   const watchedDirs = new Set()
   function watchSources() {
-    const watch = (dir, match) => {
+    const watch = (dir, match, recursive) => {
       if (watchedDirs.has(`${dir}|${match}`)) return
       watchedDirs.add(`${dir}|${match}`)
-      triggerHub.watchFiles('docs', [{ dir, match: typeof match === 'function' ? match : (n) => n === match }])
+      triggerHub.watchFiles('docs', [{ dir, match, recursive }])
     }
     for (const dir of docsService.localDirs()) {
-      watch(dir, (n) => n === 'CONTEXT.md' || n === 'README.md')
-      watch(join(dir, 'docs', 'adr'), (n) => n.endsWith('.md'))
-      watch(join(dir, '.git', 'refs', 'heads'), () => true)
-      watch(join(dir, '.git', 'refs', 'remotes', 'origin'), () => true)
+      for (const t of docsWatchTargets(dir)) {
+        watch(t.dir, t.match, t.recursive)
+      }
     }
     watch(CATALOG_DIR, (n) => /^projects\..+\.json$/.test(n) || n === 'overrides.json')
-    watch(dirname(MASTER_DOC_PATH), '_WHERE-THINGS-ARE.md')
+    watch(dirname(MASTER_DOC_PATH), (n) => n === '_WHERE-THINGS-ARE.md')
   }
   watchSources()
   if (!readCatalog({ deviceId: deviceId() })) refreshCatalog().then(watchSources) // first run: build it now

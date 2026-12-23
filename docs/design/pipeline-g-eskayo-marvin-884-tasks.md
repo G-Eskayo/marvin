@@ -1,0 +1,8 @@
+1. Add `docsWatchTargets(dir)` to `dashboard/electron/main/doc_paths.js` (import `join` from `path`), returning the four `{ dir, match, recursive? }` targets: root `CONTEXT.md`/`README.md`, a recursive `docs/` target using `isDocMarkdown`, and the two `.git/refs/*` targets.
+2. Write the `docsWatchTargets` pure-shape tests (test list items 1–6) in new `dashboard/test/doc_paths.test.js`.
+3. Write the trigger-hub-wired tests (test list items 7–10) in the same file.
+4. Run the new test file; confirm all fail against the not-yet-wired `docsWatchTargets` where applicable (red), then confirm green once step 1 lands.
+5. In `dashboard/electron/main/index.js`: import `docsWatchTargets` from `./doc_paths.js`; in `watchSources()`, replace the four inline `watch(...)` calls inside the `for (const dir of docsService.localDirs())` loop with `for (const t of docsWatchTargets(dir)) watch(t.dir, t.match, t.recursive)`, extending the local `watch` helper to accept and forward a `recursive` flag to `triggerHub.watchFiles`.
+6. Simplify the two now-single-use `watch()` call sites outside the loop (`CATALOG_DIR`, `dirname(MASTER_DOC_PATH)`) to always pass a function (drop the now-redundant string-vs-function branch in `watch`'s match argument).
+7. Run the full dashboard test suite (not just the new file) to confirm no regression, per the merge-gate convention.
+8. Manually verify the acceptance criterion end to end if an interactive session is available (start the dashboard, add a file under `docs/plans/` in a watched clone, confirm the open Docs tree updates within seconds without restart) — note in the PR if this step was skipped because the session is headless, and rely on tests 7–10 as the evidence instead.
