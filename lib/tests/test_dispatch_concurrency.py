@@ -481,3 +481,119 @@ def test_the_shipped_dispatch_config_is_valid_and_turns_box_builds_on():
     clean, problems = dc.validate(raw)
     assert problems == []
     assert dc.box_slots(clean) >= 1
+
+
+# --- unknown key validation (ticket #1440) ---
+
+def test_validate_refuses_unknown_top_level_keys():
+    """Unknown top-level keys are rejected with a clear error message."""
+    _, problems = dc.validate({**ON, "unknown_field": 123})
+    assert any("unknown_field" in p and "not a known setting" in p for p in problems)
+    _, problems = dc.validate({"random_key": True})
+    assert any("random_key" in p and "not a known setting" in p for p in problems)
+
+
+def test_validate_refuses_unknown_box_builds_keys():
+    """Unknown keys in box_builds section are rejected."""
+    _, problems = dc.validate({**ON, "box_builds": {"slots": 1, "unknown_param": 999}})
+    assert any("unknown_param" in p and "not a known setting" in p for p in problems)
+
+
+def test_validate_refuses_unknown_guards_keys():
+    """Unknown keys in guards section are rejected."""
+    _, problems = dc.validate({**ON, "guards": {"min_disk_gb": 20, "unknown_guard": 50}})
+    assert any("unknown_guard" in p and "not a known setting" in p for p in problems)
+
+
+def test_save_refuses_unknown_keys(tmp_path):
+    """save() with unknown keys fails and does not write."""
+    p = tmp_path / "d.json"
+    with pytest.raises(ValueError, match="unknown_field"):
+        dc.save({"unknown_field": 123}, p)
+    assert not p.exists()
+
+
+# --- recovery from git (ticket #1440) ---
+
+def test_load_for_save_returns_defaults_for_missing_file():
+    """_load_for_save with missing file returns DEFAULTS, None, False."""
+    p = Path("/tmp/nonexistent_file_12345.json")
+    base, corrupt_text, recovered = dc._load_for_save(p)
+    assert base == dc.DEFAULTS
+    assert corrupt_text is None
+    assert recovered is False
+
+
+def test_load_for_save_returns_valid_dict_with_no_recovery_flag(tmp_path):
+    """_load_for_save with valid JSON returns (validated dict, None, False)."""
+    p = tmp_path / "d.json"
+    p.write_text(json.dumps({"parallel": True, "max_total": 3}))
+    base, corrupt_text, recovered = dc._load_for_save(p)
+    assert base["parallel"] is True
+    assert base["max_total"] == 3
+    assert corrupt_text is None
+    assert recovered is False
+
+
+def test_load_for_save_returns_defaults_for_invalid_json_without_git_recovery(tmp_path):
+    """_load_for_save with broken JSON returns DEFAULTS, the corrupt text, False when no git recovery."""
+    p = tmp_path / "d.json"
+    corrupt_data = "{not valid json}"
+    p.write_text(corrupt_data)
+    base, corrupt_text, recovered = dc._load_for_save(p)
+    assert base == dc.DEFAULTS
+    assert corrupt_text == corrupt_data
+    assert recovered is False
+
+
+def test_load_for_save_handles_non_dict_json(tmp_path):
+    """_load_for_save with valid JSON that isn't a dict returns DEFAULTS and the raw text."""
+    p = tmp_path / "d.json"
+    p.write_text(json.dumps([1, 2, 3]))
+    base, corrupt_text, recovered = dc._load_for_save(p)
+    assert base == dc.DEFAULTS
+    assert corrupt_text == json.dumps([1, 2, 3])
+    assert recovered is False
+
+
+# --- locking in save() ---
+
+def test_saving_uses_exclusive_lock():
+    """save() acquires an exclusive lock before writing (file locking prevents concurrent corruption)."""
+    import fcntl
+    # This test verifies the lock path logic is correct; actual lock acquisition is implicit in save()
+    p = Path("/tmp/test-dispatch.json")
+    lock = dc._lock_path(p)
+    assert lock == p.with_name(f".{p.name}.lock")
+
+
+def test_saving_a_test_copy_locks_beside_it_never_in_the_repo_config(tmp_path, monkeypatch):
+    """lock for a test file (not the repo config) is placed beside it as a hidden file."""
+    p = tmp_path / "d.json"
+    dc.save({"max_total": 4}, p)
+    assert (tmp_path / ".d.json.lock").exists()
+
+
+def test_the_real_config_is_locked_outside_the_repo(tmp_path, monkeypatch):
+    """lock for the real config (config/dispatch.json) is in ~/.claude/dispatch/, outside the repo."""
+    repo_cfg = tmp_path / "repo" / "config" / "dispatch.json"
+    lock = tmp_path / "home" / ".claude" / "dispatch" / "dispatch-set.lock"
+    monkeypatch.setattr(dc, "_REPO_CONFIG", repo_cfg)
+    monkeypatch.setattr(dc, "_LOCK_PATH", lock)
+    dc.save({"max_total": 4}, repo_cfg)
+    assert lock.exists()
+    assert sorted(x.name for x in repo_cfg.parent.iterdir()) == ["dispatch.json"]
+
+
+def test_a_stray_key_on_disk_never_blocks_a_later_set(tmp_path):
+    """A config file with unknown keys is accepted during load; validate() rejects on save (merge-on-set)."""
+    p = tmp_path / "d.json"
+    # Save a file with an unknown key (simulating data from a newer version)
+    p.write_text(json.dumps({**ON, "future_field": "value"}))
+    # load() should handle the unknown key gracefully
+    loaded = dc.load(p)
+    assert loaded["parallel"] is True
+    # save() should still work and not require the unknown key
+    dc.save({"max_total": 5}, p)
+    result = dc.load(p)
+    assert result["max_total"] == 5

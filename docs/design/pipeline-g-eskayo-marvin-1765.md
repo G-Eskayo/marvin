@@ -1,0 +1,49 @@
+## North-star fit
+
+**Reuses before adding anything new:**
+- The exclusive-lock pattern `save()` already uses (`fcntl.flock`, mirrored from `lib/trust_ramp.py:_apply`) — recovery runs *inside* that same lock, no second locking mechanism.
+- The "read committed content of a path" pattern already in this repo: `lib/commit_check.py:80` (`subprocess.run(["git", "show", f":{path}"], cwd=repo, ...)`). I reuse the same `git show <rev>:<path>` call, just at `HEAD` instead of the index.
+- The self-repair reporting channel already built for exactly this ("tell you it was repaired," never silent): `lib/error_log.py::record_fix` / `record`, already used by `lib/code_sync.py` for an analogous autonomous repair ("removed a stale git lock"). I call `record_fix` when recovery succeeds and `record` (counted as a real error) when a corrupt file is found but can't be recovered — today that second case is completely silent, which the module's own "nothing may break silently" mandate argues against.
+- `lib/dispatch_concurrency.py`'s own lazy-import convention (`_window_started_at` lazily imports `plan_usage`) for importing `error_log` only inside the recovery branch, keeping the module's dependency surface unchanged for the common case.
+
+**Why simplest sufficient:** no new lock, no new log, no new CLI surface, no new return-type contract for `save()` (still returns the clean settings dict, so the CLI and the two existing callers — `dashboard/electron/main/dispatch_concurrency.js`, `lib/ticket_pipeline.py` — need no changes). Recovery is generic (`git show HEAD:<relpath>` against whatever repo `target` sits in) rather than special-cased to the real config path, so it's testable against a real throwaway git repo instead of mocking `subprocess` — mocking here would hide git's actual output shape and exit codes, which is exactly what the "test against the real collaborator" rule warns about.
+
+**Where it spends/saves:** one extra `git` subprocess pair only on the rare corrupt-file path (never on a healthy save); no change to the hot path.
+
+**Capability:** removes the one place this module still resets settings to factory defaults without telling anyone — directly serves north star 5 ("every machine works, none overloaded": a silently-reset `machine_slots`/`box_builds` is exactly that failure mode) and north star 6 is N/A here.
+
+**A real blocker I found while reading the branch, not stated in the ticket:** PR #1564's branch (`pipeline/g-eskayo/marvin#1440`, tip `ff1ef0ed`) is titled "Merge main into #1564" but `wip_cap` (ADR 0086, PR #1549, commit `5d483f53`, already on `main`) is **not** an ancestor of `ff1ef0ed` and is **completely absent** from the branch's `dispatch_concurrency.py` — missing from `DEFAULTS`, the `validate()` loop, and critically from this PR's own new `_TOP_LEVEL_KEYS` allowlist. If this branch merges as-is, any future `dispatch_concurrency.py set '{"wip_cap": N}'` would be refused as "not a known setting," silently deleting a shipped feature. This must be fixed (a real re-merge of current `main`) before building Recover on top, or we'd be building a correct fix on a branch that regresses something else. No owner decision needed here — restoring an already-shipped, already-ADR'd feature during a stale re-merge is not a design choice.
+
+**No Decisions section:** nothing here needs the owner — the owner already answered (chose "Recover," with the mechanics spelled out in his own comment). Backup-file naming, exact log wording, and where exactly recovery short-circuits are implementation details, same as the original design doc's own call.
+
+## Tests (written first, in `lib/tests/test_dispatch_concurrency.py`)
+
+Mapped to the ticket's break-it bullets plus the north-star misuse list (bad/empty/huge/malformed input, dependency failure, repeats/concurrency, wrong permissions, a person's mistakes):
+
+1. `test_save_recovers_corrupt_tracked_config_from_git_last_good_copy` — real tmp `git init` repo, commit a good `config/dispatch.json`, corrupt it in place, `dc.save({"max_total": 2}, cfg)`; asserts recovered fields (e.g. `machine_slots`) survive untouched and the patch (`max_total`) lands on top — **not** reset to `DEFAULTS`.
+2. `test_save_keeps_the_broken_file_beside_the_recovered_one` — same setup; asserts a `dispatch.json.corrupt-<timestamp>` file exists next to the target holding the original corrupt bytes.
+3. `test_save_logs_the_recovery_as_a_fix` — points `error_log.PATH` at a tmp file (not mocking the call, exercising the real `error_log.record_fix`/jsonl writer); asserts a line with `"fix": true` naming the backup file.
+4. `test_save_falls_back_to_defaults_when_corrupt_file_was_never_committed` — git repo exists, file corrupted but never `git add`/committed; asserts `DEFAULTS` fallback, **no** backup file, and a plain (non-fix) `error_log` entry — recovery was attempted and failed, which must not be silent either.
+5. `test_save_falls_back_to_defaults_when_committed_copy_is_also_unparseable` — committed content is valid JSON but not an object (e.g. `[]`); asserts fallback, not a crash, and no false "repaired" claim.
+6. `test_save_recovery_handles_missing_git_binary` — monkeypatch `subprocess.run` to raise `FileNotFoundError`; asserts clean `DEFAULTS` fallback, no exception escapes `save()` ("each dependency failing").
+7. `test_save_treats_a_missing_file_differently_from_a_corrupt_one` — target file doesn't exist at all; asserts no git subprocess is invoked and no `*.corrupt-*` artifact appears (today's missing-file behavior is explicitly untouched).
+8. `test_save_permission_denied_reading_existing_file_falls_back_like_missing` — `chmod 000` the file; `OSError` on read goes through the same path as "missing," not "corrupt" (no bogus recovery attempt) — "wrong permissions."
+9. `test_save_handles_huge_corrupt_file_without_hanging` — multi-MB garbage content; asserts it still returns promptly via the DEFAULTS/no-repo path — "huge input."
+10. `test_save_recovers_from_a_persons_trailing_comma_typo` — a realistic hand-edit mistake (trailing comma) rather than an arbitrary string — "a person's mistakes."
+11. `test_save_recovery_is_idempotent_on_repeated_set_calls` — after one successful recovery, a second ordinary `save()` call does not re-trigger recovery or create a second backup — "repeats."
+12. `test_save_recovery_is_serialized_under_the_existing_lock` — reuses this file's own existing lock-holding test shape (the one the PR already wrote for the plain lock) to hold the flock externally during a would-be recovery and confirm the second `save()` call blocks rather than racing — "concurrency," no new test mechanism invented.
+13. `test_wip_cap_still_known_and_settable_after_this_change` — regression lock for the stale-merge fix: `dc.save({"wip_cap": 3}, path)` must succeed and round-trip, confirming `_TOP_LEVEL_KEYS` includes `wip_cap` post-re-merge.
+
+Existing tests confirmed to need **no** change (already correct for the distinction being drawn): `test_save_starts_from_defaults_when_file_missing`, `test_save_with_invalid_existing_config_starts_from_defaults_and_merges` (that one is valid-JSON-bad-values, a different case than "corrupt," untouched by this change). `test_save_starts_from_defaults_when_file_unreadable` stays green unchanged (tmp_path isn't a git repo, so it falls into case 4/no-git-repo rather than case 1).
+
+## Task List
+
+1. Re-merge current `main` into `pipeline/g-eskayo/marvin#1440` for real (not the stale merge in `ff1ef0ed`), restoring `wip_cap` and anything else landed on `main` since; when resolving `dispatch_concurrency.py` conflicts, keep both `wip_cap` (`DEFAULTS`, the `validate()` loop) and this PR's unknown-key refusal — add `wip_cap` to `_TOP_LEVEL_KEYS`.
+2. Add `_recover_from_git(target: Path) -> dict | None` to `lib/dispatch_concurrency.py`: `git -C target.parent rev-parse --show-toplevel`, then `git show HEAD:<relpath>`, parse as JSON, return the dict or `None` on any `OSError`/`ValueError`/`subprocess.SubprocessError`/non-dict result (all with a `timeout=10`).
+3. Add `_load_for_save(target: Path) -> tuple[dict, str | None, bool]` returning `(base, corrupt_text_or_None, recovered)`: missing/unreadable file → `(DEFAULTS, None, False)`; valid JSON → `(validate(raw)[0], None, False)`; invalid JSON → try `_recover_from_git`; success → `(validate(recovered)[0], raw_text, True)`; failure → `(DEFAULTS, raw_text, False)`.
+4. In `save()`: replace `base = load(target)` with the above; after validation passes and before the atomic write, when `corrupt_text is not None`, rename the existing `target` to `target.with_name(f"{target.name}.corrupt-{utc stamp with microseconds}")` and lazily `import error_log` to call `record_fix(...)` (recovered) or `record(...)` (not recovered) — best-effort, never let logging break the save.
+5. Update the module docstring and `save()`'s docstring to describe Recover (drop the "reset to DEFAULTS on corruption" framing that's no longer true for a git-tracked file).
+6. Write the tests above; confirm each fails against the pre-change branch and passes after steps 1–5.
+7. Run `pytest lib/tests/test_dispatch_concurrency.py lib/tests/test_ticket_pipeline.py -q` (scoped — the full ~8,400-test suite is almost certainly why this same ticket's automated verification timed out four times today per the issue comments; the merge gate runs the full suite later).
+8. Commit on `pipeline/g-eskayo/marvin#1440`, push.
+9. Reply on PR #1564 with `<!-- marvin:decisions-addressed -->`: name the commit, confirm the "Recover" behavior now matches the owner's choice, flag the wip_cap/stale-merge fix as a bundled correctness blocker, confirm the cited memory file (`feedback-laptop-one-slot-while-working.md`) needs no new amendment (its 2026-12-16 amendment already reflects merge-on-set and isn't about this decision), and state screenshots don't apply (no UI file touched).
