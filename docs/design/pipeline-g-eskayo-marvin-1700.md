@@ -1,0 +1,59 @@
+## North-star fit
+
+**Reuses:** `restack.js`'s `stackLayers()` definition of "stacked PR" (base is another open PR's head branch) — ported to Python as a small pure helper, `_stacked_base`. Also reuses `conflict_repair.attempt`'s existing budget/state machinery (`lib/conflict_repair.py:341`) and `ticket_pipeline._requeue_conflicted_prs`/`_try_conflict_repair` (`lib/ticket_pipeline.py:470,526`), the "cheap fix before any rebuild" pattern from #314 — extended, not replaced. I confirmed by reading the code (not assuming) that the JS side of the auto-restack feature (#1680/PR #1699, merged) already does this correctly: `post_merge_rebase.js checkOpenPrs` only conflict-checks PRs whose `baseRefName === base` (so stacked PRs are already excluded from that check), and `restack.js`/`restackBranch`/`restackRepair` already pass the real stack parent as base, never a hardcoded `'main'`. **The bug is isolated to the Python side**: `_requeue_conflicted_prs` (the hourly sweep) doesn't fetch `baseRefName` at all, and `_try_conflict_repair` → `conflict_repair.attempt` → `conflict_repair.where(repo)` always returns the project's default base ("main" for marvin) regardless of whether the PR is stacked. `repair()` then rebases/force-pushes the stacked PR onto main — either succeeding (destroying the stack) or failing with a conflict that has nothing to do with the PR's real problem (a "false conflict"), exactly the harm the ticket names.
+
+There is a part-finished WIP from an earlier attempt on this same ticket, left behind by the cleanup sweep as commit `79f786d9` ("WIP backup... leftover edits from pipeline-g-eskayo-marvin-1700", currently only in git history, not in this worktree). I read it after independently reaching the same diagnosis. Its approach (an optional `base_override` on `attempt()`, a `_stacked_base` helper, per-branch base-label substitution, skip-not-send-back on an unrepairable stacked conflict) is sound and I'm reusing its shape, but it has two gaps I'm closing:
+1. Its `base_label = stack_base or "main"` falls back to a hardcoded `"main"` whenever a PR's base isn't found among currently-open PRs — including the exact race windows the ticket's break-it list calls out (a base that just merged but hasn't been retargeted yet by `post_merge_rebase.js`'s `gh pr edit --base main`, or a base just closed-without-merge but not yet closed out by `restack.js`). In that narrow window this would still repair/send-back against the wrong base. **Fix, at zero extra cost**: read the project's actual default base once via `conflict_repair.where(repo)[1]` (a local lookup, no network call) and only ever treat a PR as plain-main-based when its `baseRefName` *equals* that default. Otherwise (base ref present, not main, not a currently-open PR's head) the PR is left untouched this scan — it was never mergeable through this pipeline anyway while its base is in that state (`assertTargetsBase` in merge.js refuses any PR not targeting the expected base), so skipping it costs nothing and the next scan (or `restack.js`'s own event-driven handling) will have caught up.
+2. Its tests don't cover AC #1 (clean stacked PR never reported conflicting), the "base merged"/"base closed unmerged" break-it bullets, or a full-suite regression pass, and the one real-git AC #2 test only captures the base string rather than proving the push actually landed on the stacked base branch. I'm adding those.
+
+**Simplest sufficient approach:** one optional parameter (`base_override`) threaded through `conflict_repair.attempt()`, one pure helper (`_stacked_base`) with no I/O, one cheap local lookup of the default base, and one early-exit branch — no new files, no new network calls in the common path.
+
+**Cost:** near-zero — one extra JSON field (`baseRefName`) on an already-made `gh pr list` call, one extra local (non-network) `where()` call per scan; no new model calls.
+
+**North star 1** (named in the ticket): minimal, reused machinery, no wasted runs — and the orphaned-base skip specifically avoids wasted repair/rebuild cycles in the race windows. **North star 3**: stops MARVIN from silently rewriting a stacked PR the owner explicitly asked the pipeline to build (PRD 1676's stacking) — "nothing breaks silently."
+
+**Files correction:** the ticket's `## Files` names `lib/conflict_repair.py` (correct) and `dashboard/webhook-server/merge.js` (not needed — traced above, already correct). The actual second file is `lib/ticket_pipeline.py`.
+
+## Decisions
+
+None needed. The one place I considered asking the owner (whether to spend an extra `gh pr list --state closed` call to fully close the base-merged/base-closed race window) turned out to have a free fix — comparing `baseRefName` against the project's own default base rather than hardcoding `"main"` — so there's no real cost/scope tradeoff left to put in front of him.
+
+## Tests first
+
+`lib/tests/test_conflict_repair.py`:
+1. `attempt()` honors an explicit `base_override`, passing it (not `where()`'s base) to `do_repair`.
+2. `attempt()` with `base_override=None` (default) is unchanged — existing behavior, regression-only.
+3. `attempt()` with a falsy `base_override` (`""`) falls back to `where()`'s base (malformed/empty input).
+4. **Real temp repo** (reusing `origin_and_clone`): a PR branched off a non-main "stacked base" branch, with a conflicting change on that base branch (not main) — `repair(repo, head, clone, base="the-stack-base", ...)` resolves it and the push actually lands rebased onto `origin/the-stack-base` (verified by `git merge-base --is-ancestor`), proving AC #2 is the real base, not just that the string was passed.
+
+`lib/tests/test_ticket_pipeline.py`:
+5. `_stacked_base` finds a PR's base when it matches another open PR's `headRefName`.
+6. Three-deep stack: the middle PR's `_stacked_base` resolves to the bottom's branch, the top PR's to the middle's — each judged against its *direct* base only (break-it bullet 3).
+7. `_stacked_base` returns `None` when `baseRefName` matches nothing in the open list.
+8. `_stacked_base` never matches a PR against itself (`baseRefName == headRefName` guard, not dead code).
+9. **AC #1**: a stacked PR with `mergeable: "MERGEABLE"` (differs from main, not from its real base) is never touched by `_requeue_conflicted_prs` — no repair attempted, not sent back.
+10. **Core regression**: a stacked PR whose repair against its real base fails with a genuine conflict is left untouched — no `needs-reengagement`, no "conflicts with main" comment, no hand-made-flag comment; `ts.record_stage` records the failed attempt, but nothing else happens. This is the exact harm the ticket names.
+11. A stacked PR's successful repair comment and a hand-made stacked PR's flag comment both name the real base (not "main"), captured via the strengthened `_repair` test fixture (asserting the `base_override` it was actually called with, not just the PR number).
+12. **Break-it bullet 1**: a PR whose `baseRefName` already reads as the project's default base (i.e. `post_merge_rebase.js` already retargeted it after its stack-base merged) is treated as an ordinary main-based PR — no special-casing, no crash.
+13. **Break-it bullet 2**: a PR whose `baseRefName` is neither the default base nor any currently-open PR's head (the race window right after its base closed unmerged, before `restack.js`'s own handler has closed it) is skipped this scan — not repaired against the wrong branch, not sent back, no crash; left for `restack.js`'s close path or the next scan.
+14. A stacked review-findings draft and a stacked `needs-reengagement` PR both get the same orphaned-base skip and base-aware comments as the normal path (the three branches share the same `_stacked_base`/`base_label`/skip computation).
+15. Misuse: empty/`None` `baseRefName` on any PR → `_stacked_base` returns `None` without crashing.
+16. Regression: every existing `_requeue_conflicted_prs`/`_try_conflict_repair` test (all the ones read above, e.g. `test_a_conflicting_pr_sends_its_ticket_back_with_a_reason`, the hold/person/CI-check tests) still passes unmodified — proves backward compatibility of the new optional params/fields.
+17. Full Python suite (not just the touched files) run before considering this done, per the repo's full-suites-before-hand-merge rule — this is a pipeline-safety fix, so a narrow run isn't enough.
+
+## Task List
+
+1. `lib/conflict_repair.py`: add `base_override: str | None = None` to `attempt()`; when truthy, use it instead of `where(repo)`'s base before calling `do_repair`. (Tests 1–3.)
+2. `lib/ticket_pipeline.py`: add `baseRefName` to the `--json` fields of the `gh pr list` call in `_requeue_conflicted_prs` (currently `number,title,url,body,mergeable,headRefName,headRefOid,statusCheckRollup,labels`).
+3. `lib/ticket_pipeline.py`: add `_stacked_base(pr, pr_list) -> str | None` — a PR's declared base when it matches another open PR's `headRefName` here (excluding itself by `number`), else `None`. (Tests 5–8, 15.)
+4. `lib/ticket_pipeline.py`: extend `_try_conflict_repair(repo, pr, base_override=None)` to pass `base_override` through to `conflict_repair.attempt(..., base_override=base_override)`.
+5. `lib/ticket_pipeline.py`: near the top of `_requeue_conflicted_prs`, resolve `default_base` once via `conflict_repair.where(repo)[1]` (fall back to `"main"` if that import/call fails — never let a missing profile crash the scan).
+6. `lib/ticket_pipeline.py`: per PR, compute `stack_base = _stacked_base(pr, pr_list)`, `base_label = stack_base or default_base`, and `orphaned_base = stack_base is None and pr.get("baseRefName") not in (None, "", default_base)` — shared across all three branches (review-findings, needs-reengagement, normal).
+7. `lib/ticket_pipeline.py`: in each of the three branches, skip the PR entirely (no repair, no comment, no label change) when `orphaned_base` is true, before attempting repair. (Tests 13–14.)
+8. `lib/ticket_pipeline.py`: pass `base_override=stack_base` into every `_try_conflict_repair` call site; replace hardcoded `"main"` in the review-findings success/failure comments, the normal-path success comment, and the hand-made-PR flagged comment (+ its "rebase it onto main" advice) with `base_label`. Leave the `needs-reengagement` path's `ticket_policy.REPAIRED_MARKER`-based comment text as-is (shared constant also used by `automated_comment()` for bot-comment detection; retexting it risks tests outside this ticket's scope — documented, narrow, cosmetic-only limitation: the repair itself still targets the correct base). (Tests 9–12.)
+9. `lib/ticket_pipeline.py`, normal path: right after the existing `ts.record_stage` call for a failed repair, add: if `stack_base` is set, log and `continue` — leave the PR/ticket untouched instead of falling into the hand-made-flag/send-back-on-main logic. (Test 10 — the core fix.)
+10. `lib/tests/conftest.py`: update `_no_real_conflict_repair`'s stub `_try_conflict_repair` lambda to accept `base_override=None`.
+11. `lib/tests/test_ticket_pipeline.py`: extend `_pr()` with an optional `base_ref=None` kwarg (defaulting to `"main"`); strengthen the `_repair()` fixture to capture `base_override` per call, not just the PR number. Write tests 5–16.
+12. `lib/tests/test_conflict_repair.py`: write tests 1–4 (test 4 using the real `origin_and_clone` fixture, asserting the push landed on the stacked base branch).
+13. `CONTEXT.md`: append to the existing "A conflict gets the cheap fix before any rebuild" bullet (~line 1355) noting a stacked PR is judged and repaired against its base PR's branch instead of main, citing marvin#1700.
+14. Run the full Python suite (`lib/tests/`), not just the touched files, before calling this done. (Test 17.)

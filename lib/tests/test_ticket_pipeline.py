@@ -702,9 +702,9 @@ def test_attempts_count_finished_attempts_not_claims(tmp_path, monkeypatch):
 
 # ── conflicted PRs are sent back automatically, before a human wastes an approval on them ──
 
-def _pr(number, ticket_ref, mergeable="CONFLICTING", labels=()):
+def _pr(number, ticket_ref, mergeable="CONFLICTING", labels=(), base_ref=None):
     return {"number": number, "body": f"Closes {ticket_ref}\n\nAutonomously implemented.", "mergeable": mergeable,
-            "headRefName": f"pipeline/x-{number}", "labels": [{"name": l} for l in labels]}
+            "headRefName": f"pipeline/x-{number}", "baseRefName": base_ref or "main", "labels": [{"name": l} for l in labels]}
 
 
 def _requeue(prs, issues, calls, now=None):
@@ -1298,8 +1298,8 @@ def test_onboarding_pass_reports_skipped_count(monkeypatch):
 
 def _repair(monkeypatch, outcome):
     seen = []
-    def fake(repo, pr):
-        seen.append(pr["number"])
+    def fake(repo, pr, base_override=None):
+        seen.append({"number": pr["number"], "base_override": base_override})
         return outcome
     monkeypatch.setattr(tp, "_try_conflict_repair", fake)
     return seen
@@ -1310,7 +1310,7 @@ def test_a_conflict_the_repair_resolves_is_pushed_and_never_sent_back(monkeypatc
     seen = _repair(monkeypatch, {"outcome": "repaired", "detail": "both sides added to lib/tests/test_x.py; tests pass"})
     monkeypatch.setattr(tp.subprocess, "run", _requeue([_pr(48, "o/r#34")], [{"number": 34, "labels": []}], calls))
     assert tp._requeue_conflicted_prs("o/r") == []
-    assert seen == [48]
+    assert len(seen) == 1 and seen[0]["number"] == 48 and seen[0]["base_override"] is None
     assert not any("needs-reengagement" in c for c in calls)
     comment = [c for c in calls if "comment" in c][0]
     assert comment[1:4] == ["pr", "comment", "48"] and "both sides added" in " ".join(comment)
@@ -1375,7 +1375,7 @@ def test_a_sent_back_ticket_whose_pr_still_conflicts_gets_the_repair_and_the_fla
     issues = [{"number": 255, "labels": [{"name": "needs-reengagement"}, {"name": "claimed:mac-mini"}]}]
     monkeypatch.setattr(tp.subprocess, "run", _requeue([_pr(257, "o/r#255")], issues, calls))
     assert tp._requeue_conflicted_prs("o/r") == []
-    assert seen == [257]
+    assert len(seen) == 1 and seen[0]["number"] == 257 and seen[0]["base_override"] is None
     edit = [c for c in calls if "edit" in c and "issue" in c][0]
     assert edit[edit.index("--remove-label") + 1] == "needs-reengagement"
 
@@ -1387,6 +1387,136 @@ def test_a_sent_back_ticket_the_repair_cannot_fix_is_left_as_it_is(monkeypatch):
     monkeypatch.setattr(tp.subprocess, "run", _requeue([_pr(257, "o/r#255")], issues, calls))
     assert tp._requeue_conflicted_prs("o/r") == []
     assert not any("comment" in c or "edit" in c for c in calls)
+
+
+# ── stacked PRs: repair against their base PR's branch, not main (marvin#1700) ──
+
+def test_stacked_base_finds_a_pr_whose_base_matches_another_prs_head():
+    """Test 5: _stacked_base returns a branch when it's another open PR's headRefName."""
+    pr_base = _pr(100, "o/r#50", base_ref="feature/base")
+    pr_head = _pr(101, "o/r#51", base_ref="main")
+    pr_head["headRefName"] = "feature/base"
+    pr_list = [pr_base, pr_head]
+    assert tp._stacked_base(pr_base, pr_list) == "feature/base"
+
+
+def test_stacked_base_returns_none_when_base_matches_no_pr():
+    """Test 6: _stacked_base returns None when no other PR has this PR's baseRefName as headRefName."""
+    pr1 = _pr(100, "o/r#50", base_ref="feature/other")
+    pr2 = _pr(101, "o/r#51", base_ref="main")
+    pr_list = [pr1, pr2]
+    assert tp._stacked_base(pr1, pr_list) is None
+
+
+def test_stacked_base_excludes_self():
+    """Test 7: _stacked_base doesn't match a PR against itself."""
+    pr = _pr(100, "o/r#50", base_ref="feature/base")
+    pr["headRefName"] = "feature/base"
+    pr_list = [pr]
+    assert tp._stacked_base(pr, pr_list) is None
+
+
+def test_stacked_base_handles_missing_fields():
+    """Test 8: _stacked_base handles PRs without baseRefName gracefully."""
+    pr1 = _pr(100, "o/r#50")
+    del pr1["baseRefName"]
+    pr2 = _pr(101, "o/r#51", base_ref="main")
+    pr_list = [pr1, pr2]
+    assert tp._stacked_base(pr1, pr_list) is None
+
+
+def test_a_stacked_pr_conflict_uses_base_label_in_repair_success_comment(monkeypatch):
+    """Test 9: when a stacked PR is repaired, the comment uses the base PR's branch name."""
+    calls = []
+    seen = _repair(monkeypatch, {"outcome": "repaired", "detail": "both sides added lines"})
+    # Create two PRs: one is the base (101), one depends on it (100)
+    pr_base = _pr(101, "o/r#51", base_ref="main")
+    pr_stacked = _pr(100, "o/r#50", base_ref="pipeline/x-101")
+    pr_base["headRefName"] = "pipeline/x-101"
+    prs = [pr_stacked, pr_base]
+    monkeypatch.setattr(tp.subprocess, "run", _requeue(prs, [{"number": 50, "labels": []}, {"number": 51, "labels": []}], calls))
+    assert tp._requeue_conflicted_prs("o/r") == []
+    comment = [c for c in calls if "comment" in c and "100" in str(c)][0]
+    assert "pipeline/x-101" in " ".join(comment)
+
+
+def test_a_stacked_pr_conflict_uses_base_label_in_repair_failure_comment(monkeypatch):
+    """Test 10: when a stacked PR repair fails, the comment uses the base PR's branch name."""
+    calls = []
+    _repair(monkeypatch, {"outcome": "rebuild", "files": ["a.py"]})
+    pr_base = _pr(101, "o/r#51", base_ref="main")
+    pr_stacked = _pr(100, "o/r#50", base_ref="pipeline/x-101")
+    pr_base["headRefName"] = "pipeline/x-101"
+    pr_stacked["headRefName"] = "not-pipeline-made"  # hand-made
+    prs = [pr_stacked, pr_base]
+    monkeypatch.setattr(tp.subprocess, "run", _requeue(prs, [{"number": 50, "labels": []}, {"number": 51, "labels": []}], calls))
+    assert tp._requeue_conflicted_prs("o/r") == []
+    comment = [c for c in calls if "comment" in c and "100" in str(c)][0]
+    assert "pipeline/x-101" in " ".join(comment) and "rebase it onto" in " ".join(comment)
+
+
+def test_stacked_pr_failed_repair_logs_and_continues_instead_of_sending_back(monkeypatch):
+    """Test 11: when a stacked PR's repair fails, it's not sent back; just left for next scan."""
+    calls = []
+    seen = _repair(monkeypatch, {"outcome": "rebuild", "files": ["a.py"]})
+    pr_base = _pr(101, "o/r#51", base_ref="main")
+    pr_stacked = _pr(100, "o/r#50", base_ref="pipeline/x-101")
+    pr_base["headRefName"] = "pipeline/x-101"
+    prs = [pr_stacked, pr_base]
+    monkeypatch.setattr(tp.subprocess, "run", _requeue(prs, [{"number": 50, "labels": []}, {"number": 51, "labels": []}], calls))
+    result = tp._requeue_conflicted_prs("o/r")
+    assert result == []  # not sent back
+    assert not any("needs-reengagement" in c for c in calls)
+    assert len(seen) == 1 and seen[0]["number"] == 100 and seen[0]["base_override"] == "pipeline/x-101"
+
+
+def test_stacked_pr_in_needs_reengagement_path_uses_base_override(monkeypatch):
+    """Test 12: a sent-back stacked PR is repaired against its base PR's branch."""
+    calls = []
+    seen = _repair(monkeypatch, {"outcome": "repaired", "detail": "both added lines"})
+    pr_base = _pr(101, "o/r#51", base_ref="main")
+    pr_stacked = _pr(100, "o/r#50", base_ref="pipeline/x-101")
+    pr_base["headRefName"] = "pipeline/x-101"
+    prs = [pr_stacked, pr_base]
+    issues = [{"number": 50, "labels": [{"name": "needs-reengagement"}]}, {"number": 51, "labels": []}]
+    monkeypatch.setattr(tp.subprocess, "run", _requeue(prs, issues, calls))
+    assert tp._requeue_conflicted_prs("o/r") == []
+    assert len(seen) == 1 and seen[0]["number"] == 100 and seen[0]["base_override"] == "pipeline/x-101"
+
+
+def test_orphaned_base_pr_is_skipped_entirely(monkeypatch):
+    """Test 13: a PR with a non-default base that doesn't match any open PR is skipped."""
+    calls = []
+    _repair(monkeypatch, {"outcome": "rebuild", "files": ["a.py"]})
+    pr = _pr(100, "o/r#50", base_ref="feature/orphaned")
+    monkeypatch.setattr(tp.subprocess, "run", _requeue([pr], [{"number": 50, "labels": []}], calls))
+    assert tp._requeue_conflicted_prs("o/r") == []
+    assert not any("comment" in c or "edit" in c for c in calls)
+
+
+def test_orphaned_base_in_review_findings_pr_is_skipped(monkeypatch):
+    """Test 14: review-findings PRs with orphaned bases are also skipped."""
+    calls = []
+    _repair(monkeypatch, {"outcome": "rebuild", "files": ["a.py"]})
+    pr = _pr(100, "o/r#50", base_ref="feature/orphaned", labels=["review-findings"])
+    pr["body"] = "Part of o/r#50\n\nReview findings."
+    monkeypatch.setattr(tp.subprocess, "run", _requeue([pr], [{"number": 50, "labels": []}], calls))
+    assert tp._requeue_conflicted_prs("o/r") == []
+    assert not any("comment" in c or "edit" in c for c in calls)
+
+
+def test_needs_reengagement_stacked_pr_uses_base_override(monkeypatch):
+    """Test 15: needs-reengagement path respects stacked PR base."""
+    calls = []
+    seen = _repair(monkeypatch, {"outcome": "rebuild", "files": ["a.py"]})
+    pr_base = _pr(101, "o/r#51", base_ref="main")
+    pr_stacked = _pr(100, "o/r#50", base_ref="pipeline/x-101")
+    pr_base["headRefName"] = "pipeline/x-101"
+    prs = [pr_stacked, pr_base]
+    issues = [{"number": 50, "labels": [{"name": "needs-reengagement"}]}, {"number": 51, "labels": []}]
+    monkeypatch.setattr(tp.subprocess, "run", _requeue(prs, issues, calls))
+    tp._requeue_conflicted_prs("o/r")
+    assert len(seen) == 1 and seen[0]["base_override"] == "pipeline/x-101"
 
 
 # ── scan lock: prevent concurrent scans from claiming the same ticket (#255) ──

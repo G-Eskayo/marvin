@@ -467,7 +467,7 @@ def _resolve_hunks_with_model(scratch_dir: str, prompt: str) -> dict:
     return {"cost_usd": result.cost_usd, "text": result.text, "exit_code": result.exit_code}
 
 
-def _try_conflict_repair(repo: str, pr: dict) -> dict:
+def _try_conflict_repair(repo: str, pr: dict, base_override: str | None = None) -> dict:
     """The cheap fix before any rebuild (conflict_repair.py): rebase resolving only safe conflicts, test, push."""
     global _REPAIR_BUDGET
     import conflict_repair
@@ -482,7 +482,8 @@ def _try_conflict_repair(repo: str, pr: dict) -> dict:
         # up at call time so a test can swap them; bound as repair()'s default they never could be.
         return conflict_repair.attempt(repo, pr, _REPAIR_BUDGET,
                                       do_repair=functools.partial(conflict_repair.repair, resolve_hunks=resolve_hunks,
-                                                                  run_tests=conflict_repair.default_tests))
+                                                                  run_tests=conflict_repair.default_tests),
+                                      base_override=base_override)
     except Exception as e:  # noqa: BLE001 -- a broken repair falls back to today's behaviour
         return {"outcome": "rebuild", "files": [], "reason": f"repair crashed: {e}", "cost_usd": 0.0}
 
@@ -523,6 +524,17 @@ def _still_needs_sending_back(gh, repo: str, pr: dict, red: list) -> bool:
     return cur.get("mergeable") == "CONFLICTING"
 
 
+def _stacked_base(pr: dict, pr_list: list[dict]) -> str | None:
+    """A PR's declared base when it matches another open PR's headRefName (excluding itself by number), else None."""
+    pr_base = pr.get("baseRefName")
+    if not pr_base:
+        return None
+    for other in pr_list:
+        if other["number"] != pr["number"] and other.get("headRefName") == pr_base:
+            return pr_base
+    return None
+
+
 def _requeue_conflicted_prs(repo: str) -> list[int]:
     """A PR that GitHub says CONFLICTS with its base can never be merged as it stands, and the first anyone
     learned was a human clicking Approve (finance-os #9, clarity #48). So the pipeline sends the ticket back
@@ -530,11 +542,12 @@ def _requeue_conflicted_prs(repo: str) -> list[int]:
     on the current main. Tickets already sent back, protected by `pinned`/`held`, or with a person
     (ticket_policy.NEEDS_PERSON_LABELS) are left alone, and any
     gh failure just means 'try again next scan'. Review-findings PRs (draft PRs from code review rounds)
-    are skipped and never sent back (they stay in draft until manually finished)."""
+    are skipped and never sent back (they stay in draft until manually finished). Stacked PRs (ones whose base
+    is another open PR's branch) are repaired and checked against that base, not main (marvin#1700)."""
     def gh(*args):
         return subprocess.run(["gh", *args], capture_output=True, text=True, timeout=30)
 
-    prs = gh("pr", "list", "--repo", repo, "--state", "open", "--limit", "100", "--json", "number,title,url,body,mergeable,headRefName,headRefOid,statusCheckRollup,labels")
+    prs = gh("pr", "list", "--repo", repo, "--state", "open", "--limit", "100", "--json", "number,title,url,body,mergeable,headRefName,headRefOid,baseRefName,statusCheckRollup,labels")
     issues = gh("issue", "list", "--repo", repo, "--state", "open", "--limit", "1000", "--json", "number,labels")
     if prs.returncode != 0 or issues.returncode != 0:
         return []
@@ -543,6 +556,14 @@ def _requeue_conflicted_prs(repo: str) -> list[int]:
         pr_list = json.loads(prs.stdout)
     except (ValueError, KeyError, TypeError):
         return []
+
+    # Step 5: resolve default_base once
+    try:
+        import conflict_repair
+        _, default_base = conflict_repair.where(repo)
+    except Exception:  # noqa: BLE001
+        default_base = "main"
+
     sent: list[int] = []
     for pr in pr_list:
         # Check for both "Closes" and "Part of" (review-findings PRs use "Part of")
@@ -566,28 +587,36 @@ def _requeue_conflicted_prs(repo: str) -> list[int]:
         if names is None or names & HOLD_LABELS or ticket_policy.needs_person(names):
             continue  # a person's: no send-back, no paid repair, no comment (#605: #81/#218 were re-sent every scan)
 
+        # Step 6: compute stack_base, base_label, orphaned_base for all three branches
+        stack_base = _stacked_base(pr, pr_list)
+        base_label = stack_base or default_base
+        orphaned_base = stack_base is None and pr.get("baseRefName") not in (None, "", default_base)
+
         if is_review_findings:
             # A review-held draft is never sent back for a rebuild (#1542): its finishing round fixes red checks along
             # with its findings. A conflict gets one cheap repair per pushed head, and a failure is reported once per
             # head (the #605 rule: never re-sent every scan), using the same record as hand-made PRs.
             if pr.get("mergeable") != "CONFLICTING":
                 continue
+            # Step 7: skip if orphaned_base
+            if orphaned_base:
+                continue
             url, sha = pr.get("url") or f"{repo}#{pr['number']}", pr.get("headRefOid") or ""
             if _flagged_before(url, sha):
                 continue
-            fix = _try_conflict_repair(repo, pr)
+            fix = _try_conflict_repair(repo, pr, base_override=stack_base)
             ts.record_stage(n, "gate", "passed" if fix["outcome"] == "repaired" else "failed",
                             detail=fix.get("detail", fix.get("reason", "")),
                             cost_usd=fix.get("cost_usd", 0.0), repo=repo)
             if fix["outcome"] == "repaired":
                 gh("pr", "comment", str(pr["number"]), "--repo", repo, "--body",
-                   f"Conflict with main resolved automatically: {fix.get('detail', '')} Rebased onto main and pushed.")
+                   f"Conflict with {base_label} resolved automatically: {fix.get('detail', '')} Rebased onto {base_label} and pushed.")
                 print(f"{LOG_PREFIX} {repo}#{n}: review-findings PR #{pr['number']} conflict repaired", file=sys.stderr)
             elif fix["outcome"] != "later":   # "later": out of repair budget this scan, so try again next scan
                 files = fix.get("files") or []
                 gh("pr", "comment", str(pr["number"]), "--repo", repo, "--body",
-                   f"This draft conflicts with main{' in ' + ', '.join(files) if files else ''}, and the conflict could not be "
-                   f"resolved automatically. It is not rebuilt: rebase it onto main (or ask MARVIN to), and its next "
+                   f"This draft conflicts with {base_label}{' in ' + ', '.join(files) if files else ''}, and the conflict could not be "
+                   f"resolved automatically. It is not rebuilt: rebase it onto {base_label} (or ask MARVIN to), and its next "
                    f"finishing round goes on from there.")
                 _mark_flagged(url, sha)
             continue
@@ -596,7 +625,10 @@ def _requeue_conflicted_prs(repo: str) -> list[int]:
             # Already sent back, but its PR still conflicts: the rebuild hasn't happened (#257 sat 12 hours, still
             # claimed). A repair makes the rebuild unnecessary; anything else stays the sent-back loop's business.
             if not red and pr.get("mergeable") == "CONFLICTING":
-                fix = _try_conflict_repair(repo, pr)
+                # Step 7: skip if orphaned_base
+                if orphaned_base:
+                    continue
+                fix = _try_conflict_repair(repo, pr, base_override=stack_base)
                 ts.record_stage(n, "gate", "passed" if fix["outcome"] == "repaired" else "failed",
                                detail=fix.get("detail", fix.get("reason", "")),
                                cost_usd=fix.get("cost_usd", 0.0), repo=repo)
@@ -607,29 +639,38 @@ def _requeue_conflicted_prs(repo: str) -> list[int]:
                        f"the sent-back flag is cleared and the PR is ready for review.")
                     print(f"{LOG_PREFIX} {repo}#{n}: sent-back PR #{pr['number']} repaired instead of rebuilt", file=sys.stderr)
             continue
+
         files: list[str] = []
         if not red:
             # A conflict: try the cheap fix first (2026-10-09, #314). Most are two PRs appending to the same file.
-            fix = _try_conflict_repair(repo, pr)
+            # Step 7: skip if orphaned_base
+            if orphaned_base:
+                continue
+            fix = _try_conflict_repair(repo, pr, base_override=stack_base)
             ts.record_stage(n, "gate", "passed" if fix["outcome"] == "repaired" else "failed",
                            detail=fix.get("detail", fix.get("reason", "")),
                            cost_usd=fix.get("cost_usd", 0.0), repo=repo)
             if fix["outcome"] == "repaired":
                 gh("pr", "comment", str(pr["number"]), "--repo", repo, "--body",
-                   f"Conflict with main resolved automatically: {fix.get('detail', '')} Rebased onto main and pushed; nothing was rebuilt.")
+                   f"Conflict with {base_label} resolved automatically: {fix.get('detail', '')} Rebased onto {base_label} and pushed; nothing was rebuilt.")
                 print(f"{LOG_PREFIX} {repo}#{n}: PR #{pr['number']} conflict repaired ({fix.get('detail', '')})", file=sys.stderr)
                 continue
             if fix["outcome"] == "later":
                 continue  # out of repair budget this scan: try again next scan rather than rebuild
+            # Step 9: if stacked base and failed repair, log and continue
+            if stack_base:
+                print(f"{LOG_PREFIX} {repo}#{n}: stacked PR #{pr['number']} (onto {stack_base}) could not be repaired, "
+                      f"leaving for next scan instead of sending back", file=sys.stderr)
+                continue
             files = fix.get("files") or []
             if not str(pr.get("headRefName", "")).startswith("pipeline/"):
                 # Made by hand, not by the pipeline: an agent rebuild would replace someone's work. Flag it, once per commit.
                 url, sha = pr.get("url") or f"{repo}#{pr['number']}", pr.get("headRefOid") or ""
                 if not _flagged_before(url, sha):
                     gh("pr", "comment", str(pr["number"]), "--repo", repo, "--body",
-                       f"This PR conflicts with main{' in ' + ', '.join(files) if files else ''}, and the conflict is a real one "
+                       f"This PR conflicts with {base_label}{' in ' + ', '.join(files) if files else ''}, and the conflict is a real one "
                        f"(the same existing lines changed on both sides), so it could not be resolved automatically. It was made "
-                       f"by hand, so it is not sent for an agent rebuild: rebase it onto main, or ask MARVIN to.")
+                       f"by hand, so it is not sent for an agent rebuild: rebase it onto {base_label}, or ask MARVIN to.")
                     _mark_flagged(url, sha)
                 continue
         if not _still_needs_sending_back(gh, repo, pr, red):
@@ -648,10 +689,10 @@ def _requeue_conflicted_prs(repo: str) -> list[int]:
             continue
         gh("issue", "comment", str(n), "--repo", repo, "--body",
            (f"PR #{pr['number']}'s GitHub checks failed: {', '.join(red)}. " if red else
-            f"PR #{pr['number']} now conflicts with main{' in ' + ', '.join(files) if files else ''} (the same lines changed on both "
+            f"PR #{pr['number']} now conflicts with {base_label}{' in ' + ', '.join(files) if files else ''} (the same lines changed on both "
             f"sides, so it could not be resolved automatically). ") +
-           f"{ticket_policy.SENT_BACK_MARKER} the pipeline will rebuild it on the current main and update the same PR.")
-        print(f"{LOG_PREFIX} {repo}#{n}: PR #{pr['number']} {'failed its checks' if red else 'conflicts with main'}, sent back for rework", file=sys.stderr)
+           f"{ticket_policy.SENT_BACK_MARKER} the pipeline will rebuild it on the current {base_label} and update the same PR.")
+        print(f"{LOG_PREFIX} {repo}#{n}: PR #{pr['number']} {'failed its checks' if red else 'conflicts with '+base_label}, sent back for rework", file=sys.stderr)
         sent.append(n)
     return sent
 

@@ -349,3 +349,67 @@ def test_a_non_model_failure_from_before_is_still_remembered(tmp_path, monkeypat
     cr.attempt("o/r", {"number": 5, "headRefName": "h", "headRefOid": "sha1"}, cr.Budget(5), state,
                lambda *a, **k: calls.append(1) or {"outcome": "rebuild", "files": [], "reason": "x", "cost_usd": 0.0})
     assert calls == []
+
+
+# Test base_override parameter (marvin#1700, stacked PR repair)
+
+def test_base_override_is_used_instead_of_default_base(monkeypatch, tmp_path):
+    """Test 1: base_override parameter is passed to do_repair."""
+    monkeypatch.setattr(cr, "where", lambda repo: ("/clone", "main"))
+    calls = []
+    def capture_base(repo, head, clone, base, pr=None):
+        calls.append(base)
+        return {"outcome": "rebuild", "files": [], "reason": "test", "cost_usd": 0.0}
+    state = tmp_path / "s.json"
+    pr = {"number": 5, "headRefName": "h", "headRefOid": "sha1"}
+    cr.attempt("o/r", pr, cr.Budget(), state, capture_base, base_override="feature/base")
+    assert calls == ["feature/base"]
+
+
+def test_base_override_none_uses_default_base(monkeypatch, tmp_path):
+    """Test 2: when base_override is None, default from where() is used."""
+    monkeypatch.setattr(cr, "where", lambda repo: ("/clone", "develop"))
+    calls = []
+    def capture_base(repo, head, clone, base, pr=None):
+        calls.append(base)
+        return {"outcome": "rebuild", "files": [], "reason": "test", "cost_usd": 0.0}
+    state = tmp_path / "s.json"
+    pr = {"number": 5, "headRefName": "h", "headRefOid": "sha1"}
+    cr.attempt("o/r", pr, cr.Budget(), state, capture_base, base_override=None)
+    assert calls == ["develop"]
+
+
+def test_base_override_empty_string_uses_default_base(monkeypatch, tmp_path):
+    """Test 3: when base_override is empty string, default from where() is used."""
+    monkeypatch.setattr(cr, "where", lambda repo: ("/clone", "staging"))
+    calls = []
+    def capture_base(repo, head, clone, base, pr=None):
+        calls.append(base)
+        return {"outcome": "rebuild", "files": [], "reason": "test", "cost_usd": 0.0}
+    state = tmp_path / "s.json"
+    pr = {"number": 5, "headRefName": "h", "headRefOid": "sha1"}
+    cr.attempt("o/r", pr, cr.Budget(), state, capture_base, base_override="")
+    assert calls == ["staging"]
+
+
+def test_stacked_pr_rebased_onto_custom_base_is_pushed_to_that_branch(origin_and_clone):
+    """Test 4: when base_override is set, PR is rebased and pushed to that branch."""
+    origin, clone = origin_and_clone
+    # Create a base branch (the branch that another PR's head points to)
+    _branch(clone, "base-branch", {"tests.py": "def test_a():\n    pass\n\ndef test_base():\n    pass\n"})
+    # Create a stacked PR that needs rebasing onto base-branch
+    _branch(clone, "stacked-pr", {"tests.py": "def test_a():\n    pass\n\ndef test_stacked():\n    pass\n"})
+    # Move base-branch forward
+    git(clone, "checkout", "-q", "origin/base-branch")
+    (clone / "tests.py").write_text("def test_a():\n    pass\n\ndef test_base():\n    pass\n\ndef test_base_addon():\n    pass\n")
+    git(clone, "add", "-A"); git(clone, "commit", "-qm", "base moves"); git(clone, "push", "-q", "origin", "base-branch")
+    git(clone, "checkout", "-q", "--detach")
+
+    res = cr.repair("o/r", "stacked-pr", str(clone), "base-branch", run_tests=PASS)
+    assert res["outcome"] == "repaired"
+    git(clone, "fetch", "-q", "origin")
+    # Verify stacked-pr was pushed to the base-branch
+    text = git(clone, "show", "origin/stacked-pr:tests.py")
+    assert "test_stacked" in text and "test_base_addon" in text
+    # Verify stacked-pr is now on top of base-branch
+    assert git(clone, "merge-base", "--is-ancestor", "origin/base-branch", "origin/stacked-pr") == ""
