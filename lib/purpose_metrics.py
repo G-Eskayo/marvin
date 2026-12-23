@@ -843,7 +843,7 @@ FIRST_AID: dict[str, tuple[Callable[[], dict], str]] = {
     # A nearly full disk (2026-10-28): the cleanup sweep's own rebuildable trims, nothing it doesn't already delete.
     # Run by the merge gate's disk check and by the health check's low-disk result.
     "disk-clear-rebuildable": (lambda: _disk_clear_rebuildable(),
-                               "remove old aerial videos (keep the newest) and disk_trim's rebuildable caches"),
+                               "remove old aerial videos (keep the newest), disk_trim's rebuildable caches, and Time Machine snapshots already covered by the latest backup"),
     # marvin#765: run on every Mac by the merge server after each merge (disk_triggers.py after-merge).
     "disk-clean-merged-worktrees": (lambda: _disk_clean_merged_worktrees(),
                                     "remove merged PRs' worktrees (none with uncommitted work or a process inside) "

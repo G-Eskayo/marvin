@@ -1,0 +1,7 @@
+1. Edit `lib/cleanup_sweep.py`: inside `clear_rebuildable()`'s existing `with open(LOCK_PATH, ...)` block, after the caches trim, add a third trim that calls `disk_triggers.thin_backed_up_snapshots()` (lazy `import disk_triggers`), reading its `freed_bytes` defensively (same `isinstance(int) and not bool and > 0` guard already used for caches) and appending a failure note on exception.
+2. Fold the snapshot bytes into `freed = aerials + caches + snapshots` and extend `detail` to name all three (`"aerial videos … , caches … , Time Machine snapshots …"`), keeping the existing `notes`-appended-on-failure behavior so `ok` goes `False` when the snapshot trim fails.
+3. Update `clear_rebuildable()`'s docstring to describe the third trim and that it reuses `disk_triggers.thin_backed_up_snapshots` (never the backup drive).
+4. Update `purpose_metrics.FIRST_AID["disk-clear-rebuildable"]`'s description string (`lib/purpose_metrics.py:845-846`) to mention Time Machine snapshots.
+5. Update `CONTEXT.md:1725`'s decision line to drop "nothing else" and name the snapshot trim, with the same never-touches-the-backup-drive guarantee stated.
+6. Write the new tests in `lib/tests/test_cleanup_sweep.py` (items 1–3 above) and the one in `test_health_checks.py`/`purpose_metrics` tests (item 7), and re-run the existing `clear_rebuildable` tests (items 4–6) to confirm no regression.
+7. Run the full Python test suite (not just the touched files) before calling this done, per the project's full-suite-before-merge rule.

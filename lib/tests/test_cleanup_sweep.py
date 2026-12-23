@@ -1152,6 +1152,51 @@ def test_clear_rebuildable_is_ok_when_every_trim_ran(log_path, lock_path):
     assert cs.clear_rebuildable()["ok"] is True
 
 
+def test_clear_rebuildable_includes_snapshot_trim(log_path, lock_path, monkeypatch):
+    import disk_trim
+    import disk_triggers
+    d = _aerials(3)
+    calls = []
+    monkeypatch.setattr(disk_trim, "trim_with_logging", lambda dry_run=True: {"total_kb_freed": 1024})
+    monkeypatch.setattr(disk_triggers, "thin_backed_up_snapshots",
+                       lambda: calls.append("thin_backed_up_snapshots") or {"freed_bytes": 3 * 2**20, "detail": "1 backed-up snapshot(s) deleted"})
+    r = cs.clear_rebuildable()
+    assert r["changed"] is True
+    assert r["freed_bytes"] == 2 * 2**20 + 1024 * 1024 + 3 * 2**20  # aerial (keep newest) + cache + snapshot
+    assert "aerial videos 2 MiB" in r["detail"]
+    assert "caches 1 MiB" in r["detail"]
+    assert "Time Machine snapshots 3 MiB" in r["detail"]
+    assert calls == ["thin_backed_up_snapshots"]
+    assert r["ok"] is True
+
+
+def test_clear_rebuildable_continues_when_snapshot_trim_fails(log_path, lock_path, monkeypatch):
+    import disk_trim
+    import disk_triggers
+    d = _aerials(2)
+    monkeypatch.setattr(disk_trim, "trim_with_logging", lambda dry_run=True: {"total_kb_freed": 512})
+    monkeypatch.setattr(disk_triggers, "thin_backed_up_snapshots", lambda: 1 / 0)  # raise ZeroDivisionError
+    r = cs.clear_rebuildable()
+    assert r["changed"] is True
+    assert r["freed_bytes"] == 1 * 2**20 + 512 * 1024  # aerial (keep newest) + cache, no snapshot
+    assert "Time Machine snapshots 0 MiB" in r["detail"]
+    assert "Time Machine snapshots failed: ZeroDivisionError" in r["detail"]
+    assert r["ok"] is False
+
+
+def test_clear_rebuildable_guards_snapshot_freed_bytes(log_path, lock_path, monkeypatch):
+    import disk_trim
+    import disk_triggers
+    d = _aerials(0)
+    monkeypatch.setattr(disk_trim, "trim_with_logging", lambda dry_run=True: {"total_kb_freed": 0})
+    monkeypatch.setattr(disk_triggers, "thin_backed_up_snapshots",
+                       lambda: {"freed_bytes": "not an int", "detail": "broken response"})
+    r = cs.clear_rebuildable()
+    assert r["freed_bytes"] == 0
+    assert "Time Machine snapshots 0 MiB" in r["detail"]
+    assert r["ok"] is True
+
+
 def test_the_backup_commit_runs_no_git_hooks_at_all(tmp_path):
     # --no-verify skips pre-commit, not post-commit: marvin's post-commit hook started a background graphify/brain-map
     # rebuild inside the worktree, and the cold mover then refused it as "in use" (2026-12-01, ten worktrees).
