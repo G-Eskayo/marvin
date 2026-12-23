@@ -185,9 +185,20 @@ def _default_executor(worktree_path: Path, ticket_ref: str, feedback: dict | Non
     # Set up build_tmpdir for the executor's TMPDIR
     import build_cache_root
     import shutil
+    import cold_store
+    import machine_profile
+    import locations
     build_tmpdir = None
     try:
-        build_tmpdir = build_cache_root.temp_root("build_tmpdir", drive=None, catalog=None)
+        # Wire real drive and catalog
+        drive_root = cold_store.drive_root()
+        if drive_root:
+            drive = cold_store.Drive(drive_root, machine_profile.registry_id())
+            catalog = drive.catalog
+        else:
+            drive = None
+            catalog = None
+        build_tmpdir = build_cache_root.temp_root("build_tmpdir", drive=drive, catalog=catalog)
     except Exception:
         pass  # Fall back to whatever TMPDIR is already set
 

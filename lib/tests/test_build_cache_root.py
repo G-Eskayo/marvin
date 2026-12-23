@@ -67,11 +67,22 @@ def test_temp_root_caches_in_temp_roots(tmp_path, monkeypatch):
 def test_temp_root_on_green_uses_hdd_tier(tmp_path, monkeypatch):
     """When drive.check() returns 'green', temp_root uses cold drive (tier='hdd')."""
     monkeypatch.setattr(bcr, "TEMP_ROOTS", {})
+
+    # Create a mock drive root
+    drive_root = tmp_path / "cold-drive"
+    drive_root.mkdir()
+    build_cache = drive_root / "build-cache"
+    build_cache.mkdir()
+
     mock_drive = MockDrive("green")
     catalog = MagicMock()
     catalog.get.return_value = None
 
-    bcr.temp_root("pytest_basetemp", drive=mock_drive, catalog=catalog)
+    def mock_drive_root_fn():
+        return drive_root
+
+    with patch("cold_store.drive_root", mock_drive_root_fn):
+        bcr.temp_root("pytest_basetemp", drive=mock_drive, catalog=catalog)
 
     # Check that catalog.put was called with tier="hdd"
     assert catalog.put.called
@@ -82,11 +93,22 @@ def test_temp_root_on_green_uses_hdd_tier(tmp_path, monkeypatch):
 def test_temp_root_on_yellow_uses_hdd_tier(tmp_path, monkeypatch):
     """When drive.check() returns 'yellow', temp_root uses cold drive (tier='hdd')."""
     monkeypatch.setattr(bcr, "TEMP_ROOTS", {})
+
+    # Create a mock drive root
+    drive_root = tmp_path / "cold-drive"
+    drive_root.mkdir()
+    build_cache = drive_root / "build-cache"
+    build_cache.mkdir()
+
     mock_drive = MockDrive("yellow")
     catalog = MagicMock()
     catalog.get.return_value = None
 
-    bcr.temp_root("pytest_basetemp", drive=mock_drive, catalog=catalog)
+    def mock_drive_root_fn():
+        return drive_root
+
+    with patch("cold_store.drive_root", mock_drive_root_fn):
+        bcr.temp_root("pytest_basetemp", drive=mock_drive, catalog=catalog)
 
     # Check that catalog.put was called with tier="hdd"
     assert catalog.put.called
@@ -176,3 +198,96 @@ def test_temp_root_integration_with_real_catalog(tmp_path, monkeypatch):
     assert rec is not None
     assert rec["kind"] == "temp"
     assert rec["replacement_cost"] == "disposable"
+
+
+# ── Tests for cold drive integration ───────────────────────────────────
+
+def test_temp_root_places_on_drive_when_green(tmp_path, monkeypatch):
+    """When drive is green and drive_root is provided, temp_root places the directory on the drive, not SSD temp."""
+    monkeypatch.setattr(bcr, "TEMP_ROOTS", {})
+
+    # Create a mock drive root (simulating a mounted cold drive)
+    drive_root = tmp_path / "cold-drive"
+    drive_root.mkdir()
+    build_cache = drive_root / "build-cache"
+    build_cache.mkdir()
+
+    mock_drive = MockDrive("green")
+    catalog = MagicMock()
+    catalog.get.return_value = None
+
+    # Mock drive_root() to return our fake drive root
+    def mock_drive_root_fn():
+        return drive_root
+
+    with patch("cold_store.drive_root", mock_drive_root_fn):
+        result = bcr.temp_root("pytest_basetemp", drive=mock_drive, catalog=catalog)
+
+    # The result should be a subdirectory of build-cache, not of system temp
+    assert str(result).startswith(str(build_cache))
+    assert result.exists()
+
+
+def test_temp_root_places_on_drive_when_yellow(tmp_path, monkeypatch):
+    """When drive is yellow, temp_root places the directory on the drive."""
+    monkeypatch.setattr(bcr, "TEMP_ROOTS", {})
+
+    drive_root = tmp_path / "cold-drive"
+    drive_root.mkdir()
+    build_cache = drive_root / "build-cache"
+    build_cache.mkdir()
+
+    mock_drive = MockDrive("yellow")
+    catalog = MagicMock()
+    catalog.get.return_value = None
+
+    def mock_drive_root_fn():
+        return drive_root
+
+    with patch("cold_store.drive_root", mock_drive_root_fn):
+        result = bcr.temp_root("pytest_basetemp", drive=mock_drive, catalog=catalog)
+
+    assert str(result).startswith(str(build_cache))
+    assert result.exists()
+
+
+def test_temp_root_fallback_to_ssd_when_drive_unhealthy(tmp_path, monkeypatch):
+    """When drive is red, temp_root falls back to SSD temp, not the drive."""
+    monkeypatch.setattr(bcr, "TEMP_ROOTS", {})
+
+    drive_root = tmp_path / "cold-drive"
+    drive_root.mkdir()
+
+    mock_drive = MockDrive("red")
+    catalog = MagicMock()
+    catalog.get.return_value = None
+
+    def mock_drive_root_fn():
+        return drive_root
+
+    with patch("cold_store.drive_root", mock_drive_root_fn):
+        result = bcr.temp_root("pytest_basetemp", drive=mock_drive, catalog=catalog)
+
+    # Should NOT be on the drive
+    assert not str(result).startswith(str(drive_root))
+    assert result.exists()
+    assert "marvin-pytest_basetemp-" in result.name
+
+
+def test_temp_root_fallback_when_drive_root_none(tmp_path, monkeypatch):
+    """When drive_root() returns None (drive unplugged), fall back to SSD."""
+    monkeypatch.setattr(bcr, "TEMP_ROOTS", {})
+
+    mock_drive = MockDrive("green")  # green status but drive is None
+    catalog = MagicMock()
+    catalog.get.return_value = None
+
+    def mock_drive_root_fn():
+        return None  # Drive is not available
+
+    with patch("cold_store.drive_root", mock_drive_root_fn):
+        result = bcr.temp_root("pytest_basetemp", drive=mock_drive, catalog=catalog)
+
+    # Should fall back to SSD temp
+    assert result.exists()
+    assert "marvin-pytest_basetemp-" in result.name

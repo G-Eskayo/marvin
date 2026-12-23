@@ -75,10 +75,29 @@ def temp_root(
             status = drive.check()
 
         if status in ("green", "yellow"):
-            # Use the cold drive: create a directory on it
-            # For now, use a local temp; in a full implementation this would live on the cold drive
-            path = Path(tempfile.mkdtemp(prefix=f"marvin-{name}-"))
-            tier = "hdd"
+            # Use the cold drive: create a directory under its build-cache
+            try:
+                import cold_store
+                drive_root = cold_store.drive_root()
+                if drive_root and (drive_root / "build-cache").exists():
+                    build_cache = drive_root / "build-cache"
+                    # Create a unique temp directory under build-cache
+                    hex_suffix = tempfile.gettempprefix().split('-')[-1] if '-' in tempfile.gettempprefix() else 'tmp'
+                    unique_name = f"marvin-{name}-{hex_suffix}"
+                    path = build_cache / unique_name
+                    path.mkdir(parents=True, exist_ok=True)
+                    tier = "hdd"
+                else:
+                    # Fallback if drive_root is not available or build-cache doesn't exist
+                    raise ValueError("drive_root not available or build-cache missing")
+            except Exception as e:
+                # Fallback to SSD if anything goes wrong with the drive
+                print(
+                    f"[build_cache_root] {name}: could not use cold drive ({e}), falling back to local SSD",
+                    file=sys.stderr,
+                )
+                path = Path(tempfile.mkdtemp(prefix=f"marvin-{name}-"))
+                tier = "ssd"
         else:
             # Fallback to local SSD temp
             path = Path(tempfile.mkdtemp(prefix=f"marvin-{name}-"))

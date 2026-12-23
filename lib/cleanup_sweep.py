@@ -348,7 +348,16 @@ def disposable_basetemp():
     try:
         # Try to use the build_cache_root temp root (which falls back to SSD if cold drive is unavailable)
         try:
-            path = build_cache_root.temp_root("pytest_basetemp", drive=None, catalog=None)
+            # Wire real drive and catalog
+            import cold_store
+            drive_root = cold_store.drive_root()
+            if drive_root:
+                drive = cold_store.Drive(drive_root, machine_profile.registry_id())
+                catalog = drive.catalog
+            else:
+                drive = None
+                catalog = None
+            path = build_cache_root.temp_root("pytest_basetemp", drive=drive, catalog=catalog)
             # The path is already created and cached, but add a unique suffix for this session
             hex_suffix = uuid.uuid4().hex[:8]
             session_path = path / f"marvin-pytest-{hex_suffix}"
