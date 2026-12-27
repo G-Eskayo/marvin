@@ -1,6 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import '@fontsource/saira-condensed/600.css'
-import '@fontsource/share-tech-mono/400.css'
 import FileView, { FileCard } from './FileView.jsx'
 import './show_window.css'
 
