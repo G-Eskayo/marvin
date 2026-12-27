@@ -15,6 +15,7 @@ Usage:
   browser_ctl.py stop
   browser_ctl.py status
   browser_ctl.py navigate <url>
+  browser_ctl.py resize <width> <height>
   browser_ctl.py screenshot [path]
   browser_ctl.py text                     # visible text content of the current page
   browser_ctl.py html                     # full page HTML
@@ -116,10 +117,17 @@ def _with_page(fn):
 
 
 def cmd_navigate(url: str):
-    if not url.startswith(("http://", "https://")):
+    if not url.startswith(("http://", "https://")) and "://" not in url:
         url = "https://" + url
     _with_page(lambda page: page.goto(url, wait_until="domcontentloaded"))
     print(f"Navigated to {url}")
+
+
+def cmd_resize(width: str, height: str):
+    def set_viewport(page):
+        page.set_viewport_size({"width": int(width), "height": int(height)})
+    _with_page(set_viewport)
+    print(f"Resized viewport to {width}x{height}")
 
 
 def cmd_screenshot(path: str = None):
@@ -157,6 +165,7 @@ COMMANDS = {
     "stop": (cmd_stop, 0),
     "status": (cmd_status, 0),
     "navigate": (cmd_navigate, 1),
+    "resize": (cmd_resize, 2),
     "screenshot": (cmd_screenshot, (0, 1)),
     "text": (cmd_text, 0),
     "html": (cmd_html, 0),

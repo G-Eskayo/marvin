@@ -1,0 +1,13 @@
+1. Fetch PR #1756's current head and Decisions block fresh (test 1–2 above) to confirm nothing changed since this read; abort/report if it has.
+2. `tools/browser/browser_ctl.py`: fix `navigate` to pass through any existing `scheme://` unchanged (only default to `https://` when none given); add a `resize <width> <height>` command using Playwright's viewport override over the existing CDP attach. Write tests 3–7 first, then the fix.
+3. On branch `design/1755-lay-user-mockups`, `docs/design/1755-dashboard-lay-user/index.html`:
+   a. Extract `v1()`'s grouped/capped/"You're done" list body into a shared helper; have both `v1()` and `v3()`'s `tile==='you'` branch call it, so "opening into 1" is the same code path, not a look-alike.
+   b. Change the default variant from `'1'` to `'3'`.
+   c. Add one "? Help" entry to the shared `header(sub)`, wired to `showTour()`.
+   d. Auto-fire the tour on first load via a `localStorage` flag scoped to this prototype; make the existing `resetBtn` clear that flag too, so Reset re-demonstrates "first open" on demand (reuses the existing control instead of adding a new one).
+   e. Fix undo correctness: move focus to the `#undo` button right after an action; explicitly clear `state.lastAct` and cancel `window._undoT` in `reset()` and in the variant/tile-switch handler instead of relying on the CSS hiding it by accident; clear `state.status` (not just remove the button) when the 10s window lapses.
+   f. Update the per-screen explanatory notes and the README's "Verdict" line to describe the chosen combination rather than "comparing three directions," and leave the 1/2/3 switcher in place for reference.
+4. Run headless checks 8–15 against the edited file via `browser_ctl.py` (before/after the undo fix); note results.
+5. Retake the 1100px/820px screenshots with `browser_ctl.py resize` + `screenshot`, pin them to the new commit with `lib/pr_shots.py` (re-pin per the look-change it causes).
+6. Commit on `design/1755-lay-user-mockups` with `No-test-reason: prototype, deleted once Gil picks` (unchanged precedent) plus a note that undo was verified headlessly per the scenarios above; push.
+7. Reply on PR #1756 with the `<!-- marvin:decisions-addressed -->` marker: what changed, per-decision; the two memory files explicitly kept (not amended) with the "by relation, not an answer to these ids" reason; confirmation the screenshots were retaken and pinned to the new commit.

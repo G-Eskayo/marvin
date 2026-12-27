@@ -1,0 +1,375 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mock-up · Workshop a newcomer can use (ticket 1755)</title>
+<style>
+  /* PROTOTYPE: deleted once Gil picks a direction for ticket 1755. Current dashboard look on purpose: this judges layout and behaviour, not style. */
+  :root { --bg:#0f1117; --panel:#171a22; --panel2:#1e222c; --line:#2a2f3a; --text:#e8eaef; --dim:#9aa1ad; --faint:#6f7683;
+          --sky:#38bdf8; --amber:#f0b32a; --green:#4ade80; --red:#f87171; --violet:#c4b5fd; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font:16px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+  .app { max-width:980px; margin:0 auto; padding:20px 20px 120px; }
+  header.top { display:flex; align-items:center; gap:12px; margin-bottom:18px; }
+  header.top h1 { font-size:20px; margin:0; font-weight:650; }
+  header.top .sub { color:var(--dim); font-size:14px; }
+  .tabs { display:flex; gap:4px; margin-left:auto; font-size:14px; }
+  .tabs span { padding:6px 10px; border-radius:8px; color:var(--dim); }
+  .tabs span.on { background:var(--panel2); color:var(--text); }
+  button { font:inherit; cursor:pointer; }
+  .btn { border:1px solid var(--line); background:var(--panel2); color:var(--text); border-radius:8px; padding:7px 14px; font-size:15px; }
+  .btn:hover { border-color:#4b5263; }
+  .btn.go { background:#14532d; border-color:#166534; color:#dcfce7; }
+  .btn.back { background:transparent; color:var(--amber); border-color:#5c4612; }
+  .btn.quiet { background:transparent; color:var(--dim); }
+  .btn:focus-visible, .row:focus-visible, .tile:focus-visible { outline:2px solid var(--sky); outline-offset:2px; }
+  .help { display:inline-flex; width:22px; height:22px; border-radius:50%; border:1px solid var(--line); color:var(--dim); font-size:13px;
+          align-items:center; justify-content:center; margin-left:8px; cursor:help; position:relative; vertical-align:middle; }
+  .help:hover::after, .help:focus::after { content:attr(data-tip); position:absolute; left:28px; top:-6px; width:280px; padding:10px 12px; background:#0b0d12;
+          border:1px solid var(--line); border-radius:8px; color:var(--text); font-size:14px; z-index:20; font-weight:400; line-height:1.4; }
+  .status { position:sticky; top:0; z-index:10; margin:-4px 0 16px; padding:10px 14px; border-radius:10px; background:#0c2a1a; border:1px solid #166534;
+            color:#dcfce7; font-size:15px; display:none; gap:10px; align-items:center; }
+  .status.show { display:flex; }
+  .status .undo { margin-left:auto; color:#bbf7d0; text-decoration:underline; background:none; border:0; }
+  .summary { display:flex; flex-wrap:wrap; gap:8px 18px; color:var(--dim); font-size:15px; padding:12px 14px; background:var(--panel); border:1px solid var(--line); border-radius:10px; }
+  .summary a { color:var(--sky); text-decoration:none; } .summary a:hover { text-decoration:underline; }
+  h2 { font-size:17px; margin:22px 0 10px; font-weight:650; display:flex; align-items:center; }
+  h2 .count { color:var(--dim); font-weight:400; margin-left:8px; }
+  .group { background:var(--panel); border:1px solid var(--line); border-radius:12px; margin-bottom:12px; overflow:hidden; }
+  .ghead { display:flex; align-items:center; gap:10px; padding:12px 14px; border-bottom:1px solid var(--line); }
+  .ghead .what { font-weight:600; }
+  .ghead .why { color:var(--dim); font-size:14px; }
+  .row { display:flex; align-items:center; gap:12px; padding:11px 14px; border-top:1px solid #20242d; cursor:pointer; background:transparent; width:100%; text-align:left; color:inherit; border-left:0; border-right:0; border-bottom:0; }
+  .row:first-of-type { border-top:0; }
+  .row:hover { background:#1b1f28; }
+  .row .t { flex:1; min-width:0; }
+  .row .t b { font-weight:550; display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .row .t small { color:var(--dim); font-size:13.5px; }
+  .row .verb { font-size:14px; color:var(--amber); white-space:nowrap; }
+  .row.flash { animation:flash 1.6s ease-out; }
+  @keyframes flash { 0% { background:#3a2e0b; } 100% { background:transparent; } }
+  .more { padding:10px 14px; border-top:1px solid #20242d; color:var(--sky); font-size:14.5px; background:none; border-left:0; border-right:0; border-bottom:0; width:100%; text-align:left; }
+  .done { text-align:center; padding:40px 20px; border:1px dashed #2f3a2f; border-radius:14px; color:var(--dim); }
+  .done .big { font-size:26px; color:var(--green); font-weight:650; margin-bottom:6px; }
+  .tag { font-size:12.5px; padding:2px 8px; border-radius:999px; border:1px solid var(--line); color:var(--dim); white-space:nowrap; }
+  .tag.look { color:#fde68a; border-color:#5c4612; }
+  /* detail */
+  .detail { background:var(--panel); border:1px solid var(--line); border-radius:12px; padding:18px; }
+  .detail h3 { margin:6px 0 4px; font-size:21px; }
+  .detail .meta { color:var(--dim); font-size:14px; }
+  .shot { margin:16px 0; height:180px; border-radius:10px; border:1px solid var(--line);
+          background:repeating-linear-gradient(135deg,#191d26 0 12px,#1c2029 12px 24px); display:flex; align-items:center; justify-content:center; color:var(--faint); font-size:14px; }
+  .acts { display:flex; flex-wrap:wrap; gap:10px; margin-top:12px; }
+  .will { color:var(--dim); font-size:13.5px; margin-top:4px; }
+  .kbd { font:12px ui-monospace, Menlo, monospace; padding:1px 6px; border:1px solid var(--line); border-radius:5px; color:var(--dim); }
+  /* variant 2: one at a time */
+  .focus { max-width:680px; margin:0 auto; }
+  .progress { display:flex; align-items:center; gap:12px; color:var(--dim); font-size:14px; margin-bottom:10px; }
+  .bar { flex:1; height:6px; background:var(--panel2); border-radius:3px; overflow:hidden; } .bar i { display:block; height:100%; background:var(--green); }
+  .card { background:var(--panel); border:1px solid var(--line); border-radius:16px; padding:22px; }
+  .card .kind { color:var(--amber); font-size:14px; font-weight:600; }
+  .card h3 { font-size:23px; margin:6px 0 8px; line-height:1.3; }
+  .card p { color:#cfd3db; margin:8px 0; }
+  .choice { display:flex; gap:10px; flex-wrap:wrap; margin:12px 0; }
+  .choice label { border:1px solid var(--line); border-radius:10px; padding:10px 14px; cursor:pointer; flex:1; min-width:140px; }
+  .choice input { margin-right:8px; }
+  .side { display:flex; justify-content:space-between; margin-top:14px; font-size:14px; color:var(--dim); }
+  /* variant 3: four questions */
+  .tiles { display:grid; grid-template-columns:repeat(2,1fr); gap:14px; }
+  .tile { background:var(--panel); border:1px solid var(--line); border-radius:16px; padding:20px; text-align:left; color:inherit; min-height:150px; display:flex; flex-direction:column; }
+  .tile:hover { border-color:#4b5263; }
+  .tile .q { font-size:15px; color:var(--dim); }
+  .tile .n { font-size:46px; font-weight:700; line-height:1.1; margin:4px 0; }
+  .tile .a { font-size:15px; }
+  .tile.you .n { color:var(--amber); } .tile.marvin .n { color:var(--sky); } .tile.line .n { color:var(--green); } .tile.stuck .n { color:var(--red); }
+  .tile .foot { margin-top:auto; color:var(--sky); font-size:14px; padding-top:10px; }
+  /* tour */
+  .tour { position:fixed; inset:0; background:rgba(5,6,10,.72); z-index:30; display:none; align-items:flex-start; justify-content:center; padding-top:120px; }
+  .tour.show { display:flex; }
+  .tour .box { width:min(460px,92vw); background:#11151d; border:1px solid #5c4612; border-radius:14px; padding:20px; }
+  .tour .step { color:var(--amber); font-size:13px; font-weight:600; letter-spacing:.04em; }
+  .tour h4 { margin:6px 0 8px; font-size:19px; }
+  .tour p { color:#cfd3db; margin:0 0 14px; }
+  /* scaffolding */
+  .proto { position:fixed; bottom:14px; left:50%; transform:translateX(-50%); display:flex; gap:6px; align-items:center; background:rgba(0,0,0,.86);
+           border:1px solid #333; border-radius:999px; padding:6px 8px; z-index:40; font-size:14px; }
+  .proto button { background:none; border:0; color:#aaa; padding:6px 12px; border-radius:999px; }
+  .proto button.on { background:#2a2f3a; color:#fff; font-weight:600; }
+  .proto .sep { width:1px; height:18px; background:#333; margin:0 4px; }
+  .note { margin:0 0 16px; padding:10px 14px; border-left:3px solid var(--violet); background:#16142a; color:#ddd6fe; font-size:14.5px; border-radius:0 8px 8px 0; }
+  @media (max-width:700px) { .tiles { grid-template-columns:1fr; } .tabs { display:none; } .row .verb { display:none; } }
+  @media (prefers-reduced-motion: reduce) { .row.flash { animation:none; outline:2px solid var(--amber); } }
+</style>
+</head>
+<body>
+<div class="app" id="app"></div>
+
+<div class="tour" id="tour" role="dialog" aria-modal="true" aria-labelledby="tourTitle">
+  <div class="box">
+    <div class="step" id="tourStep"></div>
+    <h4 id="tourTitle"></h4>
+    <p id="tourBody"></p>
+    <div class="acts"><button class="btn go" id="tourNext">Next</button><button class="btn quiet" id="tourSkip">Skip the tour</button></div>
+  </div>
+</div>
+
+<div class="proto" aria-label="Prototype controls (not part of the design)">
+  <button data-v="1">1 · Inbox with an end</button>
+  <button data-v="2">2 · One at a time</button>
+  <button data-v="3">3 · Four questions</button>
+  <span class="sep"></span>
+  <button id="tourBtn">First-run tour</button>
+  <button id="resetBtn">Reset</button>
+</div>
+
+<script>
+// PROTOTYPE fixture data: real PRs from 2026-12-14, titles rewritten in plain words (part of the proposal).
+const ITEMS = [
+  { id:1548, kind:'approve', title:'Small-business grant checklist: each sign-up step and how long it takes', why:'Built and tested. The card looks different now, so look at the picture first.', look:true },
+  { id:1555, kind:'approve', title:'Grant deadlines show up in your morning brief', why:'Built and tested.' },
+  { id:1591, kind:'approve', title:'"Show me" opens each thing in its own tab, in one clean window', why:'Built and tested.' },
+  { id:1598, kind:'approve', title:'GitHub pages open already signed in as you', why:'Built and tested.' },
+  { id:1602, kind:'approve', title:'Ask MARVIN a question right from Your move', why:'Built and tested.' },
+  { id:1603, kind:'approve', title:'Every new ticket says where it came from and what state it is in', why:'Built and tested.' },
+  { id:1711, kind:'approve', title:'Before merging, run the new tests a few times under load to catch flaky ones', why:'Built and tested.' },
+  { id:1713, kind:'approve', title:'Refuse new tests that wait on a timer instead of a condition', why:'Built and tested.' },
+  { id:1734, kind:'approve', title:'See how much disk MARVIN itself takes on each Mac, and the trend', why:'Built and tested.' },
+  { id:1745, kind:'approve', title:'Which AI model does which kind of work, against how good the result was, so each job goes to the cheapest model that does it well, even when the description is long enough to wrap onto a second line', why:'Built and tested. The screen comes later; you picked C.' },
+  { id:1564, kind:'decide', title:'When you change how many jobs run at once, keep the rest of the settings', q:'If the settings file is damaged, what should MARVIN do?', opts:['Rebuild it from defaults','Stop and ask me','Use the last good copy'] },
+  { id:1571, kind:'decide', title:'Mail sorting study: test the small local AI models', q:'Where should the two local models be measured?', opts:['On the Mac mini','On the Linux box','On both'] },
+  { id:1608, kind:'decide', title:'If the Mac mini can't merge, the laptop takes over', q:'Where should "who is merging right now" be recorded?', opts:['On GitHub','In a shared file','On the Mac mini only'] },
+  { id:1594, kind:'decide', title:'New terminal look, first step', q:'How far should the boxy black-and-amber look reach?', opts:['Terminal only','Terminal and dashboard','Everything'] },
+  { id:1553, kind:'unblock', title:'Read GitHub less often: the ticket queue uses the shared copy', why:'Pointed at an old branch. MARVIN is moving it onto main now; nothing for you yet.' },
+];
+const ELSEWHERE = { marvin:6, line:32, stuck:3, merged:4, nextMerge:'about 20 min' };
+const LABEL = { approve:'Ready for your OK', decide:'Needs your choice', unblock:'Waiting on MARVIN' };
+const WHY = { approve:'Built and tested. Look, then press OK or send it back.', decide:'MARVIN can't go on until you pick one.', unblock:'Shown so you know; nothing for you to do.' };
+const TIPS = {
+  you:'Things only you can do. When this list is empty, you are done; MARVIN keeps working on the rest.',
+  approve:'MARVIN built these and its tests passed. OK sends each one into the line to be added to MARVIN, one at a time.',
+  decide:'MARVIN hit a question only you can answer. Pick an option; it carries on by itself.',
+};
+let state, variant;
+const $ = (s, r=document) => r.querySelector(s);
+const esc = (s) => s.replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+
+function reset() {
+  state = { open:null, gone:new Set(), expanded:{}, idx:0, status:null, scroll:0, lastId:null, lastAct:null, shown:{approve:5,decide:4,unblock:3} };
+  clearTimeout(window._undoT);
+  localStorage.removeItem('1755-tour-shown');
+  render();
+}
+function left() { return ITEMS.filter(i => !state.gone.has(i.id)); }
+function mine() { return left().filter(i => i.kind !== 'unblock'); }
+function act(item, how, choice) {
+  state.gone.add(item.id);
+  const lineNo = ELSEWHERE.line + [...state.gone].filter(id => ITEMS.find(i=>i.id===id).kind==='approve').length;
+  state.status = how === 'ok' ? `OK'd "${short(item.title)}". It joins the line to be added (#${lineNo} in line, about ${Math.max(1, Math.round(lineNo*0.6))} h). You can undo for 10 seconds.`
+              : how === 'back' ? `Sent "${short(item.title)}" back. MARVIN starts the rework now and brings it back here when it's done.`
+              : `You picked "${choice}". MARVIN carries on with it now.`;
+  state.lastAct = item.id;
+  state.open = null;
+}
+const short = (t) => t.length > 48 ? t.slice(0,46) + '…' : t;
+
+function statusBar() {
+  return `<div class="status ${state.status ? 'show':''}" role="status" aria-live="polite"><span>✓</span><span>${state.status ? esc(state.status) : ''}</span>
+    ${state.lastAct ? '<button class="undo" id="undo">Undo</button>' : ''}</div>`;
+}
+function header(sub) {
+  return `<header class="top"><h1>Workshop</h1><span class="sub">${sub}</span>
+    <span class="help" tabindex="0" data-tip="Learn how the Workshop works" id="helpBtn" style="margin-left:auto">?</span>
+    <nav class="tabs"><span class="on">Workshop</span><span>Board</span><span>Vitals</span><span>Docs</span></nav></header>`;
+}
+function summaryLine() {
+  return `<div class="summary"><span>While you're here:</span>
+    <a href="#" data-goto="marvin">MARVIN is working on ${ELSEWHERE.marvin}</a>
+    <a href="#" data-goto="line">${ELSEWHERE.line + [...state.gone].length} in line to be added (next in ${ELSEWHERE.nextMerge})</a>
+    <a href="#" data-goto="stuck">${ELSEWHERE.stuck} stuck, MARVIN is on them</a>
+    <a href="#" data-goto="merged">${ELSEWHERE.merged} added today</a></div>`;
+}
+function detail(item) {
+  const back = `<button class="btn back" id="back">← Back to the list <span class="kbd">Esc</span></button>`;
+  if (item.kind === 'decide') return `${back}<div class="detail" style="margin-top:12px"><div class="meta">${LABEL.decide} · #${item.id}</div><h3>${esc(item.title)}</h3>
+      <p><b>${esc(item.q)}</b></p><div class="choice">${item.opts.map((o,k)=>`<label><input type="radio" name="c" value="${esc(o)}" ${k?'':'checked'}>${esc(o)}</label>`).join('')}</div>
+      <div class="acts"><button class="btn go" id="pick">Use this choice</button></div><div class="will">MARVIN carries on by itself once you pick. Nothing else is needed from you.</div></div>`;
+  return `${back}<div class="detail" style="margin-top:12px"><div class="meta">${LABEL[item.kind]} · #${item.id}</div><h3>${esc(item.title)}</h3>
+      <p>${esc(item.why)}</p><div class="shot">picture of the change</div>
+      <div class="acts"><button class="btn go" id="ok">OK, add it</button><button class="btn" id="sendback">Send it back with a note</button></div>
+      <div class="will">OK puts it in the line to be added (#${ELSEWHERE.line+1}, about 20 min each). Send back: MARVIN reworks it and it returns here.</div></div>`;
+}
+
+/* Shared helper for the grouped/capped list body used by v1 and v3 (tile='you') */
+function groupedListBody(list) {
+  let h = '';
+  h += `<h2>Your move<span class="count">${list.length} left</span><span class="help" tabindex="0" data-tip="${TIPS.you}">?</span></h2>`;
+  if (!list.length) return h + `<div class="done"><div class="big">You're done for now ✓</div>MARVIN keeps going on the rest. We'll tell you when something needs you.</div>`;
+  for (const kind of ['decide','approve']) {
+    const g = list.filter(i => i.kind === kind); if (!g.length) continue;
+    const cap = state.expanded[kind] ? g.length : state.shown[kind];
+    h += `<div class="group"><div class="ghead"><span class="what">${LABEL[kind]}</span><span class="count" style="color:var(--dim)">${g.length}</span>
+      <span class="help" tabindex="0" data-tip="${TIPS[kind]}">?</span><span class="why" style="margin-left:auto">${WHY[kind]}</span></div>`;
+    for (const i of g.slice(0, cap)) h += row(i);
+    if (g.length > cap) h += `<button class="more" data-more="${kind}">Show ${g.length - cap} more like this</button>`;
+    h += `</div>`;
+  }
+  return h;
+}
+
+/* ---- Variant 1: inbox with an end ---- */
+function v1() {
+  if (state.open) return header('One item') + statusBar() + detail(ITEMS.find(i=>i.id===state.open));
+  const list = mine();
+  let h = header('What needs you') + statusBar();
+  h += `<div class="note">Chosen design, detail view: "Does anything need me?" opens into this view—one grouped list of what only you can do, each group capped, with an end. Everything else is one line at the top. Open an item and press Back: you land where you were and the row lights up.</div>`;
+  h += summaryLine();
+  h += groupedListBody(list);
+  return h;
+}
+function row(i) {
+  return `<button class="row" data-open="${i.id}" id="row-${i.id}"><span class="t"><b>${esc(i.title)}</b><small>#${i.id}${i.kind==='decide' ? ' · '+esc(i.q) : ''}</small></span>
+    ${i.look ? '<span class="tag look">look first</span>' : ''}<span class="verb">${i.kind==='decide' ? 'Choose' : 'Look and OK'} →</span></button>`;
+}
+
+/* ---- Variant 2: one at a time ---- */
+function v2() {
+  const list = mine();
+  let h = header('One at a time') + statusBar();
+  h += `<div class="note">Variant 2: no list at all. One thing at a time, like a to-do inbox. Act, skip or come back later. The bar shows how far you are, and it always ends.</div>`;
+  if (!list.length) return h + summaryLine() + `<div class="done" style="margin-top:16px"><div class="big">All done ✓</div>That's everything that needed you. MARVIN keeps going on the rest.</div>`;
+  const i = list[Math.min(state.idx, list.length-1)], total = mine().length + [...state.gone].filter(id=>ITEMS.find(x=>x.id===id).kind!=='unblock').length;
+  const doneN = total - list.length;
+  h += `<div class="focus"><div class="progress"><span>${doneN} of ${total} done</span><span class="bar"><i style="width:${doneN/total*100}%"></i></span><span>${list.length} left</span></div>
+    <div class="card"><div class="kind">${LABEL[i.kind]}${i.look ? ' · look at the picture first' : ''}</div><h3>${esc(i.title)}</h3>`;
+  if (i.kind === 'decide') h += `<p><b>${esc(i.q)}</b></p><div class="choice">${i.opts.map((o,k)=>`<label><input type="radio" name="c" value="${esc(o)}" ${k?'':'checked'}>${esc(o)}</label>`).join('')}</div>
+    <div class="acts"><button class="btn go" id="pick">Use this choice <span class="kbd">↵</span></button><button class="btn quiet" id="skip">Later <span class="kbd">→</span></button></div>`;
+  else h += `<p>${esc(i.why)}</p><div class="shot">picture of the change</div>
+    <div class="acts"><button class="btn go" id="ok">OK, add it <span class="kbd">↵</span></button><button class="btn" id="sendback">Send back <span class="kbd">B</span></button><button class="btn quiet" id="skip">Later <span class="kbd">→</span></button></div>`;
+  h += `<div class="side"><span>#${i.id}</span><span>Next: ${esc(short(list[(Math.min(state.idx, list.length-1)+1) % list.length].title))}</span></div></div>
+    <div style="margin-top:16px">${summaryLine()}</div></div>`;
+  state.current = i.id;
+  return h;
+}
+
+/* ---- Variant 3: four questions ---- */
+function v3() {
+  if (state.open) return header('One item') + statusBar() + detail(ITEMS.find(i=>i.id===state.open));
+  const list = mine();
+  if (state.tile === 'you') {
+    let h = header('What needs you') + statusBar() + `<button class="btn back" id="tileback">← Back to the overview <span class="kbd">Esc</span></button>`;
+    h += groupedListBody(list);
+    return h;
+  }
+  let h = header('Overview') + statusBar();
+  h += `<div class="note">Chosen design, home screen: four questions in big type, never scrolls. Click one to drill in. A newcomer learns the whole system from these four boxes—a new person can use MARVIN without a seminar. Clicking "Does anything need me?" opens the detail view (see the other variant). The 1/2/3 switcher below is for reference only.</div>`;
+  h += `<div class="tiles">
+    <button class="tile you" data-tile="you"><span class="q">Does anything need me?</span><span class="n">${list.length || '✓'}</span><span class="a">${list.length ? `${list.filter(i=>i.kind==='decide').length} choices, ${list.filter(i=>i.kind==='approve').length} to look at and OK` : 'No. You're done for now.'}</span><span class="foot">Start →</span></button>
+    <button class="tile marvin" data-tile="marvin"><span class="q">What is MARVIN doing?</span><span class="n">${ELSEWHERE.marvin}</span><span class="a">Building and fixing on its own</span><span class="foot">Watch →</span></button>
+    <button class="tile line" data-tile="line"><span class="q">What's about to be added?</span><span class="n">${ELSEWHERE.line + state.gone.size}</span><span class="a">In line, one at a time. Next in ${ELSEWHERE.nextMerge}</span><span class="foot">See the line →</span></button>
+    <button class="tile stuck" data-tile="stuck"><span class="q">Is anything broken?</span><span class="n">${ELSEWHERE.stuck}</span><span class="a">Stuck. MARVIN is working on all ${ELSEWHERE.stuck}</span><span class="foot">See why →</span></button>
+  </div><p style="color:var(--dim);font-size:14px;margin-top:14px">${ELSEWHERE.merged} things were added today.</p>`;
+  return h;
+}
+
+/* ---- tour ---- */
+const TOUR = [
+  ['Welcome to the Workshop','This is where you and MARVIN work together. MARVIN builds things by itself; it only stops when it needs you.'],
+  ['"Your move" is your whole job here','Everything you need to do is in one place, and it has an end. When it says you're done, you are.'],
+  ['Every button says what happens','OK adds a change to MARVIN. Send back returns it with your note. After each one, a green line tells you what happened, and you can undo.'],
+  ['The ? explains anything','Hover or tap any ? for a one-sentence explanation. That's the whole tour: try one item now.'],
+];
+let tourAt = 0;
+function showTour() { tourAt = 0; paintTour(); $('#tour').classList.add('show'); $('#tourNext').focus(); }
+function paintTour() { const [t,b] = TOUR[tourAt]; $('#tourStep').textContent = `STEP ${tourAt+1} OF ${TOUR.length}`; $('#tourTitle').textContent = t; $('#tourBody').textContent = b; $('#tourNext').textContent = tourAt === TOUR.length-1 ? 'Got it' : 'Next'; }
+$('#tourNext').onclick = () => { if (++tourAt >= TOUR.length) return $('#tour').classList.remove('show'); paintTour(); };
+$('#tourSkip').onclick = () => $('#tour').classList.remove('show');
+
+/* ---- wiring ---- */
+function render() {
+  const fn = {1:v1,2:v2,3:v3}[variant];
+  $('#app').innerHTML = fn();
+  document.querySelectorAll('.proto [data-v]').forEach(b => b.classList.toggle('on', b.dataset.v === variant));
+  document.getElementById('helpBtn').addEventListener('click', showTour);
+  wire();
+}
+function openItem(id) { state.scroll = window.scrollY; state.lastId = id; state.open = id; state.status = null; render(); window.scrollTo(0,0); }
+function goBack() {
+  if (state.open) {
+    state.open = null;
+    state.lastAct = null;
+    clearTimeout(window._undoT);
+    state.status = null;
+    render();
+    window.scrollTo(0, state.scroll);
+    const r = document.getElementById('row-' + state.lastId);
+    if (r) { r.classList.add('flash'); r.focus({preventScroll:true}); }
+    return;
+  }
+  if (state.tile) { state.tile = null; state.lastAct = null; state.status = null; clearTimeout(window._undoT); render(); }
+}
+function wire() {
+  document.querySelectorAll('[data-open]').forEach(b => b.onclick = () => openItem(+b.dataset.open));
+  document.querySelectorAll('[data-more]').forEach(b => b.onclick = () => { state.expanded[b.dataset.more] = true; render(); });
+  document.querySelectorAll('[data-tile]').forEach(b => b.onclick = () => { if (b.dataset.tile === 'you') { state.tile = 'you'; state.lastAct = null; state.status = null; clearTimeout(window._undoT); render(); } else alert2(b.dataset.tile); });
+  document.querySelectorAll('[data-goto]').forEach(a => a.onclick = (e) => { e.preventDefault(); alert2(a.dataset.goto); });
+  const cur = () => ITEMS.find(i => i.id === (variant === '2' ? state.current : state.open));
+  $('#back')?.addEventListener('click', goBack);
+  $('#tileback')?.addEventListener('click', goBack);
+  $('#ok')?.addEventListener('click', () => { act(cur(),'ok'); render(); afterAct(); });
+  $('#sendback')?.addEventListener('click', () => { act(cur(),'back'); render(); afterAct(); });
+  $('#pick')?.addEventListener('click', () => { const c = document.querySelector('input[name=c]:checked').value; act(cur(),'pick',c); render(); afterAct(); });
+  $('#skip')?.addEventListener('click', () => { state.idx = (state.idx + 1) % Math.max(1, mine().length); state.status = null; render(); });
+  $('#undo')?.addEventListener('click', () => { state.gone.delete(state.lastAct); state.lastAct = null; state.status = 'Undone. It's back in your list.'; render(); });
+}
+function afterAct() {
+  if (variant !== '2' && state.lastId) { window.scrollTo(0, state.scroll); }
+  const undoBtn = $('#undo');
+  if (undoBtn) undoBtn.focus();
+  clearTimeout(window._undoT);
+  window._undoT = setTimeout(() => {
+    state.lastAct = null;
+    state.status = null;
+    const u = $('#undo');
+    if (u) u.remove();
+  }, 10000);
+}
+function alert2(which) {
+  const words = { marvin:'Would open: what MARVIN is building right now, one line each, live.', line:'Would open: the line of changes waiting to be added, in order, with times.',
+                  stuck:'Would open: each stuck item, why, and what MARVIN is doing about it.', merged:'Would open: what was added today.' };
+  state.status = words[which] + ' (Not part of this mock-up.)';
+  state.lastAct = null;
+  render();
+}
+document.addEventListener('keydown', (e) => {
+  if ($('#tour').classList.contains('show')) { if (e.key === 'Escape') $('#tour').classList.remove('show'); return; }
+  if (e.key === 'Escape' || (e.metaKey && e.key === '[')) { goBack(); }
+  if (variant === '2' && !e.metaKey) {
+    if (e.key === 'Enter') ($('#ok') || $('#pick'))?.click();
+    if (e.key === 'ArrowRight') $('#skip')?.click();
+    if (e.key.toLowerCase() === 'b') $('#sendback')?.click();
+  }
+});
+window.addEventListener('mouseup', (e) => { if (e.button === 3) goBack(); });
+document.querySelectorAll('.proto [data-v]').forEach(b => b.onclick = () => {
+  variant = b.dataset.v;
+  history.replaceState(null,'','?variant='+variant);
+  state.open = null;
+  state.tile = null;
+  state.status = null;
+  state.lastAct = null;
+  clearTimeout(window._undoT);
+  render();
+  window.scrollTo(0,0);
+});
+$('#tourBtn').onclick = showTour;
+$('#resetBtn').onclick = reset;
+variant = new URLSearchParams(location.search).get('variant') || '3';
+reset();
+if (!localStorage.getItem('1755-tour-shown')) {
+  localStorage.setItem('1755-tour-shown', 'true');
+  setTimeout(showTour, 500);
+}
+</script>
+</body>
+</html>
