@@ -1115,9 +1115,10 @@ async def amain(cfg: dict) -> None:
         clock = TimerClock(lambda event, timer: None, rang)
         ready = whole_question(cfg["voice_url"], source)
         brain = voice_endpoint(cfg["voice_url"], source=source, on_timers=clock.update)
+        talk = marvin_talk.talking(brain, whole_question(cfg["voice_url"], source, finished=True))
         sat = Satellite(d["name"], cfg["controller_host"], int(d["port"]), stt=stt, say=say, replies=replies, timers=clock,
-                        ready=ready, ask=marvin_talk.talking(brain, whole_question(cfg["voice_url"], source, finished=True)), judge=judge,
-                        wake_word=bool(d.get("wake_word", cfg["wake_word"])))
+                        ready=ready, ask=talk, judge=judge, wake_word=bool(d.get("wake_word", cfg["wake_word"])))
+        talk.held.tell = lambda line, sat=sat: sat.announce(line)   # "that chat closed before I could pass it on"
         clock.send = sat.send_timer
         sats.append(sat)
         jobs += [sat.run(), restore_timers(clock, fetch)]

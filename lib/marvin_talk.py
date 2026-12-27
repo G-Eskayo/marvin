@@ -37,7 +37,7 @@ STOP = re.compile(r"^(please )?(stop|end|turn off|exit|leave) (talk mode|talking
 LINES = {
     "sent": "On it.",
     "off": "Okay. Talk mode is off.",
-    "busy": "I'm still working, but I've got that. You're next.",
+    "busy": "That chat is busy. I'll pass that on when it's free.",
     "prompt": "There's a question on the screen that needs you at the keyboard. I'll pass that on after.",
     "typing": "You've got something half typed there. I'll pass that on once it's sent or cleared.",
     "gone": "That chat has closed, so talk mode is off.",
@@ -146,54 +146,195 @@ def _ready(chat: str) -> bool | None:
     return chat_send.ready(chat)
 
 
-class Held:
-    """What was said while the chat was busy, in memory, until the chat can take it: in order, as one message."""
+def held_file(path: Path = STATE) -> Path:
+    """Where what's waiting for a busy chat is kept, beside the talk-mode file, so a restart loses none of it."""
+    return path.with_name("held.json")
 
-    def __init__(self, send, ready, path: Path, every_s: float = 2.0, patience_s: float = 6 * 3600):
-        self._send, self._ready, self._path = send, ready, path
-        self._every, self._patience = every_s, patience_s
-        self._lines: dict[str, list[str]] = {}
+
+def the(name: str | None) -> str:
+    """How the Dot names a chat in a sentence: "the garden chat", or "that chat" when it has no name."""
+    return f"the {name} chat" if name and name != "the chat" else "that chat"
+
+
+def _cap(line: str) -> str:
+    return line[:1].upper() + line[1:]
+
+
+class Held:
+    """What was said while a chat was busy, until it can take it: on disk, in order, delivered as one message
+    (marvin #1870). It goes only when delivered, when the owner says to drop it, or when the chat closes, and the Dot
+    says so for the last two. A permission prompt is never typed into: chat_send refuses, and this waits."""
+
+    TRIES = 3                  # sends refused for a reason that isn't "busy" before the words are said back instead
+    SLOW_AFTER_S = 600         # after ten minutes of waiting, it looks less often
+    SLOW_EVERY_S = 15.0
+
+    def __init__(self, send, ready, path: Path, every_s: float = 2.0, tell=None):
+        self._send, self._ready, self._path, self._file = send, ready, path, held_file(path)
+        self._every = every_s
+        self.tell = tell                         # how the Dot speaks up by itself; without one, the next turn says it
+        self.news: list[str] = []
+        self._names: dict[str, str] = {}
+        self._lines: dict[str, list[str]] = self._load()
         self._tasks: dict[str, object] = {}
+        self._order: list[str] = list(self._lines)   # the chat something was last held for, last
+
+    def _load(self) -> dict[str, list[str]]:
+        try:
+            chats = json.loads(self._file.read_text()).get("chats")
+        except (OSError, ValueError, AttributeError):
+            return {}
+        out = {}
+        for cid, c in (chats.items() if isinstance(chats, dict) else ()):
+            lines = c.get("lines") if isinstance(c, dict) else None
+            kept = [x for x in lines if isinstance(x, str) and x.strip()] if isinstance(lines, list) else []
+            if kept:
+                out[str(cid)] = kept
+                if isinstance(c.get("name"), str):
+                    self._names[str(cid)] = c["name"]
+        return out
+
+    def _save(self) -> None:
+        body = {"chats": {cid: {"name": self._names.get(cid), "lines": lines}
+                          for cid, lines in self._lines.items() if lines}}
+        try:
+            self._file.parent.mkdir(parents=True, exist_ok=True)
+            tmp = self._file.with_suffix(".tmp")
+            tmp.write_text(json.dumps(body))
+            tmp.replace(self._file)
+        except OSError:
+            pass   # in memory it still waits; the disk copy is for a restart
 
     def lines(self, chat: str) -> list[str]:
         return self._lines.get(chat, [])
+
+    def waiting(self) -> dict[str, list[str]]:
+        return {cid: list(lines) for cid, lines in self._lines.items() if lines}
+
+    def last(self) -> str | None:
+        """The chat something was most recently held for."""
+        return next((c for c in reversed(self._order) if self._lines.get(c)), None)
 
     def drop(self, chat: str, text: str) -> bool:
         """Takes back something not delivered yet. False if the chat already has it."""
         if text not in self._lines.get(chat, []):
             return False
         self._lines[chat].remove(text)
+        self._save()
         return True
 
-    def keep(self, chat: str, text: str) -> None:
-        import asyncio
+    def forget(self, chat: str) -> list[str]:
+        """Drops everything waiting for a chat, because the owner said to."""
+        gone = self._lines.pop(chat, [])
+        if gone:
+            self._save()
+            if (task := self._tasks.pop(chat, None)) is not None:
+                task.cancel()
+        return gone
+
+    def keep(self, chat: str, text: str, name: str | None = None) -> None:
         self._lines.setdefault(chat, []).append(text)
+        if name:
+            self._names[chat] = name
+        self._order = [c for c in self._order if c != chat] + [chat]
+        self._save()
+        self._start(chat)
+
+    def resume(self) -> None:
+        """Starts delivering what a previous run left waiting. Needs a running event loop; without one it waits."""
+        import asyncio
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        for chat in list(self._lines):
+            self._start(chat)
+
+    def _start(self, chat: str) -> None:
+        import asyncio
         if chat not in self._tasks:
             self._tasks[chat] = asyncio.create_task(self._deliver(chat))
 
-    async def _deliver(self, chat: str) -> None:
-        """Looks at the chat's state only while something is held; it ends with the last line delivered."""
+    def _speak(self, line: str) -> None:
         import asyncio
-        give_up = time.monotonic() + self._patience
+        said = self.tell(line) if self.tell else None
+        if asyncio.iscoroutine(said):
+            asyncio.ensure_future(said)
+        elif not self.tell:
+            self.news.append(line)
+
+    def _end(self, chat: str, line: str) -> None:
+        self._lines.pop(chat, None)
+        self._save()
+        self._speak(line)
+
+    async def _deliver(self, chat: str) -> None:
+        """Looks at the chat's state only while something is held; it ends with the last line delivered. Cancelled
+        (the program stopping), what's waiting stays on disk for the next run."""
+        import asyncio
+        started, tries = time.monotonic(), 0
         try:
-            while self._lines.get(chat) and time.monotonic() < give_up:
-                await asyncio.sleep(self._every)
+            while self._lines.get(chat):
+                slow = time.monotonic() - started > self.SLOW_AFTER_S
+                await asyncio.sleep(max(self._every, self.SLOW_EVERY_S) if slow else self._every)
                 free = await asyncio.to_thread(self._ready, chat)
                 if free is None:
-                    return   # the chat has closed
+                    return self._end(chat, _cap(f"{the(self._names.get(chat))} closed before I could pass on what you said for it."))
                 if not free:
                     continue
-                now = list(self._lines[chat])
+                now = list(self._lines.get(chat, []))
+                if not now:
+                    return
                 did = outcome(await asyncio.to_thread(self._send, chat, "\n".join(now)))
                 if did == "sent":
                     del self._lines[chat][:len(now)]
+                    self._save()
                     if current(self._path) == chat:
                         tie(chat, self._path)
+                elif did == "gone":
+                    return self._end(chat, _cap(f"{the(self._names.get(chat))} closed before I could pass on what you said for it."))
                 elif did not in HOLDS:
-                    return
+                    tries += 1
+                    if tries >= self.TRIES:
+                        words = " ".join(" ".join(now).split())[:200]
+                        return self._end(chat, f"I couldn't pass on what you said for {the(self._names.get(chat))}. It was: {words}")
         finally:
-            self._lines.pop(chat, None)
-            self._tasks.pop(chat, None)
+            if self._tasks.get(chat) is asyncio.current_task():
+                self._tasks.pop(chat, None)
+            if not self._lines.get(chat):
+                self._lines.pop(chat, None)
+
+
+_HELD: dict = {}
+
+
+def _held_for(path: Path, make: Callable[[], Held]) -> Held:
+    """One Held per waiting file in a running program, so two Dots never deliver the same thing twice. What the last
+    run left waiting goes on its way when it's made."""
+    import asyncio
+    try:
+        key = (str(held_file(path)), id(asyncio.get_running_loop()))
+    except RuntimeError:
+        return make()
+    if key not in _HELD:
+        for old in [k for k in _HELD if k[1] != key[1]]:
+            del _HELD[old]                 # a new event loop is a new run: an old one's Held is done with
+        _HELD[key] = make()
+        _HELD[key].resume()
+    return _HELD[key]
+
+
+FORGET = re.compile(r"^(?:no,? |okay,? |ok,? |actually,? )?(?:never mind|forget (?:it|that|about (?:it|that))|"
+                    r"(?:drop|scrap|cancel) (?:it|that)|don'?t (?:send|pass on|pass) (?:it|that|that on))"
+                    r"(?: (?:on )?(?:for|to) (?P<who>.+?))?(?: please)?$")
+
+
+def held_status(path: Path = STATE) -> list[str]:
+    """For `status`: what's waiting for which chat."""
+    held = Held(lambda c, t: {}, lambda c: None, path)
+    names = {cid: c.get("name") for cid, c in connected(path).items()}
+    return [f"  {len(lines)} {'thing' if len(lines) == 1 else 'things'} waiting to be passed on to "
+            f"{the(names.get(cid) or held._names.get(cid))}" for cid, lines in held.waiting().items()]
 
 
 def talking(ask: Callable[[str], AsyncIterator[str]], ready: Callable[[str], Awaitable[bool]] | None,
@@ -204,7 +345,7 @@ def talking(ask: Callable[[str], AsyncIterator[str]], ready: Callable[[str], Awa
     import asyncio
     import voice_desk
     sort = sort or voice_desk.sort
-    held = Held(send, free, path, every_s)
+    held = _held_for(path, lambda: Held(send, free, path, every_s))
     unsure = {"words": "", "until": 0.0}      # a part nobody could place, until the owner says whose it is
     last: dict = {}                           # the last part sent to a chat, in case it was the wrong one
 
@@ -218,7 +359,7 @@ def talking(ask: Callable[[str], AsyncIterator[str]], ready: Callable[[str], Awa
         # Something already waiting goes first, so this joins it rather than overtaking it.
         did = "busy" if held.lines(chat) else outcome(await asyncio.to_thread(send, chat, words))
         if did in HOLDS:
-            held.keep(chat, words)
+            held.keep(chat, words, names.get(chat))
         if did in HOLDS or did == "sent":
             tie(chat, path)
             last.update(chat=chat, words=words, did=did)
@@ -230,7 +371,7 @@ def talking(ask: Callable[[str], AsyncIterator[str]], ready: Callable[[str], Awa
         """What the Dot says about one part. With one chat connected, no name is needed."""
         if not others:
             return LINES[did]
-        return {"sent": f"{name(chat)} has that.", "busy": f"{name(chat)} is busy, so that's next.",
+        return {"sent": f"{name(chat)} has that.", "busy": _cap(f"{the(name(chat))} is busy. I'll pass that on when it's free."),
                 "typing": f"{name(chat)} gets that once what you've typed there is sent or cleared.",
                 "prompt": f"{name(chat)} needs you at the keyboard first. I'll pass that on after.",
                 "gone": f"{name(chat)} has closed."}.get(did, f"I couldn't get that to {name(chat)}.")
@@ -238,10 +379,18 @@ def talking(ask: Callable[[str], AsyncIterator[str]], ready: Callable[[str], Awa
     async def routed(text: str) -> AsyncIterator[str]:
         routed.went = []
         chat = current(path)
+        while held.news:                       # what happened to something waiting, when the Dot couldn't say it then
+            yield held.news.pop(0)
         if chat and STOP.match(re.sub(r"[^a-z ]", "", text.lower()).strip()):
             off(path)
             yield LINES["off"]
             return
+        if chat and (drop := FORGET.match(voice_desk._plain(text).replace(" t ", "t "))) and held.last():
+            chats = connected(path)
+            whose = voice_desk.named(drop["who"], chats) if drop["who"] else held.last()
+            if whose and held.forget(whose):
+                yield f"Okay. I won't pass that on to {the(name(whose))}." if drop["who"] else "Okay. I won't pass that on."
+                return
         waiting, unsure["words"] = (unsure["words"] if clock() < unsure["until"] else ""), ""
         if not chat or (not waiting and ready and await ready(text)):
             async for sentence in ask(text):
@@ -311,6 +460,16 @@ def _say(text: str, listen: bool, url: str = SAY_URL) -> dict:
         return {"ok": False, "why": f"the Dot's program isn't answering ({err})"}
 
 
+def status(path: Path = STATE) -> list[str]:
+    """Each connected chat and what it's about, then what's waiting to be passed on."""
+    chat = current(path)
+    if not chat:
+        return ["off"]
+    return [f"on, chat {chat}"] + [
+        f"  {c.get('name') or 'no name'} ({cid}): {c.get('about') or 'has not said what it is about'}"
+        for cid, c in connected(path).items()] + held_status(path)
+
+
 def main(argv: list[str]) -> int:
     cmd, rest = (argv[0], argv[1:]) if argv else ("", [])
     if cmd == "on":
@@ -340,10 +499,7 @@ def main(argv: list[str]) -> int:
         print("Talk mode is off.")
         return 0
     if cmd == "status" and not rest:
-        chat = current()
-        print(f"on, chat {chat}" if chat else "off")
-        for cid, c in connected().items() if chat else ():
-            print(f"  {c.get('name') or 'no name'} ({cid}): {c.get('about') or 'has not said what it is about'}")
+        print("\n".join(status()))
         return 0
     if cmd == "say":
         listen = rest[:1] == ["--ask"]
