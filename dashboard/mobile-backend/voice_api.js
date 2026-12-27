@@ -25,6 +25,7 @@ import { loadEndpoints, resolveEndpoint } from './voice_endpoints.js'
 import { toSpeakable, capSpoken, createSentenceStream } from './speakable.js'
 import { createInstantSkills } from './voice_instant.js'
 import { createCalendarSkill } from './voice_calendar.js'
+import { createProjectsSkill } from './voice_projects.js'
 import { ownerName } from '../electron/main/instance.js'
 
 export const VOICE_REQUEST_TOOL = 'VoiceRequest'
@@ -145,7 +146,7 @@ export function createVoiceApiRouter(opts = {}) {
   const classify = opts.classify === undefined ? routeClassify : opts.classify
   const fastBrain = opts.fastBrain || streamFastBrain
   const runSessionFn = opts.runSession || runSession
-  const instant = opts.instant || createInstantSkills({ calendar: createCalendarSkill() })
+  const instant = opts.instant || createInstantSkills({ calendar: createCalendarSkill(), projects: createProjectsSkill() })
   const logPath = opts.logPath || DEFAULT_VOICE_LOG
   const deepWaitMs = opts.deepWaitMs ?? 8000 // a non-streaming caller (a Siri Shortcut) waits this long for the deep brain
   const deepStreamMaxMs = opts.deepStreamMaxMs ?? 120000
