@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { useBackControl } from './BackControl.jsx'
 
 const SEVERITY_LABEL = {
   red: 'Broken',
@@ -49,6 +50,7 @@ function RebuildGraphButton({ onRebuildGraph }) {
 }
 
 export default function HealthDrilldown({ check, onBack, onRebuildGraph }) {
+  useBackControl(onBack)
   return (
     <div className="p-6">
       <button onClick={onBack} className="mb-4 text-sm text-neutral-400 hover:text-neutral-200">

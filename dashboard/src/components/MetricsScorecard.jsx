@@ -1,6 +1,8 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useScrollPlace } from './ScrollPlaces.jsx'
 import SubsystemDrilldown from './SubsystemDrilldown.jsx'
+import { useReturnFlash } from './ReturnFlash.jsx'
+import { nextReturnFlash } from '../lib/return_flash.js'
 
 function formatTimestamp(iso) {
   if (!iso) return 'never'
@@ -32,6 +34,7 @@ function SubsystemCard({ subsystem, snapshot, onClick }) {
   return (
     <button
       onClick={onClick}
+      data-return-anchor={`subsystem:${subsystem}`}
       className="flex flex-col gap-3 rounded-lg border border-neutral-800 bg-neutral-900 p-4 text-left transition-colors hover:border-neutral-600"
     >
       <div className="flex items-center justify-between">
@@ -55,6 +58,7 @@ export default function MetricsScorecard() {
   const [index, setIndex] = useState(null)
   const [selected, setSelected] = useState(null)
   const [error, setError] = useState(null)
+  const { ref: flashContainerRef } = useReturnFlash(selected === null ? 'metrics-scorecard' : null)
 
   useEffect(() => {
     let cancelled = false
@@ -102,13 +106,13 @@ export default function MetricsScorecard() {
         Whole-system view — {subsystems.length} subsystem{subsystems.length === 1 ? '' : 's'} reporting. Click a
         card for its full trajectory.
       </p>
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+      <div ref={flashContainerRef} className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
         {subsystems.map((subsystem) => (
           <SubsystemCard
             key={subsystem}
             subsystem={subsystem}
             snapshot={index[subsystem]}
-            onClick={() => setSelected(subsystem)}
+            onClick={() => { nextReturnFlash(`subsystem:${subsystem}`); setSelected(subsystem) }}
           />
         ))}
       </div>

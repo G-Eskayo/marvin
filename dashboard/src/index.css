@@ -38,3 +38,14 @@
 
 /* "↑ #741 merged above you", at the top of the list's view. */
 .mm-chip { border-color: #198fd9; background: #0a0a0a; box-shadow: 0 0 10px rgba(102, 175, 233, 0.28); }
+
+/* Return flash highlight: element animation when returning from a drill-down. */
+@keyframes return-flash {
+  0% { box-shadow: 0 0 0 2px #ff6a1f, 0 0 22px #ff6a1f99; }
+  35% { box-shadow: 0 0 0 2px #ff6a1f, 0 0 22px #ff6a1f99; }
+  100% { box-shadow: 0 0 0 0 transparent; }
+}
+
+.return-flash-highlight {
+  animation: return-flash 2s ease-out forwards;
+}

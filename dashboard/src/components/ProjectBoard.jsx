@@ -14,6 +14,9 @@ import { useScrollPlace } from './ScrollPlaces.jsx'
 import StageStrip from './StageStrip.jsx'
 import { GoalHeader, useGoals } from './ProjectGoals.jsx'
 import { ticketRepoOf } from '../lib/ticket_repo.js'
+import { useReturnFlash } from './ReturnFlash.jsx'
+import { useBackControl } from './BackControl.jsx'
+import { nextReturnFlash } from '../lib/return_flash.js'
 
 // Backstop only: triggers (window.api.triggers) drive refreshes; a poll that
 // finds a change no trigger announced is logged as a gap.
@@ -106,7 +109,8 @@ export function Card({ card, repo, onSelect, onOpenMr, activeTags, onTag }) {
 
   return (
     <button
-      onClick={() => onSelect(card)}
+      onClick={() => { nextReturnFlash(`ticket:${repo}#${card.number}`); onSelect(card) }}
+      data-return-anchor={`ticket:${repo}#${card.number}`}
       className="w-full rounded-lg border border-neutral-800 bg-neutral-900 p-3 text-left transition-colors hover:border-neutral-600"
     >
       <p className="text-sm text-white">
@@ -187,7 +191,7 @@ export function Column({ column, repo, onSelect, onOpenMr, activeTags, onTag, on
               <div className="mt-2 flex flex-col gap-1 opacity-70">
                 {heldCards.map((card) => (
                   <div key={card.number} className="rounded border border-neutral-900 px-2 py-1">
-                    <button onClick={() => onSelect(card)} className="truncate w-full text-left text-xs text-neutral-400 hover:text-neutral-300" title={card.title}>
+                    <button onClick={() => onSelect(card)} data-return-anchor={`ticket:${repo}#${card.number}`} className="truncate w-full text-left text-xs text-neutral-400 hover:text-neutral-300" title={card.title}>
                       <span className="font-mono text-neutral-600">#{card.number}</span> {card.title}
                     </button>
                     {card.revisit && (
@@ -218,12 +222,12 @@ export function Column({ column, repo, onSelect, onOpenMr, activeTags, onTag, on
             {showArchive && (
               <div className="mt-2 flex flex-col gap-1 opacity-70">
                 {archive.map((card) => (
-                  <button key={card.number} onClick={() => onSelect(card)} className="truncate rounded border border-neutral-900 px-2 py-1 text-left text-xs text-neutral-400 hover:border-neutral-700" title={card.title}>
+                  <button key={card.number} onClick={() => onSelect(card)} data-return-anchor={`ticket:${repo}#${card.number}`} className="truncate rounded border border-neutral-900 px-2 py-1 text-left text-xs text-neutral-400 hover:border-neutral-700" title={card.title}>
                     <span className="font-mono text-neutral-600">#{card.number}</span> {card.title}
                     <span className="ml-1 text-neutral-700">{card.closedAt?.slice(0, 10)}</span>
                   </button>
                 ))}
-              </div>
+  </div>
             )}
           </div>
         )}
@@ -266,6 +270,7 @@ function PipelineHistory({ events, historyRef }) {
 }
 
 function TicketDrilldown({ repo: boardRepo, card, boardCards, onBack, onOpenMr, onOpenDocs, onOpenTicket }) {
+  useBackControl(onBack)
   // Everything about the ticket comes from the repo it lives in, which for a cross-project card is not the board's
   // (marvin#1446). The project context stays the board's.
   let repo = boardRepo
@@ -528,6 +533,7 @@ export default function ProjectBoard({ onOpenMr, onOpenDocs, onOpenTicket, onOpe
   const [activeTags, setActiveTags] = useState(new Set())
   const [view, setView] = useState('board') // 'board' | 'completed'
   const goals = useGoals()
+  const { ref: flashContainerRef } = useReturnFlash(selected === null && view === 'board' ? `board:${repo}` : null)
   const toggleTag = (name) =>
     setActiveTags((cur) => {
       const next = new Set(cur)
@@ -677,7 +683,7 @@ export default function ProjectBoard({ onOpenMr, onOpenDocs, onOpenTicket, onOpe
       {view === 'board' && board && <OtherProjects otherProjects={board.otherProjects} boards={boards} onPick={(r) => { setRepo(r); setView('board'); setSelected(null) }} />}
       {view === 'board' && board && <TagBar board={board} activeTags={activeTags} onTag={toggleTag} onClear={() => setActiveTags(new Set())} />}
       {view === 'board' && board && (
-        <div className="flex gap-4 overflow-x-auto pb-4">
+        <div ref={flashContainerRef} className="flex gap-4 overflow-x-auto pb-4">
           {board.columns.map((c) => (
             <Column key={c.id} column={c} repo={repo} onSelect={setSelected} onOpenMr={onOpenMr} activeTags={activeTags} onTag={toggleTag} onAllCompleted={() => setView('completed')} onOpenWorkshop={onOpenWorkshop} />
           ))}
