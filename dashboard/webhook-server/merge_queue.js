@@ -124,6 +124,17 @@ export function createQueueStore(file = queuePath(), { now = Date.now } = {}) {
         r.items.unshift(item)
         return { resumed: true, item }
       })
+    },
+    // Mirror the queue from another holder: atomically replace a repo's queue state.
+    // Used when taking over the lease: the new holder mirrors the current state from the old holder.
+    replace(repo, { items = [], failed = {}, lastMerged = null } = {}) {
+      const all = read()
+      all.repos[repo] = {
+        items: Array.isArray(items) ? items.filter((i) => i && typeof i.url === 'string') : [],
+        failed: failed && typeof failed === 'object' ? failed : {},
+        lastMerged: lastMerged ?? null
+      }
+      write(all)
     }
   }
 }
