@@ -9,9 +9,11 @@ tags: [intent:communicate, type:skill]
 
 # Talk mode
 
-`~/.agents/bin/marvin-talk on --name "Echo Dot" --about "how the Dot listens and talks: pauses, live words"` connects this
-chat; then say hello with `say`. Pick a short name that's easy to say, and one plain line on the work open here, with the
-words the owner uses for it. Run it again when the work changes. `leave` disconnects this chat, `off` ends talk mode.
+`~/.agents/bin/marvin-talk on` connects this chat; then say hello with `say`. What the chat is about comes from its own
+work (its ticket's title, its branch, or its first messages) and follows it when the work changes; `status` shows each
+chat's topic and how old it is. Pass `--name "Echo Dot" --about "how the Dot listens and talks: pauses, live words"` only
+when that would be wrong or empty: a short name that's easy to say, and one plain line in the words the owner uses for
+it. `leave` disconnects this chat, `off` ends talk mode.
 
 Several chats can be connected. What's said is split by what it's about: each chat gets only its own part, and MARVIN
 answers everyday things (weather, reminders, general questions) itself. So a message here may be part of a longer ramble.
