@@ -71,6 +71,19 @@ function describeState(pr, { status = 'idle', errorMessage = null, progress = fa
     return base('interrupted', 'blocked', 'The merge was interrupted', errorMessage || 'The merge was interrupted when the webhook restarted. Approve again.', 'enabled', 'enabled')
   }
 
+  if (pr.decisionRequest) {
+    if (pr.rework?.state === 'held') {
+      return base('decision-request-held', 'blocked', 'On hold: decision request waits for a person',
+        pr.rework.detail || 'The ticket is on hold. The pipeline will not rebuild it until the hold is lifted.',
+        'disabled', 'enabled',
+        { rework: pr.rework || null, note: 'You asked for specific decisions to be changed. This PR will update when the rework lands.' })
+    }
+    return base('decision-request', 'working', 'Decisions requested: being reworked',
+      'You asked for specific decisions to be changed. The ticket is being rebuilt with your feedback, and will update this PR.',
+      'disabled', 'enabled',
+      { rework: pr.rework || null, note: 'Your requested decisions are being reworked. This PR will update when ready.' })
+  }
+
   if (pr.sentBack) {
     if (pr.rework?.state === 'held') {
       return base('sent-back', 'blocked', 'On hold: this feedback waits for a person',
@@ -221,6 +234,7 @@ const SAID_BY_HEADLINE = {
   'decisions-pending': /\bDecisions? (?:is|are) waiting for you$/,
   'needs-options': /^asks you to choose without options$/,
   conflict: /^conflicts with\b/,
+  'decision-request': /^decisions requested/i,
   'sent-back': /^sent back for rework$/,
   stacked: /^waits for #\d+ \(it's built on it\)$/,
   'wrong-base': /^targets\b/,

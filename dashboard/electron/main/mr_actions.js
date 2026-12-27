@@ -26,19 +26,37 @@ export function createMrActions({ state, exec, localFirst, listOpenPrs, card, he
   return {
     // Decisions answered from the dashboard: one GET, the PATCH, then the answer is on screen (from GitHub's reply to
     // the PATCH). The record comment and any label move continue in the background and report through notify.
-    async submitDecisions({ repo, number, answers }) {
+    async submitDecisions({ repo, number, answers, prUrl = null }) {
       return localFirst.serialize(`${repo}#${Number(number)}`, async () => {
-        const { recorded, sent, ...result } = await submitDecisions({ repo, number, answers }, { exec, background: true })
+        // Build a potential PR URL for local card lookup; only use it for queueing if it's actually a PR (has pull_request field).
+        const potentialUrl = prUrl || `https://github.com/${repo}/pull/${Number(number)}`
+        let queueUrl = null
+
+        // Try to look up the item to determine if it's a PR or issue.
+        let cardResult = null
+        try { cardResult = await card(potentialUrl) } catch { cardResult = null }
+
+        // Only pass URL to queueing if it's a PR (not an issue). Issues don't have pull_request field.
+        if (cardResult && cardResult.pull_request) {
+          queueUrl = potentialUrl
+        }
+
+        const { recorded, sent, ...result } = await submitDecisions({ repo, number, answers, prUrl: queueUrl }, { exec, background: true })
         quiet(recorded?.then((rec) => say('decisions:recorded', { repo, number: Number(number), ...rec })))
-        if (result.unchanged) return result
+        if (result.unchanged && !result.queuedRequests) return result
         const ver = localFirst.setPrBody(repo, number, result.body)
         if (result.disagreed) {
           const message = decisionsDisagreement(sent, result.body)
-          if (message) say('mr:corrected', { repo, number: Number(number), url: `https://github.com/${repo}/pull/${Number(number)}`, message })
+          if (message) say('mr:corrected', { repo, number: Number(number), url: potentialUrl, message })
         }
         quiet(localFirst.confirmBody(repo, number, { ver, etag: result.etag, body: result.body }))
+        // Build PR object with the updated body from GitHub. cardResult has the metadata, result has the updated body.
         let pr = null
-        try { pr = await card(`https://github.com/${repo}/pull/${Number(number)}`) } catch { pr = null }
+        if (cardResult) {
+          pr = { ...cardResult, body: result.body }
+        } else {
+          try { pr = await card(potentialUrl) } catch { pr = null }
+        }
         return { ...result, pr }
       })
     },

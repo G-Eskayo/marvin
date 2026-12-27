@@ -10,7 +10,8 @@ export function initialDraft(questions) {
   return Object.fromEntries((questions || []).map((q) => [q.id, {
     choices: q.options.filter((o) => o.checked).map((o) => o.label),
     text: q.answer || '',
-    note: q.note || ''
+    note: q.note || '',
+    requestFlag: q.requestFlag || false
   }]))
 }
 
@@ -32,8 +33,13 @@ export function changedAnswers(questions, draft) {
     const a = draft[q.id] || {}
     const b = start[q.id]
     const same = (a.text || '') === b.text && (a.note || '') === b.note &&
-      [...(a.choices || [])].sort().join('\u0000') === [...b.choices].sort().join('\u0000')
-    if (!same) out[q.id] = q.kind === 'text' ? { text: a.text || '', note: a.note || '' } : { choices: a.choices || [], note: a.note || '' }
+      [...(a.choices || [])].sort().join('\u0000') === [...b.choices].sort().join('\u0000') &&
+      (a.requestFlag || false) === (b.requestFlag || false)
+    if (!same) {
+      const changed = q.kind === 'text' ? { text: a.text || '', note: a.note || '' } : { choices: a.choices || [], note: a.note || '' }
+      if (a.requestFlag) changed.requestFlag = true
+      out[q.id] = changed
+    }
   }
   return out
 }
@@ -112,12 +118,23 @@ function Question({ q, d, onChange, readOnly, refs = [], onSeeImage }) {
       ) : !readOnly && (
         <button type="button" onClick={() => setShowNote(true)} className="mt-2 text-xs text-neutral-400 hover:text-neutral-200">+ Add a note</button>
       ))}
+      <label className="mt-3 flex items-center gap-2 text-sm">
+        <input
+          type="checkbox"
+          checked={d.requestFlag || false}
+          disabled={readOnly}
+          onChange={(e) => onChange({ ...d, requestFlag: e.target.checked })}
+          className="cursor-pointer disabled:opacity-70"
+          aria-label="This is a request"
+        />
+        <span className="text-neutral-300">This is a request</span>
+      </label>
     </fieldset>
   )
 }
 
 // Which options are ticked (and text answers), as one comparable string: what GitHub's copy currently says.
-export const answersSignature = (questions = []) => JSON.stringify(questions.map((q) => [q.id, (q.options || []).filter((o) => o.checked).map((o) => o.label), q.answer || '']))
+export const answersSignature = (questions = []) => JSON.stringify(questions.map((q) => [q.id, (q.options || []).filter((o) => o.checked).map((o) => o.label), q.answer || '', q.requestFlag || false]))
 
 // What the panel shows after a submit. GitHub's reply decides it, not what was sent: if GitHub kept something else, the
 // answers were not saved, the panel stays open to pick again, and the note above the panel says what GitHub has.
@@ -137,7 +154,7 @@ export function followGithub({ questions, editing, status }) {
 
 // `submitSlot` (the Workshop item page's next-step bar, #863): an element the Submit button renders into instead of the
 // panel's foot. The same button and the same rules; only where it sits changes.
-export default function Decisions({ repo, number, decisions, onSubmitted, refsFor = () => [], onSeeImage, submitSlot = null, submit = (p) => window.api.decisions.submit(p), onRecorded = (cb) => window.api.decisions.onRecorded?.(cb) }) {
+export default function Decisions({ repo, number, decisions, prUrl = null, onSubmitted, refsFor = () => [], onSeeImage, submitSlot = null, submit = (p) => window.api.decisions.submit(p), onRecorded = (cb) => window.api.decisions.onRecorded?.(cb) }) {
   const questions = decisions?.questions || []
   const [draft, setDraft] = useState(() => initialDraft(questions))
   const [editing, setEditing] = useState(() => (decisions?.pending || []).length > 0)
@@ -164,11 +181,15 @@ export default function Decisions({ repo, number, decisions, onSubmitted, refsFo
   async function onSubmit() {
     setStatus({ state: 'saving' })
     try {
-      const r = await submit({ repo, number, answers: changes })
+      const r = await submit({ repo, number, answers: changes, prUrl })
       const out = submitOutcome(r)
       setStatus(out.status)
       setEditing(out.editing)
       onSubmitted?.(r)
+      // Show queued request status even if nothing else changed.
+      if (out.status.state === 'saved' && r?.queuedRequests) {
+        setStatus((s) => ({ ...s, result: { ...s.result, queuedRequests: r.queuedRequests } }))
+      }
     } catch (err) {
       setStatus({ state: 'error', message: String(err?.message || err).replace(/^Error invoking remote method '[^']+': (Error: )?/, '') })
     }
@@ -222,6 +243,8 @@ export default function Decisions({ repo, number, decisions, onSubmitted, refsFo
       {status.state === 'saved' && (
         <p className="mt-3 text-right text-sm text-emerald-300">
           Saved to the description.{' '}
+          {status.result?.queuedRequests && <span className="block text-sky-300">Queued for rework — decisions requested.</span>}
+          {status.result?.queueError && <span className="block text-amber-300">Decisions saved, but queue failed: {status.result.queueError}</span>}
           {status.result?.commentUrl && <a href={status.result.commentUrl} target="_blank" rel="noreferrer" className="underline">Recorded on GitHub ↗</a>}
           {status.result?.recording && <span className="text-neutral-400">Recording on GitHub…</span>}
           {status.result?.commentError && <span className="block text-amber-300">{status.result.commentError}</span>}

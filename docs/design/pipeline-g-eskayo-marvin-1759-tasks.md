@@ -1,0 +1,9 @@
+1. `dashboard/webhook-server/deny.js`: export `releaseClaim` and `tagForReengagement` (no behavior change).
+2. New `dashboard/webhook-server/decision_requests.js`: `isRequest`, `requestHash`, `queueDecisionRequest` (marker comment, idempotency check, PR/ticket/no-ticket target resolution), built on step 1's exports.
+3. New `dashboard/test/decision_requests.test.js` covering tests 1, 4, 5, 7, 8, 9, 10, 12 above.
+4. `dashboard/electron/main/decisions_submit.js`: import `parseTicketRef` from `mr_review.js` and `queueDecisionRequest`; after a changed PATCH, scan `changes` per question (including `requestFlags` from the payload), call `queueDecisionRequest`, fold `queuedRequests`/`queueError` into the return value; never let a queue failure throw past the saved answers.
+5. Extend `dashboard/test/decisions_submit.test.js` with tests 2, 3, 6, 11, 13, 15 above.
+6. `dashboard/src/components/Decisions.jsx`: add the "This is a request" checkbox to text answers and note boxes, thread `requestFlag` through the draft, send `requestFlags` in the submit payload, show the post-submit "Queued for rework" line.
+7. `dashboard/electron/main/mr_review.js`: when computing `pr.rework`/`pr.sentBack` off a ticket's `needs-reengagement` label, distinguish a decision-request marker comment from a deny comment; set `pr.decisionRequest` instead of `pr.sentBack` for the former.
+8. `dashboard/src/lib/prState.js`: append the "You asked for: … — being worked on/ready" note from `pr.decisionRequest`, without triggering the `sent-back` branch; extend `dashboard/test/pr_state.test.js` and `dashboard/test/mr_review.test.js` with test 14.
+9. Manual check in the dev dashboard: answer #1744's real text in a test fixture ticket/PR, confirm the comment, label, and card note all appear and clear correctly end to end.

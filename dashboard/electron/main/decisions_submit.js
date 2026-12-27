@@ -3,6 +3,8 @@ import { tmpdir } from 'os'
 import { join } from 'path'
 import { parseDecisions, applyAnswers, pendingDecisions, decisionsComment } from '../../webhook-server/decisions.js'
 import { isHeld } from '../../src/lib/hold_labels.js'
+import { parseTicketRef } from './mr_review.js'
+import { queueDecisionRequest } from '../../webhook-server/decision_requests.js'
 
 // Submitting the owner's answers to a Decisions section (PR or ticket), from the dashboard. The description is the
 // source of truth: it is re-read fresh, the answers are written into it (ticked boxes, Answer/Note lines), and only
@@ -68,9 +70,26 @@ export async function recordAnswers({ repo, n, issue, parsed, answers, pending }
   return out
 }
 
+// Extract both repo and ticket number from a PR body reference.
+function extractTicketRef(body, prRepo = null) {
+  const regex = /\b(?:Closes|Fixes|Resolves)\s+([\w.-]+\/[\w.-]+)?#(\d+)/gi
+  let match
+  while ((match = regex.exec(body)) !== null) {
+    const capturedRepo = match[1]
+    const ticketNum = match[2]
+    if (!capturedRepo) {
+      // Bare #N form: ticket is in the same repo as the PR
+      return { number: ticketNum, repo: prRepo }
+    }
+    // Return the first explicit repo reference found.
+    return { number: ticketNum, repo: capturedRepo }
+  }
+  return { number: null, repo: null }
+}
+
 // background: return as soon as GitHub has accepted the edit (with GitHub's own body), and hand the record comment and
 // label change back as `recorded`, a promise that never rejects. Without it, everything is awaited as before.
-export async function submitDecisions({ repo, number, answers }, { exec, writeTemp = writeTempJson, background = false }) {
+export async function submitDecisions({ repo, number, answers, prUrl = null }, { exec, writeTemp = writeTempJson, background = false } = {}) {
   if (!REPO_RE.test(String(repo || ''))) throw new Error(`not a repository: ${repo}`)
   const n = Number(number)
   if (!Number.isInteger(n) || n <= 0) throw new Error(`not an issue or PR number: ${number}`)
@@ -82,8 +101,49 @@ export async function submitDecisions({ repo, number, answers }, { exec, writeTe
   if (!parsed.present) throw new Error('this description has no Decisions section (it may have changed: reload)')
   validateAnswers(parsed, answers)
 
+  // Check if any answer has requestFlag set.
+  const hasRequestFlags = Object.values(answers || {}).some((a) => a?.requestFlag)
+
   const updated = applyAnswers(body, answers)
-  if (updated === body) return { ok: true, unchanged: true, pending: pendingDecisions(parsed), commentUrl: null, body, etag: null, disagreed: false }
+  // Don't shortcut if there are request flags to process, even if the body didn't change.
+  if (updated === body && !hasRequestFlags) {
+    return { ok: true, unchanged: true, pending: pendingDecisions(parsed), commentUrl: null, body, etag: null, disagreed: false, queuedRequests: null, queueError: null }
+  }
+
+  // If only requestFlags changed (body is unchanged), still process the queue but mark as unchanged.
+  const bodyChanged = updated !== body
+  if (!bodyChanged) {
+    // Only requestFlags changed; proceed directly to queueing without the PATCH.
+    const queueRequests = async () => {
+      let queuedRequests = null
+      let queueError = null
+      const requestedQuestions = []
+      for (const [qId, answer] of Object.entries(answers || {})) {
+        if (answer?.requestFlag) {
+          requestedQuestions.push(qId)
+        }
+      }
+      if (requestedQuestions.length > 0 && prUrl) {
+        try {
+          const ticketRef = extractTicketRef(issue.body || '', repo)
+          const queueResult = await queueDecisionRequest(
+            { prUrl, ticketNumber: ticketRef.number, questions: requestedQuestions, ticketRepo: ticketRef.repo },
+            { exec }
+          )
+          if (!queueResult.queued) {
+            queueError = queueResult.error
+          } else {
+            queuedRequests = { count: requestedQuestions.length, hash: queueResult.hash }
+          }
+        } catch (err) {
+          queueError = `Failed to queue decision request: ${String(err?.message || err)}`
+        }
+      }
+      return { queuedRequests, queueError }
+    }
+    const { queuedRequests, queueError } = await queueRequests()
+    return { ok: true, unchanged: true, pending: pendingDecisions(parsed), body, etag: null, disagreed: false, commentUrl: null, commentError: null, queuedRequests, queueError }
+  }
 
   const tmp = await writeTemp({ body: updated })
   let answer
@@ -94,14 +154,55 @@ export async function submitDecisions({ repo, number, answers }, { exec, writeTe
   }
   const stored = typeof answer.json?.body === 'string' ? answer.json.body : updated
   const pending = pendingDecisions(parseDecisions(stored))
-  const result = { ok: true, unchanged: false, pending, body: stored, sent: updated, etag: answer.etag, disagreed: stored !== updated, commentUrl: null, commentError: null, labelsChanged: false }
+  const result = { ok: true, unchanged: false, pending, body: stored, sent: updated, etag: answer.etag, disagreed: stored !== updated, commentUrl: null, commentError: null, labelsChanged: false, queuedRequests: null, queueError: null }
 
   // GitHub kept something other than what was sent: no comment may claim answers the description does not hold.
   const recorded = result.disagreed
     ? Promise.resolve({ commentUrl: null, commentError: null, labelsChanged: false, skipped: 'GitHub did not store the answers as sent' })
     : recordAnswers({ repo, n, issue, parsed, answers, pending }, exec)
-  if (background) return { ...result, recorded }
-  return { ...result, ...(await recorded) }
+
+  // Check which questions have requestFlags set and queue decision requests (don't let it throw past saved answers).
+  const queueRequests = async () => {
+    let queuedRequests = null
+    let queueError = null
+    if (!result.disagreed) {
+      const requestedQuestions = []
+      for (const [qId, answer] of Object.entries(answers || {})) {
+        if (answer?.requestFlag) {
+          requestedQuestions.push(qId)
+        }
+      }
+      if (requestedQuestions.length > 0 && prUrl) {
+        try {
+          const ticketRef = extractTicketRef(issue.body || '', repo)
+          const queueResult = await queueDecisionRequest(
+            { prUrl, ticketNumber: ticketRef.number, questions: requestedQuestions, ticketRepo: ticketRef.repo },
+            { exec }
+          )
+          if (!queueResult.queued) {
+            queueError = queueResult.error
+          } else {
+            queuedRequests = { count: requestedQuestions.length, hash: queueResult.hash }
+          }
+        } catch (err) {
+          queueError = `Failed to queue decision request: ${String(err?.message || err)}`
+        }
+      }
+    }
+    return { queuedRequests, queueError }
+  }
+
+  if (background) {
+    const recordedWithQueue = recorded.then(async (rec) => {
+      const { queuedRequests, queueError } = await queueRequests()
+      return { ...rec, queuedRequests, queueError }
+    })
+    return { ...result, recorded: recordedWithQueue }
+  }
+
+  const recordedResult = await recorded
+  const { queuedRequests, queueError } = await queueRequests()
+  return { ...result, ...recordedResult, queuedRequests, queueError }
 }
 
 export const OPTIONS_REQUEST = (reasons = []) =>
