@@ -287,3 +287,28 @@ def test_two_dots_on_one_machine_deliver_what_was_waiting_once(st):
         await settle()
     asyncio.run(go())
     assert chat.sent == [("c1", "check the spare")]
+
+
+def test_never_mind_while_it_is_already_being_typed_in_is_not_claimed_as_dropped(st):
+    mt.tie("c1", st)
+    typing, release = threading.Event(), threading.Event()
+    sent = []
+
+    def send(chat, text):
+        sent.append(text)
+        if len(sent) == 2:          # the delivery, not the first try
+            typing.set()
+            release.wait(5)
+        return BUSY if len(sent) == 1 else {"ok": True}
+
+    async def go():
+        r = mt.talking(brain, None, send, st, free=lambda c: True, every_s=0.001)
+        await say(r, "push the branch")
+        assert await asyncio.to_thread(typing.wait, 5)
+        said = await say(r, "never mind")
+        release.set()
+        await settle()
+        return said
+    said = asyncio.run(go())
+    assert said != ["Okay. I won't pass that on."]
+    assert "never mind" in sent[-1]

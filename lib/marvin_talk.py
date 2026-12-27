@@ -177,6 +177,7 @@ class Held:
         self._names: dict[str, str] = {}
         self._lines: dict[str, list[str]] = self._load()
         self._tasks: dict[str, object] = {}
+        self._sending: set[str] = set()
         self._order: list[str] = list(self._lines)   # the chat something was last held for, last
 
     def _load(self) -> dict[str, list[str]]:
@@ -225,6 +226,8 @@ class Held:
 
     def forget(self, chat: str) -> list[str]:
         """Drops everything waiting for a chat, because the owner said to."""
+        if chat in self._sending:
+            return []      # already on its way into the chat: it can't be taken back, so say nothing was dropped
         gone = self._lines.pop(chat, [])
         if gone:
             self._save()
@@ -285,7 +288,11 @@ class Held:
                 now = list(self._lines.get(chat, []))
                 if not now:
                     return
-                did = outcome(await asyncio.to_thread(self._send, chat, "\n".join(now)))
+                self._sending.add(chat)
+                try:
+                    did = outcome(await asyncio.to_thread(self._send, chat, "\n".join(now)))
+                finally:
+                    self._sending.discard(chat)
                 if did == "sent":
                     del self._lines[chat][:len(now)]
                     self._save()
