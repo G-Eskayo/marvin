@@ -1,0 +1,42 @@
+## North-star fit
+
+**Reuses:** the exact `<!-- marvin:decisions-addressed -->` reply pattern from `docs/agents/decisions-format.md` and `lib/owner_decisions.py` (`ADDRESSED_MARKER`, `HEADING`), and the identical precedent already in this repo for the same ticket shape — `docs/design/pipeline-g-eskayo-marvin-1663.md`, written for ticket #1663 / PR #1553 ("Act on owner decisions"). That plan's closing steps (13–14: post the marker reply naming what changed and that no screenshots exist, then let the follow-up issue self-close) are the pattern this ticket repeats, just for a different PR and a different decision. `lib/supersession.py`'s `earlier_answers()` doc-comment is the authority for how to treat the four "earlier answer" files: compare by id first, then by relation; "this only lists; it never edits a doc" automatically — so the amend-or-keep call is mine to make and state, not a given.
+
+**Simplest sufficient approach:** no new engine code. This ticket's deliverable is a `gh pr comment` reply on PR #1571 plus an explicit keep/amend call on four docs, stated in that reply — nothing here is a design fork or a feature. The prior automated attempt on this ticket failed `lib/tests/test_instance.py::test_no_new_engine_file_hard_codes_an_owner_account_or_machine`, which only fires when a **new non-test engine file** quotes an identity/machine string (`G-Eskayo`, `gileskayo`, `gils-mac-mini`, `marvin-laptop`, `Gil`/`Giles`). That means the earlier attempt wrote code it didn't need to (very likely something that hard-coded "Mini"/"laptop" while trying to literally "free disposable caches on the Mini"). This plan avoids that class of mistake entirely by not writing any engine code.
+
+**Resources:** net savings — one `gh pr comment` call, zero new tests, zero new files, versus the earlier attempt's wasted compute on code that didn't ship. It also stops the hourly ticket scan (`lib/owner_decisions.py::scan`) from re-flagging this PR as "waiting on MARVIN" every cycle.
+
+**User capability:** pure process hygiene (ADR 0080 principle I3: "every owner answer gets acted on... and replied to"). It doesn't touch what Gil can do with mail triage; it closes a loop so the dashboard's ranked attention list stops showing a stale item.
+
+**Existing-decision check:** I re-read PR #1571 and its three comments with real timestamps. The "Synthetic results, all four models" and "Result on the owner's 10 real job emails" comments (2026-12-04) **already measured qwen3.5:4b, granite4.2:8b and qwen3.5:9b**, run "from a study-only Ollama on MARVIN-Cold, so they used none of the Mini's disk." The Decisions comment answering "Where do the 4B/9B candidates get measured?" wasn't posted until **ten days later** (2026-12-14T18:36:24Z) — after the measuring had already happened, by a method that matches none of the three listed options (not the Mini, not the laptop, not a model swap-out). This is exactly the ticket's own break-it case: *"The notes contradict a chosen option: say so in the reply instead of guessing."* Nothing on the branch has changed since (branch head `ab0717e5`, 2026-12-04, predates the decision comment; `git log` shows no further commits) — also checked per the other break-it case ("The PR changed since the decisions: re-read it before acting").
+
+## Verification checks I'll run before posting (no new code, so no unit tests — these are the equivalent pre-flight checks, one per break-it case plus the misuse cases the section didn't name)
+
+1. **Notes contradict the chosen option** (named in the ticket): confirm via `gh pr view 1571 --json comments` timestamps that the measurement (all 4 models) predates the decision comment and used neither listed-option path — done above; state this plainly in the reply instead of pretending to "free disposable caches."
+2. **PR changed since the decision** (named in the ticket): re-diff `origin/ticket/1406-mail-model-study` immediately before posting to confirm the head commit is still `ab0717e5` (no new work landed that the reply would need to describe).
+3. **Stale/duplicate reply (concurrency):** re-fetch PR #1571's comments immediately before posting to check no other agent already posted an `ADDRESSED_MARKER` reply in the meantime (two tickets could race on the same 4-hour-grace follow-up).
+4. **Malformed reply trips the gh gate:** the reply must not contain a `## Decisions` / `## Open questions`-style heading without a `<!-- marvin:decisions -->` block (`bin/gh`'s rule I2, `DECISIONS_NOT_ASKABLE`) — since no further owner choice is needed, the reply uses prose/plain headings only (e.g. "What changed", not "Decisions").
+5. **Wrong account/tool:** post via `~/.agents/bin/gh`, not raw `gh`, per the repo's GitHub-gate requirement.
+6. **Earlier-answer docs restate a now-wrong claim (misuse the section didn't name):** re-grep each of the four for the "disk" decision id or any disk-placement claim right before posting — already checked (none exist; all four cite ticket #1406 only for the *model-study-exists / build-order / Extractor-interface* reason, never the disk-placement question) — re-check isn't skipped because memory/docs can drift between planning and execution.
+7. **Screenshots:** confirm the PR touches only `lib/`, `bench/`, and docs (no `dashboard/` or UI diff) — already true — so the reply states plainly that no screenshots exist to retake, matching the #1663 precedent's phrasing.
+8. **Issue self-close:** don't close #1764 by hand; the ticket scan closes it once the PR carries the marker reply (same as #1663 step 14) — a "person's mistake" to guard against is auto-closing it myself and the scan then double-handling it.
+
+## Decisions
+
+None needed. The owner's single question (`disk`) was unambiguous and already answered on the PR; the one judgment call left — amend vs. keep each of the four "earlier answer" docs — is a routine check against `lib/supersession.py`'s own stated logic (by-id match / by-relation match), not a design fork: none of the four have a `disk`-id Decisions block and none state a disk-placement claim, so all four are kept with a one-line reason in the reply, not amended.
+
+## Task List
+
+1. Draft the PR #1571 reply (plain prose + a results table reference, no bare `## Decisions` heading) covering:
+   - What was chosen (quote the `disk` decision verbatim) and why it can't be literally "carried out" now: the 4B/9B measurement already happened on 2026-12-04, ten days before the decision was recorded, via a study-only Ollama instance that used none of the Mini's (or the laptop's) disk — so nothing needs freeing and the 9B model did not "wait for room," it was already measured.
+   - Confirm there's nothing left to build for the study itself: final pick is **qwen3.5:4b + injection/rejection guards** (level-word guard dropped), already committed as `ab0717e5` on `ticket/1406-mail-model-study`, 45 tests passing per the PR description.
+   - State plainly: no screenshots exist to retake (this PR has no UI-visible change — `lib/`, `bench/` and docs only).
+   - List the four "earlier answer" files with an explicit **kept** call and one-line reason each:
+     - `instance/docs/plans/email-triage-backbone-2026-12-04.md` — cites #1406 only as "the pick" source for the `Extractor` interface and build order; no disk-placement claim to amend.
+     - `instance/docs/plans/nod-trial-2026-12-03.md` — cites #1406 only as a follow-up ("score candidates on injection/phishing too"); no disk-placement claim.
+     - `~/.claude/projects/-Users-gileskayo/memory/MEMORY.md` — index line only, links to the project note; no disk-placement claim.
+     - `~/.claude/projects/-Users-gileskayo/memory/project-email-triage.md` — references #1406 as "study first, picks the extractor" in the build order; no disk-placement claim.
+2. Re-run the verification checks above (timestamps, branch head, duplicate-reply check, gh-gate heading rule) immediately before posting, since state can drift between planning and execution.
+3. Post the reply on PR #1571 via `~/.agents/bin/gh pr comment 1571 --repo G-Eskayo/marvin` ending with `<!-- marvin:decisions-addressed -->`.
+4. Do not close issue #1764 manually — let the hourly ticket scan close it once it sees the marker reply.
+5. Do not touch `lib/mail_extract.py` or any other engine file for this ticket — the model pick is already wired as a constructor parameter (no hard-coded default), and wiring a production default belongs to ticket #1569 (triage backbone), out of this ticket's scope.
