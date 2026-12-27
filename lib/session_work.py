@@ -172,10 +172,18 @@ def _session(st: dict, sid: str) -> dict:
     return st.setdefault("sessions", {}).setdefault(sid, {"request": "", "last": 0, "files": {}, "claimed": []})
 
 
-def record_prompt(st: dict, sid: str, prompt: str, now: float) -> None:
+FIRST_KEPT = 3   # a session's first requests, kept for what the chat is about (lib/chat_topic.py, marvin#1868)
+
+
+def record_prompt(st: dict, sid: str, prompt: str, now: float, cwd: str | None = None) -> None:
     s = _session(st, sid)
     s["request"] = " ".join((prompt or "").split())[:200]
     s["last"] = now
+    first = s.setdefault("first", [])
+    if s["request"] and not s["request"].startswith("/") and len(first) < FIRST_KEPT:
+        first.append(s["request"])
+    if cwd:
+        s["cwd"] = str(cwd)      # where the chat is working now: it may have moved to a worktree since it started
 
 
 def record_edit(st: dict, sid: str, key, now: float) -> None:
@@ -577,7 +585,7 @@ def handle(kind: str, payload: dict, now: float | None = None, env=None) -> str 
         with _Locked() as st:
             prune(st, now)
             if kind == "prompt":
-                record_prompt(st, sid, payload.get("prompt", ""), now)
+                record_prompt(st, sid, payload.get("prompt", ""), now, cwd=payload.get("cwd"))
                 key = env_chat_key(os.environ if env is None else env)
                 if key:
                     set_state(st, key, "working", None, "prompt", now)

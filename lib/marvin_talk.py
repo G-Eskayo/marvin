@@ -2,7 +2,8 @@
 
     marvin-talk on [--name "Echo Dot" --about "how the Dot listens and talks"]
                                connect the chat this is run in (typed there as /talk). Several can be connected: each part
-                               of what's said goes to the chat it's about, and everyday things to MARVIN (lib/voice_desk.py)
+                               of what's said goes to the chat it's about, and everyday things to MARVIN (lib/voice_desk.py).
+                               Without --about, what it's about comes from its own work, and follows it (lib/chat_topic.py)
     marvin-talk say [--ask] "Three tests failed."      speak; --ask listens for the answer straight after
     marvin-talk leave          disconnect just this chat
     marvin-talk off | status
@@ -31,6 +32,7 @@ STATE = Path.home() / ".local" / "share" / "marvin-satellite" / "talk.json"   # 
 SAY_URL = "http://127.0.0.1:8095/say"
 QUIET_S = 30 * 60
 MAX_SAY = 700
+TOPICS_EVERY_S = 60     # how often the Dot brings each chat's topic up to date, at most
 NOTE = "[by voice, through the Dot] "
 STOP = re.compile(r"^(please )?(stop|end|turn off|exit|leave) (talk mode|talking to the terminal|talking to the chat)( please)?$")
 
@@ -85,11 +87,64 @@ def tie(chat: str, path: Path = STATE, now: Callable[[], float] = time.time, pan
     if pane:
         mine.update(pane=pane, socket=socket)
     mine.update({k: v for k, v in (("name", name), ("about", about)) if v})
+    if name or about:
+        mine.update(topic_from="given", topic_at=now(), topic_key=None)
     spot = {"pane": mine["pane"], "socket": mine.get("socket")} if mine.get("pane") else {}
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".tmp")
     tmp.write_text(json.dumps({"chat": chat, "at": now(), **spot, "chats": chats}))
     tmp.replace(path)
+
+
+def _write(path: Path, st: dict) -> None:
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(st))
+    tmp.replace(path)
+
+
+def refresh(path: Path = STATE, work: Callable[[str], dict | None] | None = None, titles=None,
+            now: Callable[[], float] = time.time, ticket_of_branch=None) -> list[str]:
+    """Fills in what each connected chat is about from its own work, and again when that work changes (marvin #1868).
+    A topic the chat gave itself (`on --about`) stays until its work changes. Returns what the Dot should say, once per
+    chat, about chats nothing here can name."""
+    import chat_topic
+    if not current(path):
+        return []
+    work = work or chat_topic.work
+    titles = titles or chat_topic.feed_title
+    ticket_of_branch = ticket_of_branch or chat_topic.feed_ticket_of_branch
+    chats, asks = connected(path), []
+    for cid, c in chats.items():
+        w = work(cid)
+        if w is None:
+            continue    # closed, or the session list can't be read: keep what it had
+        key = json.dumps([w.get("cwd"), w.get("branch"), w.get("ticket")])
+        if c.get("topic_from") == "given" and c.get("topic_key") in (None, key):
+            c["topic_key"] = key
+            continue
+        if c.get("topic_key") == key and c.get("topic_from"):
+            continue
+        t = chat_topic.derive(w, titles, ticket_of_branch)
+        c.update(cwd=w.get("cwd"), topic_key=key)
+        if t:
+            c.update(name=t.name, about=t.about, topic_from=t.source, topic_at=now())
+        else:
+            for k in ("name", "about", "topic_from", "topic_at"):
+                c.pop(k, None)
+            if not c.get("asked"):
+                c["asked"] = True
+                asks.append(f"One of your chats, {chat_topic.where(w)}, hasn't said what it's about. "
+                            "Tell it what it's for, and I'll know what to pass it.")
+    for cid, name in chat_topic.distinct(chats).items():
+        if name:
+            chats[cid]["name"] = name
+    try:
+        st = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return []
+    st["chats"] = {**(st.get("chats") or {}), **{k: v for k, v in chats.items() if k in (st.get("chats") or {})}}
+    _write(path, st)
+    return asks
 
 
 def off(path: Path = STATE) -> None:
@@ -198,7 +253,8 @@ class Held:
 
 def talking(ask: Callable[[str], AsyncIterator[str]], ready: Callable[[str], Awaitable[bool]] | None,
             send: Callable[[str, str], dict] = _send, path: Path = STATE,
-            free: Callable[[str], bool | None] = _ready, every_s: float = 2.0, sort=None, clock=time.monotonic):
+            free: Callable[[str], bool | None] = _ready, every_s: float = 2.0, sort=None, clock=time.monotonic,
+            topics: Callable[[Path], list[str]] | None = None):
     """Wraps a Dot's brain: while talk mode is on, each part of what it hears goes to the chat it's about, and MARVIN
     answers the everyday parts itself. After each turn, `went` holds who got what, for the strip."""
     import asyncio
@@ -209,6 +265,18 @@ def talking(ask: Callable[[str], AsyncIterator[str]], ready: Callable[[str], Awa
     last: dict = {}                           # the last part sent to a chat, in case it was the wrong one
 
     names: dict[str, str] = {}                # kept after a chat closes, to be able to say which one did
+    topics = topics or refresh
+    checked = {"at": None}                    # when the chats' topics were last brought up to date
+
+    async def keep_current() -> list[str]:
+        """What each chat is about, brought up to date before sorting, at most once a minute (marvin #1868)."""
+        if checked["at"] is not None and clock() - checked["at"] < TOPICS_EVERY_S:
+            return []
+        checked["at"] = clock()
+        try:
+            return list(await asyncio.to_thread(topics, path))
+        except Exception:  # noqa: BLE001 - a topic that can't be read never stops what was said from going on
+            return []
 
     def name(chat: str) -> str:
         names.update({cid: c["name"] for cid, c in connected(path).items() if c.get("name")})
@@ -264,6 +332,8 @@ def talking(ask: Callable[[str], AsyncIterator[str]], ready: Callable[[str], Awa
             line = told(right, await deliver(right, words), both)
             yield line if took_back else f"{line} {name(wrong)} had already seen it."
             return
+        asks = await keep_current()            # only here: a turn that ends above has asked nothing of its own
+        chats = connected(path) or chats
         for part in await asyncio.to_thread(sort, text, chats, chat):
             if part.who == voice_desk.MARVIN:
                 routed.went.append(("MARVIN", part.words))
@@ -274,6 +344,8 @@ def talking(ask: Callable[[str], AsyncIterator[str]], ready: Callable[[str], Awa
             else:
                 routed.went.append((name(part.who), part.words))
                 yield told(part.who, await deliver(part.who, part.words), both)
+        for line in asks:
+            yield line
         if unsure["words"]:
             unsure["until"] = clock() + 90
             routed.went.append(("?", unsure["words"]))
@@ -311,6 +383,28 @@ def _say(text: str, listen: bool, url: str = SAY_URL) -> dict:
         return {"ok": False, "why": f"the Dot's program isn't answering ({err})"}
 
 
+FROM = {"ticket": "from its ticket", "branch": "from its branch", "messages": "from its first messages",
+        "given": "as it said itself"}
+
+
+def _age(c: dict, now: Callable[[], float] = time.time) -> str:
+    if not c.get("topic_from"):
+        return ", and the Dot has asked you to name it" if c.get("asked") else ""
+    mins = max(0, int((now() - float(c.get("topic_at") or now())) // 60))
+    return f" ({FROM.get(c['topic_from'], c['topic_from'])}, {'just now' if mins < 1 else f'{mins} min old'})"
+
+
+def status(path: Path = STATE) -> list[str]:
+    """Each connected chat, what it's about, where that came from and how old it is."""
+    chat = current(path)
+    if not chat:
+        return ["off"]
+    refresh(path)
+    return [f"on, chat {chat}"] + [
+        f"  {c.get('name') or 'no name'} ({cid}): {c.get('about') or 'nothing says what it is about'}{_age(c)}"
+        for cid, c in connected(path).items()]
+
+
 def main(argv: list[str]) -> int:
     cmd, rest = (argv[0], argv[1:]) if argv else ("", [])
     if cmd == "on":
@@ -325,6 +419,11 @@ def main(argv: list[str]) -> int:
             print("This isn't a MARVIN chat in a WezTerm tab on this Mac, so there's nothing to talk to.")
             return 1
         tie(chat, pane=os.environ.get("WEZTERM_PANE"), socket=os.environ.get("WEZTERM_UNIX_SOCKET"), name=given.name, about=given.about)
+        for line in refresh():
+            _say(line, False)
+        mine = connected().get(chat, {})
+        if mine.get("about"):
+            print(f"It knows this chat as {mine.get('name')}: {mine['about']}{_age(mine)}.")
         others = [c.get("name") or "another chat" for k, c in connected().items() if k != chat]
         print("Talk mode is on: the Dot now talks to this chat" + (f", and to {' and '.join(others)}." if others else "."))
         return 0
@@ -340,10 +439,7 @@ def main(argv: list[str]) -> int:
         print("Talk mode is off.")
         return 0
     if cmd == "status" and not rest:
-        chat = current()
-        print(f"on, chat {chat}" if chat else "off")
-        for cid, c in connected().items() if chat else ():
-            print(f"  {c.get('name') or 'no name'} ({cid}): {c.get('about') or 'has not said what it is about'}")
+        print("\n".join(status()))
         return 0
     if cmd == "say":
         listen = rest[:1] == ["--ask"]
