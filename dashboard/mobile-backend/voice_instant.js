@@ -1,5 +1,5 @@
-// Instant answers (marvin#1816, tier 1 of the voice plan): time, date, weather and timers, answered from the clock, the
-// forecast and the timer store, before any model is asked. A question must match a pattern from end to end; anything
+// Instant answers (marvin#1816, tier 1 of the voice plan): time, date, weather, timers and the calendar
+// (voice_calendar.js, handed in), answered from the clock, the forecast, the timer store and the calendar, before any model is asked. A question must match a pattern from end to end; anything
 // with something left over returns null and takes the normal route, so this never answers half a question.
 import { createWeather, speakWeather } from './voice_weather.js'
 import { createTimerStore, MAX_SECONDS } from './voice_timers.js'
@@ -28,7 +28,7 @@ const ONE = ONES.slice(1, 10).join('|')
 const NUM = `(?:\\d+|(?:${Object.keys(TENS).join('|')})(?: (?:${ONE}))?|${ONES.slice(1).reverse().join('|')}|an?)`
 const UNIT = '(?:hours?|hrs?|minutes?|mins?|seconds?|secs?)'
 const PIECE = `(?:half an hour|half a minute|(?:a )?quarter of an hour|${NUM} and a half ${UNIT}|${NUM} ${UNIT}(?: and a half)?)`
-const DURATION = `${PIECE}(?: (?:and )?${PIECE})*`
+export const DURATION = `${PIECE}(?: (?:and )?${PIECE})*`
 
 function number(s) {
   if (/^\d+$/.test(s)) return Number(s)
@@ -129,7 +129,7 @@ export function parseWeather(t) {
 
 // ── the skills together ─────────────────────────────────────────────────────────────────────────────────────────
 
-export function createInstantSkills({ now = Date.now, weather = createWeather(), timers = createTimerStore() } = {}) {
+export function createInstantSkills({ now = Date.now, weather = createWeather(), timers = createTimerStore(), calendar = null } = {}) {
   return {
     timers,
     // Whether this is a whole question that answer() would take, without answering it: the Dot asks during a pause, to
@@ -147,7 +147,7 @@ export function createInstantSkills({ now = Date.now, weather = createWeather(),
     takes({ text, canRing = false }) {
       const t = normalise(text)
       if (!t) return false
-      return TIME.test(t) || DATE.test(t) || !!parseWeather(t) || (canRing && /timer/.test(t) && [SET_BARE, SET_FOR, SET_LONG, CANCEL, LEFT].some((re) => re.test(t)))
+      return TIME.test(t) || DATE.test(t) || !!parseWeather(t) || !!calendar?.takes(text) || (canRing && /timer/.test(t) && [SET_BARE, SET_FOR, SET_LONG, CANCEL, LEFT].some((re) => re.test(t)))
     },
     // { skill, speech, timers? } or null: not one of ours, or we couldn't find out.
     async answer({ text, device, canRing = false }) {
@@ -160,7 +160,7 @@ export function createInstantSkills({ now = Date.now, weather = createWeather(),
         if (timer) return timer
       }
       const asked = parseWeather(t)
-      if (!asked) return null
+      if (!asked) return calendar ? calendar.answer(text) : null
       try {
         const report = await weather(asked.place)
         const speech = report && speakWeather(report, { ...asked, nowMs: now() })
