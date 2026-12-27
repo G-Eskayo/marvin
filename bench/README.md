@@ -67,7 +67,7 @@ judge's rationale inline. Both substring and judge scores are shown side by side
 
 ```
 tasks/<id>/
-  task.json    # {id, type: "fs"|"qa", expect[], cwd?, timeout?}
+  task.json    # {id, type: "fs"|"qa", expect[], cwd?, timeout?, disallow_tools?}
   prompt.md
   files/       # (fs tasks) seeded into an isolated temp workdir
 ```
@@ -75,6 +75,15 @@ tasks/<id>/
 - **fs** tasks run in an isolated temp dir with `--permission-mode bypassPermissions`.
 - **qa** tasks run in a fixed `cwd` (default home) so MARVIN's project-scoped
   memory engages; the clean profile loads no memory regardless.
+
+### task.json fields
+
+- `type`: "fs" or "qa" — filesystem tasks (run code with files) or query tasks (use knowledge bases)
+- `cwd`: (qa tasks) working directory. Special values: "tmp" creates a stable isolated temp folder
+  per (task, profile, model) tuple, so both profiles start fresh without inherited state
+- `disallow_tools`: list of tool names (e.g. ["Read", "Glob", "Grep"]) to disable for this task.
+  Used to force a specific code path (e.g., qa-agent skill via Bash) or prevent file-system cheating.
+  Enforced at the CLI level via `--disallowedTools`.
 
 ## Known limitations
 

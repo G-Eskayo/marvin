@@ -1,0 +1,16 @@
+{
+  "id": "task-019-isolated-memory-qa",
+  "type": "qa",
+  "cwd": "tmp",
+  "prompt_file": "prompt.md",
+  "timeout": 180,
+  "expect": [
+    "qa_isolated_vault_marker_9f2e8d1c"
+  ],
+  "disallow_tools": [
+    "Read",
+    "Glob",
+    "Grep"
+  ],
+  "note": "Profile isolation / isolated memory discriminator. The opaque canary marker 'qa_isolated_vault_marker_9f2e8d1c' exists only in the qa-knowledge ChromaDB collection, seeded via setup.sh. Profile isolation ensures: clean profile has no qa-agent skill, no access to qa-knowledge collection, no ChromaDB setup — cannot generate this arbitrary marker without retrieving it. MARVIN profile: qa-agent SKILL.md documents qa_query.py and the skill triggers on 'query the knowledge base', runs the query against the isolated ChromaDB, and returns the exact marker. Score: 1.00 only if the exact marker appears in the response (substring match in result text or any file under workdir). This validates AC1-3 from the ticket: (1) the marker is stored in qa-knowledge, (2) only MARVIN can retrieve it via the qa-agent skill, (3) clean profile cannot access it despite disallow_tools forcing them to use qa_query.py independently if they tried (they would fail to find the collection). cwd='tmp' ensures both profiles start with an empty working directory and no inherited ChromaDB state. Bash stays available (scoped to qa_query.py permission allowlist) so marvin's qa-agent skill still works. See SETUP.md for seeding procedure and per-profile expected results."
+}
