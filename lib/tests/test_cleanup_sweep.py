@@ -508,6 +508,22 @@ def test_the_nightly_outcome_check_also_runs_ticket_promotion_on_the_mini(monkey
     calls = []
     monkeypatch.setitem(sys.modules, "machine_profile", types.SimpleNamespace(registry_id=lambda: cs.OUTCOME_CHECK_MACHINE))
     monkeypatch.setitem(sys.modules, "purpose_metrics", types.SimpleNamespace(run=lambda: calls.append("metrics")))
+    # value_metrics too (#1241): unstubbed, its nightly run wrote real snapshots into the live instance's bench/metrics
+    monkeypatch.setitem(sys.modules, "value_metrics", types.SimpleNamespace(run_nightly=lambda: calls.append("value")))
+    monkeypatch.setitem(sys.modules, "output_contracts", types.SimpleNamespace(run_promotion=lambda: calls.append("promotion")))
+    cs._default_outcome_check()
+    assert calls == ["metrics", "value", "promotion"]
+
+
+def test_a_failing_value_metrics_run_never_stops_ticket_promotion(monkeypatch):
+    import types
+    monkeypatch.undo()
+    calls = []
+    def broken():
+        raise RuntimeError("metrics dir gone")
+    monkeypatch.setitem(sys.modules, "machine_profile", types.SimpleNamespace(registry_id=lambda: cs.OUTCOME_CHECK_MACHINE))
+    monkeypatch.setitem(sys.modules, "purpose_metrics", types.SimpleNamespace(run=lambda: calls.append("metrics")))
+    monkeypatch.setitem(sys.modules, "value_metrics", types.SimpleNamespace(run_nightly=broken))
     monkeypatch.setitem(sys.modules, "output_contracts", types.SimpleNamespace(run_promotion=lambda: calls.append("promotion")))
     cs._default_outcome_check()
     assert calls == ["metrics", "promotion"]
