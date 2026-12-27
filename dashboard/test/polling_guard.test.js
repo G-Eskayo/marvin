@@ -50,6 +50,8 @@ export const ALLOWLIST = {
   'webhook-server/failure.js': { 'timeout-loop': [1, 'withRetry: bounded exponential backoff on a failed call, not a poll for change'] },
   'webhook-server/merge.js': { 'timeout-loop': [1, 'mergeableNow: GitHub computes mergeable lazily with no event; bounded 6 x 5 s'] },
   'mobile-backend/voice_api.js': { interval: [2, 'marvin#1825: says "I\'m still working on it" during one slow spoken turn; reads a clock, lives only as long as the turn'] },
+  'webhook-server/merge_lease.js': { ttl: [1, 'isLapsed: compares hold time against configured TTL to decide if lease expired; no timer/polling'] },
+  'webhook-server/merge_lease_handler.js': { ttl: [1, 'ttlMs parameter (default 3 min): configured decision threshold, not a timer; lease TTL checks are trigger-based via decideApproval calls'] },
   'mobile-backend/dashboard_gh_api.js': { interval: [1, `starts ${CHECK_WATCH}`] },
   'mobile-backend/fast_brain.js': { 'timeout-loop': [1, 'marvin#1814 warm-up after a restart: at most 30 tries on the local Ollama, which sends no ready event; ends once warm; no network'] },
   'mobile-backend/pending_actions.js': { 'timeout-loop': [1, 'waits on its own local store for an approval, bounded by the hook timeout; no network'] }
