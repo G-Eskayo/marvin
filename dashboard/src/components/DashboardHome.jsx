@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { cleanIpcError } from '../lib/ipcError.js'
 import NeedsYouList from './NeedsYouList.jsx'
+import SbirRegistration from './SbirRegistration.jsx'
 
 // Format ISO timestamp relative to now: "just now", "5m ago", "2h ago", "3d ago", "2w ago", or short date
 export function formatRelativeTime(iso, now = Date.now()) {
@@ -143,6 +144,7 @@ export default function DashboardHome({ onOpenProject, onOpenTicket }) {
   return (
     <div className="space-y-6">
       <NeedsYouList boards={boards || []} onOpenTicket={onOpenTicket} />
+      <SbirRegistration />
 
       {loading ? (
         <div className="flex h-96 items-center justify-center">
